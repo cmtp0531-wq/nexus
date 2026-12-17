@@ -5,21 +5,38 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,7 +47,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.NexusApp
@@ -38,14 +54,18 @@ import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
 import com.nexus.agent.voice.SpeechInput
 
-enum class Screen(val icon: String, val label: String) {
-    HOME("◎", "홈"),
-    TASKS("☰", "작업"),
-    MODELS("✦", "AI 모델"),
-    DEVICE("▣", "기기"),
-    MEMORY("◈", "기억"),
-    HISTORY("↺", "기록"),
-    SETTINGS("⚙", "설정"),
+/** 화면 목록. depth 는 전환 애니메이션 방향을 정하는 데 쓴다. */
+enum class Screen(val title: String, val depth: Int) {
+    HOME("NEXUS", 0),
+    SETTINGS("설정", 1),
+    MODELS("AI 엔진", 2),
+    DEVICE("권한", 2),
+    PREFS("음성·동작", 2),
+    MEMORY("기억", 2),
+    HISTORY("기록", 2),
+    TASKS("작업 단계", 2);
+
+    val parent: Screen get() = when (this) { HOME, SETTINGS -> HOME; else -> SETTINGS }
 }
 
 class MainActivity : ComponentActivity() {
@@ -56,6 +76,8 @@ class MainActivity : ComponentActivity() {
     val resumeTick = mutableIntStateOf(0)
     val listening = mutableStateOf(false)
     val partial = mutableStateOf("")
+    /** 마이크 소리 크기 0~1 */
+    val level = mutableFloatStateOf(0f)
 
     private lateinit var speech: SpeechInput
     private var pendingListen = false
@@ -77,7 +99,12 @@ class MainActivity : ComponentActivity() {
             onPartial = { partial.value = it },
             onResult = { text -> partial.value = ""; app.agent.submit(text) },
             onListening = { listening.value = it },
-            onError = { msg -> partial.value = ""; app.agent.addChat(ChatItem(Role.SYSTEM, "🎤 $msg")) },
+            onError = { msg -> partial.value = ""; level.floatValue = 0f; app.agent.addChat(ChatItem(Role.SYSTEM, msg)) },
+            onLevel = { level.floatValue = it },
+        )
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
             NexusTheme {
@@ -92,6 +119,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTick.intValue++
+        app.router.prewarm()
     }
 
     override fun onDestroy() {
@@ -109,6 +137,7 @@ class MainActivity : ComponentActivity() {
         }
         app.speaker.stop()
         partial.value = ""
+        app.router.prewarm()
         speech.start()
     }
 
@@ -118,62 +147,58 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun NexusRoot(activity: MainActivity) {
     var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
-    Box(Modifier.fillMaxSize().background(NexusColors.Bg).safeDrawingPadding()) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wide = maxWidth >= 720.dp
-            if (wide) {
-                Row(Modifier.fillMaxSize()) {
-                    NavigationRail(containerColor = NexusColors.Panel, modifier = Modifier.fillMaxHeight()) {
-                        Text(
-                            "NEXUS", color = NexusColors.Cyan, fontWeight = FontWeight.Black, fontSize = 15.sp,
-                            modifier = Modifier.padding(vertical = 14.dp)
-                        )
-                        Screen.entries.forEach { s ->
-                            NavigationRailItem(
-                                selected = s == screen,
-                                onClick = { screen = s },
-                                icon = { Text(s.icon, fontSize = 20.sp) },
-                                label = { Text(s.label, fontSize = 12.sp) },
-                            )
-                        }
-                    }
-                    Box(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 20.dp, vertical = 12.dp)) {
-                        ScreenContent(screen, activity) { screen = it }
-                    }
+    BackHandler(enabled = screen != Screen.HOME) { screen = screen.parent }
+    Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
+        AnimatedContent(
+            targetState = screen,
+            transitionSpec = {
+                val forward = targetState.depth > initialState.depth
+                val slide = spring<IntOffset>(dampingRatio = 0.92f, stiffness = 420f)
+                if (forward) {
+                    (slideInHorizontally(slide) { it / 3 } + fadeIn(tween(280))) togetherWith
+                        (slideOutHorizontally(slide) { -it / 10 } + fadeOut(tween(180)) + scaleOut(tween(280), 0.96f))
+                } else {
+                    (slideInHorizontally(slide) { -it / 10 } + fadeIn(tween(280)) + scaleIn(tween(280), 0.96f)) togetherWith
+                        (slideOutHorizontally(slide) { it / 3 } + fadeOut(tween(180)))
                 }
-            } else {
-                Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        ScreenContent(screen, activity) { screen = it }
-                    }
-                    NavigationBar(containerColor = NexusColors.Panel) {
-                        Screen.entries.forEach { s ->
-                            NavigationBarItem(
-                                selected = s == screen,
-                                onClick = { screen = s },
-                                icon = { Text(s.icon, fontSize = 18.sp) },
-                                label = { Text(s.label, fontSize = 10.sp) },
-                                alwaysShowLabel = false,
-                            )
-                        }
-                    }
+            },
+            label = "nav",
+        ) { s ->
+            if (s == Screen.HOME) HomeScreen(activity) { screen = it }
+            else SubPage(s, onBack = { screen = s.parent }) {
+                when (s) {
+                    Screen.SETTINGS -> SettingsHub(activity) { screen = it }
+                    Screen.MODELS -> ModelsScreen(activity)
+                    Screen.DEVICE -> DeviceScreen(activity)
+                    Screen.PREFS -> SettingsScreen(activity)
+                    Screen.MEMORY -> MemoryScreen(activity)
+                    Screen.HISTORY -> HistoryScreen(activity) { screen = it }
+                    Screen.TASKS -> TasksScreen(activity)
+                    Screen.HOME -> {}
                 }
             }
         }
     }
 }
 
+/** 하위 화면 틀: 왼쪽 위 둥근 뒤로 가기 + 가운데 정렬된 본문 */
 @Composable
-private fun ScreenContent(screen: Screen, activity: MainActivity, go: (Screen) -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
-        when (screen) {
-            Screen.HOME -> HomeScreen(activity, go)
-            Screen.TASKS -> TasksScreen(activity)
-            Screen.MODELS -> ModelsScreen(activity)
-            Screen.DEVICE -> DeviceScreen(activity)
-            Screen.MEMORY -> MemoryScreen(activity)
-            Screen.HISTORY -> HistoryScreen(activity, go)
-            Screen.SETTINGS -> SettingsScreen(activity)
+fun SubPage(screen: Screen, onBack: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).bouncyClick(onClick = onBack).padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(40.dp).clip(CircleShape).background(NexusColors.Panel2), contentAlignment = Alignment.Center) {
+                    GlyphIcon(Glyph.BACK, NexusColors.Text, size = 18.dp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(screen.parent.title.let { if (screen.parent == Screen.HOME) "홈" else it }, color = NexusColors.Accent, fontSize = 16.sp)
+            }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.widthIn(max = 880.dp).fillMaxSize().padding(horizontal = 20.dp)) { content() }
         }
     }
 }

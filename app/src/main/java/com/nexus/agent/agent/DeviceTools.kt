@@ -91,6 +91,16 @@ object DeviceTools {
 
     private fun norm(s: String) = s.lowercase(Locale.ROOT).replace(Regex("[\\s_\\-·.]"), "")
 
+    /** 빠른 처리용: 이름이 앱과 확실히 맞을 때만 돌려준다 (애매하면 null → AI 에게 맡김). */
+    fun findAppStrict(ctx: Context, name: String): AppEntry? {
+        val q = norm(name)
+        if (q.length < 2) return null
+        val apps = launchableApps(ctx)
+        return aliases[q]?.firstNotNullOfOrNull { pkg -> apps.firstOrNull { it.pkg == pkg } }
+            ?: apps.firstOrNull { norm(it.label) == q }
+            ?: apps.filter { norm(it.label).startsWith(q) }.minByOrNull { it.label.length }
+    }
+
     fun openApp(ctx: Context, name: String): Pair<Boolean, String> {
         val apps = launchableApps(ctx)
         val q = norm(name)
@@ -174,7 +184,7 @@ object DeviceTools {
 
     fun readCalendar(ctx: Context, start: String?, days: Int): Pair<Boolean, String> {
         if (!granted(ctx, Manifest.permission.READ_CALENDAR)) {
-            return false to "캘린더 읽기 권한이 없습니다. NEXUS 의 '기기' 화면에서 캘린더 권한을 켜야 합니다. (대신 캘린더 앱을 열어 화면으로 확인할 수 있음)"
+            return false to "캘린더 읽기 권한이 없습니다. NEXUS 설정 → 화면 제어 권한에서 캘린더 권한을 켜야 합니다. (대신 캘린더 앱을 열어 화면으로 확인할 수 있음)"
         }
         val begin = dayStart(start).timeInMillis
         val end = begin + days.coerceIn(1, 31) * 86_400_000L
@@ -301,7 +311,7 @@ object DeviceTools {
 
     fun listFiles(folder: String, ext: String?): Pair<Boolean, String> {
         if (!hasAllFilesAccess()) {
-            return false to "'모든 파일 접근' 권한이 없어 파일 목록을 볼 수 없습니다. 사용자가 NEXUS '기기' 화면에서 권한을 켜야 합니다. (대신 내 파일 앱을 열어 화면으로 볼 수 있음)"
+            return false to "'모든 파일 접근' 권한이 없어 파일 목록을 볼 수 없습니다. 사용자가 NEXUS 설정 → 화면 제어 권한에서 권한을 켜야 합니다. (대신 내 파일 앱을 열어 화면으로 볼 수 있음)"
         }
         val dir = resolveFolder(folder)
         if (!dir.isDirectory) return false to "폴더가 없습니다: ${dir.absolutePath}"

@@ -11,10 +11,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
@@ -38,6 +43,10 @@ data class AgentState(
     val overlayResult: String? = null,
     val lastStatus: String = "",
     val startedAt: Long = 0L,
+    /** 모델이 적어 둔 진행 메모 (끝낸 일 / 남은 일) */
+    val progress: String = "",
+    /** 마지막으로 작업이 끝난 시각 (캐릭터 표정용) */
+    val finishedAt: Long = 0L,
 )
 
 /**
@@ -107,6 +116,56 @@ class AgentEngine(private val app: NexusApp) {
 
     // ─────────── 실행 루프 ───────────
 
+    /** 같은 요청이 다시 오면 알아보기 위한 열쇠. 읽기 도구와 되돌리기 어려운 도구만 다룬다. */
+    private fun dedupeKey(a: AgentAction): String? {
+        val g = a.args
+        fun f(k: String) = g.optString(k).trim().lowercase().replace(Regex("\\s+"), " ")
+        return when (a.name) {
+            "search_web" -> "search|" + f("query").ifBlank { f("q") }
+            "fetch_page" -> "fetch|" + (g.optJSONArray("urls")?.toString() ?: f("url"))
+            "read_file" -> "read|" + f("path") + "|" + f("pages")
+            "list_files" -> "list|" + f("folder") + "|" + f("ext")
+            "read_calendar" -> "cal|" + f("start") + "|" + f("days")
+            "add_event" -> "event|" + f("title") + "|" + f("start")
+            "set_alarm" -> "alarm|" + f("hour") + ":" + f("minute")
+            "set_timer" -> "timer|" + f("seconds") + "|" + f("minutes")
+            "save_file" -> "save|" + f("name") + "|" + g.optString("content").hashCode()
+            "remember" -> "remember|" + f("text")
+            else -> null
+        }
+    }
+
+    private val readOnlyTools = setOf("search_web", "fetch_page", "read_file", "list_files", "read_calendar")
+
+    private class Fast(val answer: String, val log: StepLog)
+
+    /** AI 없이 바로 처리할 수 있는 간단한 명령 */
+    private fun runFast(cmd: FastPath.Cmd): Fast? {
+        val ctx = NexusAccessibilityService.instance ?: app
+        val t0 = System.currentTimeMillis()
+        val (ok, msg, answer) = when (cmd) {
+            is FastPath.Cmd.OpenApp -> {
+                val entry = DeviceTools.findAppStrict(ctx, cmd.name) ?: return null
+                val (ok, msg) = DeviceTools.openApp(ctx, entry.label)
+                Triple(ok, msg, "${entry.label} 열었어요.")
+            }
+            is FastPath.Cmd.Timer -> {
+                val (ok, msg) = DeviceTools.setTimer(ctx, cmd.seconds, "")
+                val m = cmd.seconds / 60; val sec = cmd.seconds % 60
+                Triple(ok, msg, (if (m > 0) "${m}분 " else "") + (if (sec > 0) "${sec}초 " else "") + "타이머를 시작했어요.")
+            }
+            is FastPath.Cmd.Alarm -> {
+                val (ok, msg) = DeviceTools.setAlarm(ctx, cmd.hour, cmd.minute, "")
+                val ampm = if (cmd.hour < 12) "오전" else "오후"
+                val h12 = (cmd.hour % 12).let { if (it == 0) 12 else it }
+                Triple(ok, msg, "$ampm ${h12}시" + (if (cmd.minute > 0) " ${cmd.minute}분" else "") + " 알람을 맞췄어요.")
+            }
+        }
+        if (!ok) return null
+        val name = when (cmd) { is FastPath.Cmd.OpenApp -> "open_app"; is FastPath.Cmd.Timer -> "set_timer"; is FastPath.Cmd.Alarm -> "set_alarm" }
+        return Fast(answer, StepLog(1, "간단한 명령이라 AI 없이 바로 처리", name, cmd.toString(), msg, "빠른 처리", System.currentTimeMillis() - t0, true))
+    }
+
     private suspend fun run(goal: String, conversation: List<Pair<String, String>>, maxSteps: Int) {
         val steps = mutableListOf<StepLog>()
         val warnings = mutableListOf<String>()
@@ -115,9 +174,28 @@ class AgentEngine(private val app: NexusApp) {
         var parseFails = 0
         val startedAt = System.currentTimeMillis()
         var preSnap: ScreenSnapshot? = null
+        // 한 작업 안에서는 마지막으로 잘 답한 모델을 계속 쓴다 (모델이 자꾸 바뀌며 했던 일을 반복하는 문제 방지)
+        var sticky: String? = null
+        var progress = ""
+        val doneCache = HashMap<String, Pair<Int, String>>()
+        var lastPkg: String? = null
+        var leftApp = false
 
         try {
             withTimeout(15 * 60_000L) {
+                // 0) 간단한 명령은 AI 없이 바로
+                FastPath.match(goal)?.let { cmd ->
+                    runFast(cmd)?.let { fast ->
+                        steps += fast.log
+                        publishSteps(steps)
+                        finalText = fast.answer
+                        status = "done"
+                        leftApp = cmd is FastPath.Cmd.OpenApp
+                        return@withTimeout
+                    }
+                }
+                app.router.prewarm()
+
                 for (n in 1..maxSteps) {
                     set { it.copy(stepNo = n, status = if (n == 1) "명령을 분석하고 계획하는 중" else "다음 행동을 판단하는 중") }
 
@@ -126,33 +204,43 @@ class AgentEngine(private val app: NexusApp) {
                     val snap = preSnap ?: svc?.let { runCatching { it.snapshot() }.getOrNull() }
                     preSnap = null
                     val screenText = when {
-                        svc == null -> "(접근성 서비스가 꺼져 있어 화면을 읽거나 누를 수 없음. 직접 실행 도구만 사용 가능. 화면 조작이 꼭 필요하면 사용자에게 '기기' 화면에서 접근성 켜기를 안내하고 fail)"
+                        svc == null -> "(접근성 서비스가 꺼져 있어 화면을 읽거나 누를 수 없음. 직접 실행 도구만 사용 가능. 화면 조작이 꼭 필요하면 사용자에게 설정 → 화면 제어 권한 켜기를 안내하고 fail)"
                         snap == null -> "(화면을 읽지 못함)"
                         else -> snap.text
                     }
 
-                    // 2) 모델에게 다음 행동 묻기 (비전 모델이면 화면 캡처도 함께)
-                    var shot: String? = null
-                    var shotTried = false
-                    val userPromptNoImg = Prompt.buildUser(
+                    // 2) 화면 캡처는 꼭 필요할 때만 (앱이 바뀌었거나, 글자 정보가 적거나, 직전 행동이 안 먹혔을 때)
+                    val pkgChanged = snap?.packageName != lastPkg
+                    lastPkg = snap?.packageName
+                    val last = steps.lastOrNull()
+                    val wantShot = app.settings.sendScreenshot && svc != null && snap != null && !snap.ownAppInFront &&
+                        (pkgChanged || snap.elements.size < 8 || last?.ok == false || last?.observation?.contains("화면 변화 없음") == true)
+
+                    val userPrompt = Prompt.buildUser(
                         goal, app.memory.items.value.map { it.text }, conversation,
                         steps.map { Prompt.StepView(it.n, it.thought, it.action, it.args, it.observation) },
-                        screenText, n, maxSteps, nowText(), warnings, hasImage = false
+                        screenText, n, maxSteps, nowText(), warnings, hasImage = false, progress = progress,
                     )
-                    val wantShot = app.settings.sendScreenshot && svc != null && snap != null && !snap.ownAppInFront
-                    val reply = app.router.complete(onSwitch = { why ->
-                        set { it.copy(status = "모델 전환: ${why.take(80)}") }
-                    }) { item ->
-                        if (item.vision && wantShot) {
-                            if (!shotTried) { shotTried = true; shot = svc?.screenshotJpegB64() }
-                        }
-                        val img = if (item.vision) shot else null
+                    val shotLock = Mutex()
+                    var shot: String? = null
+                    var shotTried = false
+                    val reply = app.router.complete(
+                        prefer = sticky,
+                        hedgeAfterMs = 12_000L,
+                        attemptTimeoutMs = 75_000L,
+                        onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}") } },
+                    ) { item ->
+                        val img = if (item.vision && wantShot) shotLock.withLock {
+                            if (!shotTried) { shotTried = true; shot = svc?.screenshotJpegB64(1024, 55) }
+                            shot
+                        } else null
                         LlmRequest(
                             system = Prompt.SYSTEM,
-                            user = if (img != null) userPromptNoImg.replace("\n다음 행동 하나를 JSON 으로 출력하라.", "\n(첨부 이미지 = 현재 화면 캡처. 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동 하나를 JSON 으로 출력하라.") else userPromptNoImg,
+                            user = if (img != null) userPrompt.replace("\n다음 행동 하나를 JSON 으로 출력하라.", "\n(첨부 이미지 = 현재 화면 캡처. 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동 하나를 JSON 으로 출력하라.") else userPrompt,
                             imagesJpegB64 = listOfNotNull(img),
                         )
                     }
+                    sticky = reply.item.key
                     val modelLabel = app.catalog.labelFor(reply.item)
                     set { it.copy(activeModel = reply.item.modelId) }
 
@@ -162,7 +250,7 @@ class AgentEngine(private val app: NexusApp) {
                         parseFails++
                         steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${reply.text.take(200)}", modelLabel, reply.ms, false)
                         publishSteps(steps)
-                        warnings.clear(); warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"thought\":..., \"action\":..., \"args\":{...}} JSON 하나만 출력하라."
+                        warnings.clear(); warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"thought\":..., \"progress\":..., \"action\":..., \"args\":{...}} JSON 하나만 출력하라."
                         if (parseFails >= 3) {
                             // 대화형 답을 JSON 없이 준 경우라면 그대로 답으로 쓴다
                             if (steps.size <= 3 && reply.text.length > 2) { finalText = reply.text; status = "done"; return@withTimeout }
@@ -173,13 +261,26 @@ class AgentEngine(private val app: NexusApp) {
                     }
                     parseFails = 0
                     warnings.clear()
-                    set { it.copy(status = action.thought.ifBlank { action.name }.take(160)) }
+                    if (action.progress.isNotBlank()) progress = action.progress
+                    set { it.copy(status = action.thought.ifBlank { action.name }.take(160), progress = progress) }
                     if (app.settings.voiceFeedback == "progress" && action.thought.isNotBlank() && action.name !in setOf("done", "fail")) {
                         app.speaker.say(action.thought.take(60), flush = true)
                     }
 
-                    // 4) 실행
-                    val result = execute(action, snap)
+                    // 4) 실행 — 이미 끝낸 요청이면 다시 하지 않는다
+                    val dKey = dedupeKey(action)
+                    val prev = dKey?.let { doneCache[it] }
+                    val result = if (prev != null) {
+                        if (action.name in readOnlyTools) ExecResult(true, "(단계 ${prev.first} 에서 이미 같은 요청을 했다. 그 결과를 다시 보여 준다 — 반복하지 말고 다음 일로 넘어가라)\n" + prev.second)
+                        else ExecResult(true, "단계 ${prev.first} 에서 이미 완료한 일이라 다시 실행하지 않았다. 남은 일을 하거나 done.")
+                    } else execute(action, snap).also { r ->
+                        if (dKey != null && r.ok) doneCache[dKey] = n to r.observation
+                        // 바뀐 내용을 다시 확인할 수 있도록, 관련된 읽기 결과는 버린다
+                        when (action.name) {
+                            "add_event" -> doneCache.keys.removeAll { it.startsWith("cal|") }
+                            "save_file" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
+                        }
+                    }
                     var obs = result.observation
 
                     // 5) 화면 변화 확인 (보고서 6.1 '화면 변화 감지')
@@ -207,11 +308,12 @@ class AgentEngine(private val app: NexusApp) {
                     if (result.terminal) {
                         finalText = result.answer.orEmpty()
                         status = if (action.name == "done") "done" else "failed"
+                        leftApp = steps.dropLast(1).lastOrNull()?.action in setOf("open_app", "open_url")
                         return@withTimeout
                     }
                 }
                 finalText = "최대 단계(${maxSteps})에 도달해 멈췄습니다. 지금까지: " +
-                    steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" }
+                    (progress.ifBlank { steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" } })
             }
         } catch (e: TimeoutCancellationException) {
             finalText = "작업 시간(15분)을 넘겨 멈췄습니다."
@@ -225,13 +327,13 @@ class AgentEngine(private val app: NexusApp) {
         } finally {
             approval = null
             question = null
-            finish(goal, finalText, status, steps, startedAt)
+            finish(goal, finalText, status, steps, startedAt, leftApp)
         }
     }
 
     private fun publishSteps(steps: List<StepLog>) = set { it.copy(steps = steps.toList()) }
 
-    private fun finish(goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long) {
+    private fun finish(goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long, leftApp: Boolean = false) {
         val answer = text.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty()))
         app.history.add(TaskRecord(System.currentTimeMillis(), goal, answer, status, steps.toList(), startedAt, System.currentTimeMillis()))
@@ -243,7 +345,8 @@ class AgentEngine(private val app: NexusApp) {
                 running = false, pendingApproval = null, pendingQuestion = null, activeModel = "",
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                 lastStatus = status,
-                overlayResult = if (!ownFront && status != "stopped") answer else null,
+                finishedAt = System.currentTimeMillis(),
+                overlayResult = if (!ownFront && status != "stopped" && !leftApp) answer else null,
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
@@ -251,7 +354,7 @@ class AgentEngine(private val app: NexusApp) {
                 if (app.settings.continuousVoice) app.speaker.requestListen()
             })
         }
-        if (app.settings.returnToAppWhenDone && !ownFront && status != "stopped") {
+        if (app.settings.returnToAppWhenDone && !ownFront && status != "stopped" && !leftApp) {
             runCatching {
                 app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
             }
@@ -329,9 +432,20 @@ class AgentEngine(private val app: NexusApp) {
                     ExecResult(true, Safety.quoteExternal(WebTools.search(app.http, q)))
                 }
                 "fetch_page" -> {
-                    val u = strArg("url", "link")
-                    set { it.copy(status = "페이지 읽는 중: ${u.take(60)}") }
-                    ExecResult(true, Safety.quoteExternal(WebTools.fetch(app.http, u)))
+                    val urls = args.optJSONArray("urls")?.let { arr -> (0 until arr.length()).map { arr.optString(it).trim() } }
+                        ?.filter { it.startsWith("http") }?.distinct()?.take(3).orEmpty()
+                    if (urls.size > 1) {
+                        // 여러 페이지를 동시에 읽는다 (한 단계로 끝나서 빠르다)
+                        set { it.copy(status = "페이지 ${urls.size}개를 동시에 읽는 중") }
+                        val pages = coroutineScope {
+                            urls.map { u -> async { u to runCatching { WebTools.fetch(app.http, u, 3500) }.getOrElse { e -> "읽기 실패: ${e.message}" } } }.awaitAll()
+                        }
+                        ExecResult(true, pages.joinToString("\n\n") { (u, t) -> "## $u\n" + Safety.quoteExternal(t) })
+                    } else {
+                        val u = urls.firstOrNull() ?: strArg("url", "link")
+                        set { it.copy(status = "페이지 읽는 중: ${u.take(60)}") }
+                        ExecResult(true, Safety.quoteExternal(WebTools.fetch(app.http, u)))
+                    }
                 }
                 "open_app" -> {
                     val (ok, msg) = DeviceTools.openApp(ctx, strArg("name", "app", "package"))

@@ -1,6 +1,11 @@
 package com.nexus.agent
 
+import com.nexus.agent.agent.FastPath
 import com.nexus.agent.agent.Prompt
+import com.nexus.agent.ai.GeminiClient
+import com.nexus.agent.ai.LlmRequest
+import com.nexus.agent.ai.OpenAiClient
+import okhttp3.OkHttpClient
 import com.nexus.agent.agent.Safety
 import com.nexus.agent.agent.WebTools
 import com.nexus.agent.ai.ErrType
@@ -138,5 +143,64 @@ class CoreLogicTest {
         assertTrue(Providers.guessVision("nvidia", "meta/llama-4-maverick-17b-128e-instruct"))
         assertTrue(Providers.guessVision("openrouter", "qwen/qwen2.5-vl-72b-instruct:free"))
         assertFalse(Providers.guessVision("groq", "openai/gpt-oss-120b"))
+    }
+
+    // ── 빠른 처리 (AI 없이) ──
+
+    @Test fun fastPathOpensSimpleApps() {
+        assertEquals(FastPath.Cmd.OpenApp("유튜브"), FastPath.match("유튜브 열어줘"))
+        assertEquals(FastPath.Cmd.OpenApp("크롬"), FastPath.match("크롬 켜 줘"))
+        assertEquals(FastPath.Cmd.OpenApp("카카오톡"), FastPath.match("카카오톡 실행해줘"))
+        assertEquals(FastPath.Cmd.OpenApp("삼성 노트"), FastPath.match("삼성 노트 열기"))
+    }
+
+    @Test fun fastPathLeavesComplexCommandsToAi() {
+        assertNull(FastPath.match("유튜브에서 고양이 영상 찾아서 틀어줘"))
+        assertNull(FastPath.match("크롬 열어서 날씨 검색해줘"))
+        assertNull(FastPath.match("인공지능의 미래에 대해 조사하고 보고서 초안을 만들어 줘"))
+        assertNull(FastPath.match("엄마한테 문자 보내줘"))
+    }
+
+    @Test fun fastPathTimerAndAlarm() {
+        assertEquals(FastPath.Cmd.Timer(300), FastPath.match("타이머 5분"))
+        assertEquals(FastPath.Cmd.Timer(90), FastPath.match("1분 30초 타이머 맞춰줘"))
+        assertEquals(FastPath.Cmd.Alarm(7, 0), FastPath.match("내일 아침 7시 알람"))
+        assertEquals(FastPath.Cmd.Alarm(15, 30), FastPath.match("오후 3시 반에 알람 맞춰줘"))
+        assertEquals(FastPath.Cmd.Alarm(6, 45), FastPath.match("알람 6시 45분"))
+        assertNull(FastPath.match("알람 다 꺼줘"))
+    }
+
+    // ── 진행 메모 ──
+
+    @Test fun parsesProgressNote() {
+        val a = Prompt.parse("""{"thought":"검색","progress":"✓ 검색 / → 요약","action":"search_web","args":{"query":"AI 뉴스"}}""")
+        assertNotNull(a); a!!
+        assertEquals("✓ 검색 / → 요약", a.progress)
+        assertFalse(a.args.has("progress"))
+    }
+
+    // ── 빠른 응답 설정 (생각 단계 줄이기) ──
+
+    @Test fun geminiTriesFastThinkingFirstThenFallsBack() {
+        val g = GeminiClient(OkHttpClient())
+        val req = LlmRequest(system = "s", user = "u")
+        val v3 = g.variantsFor("gemini-flash-latest", req)
+        assertEquals("minimal", v3.first().thinking)
+        assertNull(v3.last().thinking)
+        assertFalse(v3.last().json)
+        assertEquals("budget0", g.variantsFor("gemini-2.5-flash", req).first().thinking)
+        assertNull(g.variantsFor("gemma-3-27b-it", req).first().thinking)
+        assertNull(g.variantsFor("gemini-flash-latest", req.copy(fast = false)).first().thinking)
+    }
+
+    @Test fun openAiReasoningOnlyForSupportedModels() {
+        val o = OpenAiClient(OkHttpClient())
+        val groq = Providers.presets.first { it.id == "groq" }
+        val mistral = Providers.presets.first { it.id == "mistral" }
+        assertEquals("low", o.reasoningParams(groq, "openai/gpt-oss-120b")?.get("reasoning_effort"))
+        assertNull(o.reasoningParams(mistral, "mistral-medium-latest"))
+        val req = LlmRequest(system = "s", user = "u")
+        assertTrue(o.variantsFor(groq, "openai/gpt-oss-120b", req).first().reasoning)
+        assertFalse(o.variantsFor(mistral, "mistral-medium-latest", req).first().reasoning)
     }
 }

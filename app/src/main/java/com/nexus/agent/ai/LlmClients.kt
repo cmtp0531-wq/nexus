@@ -22,6 +22,8 @@ data class LlmRequest(
     val temperature: Double = 0.2,
     val maxTokens: Int = 4096,
     val json: Boolean = true,
+    /** true 면 모델의 '생각' 단계를 최소로 줄여 응답을 빠르게 받는다 (Gemini thinkingLevel, gpt-oss reasoning_effort). */
+    val fast: Boolean = true,
 )
 
 enum class ErrType { RATE_LIMIT, DAILY_LIMIT, AUTH, NOT_FOUND, BAD_REQUEST, SERVER, NETWORK, EMPTY, NO_KEY, BLOCKED }
@@ -113,30 +115,71 @@ interface LlmClient {
 
 class GeminiClient(private val http: OkHttpClient) : LlmClient {
 
-    override suspend fun complete(p: Provider, key: String?, model: String, req: LlmRequest): String {
-        if (key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "Gemini API 키가 없습니다")
-        return try {
-            call(p, key, model, req, json = req.json, mergeSystem = false)
-        } catch (e: LlmException) {
-            // Gemma 등 일부 모델은 JSON 모드나 시스템 지시를 지원하지 않는다 → 한 번만 단순한 형식으로 다시 보낸다.
-            if (e.type == ErrType.BAD_REQUEST) call(p, key, model, req, json = false, mergeSystem = true) else throw e
+    /**
+     * 요청 형식 단계. 앞쪽일수록 빠르다. 모델이 어떤 설정을 거부(400)하면 다음 단계로 내려가고,
+     * 성공한 단계를 모델별로 기억해서 다음부터는 바로 그 단계로 보낸다.
+     */
+    data class Variant(val json: Boolean, val mergeSystem: Boolean, val thinking: String?)
+
+    private val memo = java.util.concurrent.ConcurrentHashMap<String, Variant>()
+
+    fun variantsFor(model: String, req: LlmRequest): List<Variant> {
+        val lower = model.lowercase()
+        val thinking = when {
+            !req.fast || lower.contains("gemma") -> emptyList()
+            // 2.x 세대: Flash 계열만 생각 끄기(budget 0)가 된다. Pro 는 끌 수 없다.
+            Regex("gemini-(1\\.|2\\.)").containsMatchIn(lower) -> if (lower.contains("flash")) listOf("budget0") else emptyList()
+            // 3 세대 이후와 -latest 별칭: thinkingLevel. minimal 을 못 쓰는 모델은 low 로.
+            else -> listOf("minimal", "low")
         }
+        val out = mutableListOf<Variant>()
+        thinking.forEach { out += Variant(req.json, false, it) }
+        out += Variant(req.json, false, null)
+        out += Variant(false, true, null)
+        return out.distinct()
     }
 
-    private suspend fun call(p: Provider, key: String, model: String, req: LlmRequest, json: Boolean, mergeSystem: Boolean): String {
+    override suspend fun complete(p: Provider, key: String?, model: String, req: LlmRequest): String {
+        if (key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "Gemini API 키가 없습니다")
+        val all = variantsFor(model, req)
+        val memoKey = "$model|${req.fast}|${req.json}"
+        val start = memo[memoKey]?.let { all.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        var last: LlmException? = null
+        for (i in start until all.size) {
+            val v = all[i]
+            try {
+                val out = call(p, key, model, req, v)
+                memo[memoKey] = v
+                return out
+            } catch (e: LlmException) {
+                // 형식·설정 문제(400)일 때만 더 단순한 형식으로 내려간다. 한도·인증 오류는 바로 위로 올린다.
+                if (e.type != ErrType.BAD_REQUEST) throw e
+                last = e
+            }
+        }
+        throw last ?: LlmException(ErrType.BAD_REQUEST, "요청 형식 오류")
+    }
+
+    private suspend fun call(p: Provider, key: String, model: String, req: LlmRequest, v: Variant): String {
+        val json = v.json
+        val mergeSystem = v.mergeSystem
         val parts = JSONArray()
         parts.put(JSONObject().put("text", if (mergeSystem) req.system + "\n\n" + req.user else req.user))
         req.imagesJpegB64.forEach {
             parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", it)))
         }
+        val gen = JSONObject()
+            .put("temperature", req.temperature)
+            .put("maxOutputTokens", req.maxTokens)
+        if (json) gen.put("responseMimeType", "application/json")
+        when (v.thinking) {
+            "budget0" -> gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            null -> {}
+            else -> gen.put("thinkingConfig", JSONObject().put("thinkingLevel", v.thinking))
+        }
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put(
-                "generationConfig", JSONObject()
-                    .put("temperature", req.temperature)
-                    .put("maxOutputTokens", req.maxTokens)
-                    .apply { if (json) put("responseMimeType", "application/json") }
-            )
+            .put("generationConfig", gen)
         if (!mergeSystem) {
             body.put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", req.system))))
         }
@@ -220,27 +263,52 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
 
 class OpenAiClient(private val http: OkHttpClient) : LlmClient {
 
-    /** JSON 모드를 거부한 모델은 기억해 두고 다음부터 보내지 않는다. */
-    private val noJsonModels = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    /** 요청 형식 단계: JSON 모드·추론 줄이기 설정을 모델이 거부하면 하나씩 빼고, 통한 형식을 기억한다. */
+    data class Variant(val json: Boolean, val reasoning: Boolean)
 
-    override suspend fun complete(p: Provider, key: String?, model: String, req: LlmRequest): String {
-        if (p.needsKey && key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "${p.name} API 키가 없습니다")
-        val memoKey = "${p.id}/$model"
-        val useJson = req.json && memoKey !in noJsonModels
-        return try {
-            call(p, key, model, req, useJson)
-        } catch (e: LlmException) {
-            val m = e.message.orEmpty().lowercase()
-            val jsonProblem = useJson && (e.type == ErrType.BAD_REQUEST ||
-                (e.type == ErrType.NOT_FOUND && (m.contains("response_format") || m.contains("parameter") || m.contains("json"))))
-            if (jsonProblem) {
-                noJsonModels += memoKey
-                call(p, key, model, req, false)
-            } else throw e
+    private val memo = java.util.concurrent.ConcurrentHashMap<String, Variant>()
+
+    /** 생각(추론) 단계를 줄이는 매개변수. 지원하는 모델에만 붙인다. */
+    fun reasoningParams(p: Provider, model: String): Map<String, Any>? {
+        val lower = model.lowercase()
+        return when {
+            p.id == "openrouter" -> mapOf("reasoning" to JSONObject().put("effort", "low"))
+            lower.contains("gpt-oss") -> mapOf("reasoning_effort" to "low")
+            p.id == "groq" && lower.contains("qwen3") -> mapOf("reasoning_effort" to "none")
+            else -> null
         }
     }
 
-    private suspend fun call(p: Provider, key: String?, model: String, req: LlmRequest, json: Boolean): String {
+    fun variantsFor(p: Provider, model: String, req: LlmRequest): List<Variant> {
+        val r = req.fast && reasoningParams(p, model) != null
+        return listOf(Variant(req.json, r), Variant(req.json, false), Variant(false, false)).distinct()
+    }
+
+    override suspend fun complete(p: Provider, key: String?, model: String, req: LlmRequest): String {
+        if (p.needsKey && key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "${p.name} API 키가 없습니다")
+        val all = variantsFor(p, model, req)
+        val memoKey = "${p.id}/$model|${req.fast}|${req.json}"
+        val start = memo[memoKey]?.let { all.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        var last: LlmException? = null
+        for (i in start until all.size) {
+            val v = all[i]
+            try {
+                val out = call(p, key, model, req, v)
+                memo[memoKey] = v
+                return out
+            } catch (e: LlmException) {
+                val m = e.message.orEmpty().lowercase()
+                val paramProblem = e.type == ErrType.BAD_REQUEST ||
+                    (e.type == ErrType.NOT_FOUND && (m.contains("response_format") || m.contains("parameter") || m.contains("json") || m.contains("reasoning")))
+                if (!paramProblem) throw e
+                last = e
+            }
+        }
+        throw last ?: LlmException(ErrType.BAD_REQUEST, "요청 형식 오류")
+    }
+
+    private suspend fun call(p: Provider, key: String?, model: String, req: LlmRequest, v: Variant): String {
+        val json = v.json
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", req.system))
         if (req.imagesJpegB64.isEmpty()) {
@@ -261,6 +329,7 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
             .put("temperature", req.temperature)
             .put("max_tokens", req.maxTokens)
         if (json) body.put("response_format", JSONObject().put("type", "json_object"))
+        if (v.reasoning) reasoningParams(p, model)?.forEach { (k, value) -> body.put(k, value) }
 
         val rb = Request.Builder()
             .url("${p.baseUrl.trimEnd('/')}/chat/completions")

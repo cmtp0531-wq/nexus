@@ -47,22 +47,24 @@ class Overlay(private val svc: AccessibilityService) {
         if (root != null) return
         val panel = LinearLayout(svc).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(18), dp(14), dp(18), dp(14))
             background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#EE0B1220"))
-                setStroke(dp(1), Color.parseColor("#8822D3EE"))
+                cornerRadius = dp(28).toFloat()
+                setColor(Color.parseColor("#F2000000"))
+                setStroke(dp(1), Color.parseColor("#668C9EFF"))
             }
-            elevation = dp(8).toFloat()
+            elevation = dp(12).toFloat()
+            outlineAmbientShadowColor = Color.parseColor("#8C9EFF")
+            outlineSpotShadowColor = Color.parseColor("#8C9EFF")
         }
         titleView = TextView(svc).apply {
-            setTextColor(Color.parseColor("#22D3EE"))
+            setTextColor(Color.parseColor("#8C9EFF"))
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
         }
         bodyView = TextView(svc).apply {
-            setTextColor(Color.parseColor("#E6F7FF"))
-            textSize = 13f
+            setTextColor(Color.parseColor("#F5F5F7"))
+            textSize = 14f
             setPadding(0, dp(4), 0, dp(4))
         }
         bodyScroll = ScrollView(svc).apply {
@@ -113,9 +115,9 @@ class Overlay(private val svc: AccessibilityService) {
             textSize = 13f
             setTextColor(Color.WHITE)
             minHeight = 0; minimumHeight = 0
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setPadding(dp(18), dp(8), dp(18), dp(8))
             background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = dp(50).toFloat()
                 setColor(Color.parseColor(color))
             }
             setOnClickListener { onClick() }
@@ -140,9 +142,9 @@ class Overlay(private val svc: AccessibilityService) {
                 bodyView.text = s.pendingApproval
                 if (key != lastKey) {
                     buttons.removeAllViews()
-                    buttons.addView(button("거부", "#7F1D1D") { app.agent.resolveApproval(false) })
-                    buttons.addView(button("승인", "#0E7490") { app.agent.resolveApproval(true) })
-                    buttons.addView(button("■ 중지", "#B91C1C") { app.agent.stop() })
+                    buttons.addView(button("거부", "#2C2C2E") { app.agent.resolveApproval(false) })
+                    buttons.addView(button("승인", "#5B66C9") { app.agent.resolveApproval(true) })
+                    buttons.addView(button("중지", "#C0322B") { app.agent.stop() })
                 }
             }
             s.pendingQuestion != null -> {
@@ -151,8 +153,8 @@ class Overlay(private val svc: AccessibilityService) {
                 bodyView.text = s.pendingQuestion + "\n\nNEXUS 앱에서 답을 입력하거나 말해 주세요."
                 if (key != lastKey) {
                     buttons.removeAllViews()
-                    buttons.addView(button("앱에서 답하기", "#0E7490") { openApp() })
-                    buttons.addView(button("■ 중지", "#B91C1C") { app.agent.stop() })
+                    buttons.addView(button("앱에서 답하기", "#5B66C9") { openApp() })
+                    buttons.addView(button("중지", "#C0322B") { app.agent.stop() })
                 }
             }
             s.running -> {
@@ -161,7 +163,7 @@ class Overlay(private val svc: AccessibilityService) {
                 bodyView.text = s.status.take(160)
                 if (key != lastKey) {
                     buttons.removeAllViews()
-                    buttons.addView(button("■ 긴급 중지", "#B91C1C") { app.agent.stop() })
+                    buttons.addView(button("중지", "#C0322B") { app.agent.stop() })
                 }
             }
             else -> {
@@ -170,8 +172,8 @@ class Overlay(private val svc: AccessibilityService) {
                 bodyView.text = s.overlayResult
                 if (key != lastKey) {
                     buttons.removeAllViews()
-                    buttons.addView(button("NEXUS 열기", "#0E7490") { app.agent.dismissOverlayResult(); openApp() })
-                    buttons.addView(button("닫기", "#334155") { app.agent.dismissOverlayResult() })
+                    buttons.addView(button("NEXUS 열기", "#5B66C9") { app.agent.dismissOverlayResult(); openApp() })
+                    buttons.addView(button("닫기", "#2C2C2E") { app.agent.dismissOverlayResult() })
                 }
             }
         }

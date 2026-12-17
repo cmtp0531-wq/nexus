@@ -1,85 +1,223 @@
 package com.nexus.agent.ui
 
+import android.graphics.BlurMaskFilter
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** 완전 검은 바탕 + 은은한 빛 (애플 다크 모드 계열 색) */
 object NexusColors {
-    val Bg = Color(0xFF070B14)
-    val Panel = Color(0xFF0E1626)
-    val Panel2 = Color(0xFF142036)
-    val Line = Color(0xFF1F2E4A)
-    val Cyan = Color(0xFF22D3EE)
-    val Violet = Color(0xFFA78BFA)
-    val Green = Color(0xFF34D399)
-    val Amber = Color(0xFFFBBF24)
-    val Red = Color(0xFFF87171)
-    val Text = Color(0xFFE6F7FF)
-    val Dim = Color(0xFF8BA3C7)
+    val Bg = Color(0xFF000000)
+    val Panel = Color(0xFF111113)
+    val Panel2 = Color(0xFF1C1C1E)
+    val Panel3 = Color(0xFF2C2C2E)
+    val Line = Color(0xFF26262A)
+    val Accent = Color(0xFF8C9EFF)
+    val Cyan = Color(0xFF64D2FF)
+    val Violet = Color(0xFFBF5AF2)
+    val Green = Color(0xFF30D158)
+    val Amber = Color(0xFFFFD60A)
+    val Red = Color(0xFFFF453A)
+    val Text = Color(0xFFF5F5F7)
+    val Dim = Color(0xFF8E8E93)
+    val Faint = Color(0xFF5A5A60)
 }
 
 private val scheme = darkColorScheme(
-    primary = NexusColors.Cyan,
-    onPrimary = Color(0xFF00131A),
+    primary = NexusColors.Accent,
+    onPrimary = Color(0xFF0A0B14),
+    primaryContainer = Color(0xFF1E2140),
+    onPrimaryContainer = NexusColors.Text,
     secondary = NexusColors.Violet,
     onSecondary = Color(0xFF14092E),
+    secondaryContainer = NexusColors.Panel3,
+    onSecondaryContainer = NexusColors.Text,
+    tertiary = NexusColors.Cyan,
     background = NexusColors.Bg,
     onBackground = NexusColors.Text,
-    surface = NexusColors.Panel,
+    surface = NexusColors.Bg,
     onSurface = NexusColors.Text,
     surfaceVariant = NexusColors.Panel2,
     onSurfaceVariant = NexusColors.Dim,
+    surfaceContainerLowest = NexusColors.Bg,
+    surfaceContainerLow = NexusColors.Panel,
     surfaceContainer = NexusColors.Panel,
     surfaceContainerHigh = NexusColors.Panel2,
-    surfaceContainerHighest = NexusColors.Panel2,
-    outline = NexusColors.Line,
+    surfaceContainerHighest = NexusColors.Panel3,
+    outline = Color(0xFF48484A),
+    outlineVariant = NexusColors.Line,
     error = NexusColors.Red,
+)
+
+private val shapes = Shapes(
+    extraSmall = RoundedCornerShape(12.dp),
+    small = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(22.dp),
+    large = RoundedCornerShape(28.dp),
+    extraLarge = RoundedCornerShape(34.dp),
 )
 
 @Composable
 fun NexusTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, content = content)
+    MaterialTheme(colorScheme = scheme, shapes = shapes) {
+        // 배경을 직접 칠한 카드 안에서도 글자가 흰색이 되도록 기본 글자색을 정한다
+        CompositionLocalProvider(LocalContentColor provides NexusColors.Text, content = content)
+    }
+}
+
+/** 뒤쪽에 번지는 빛. 어두운 배경에서 은은한 네온 느낌을 준다. */
+fun Modifier.glow(color: Color, radius: Dp = 18.dp, corner: Dp = 24.dp, alpha: Float = 0.5f): Modifier =
+    if (alpha <= 0f || color.alpha == 0f) this else this.drawBehind {
+        drawIntoCanvas { c ->
+            val p = Paint().asFrameworkPaint().apply {
+                isAntiAlias = true
+                this.color = color.copy(alpha = (color.alpha * alpha).coerceIn(0f, 1f)).toArgb()
+                maskFilter = BlurMaskFilter(radius.toPx(), BlurMaskFilter.Blur.NORMAL)
+            }
+            c.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, corner.toPx(), corner.toPx(), p)
+        }
+    }
+
+/** 누르면 살짝 작아지는 탄성 클릭 */
+@Composable
+fun Modifier.bouncyClick(enabled: Boolean = true, onClick: () -> Unit): Modifier {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val s by animateFloatAsState(if (pressed) 0.94f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "press")
+    return this.scale(s).clickable(src, indication = null, enabled = enabled, onClick = onClick)
+}
+
+/** 둥근 원형 아이콘 버튼 */
+@Composable
+fun CircleButton(
+    glyph: Glyph,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    bg: Color = NexusColors.Panel2,
+    fg: Color = NexusColors.Text,
+    iconSize: Dp = 20.dp,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier.size(size).clip(CircleShape).background(bg).bouncyClick(enabled, onClick),
+        contentAlignment = Alignment.Center,
+    ) { GlyphIcon(glyph, fg, size = iconSize) }
+}
+
+/** 알약 모양 버튼 */
+@Composable
+fun PillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    bg: Color = NexusColors.Text,
+    fg: Color = Color.Black,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier.heightIn(min = 50.dp).clip(RoundedCornerShape(50)).background(if (enabled) bg else bg.copy(alpha = 0.3f))
+            .bouncyClick(enabled, onClick).padding(horizontal = 22.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
 }
 
 @Composable
 fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Card(
-        modifier = modifier.fillMaxWidth().padding(vertical = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = NexusColors.Panel),
-        shape = RoundedCornerShape(18.dp),
+    Column(
+        modifier.fillMaxWidth().padding(vertical = 7.dp)
+            .clip(RoundedCornerShape(26.dp)).background(NexusColors.Panel)
+            .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(26.dp))
+            .padding(18.dp)
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = NexusColors.Text)
-            if (subtitle != null) {
-                Spacer(Modifier.height(2.dp))
-                Text(subtitle, fontSize = 13.sp, color = NexusColors.Dim)
-            }
-            Spacer(Modifier.height(10.dp))
-            content()
+        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = NexusColors.Text)
+        if (subtitle != null) {
+            Spacer(Modifier.height(3.dp))
+            Text(subtitle, fontSize = 13.sp, color = NexusColors.Dim, lineHeight = 18.sp)
         }
+        Spacer(Modifier.height(12.dp))
+        content()
+    }
+}
+
+/** 애플 설정 앱처럼 묶인 목록 */
+@Composable
+fun GroupBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxWidth().padding(vertical = 8.dp)
+            .clip(RoundedCornerShape(24.dp)).background(NexusColors.Panel)
+            .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(24.dp)),
+        content = content,
+    )
+}
+
+@Composable
+fun GroupRow(
+    glyph: Glyph,
+    tint: Color,
+    title: String,
+    value: String = "",
+    divider: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) { GlyphIcon(glyph, tint, size = 18.dp) }
+            Spacer(Modifier.width(14.dp))
+            Text(title, color = NexusColors.Text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            if (value.isNotBlank()) Text(value, color = NexusColors.Dim, fontSize = 14.sp, maxLines = 1)
+            Spacer(Modifier.width(6.dp))
+            GlyphIcon(Glyph.CHEVRON, NexusColors.Faint, size = 16.dp)
+        }
+        if (divider) Box(Modifier.fillMaxWidth().padding(start = 62.dp).height(0.5.dp).background(NexusColors.Line))
     }
 }
 
@@ -87,27 +225,30 @@ fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Mo
 fun Badge(text: String, color: Color) {
     Box(
         Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(color.copy(alpha = 0.15f))
-            .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 7.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 9.dp, vertical = 3.dp)
     ) {
-        Text(text, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
     }
 }
 
 @Composable
 fun StatusDot(on: Boolean, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(9.dp).clip(CircleShape).background(if (on) NexusColors.Green else NexusColors.Red))
+        Box(Modifier.size(8.dp).glow(if (on) NexusColors.Green else NexusColors.Red, 6.dp, 4.dp, 0.8f).clip(CircleShape).background(if (on) NexusColors.Green else NexusColors.Red))
         Text(label, fontSize = 13.sp, color = NexusColors.Dim)
     }
 }
 
+/** 애플식 큰 제목 */
 @Composable
 fun ScreenTitle(title: String, subtitle: String) {
-    Column(Modifier.padding(bottom = 8.dp)) {
-        Text(title, fontSize = 26.sp, fontWeight = FontWeight.Black, color = NexusColors.Text)
-        Text(subtitle, fontSize = 14.sp, color = NexusColors.Dim)
+    Column(Modifier.padding(top = 4.dp, bottom = 12.dp)) {
+        Text(title, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = NexusColors.Text, letterSpacing = (-0.5).sp)
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(subtitle, fontSize = 14.sp, color = NexusColors.Dim, lineHeight = 20.sp)
+        }
     }
 }

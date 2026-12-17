@@ -3,6 +3,12 @@ package com.nexus.agent.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -17,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -75,10 +80,20 @@ fun ModelsScreen(activity: MainActivity) {
     @Suppress("UNUSED_VARIABLE") val k = keyVer
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("AI 모델", "여러 무료 AI 를 묶어서 씁니다. 한 곳이 한도에 걸리면 자동으로 다음 모델로 넘어갑니다.")
+        ScreenTitle("AI 엔진", "여러 무료 AI 를 묶어서 씁니다. 한 곳이 한도에 걸리면 이어서 다음 모델이 맡습니다.")
 
-        // ── 무료 AI 조사 요약 ──
-        SectionCard("무료 AI 엔진 조사 요약 (2026년 12월)", "무료 한도는 회사 사정에 따라 자주 바뀝니다. 키를 여러 회사에 넣어 둘수록 한도에 덜 걸립니다.") {
+        // ── 무료 AI 조사 요약 (접어 둠) ──
+        var showInfo by remember { mutableStateOf(false) }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(18.dp)).clickable { showInfo = !showInfo }
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("무료 AI 한도 요약 (2026년 12월)", color = NexusColors.Accent, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            GlyphIcon(if (showInfo) Glyph.DOWN else Glyph.CHEVRON, NexusColors.Accent, size = 16.dp)
+        }
+        AnimatedVisibility(showInfo) {
+        SectionCard("무료 AI 엔진 조사 요약", "무료 한도는 회사 사정에 따라 자주 바뀝니다. 키를 여러 회사에 넣어 둘수록 한도에 덜 걸립니다.") {
             val rows = listOf(
                 Triple("Google Gemini", "정확도 최고 · 화면 이미지 분석", "Flash 하루 ~20회, Flash-Lite 하루 ~500회 (프로젝트별)"),
                 Triple("NVIDIA NIM", "오픈 모델 다수 · 비전 모델 있음", "분당 ~40회, 하루 한도 없음(보고)"),
@@ -96,20 +111,21 @@ fun ModelsScreen(activity: MainActivity) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "추천: Gemini(정확도) + NVIDIA(넉넉한 한도) + Groq(속도) 세 곳의 키를 넣고 '자동 전환'으로 쓰세요. " +
-                    "👁 표시는 화면 캡처 이미지를 볼 수 있는 모델입니다.",
+                "추천: Gemini(정확도) + NVIDIA(넉넉한 한도) + Groq(속도) 세 곳의 키를 넣고 '자동'으로 쓰세요. " +
+                    "'화면' 표시는 화면 캡처 이미지를 볼 수 있는 모델입니다.",
                 fontSize = 13.sp, color = NexusColors.Text
             )
+        }
         }
 
         // ── 작동 방식 ──
         SectionCard("작동 방식") {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(selected = s.routingMode == "auto", onClick = { s.routingMode = "auto" }, label = { Text("⚡ 자동 전환 (추천)") })
+                FilterChip(selected = s.routingMode == "auto", onClick = { s.routingMode = "auto" }, label = { Text("자동 (추천)") })
                 FilterChip(selected = s.routingMode == "single", onClick = {
                     if (s.singleModelKey.isBlank()) chain.firstOrNull { it.enabled }?.let { s.singleModelKey = it.key }
                     s.routingMode = "single"
-                }, label = { Text("◉ 단일 모델") })
+                }, label = { Text("모델 하나만") })
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -138,7 +154,7 @@ fun ModelsScreen(activity: MainActivity) {
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("${idx + 1}. ${app.catalog.labelFor(item)}", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            if (item.vision) Badge("👁 비전", NexusColors.Violet)
+                            if (item.vision) Badge("화면", NexusColors.Violet)
                             if (!hasKey) Badge("키 없음", NexusColors.Red)
                         }
                         val line = buildString {
@@ -151,27 +167,41 @@ fun ModelsScreen(activity: MainActivity) {
                         if (st != null && st.lastError.isNotBlank()) Text("최근 오류: ${st.lastError.take(140)}", fontSize = 12.sp, color = NexusColors.Amber)
                         testResult[item.key]?.let { Text(it, fontSize = 12.sp, color = if (it.startsWith("성공")) NexusColors.Green else NexusColors.Red) }
                     }
-                    TextButton(onClick = {
-                        s.chain = chain.toMutableList().also { it[idx] = item.copy(vision = !item.vision) }
-                    }) { Text(if (item.vision) "👁" else "–", fontSize = 16.sp) }
-                    TextButton(enabled = idx > 0, onClick = {
-                        s.chain = chain.toMutableList().also { l -> val t = l[idx - 1]; l[idx - 1] = l[idx]; l[idx] = t }
-                    }) { Text("▲") }
-                    TextButton(enabled = idx < chain.lastIndex, onClick = {
-                        s.chain = chain.toMutableList().also { l -> val t = l[idx + 1]; l[idx + 1] = l[idx]; l[idx] = t }
-                    }) { Text("▼") }
-                    TextButton(enabled = hasKey, onClick = {
-                        testResult = testResult + (item.key to "시험 중…")
-                        scope.launch { val r = app.router.test(item); testResult = testResult + (item.key to r) }
-                    }) { Text("시험") }
-                    TextButton(onClick = { s.chain = chain.filterIndexed { i, _ -> i != idx } }) { Text("✕", color = NexusColors.Red) }
+                    // 버튼을 줄이고 '⋯' 메뉴 하나로 모았다
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        CircleButton(Glyph.LIST, { menu = true }, size = 36.dp, iconSize = 16.dp, bg = NexusColors.Panel2, fg = NexusColors.Dim)
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(18.dp), containerColor = NexusColors.Panel2) {
+                            DropdownMenuItem(text = { Text("연결 시험") }, enabled = hasKey, onClick = {
+                                menu = false
+                                testResult = testResult + (item.key to "시험 중…")
+                                scope.launch { val r = app.router.test(item); testResult = testResult + (item.key to r) }
+                            })
+                            DropdownMenuItem(text = { Text("위로") }, enabled = idx > 0, onClick = {
+                                menu = false
+                                s.chain = chain.toMutableList().also { l -> val t = l[idx - 1]; l[idx - 1] = l[idx]; l[idx] = t }
+                            })
+                            DropdownMenuItem(text = { Text("아래로") }, enabled = idx < chain.lastIndex, onClick = {
+                                menu = false
+                                s.chain = chain.toMutableList().also { l -> val t = l[idx + 1]; l[idx + 1] = l[idx]; l[idx] = t }
+                            })
+                            DropdownMenuItem(text = { Text(if (item.vision) "화면 보기 끄기" else "화면 보기 켜기") }, onClick = {
+                                menu = false
+                                s.chain = chain.toMutableList().also { it[idx] = item.copy(vision = !item.vision) }
+                            })
+                            DropdownMenuItem(text = { Text("목록에서 빼기", color = NexusColors.Red) }, onClick = {
+                                menu = false
+                                s.chain = chain.filterIndexed { i, _ -> i != idx }
+                            })
+                        }
+                    }
                 }
                 HorizontalDivider(color = NexusColors.Line)
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { s.chain = Providers.recommendedChain() }) { Text("추천 순서로 초기화") }
-                OutlinedButton(onClick = { app.router.resetCooldowns() }) { Text("쉬는 중 모두 해제") }
+                TextButton(onClick = { s.chain = Providers.recommendedChain() }) { Text("추천 순서로 초기화") }
+                TextButton(onClick = { app.router.resetCooldowns() }) { Text("쉬는 중 모두 해제") }
             }
         }
 

@@ -66,7 +66,7 @@ import java.util.Locale
 fun TasksScreen(activity: MainActivity) {
     val state by activity.app.agent.state.collectAsState()
     Column(Modifier.fillMaxSize()) {
-        ScreenTitle("작업", "AI 가 세운 계획과 실행한 단계, 각 단계의 결과를 그대로 보여 줍니다.")
+        ScreenTitle("작업 단계", "AI 가 실행한 단계와 각 단계의 결과입니다.")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Badge(
                 if (state.running) "실행 중 ${state.stepNo}/${state.maxSteps}" else state.status,
@@ -127,7 +127,7 @@ fun DeviceScreen(activity: MainActivity) {
     val files = remember(tick) { Environment.isExternalStorageManager() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("기기", "NEXUS 가 태블릿을 직접 조작하려면 아래 권한이 필요합니다.")
+        ScreenTitle("권한", "NEXUS 가 태블릿을 직접 조작하려면 아래 권한이 필요합니다.")
 
         SectionCard("① 화면 제어 (접근성 서비스) — 필수", "앱 실행 후 화면 읽기, 누르기, 스크롤, 글자 입력, 화면 캡처를 합니다.") {
             StatusDot(connected, if (connected) "켜져 있음" else "꺼져 있음")
@@ -292,7 +292,7 @@ fun SettingsScreen(activity: MainActivity) {
     @Suppress("UNUSED_VARIABLE") val v = ver + keyVer
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("설정", "에이전트 동작과 음성")
+        ScreenTitle("음성·동작", "에이전트가 움직이는 방식과 목소리")
 
         SectionCard("에이전트") {
             Text("한 작업의 최대 단계: ${s.maxSteps}", fontSize = 14.sp)

@@ -106,13 +106,13 @@ class NexusAccessibilityService : AccessibilityService() {
     }
 
     /** 행동 뒤 화면 변화가 잠잠해질 때까지 기다린다. */
-    suspend fun awaitIdle(minWaitMs: Long, quietMs: Long = 350, maxMs: Long = 3000) {
+    suspend fun awaitIdle(minWaitMs: Long, quietMs: Long = 250, maxMs: Long = 2500) {
         val start = SystemClock.uptimeMillis()
         delay(minWaitMs)
         while (SystemClock.uptimeMillis() - start < maxMs) {
             val sinceEvent = SystemClock.uptimeMillis() - lastEventAt
             if (sinceEvent >= quietMs) return
-            delay(100)
+            delay(50)
         }
     }
 

@@ -2,9 +2,21 @@ package com.nexus.agent.ai
 
 import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Request
 
 /** 모델 하나의 현재 상태 (화면 표시와 자동 전환 판단에 쓴다) */
 data class ModelStatus(
@@ -77,12 +89,84 @@ class ModelRouter(private val app: NexusApp) {
         }
     }
 
+    private sealed interface Attempt {
+        class Ok(val text: String, val item: ChainItem, val ms: Long) : Attempt
+        class Fail(val why: String) : Attempt
+    }
+
+    private fun isCooling(item: ChainItem, now: Long = System.currentTimeMillis()): Boolean =
+        (_status.value[item.key]?.cooldownUntil ?: 0L) > now
+
+    private fun markFail(item: ChainItem, type: ErrType, msg: String, cd: Long) {
+        update(item.key) {
+            it.copy(cooldownUntil = System.currentTimeMillis() + cd, lastError = msg, lastErrorType = type, fail = it.fail + 1)
+        }
+    }
+
+    /** 모델 하나에 한 번 요청한다. 취소 말고는 예외를 밖으로 던지지 않는다. */
+    private suspend fun attempt(item: ChainItem, timeoutMs: Long, build: suspend (ChainItem) -> LlmRequest): Attempt {
+        val p = app.catalog.provider(item.providerId) ?: return Attempt.Fail("${item.modelId}: 제공업체 없음")
+        _active.value = app.catalog.labelFor(item)
+        val t0 = System.currentTimeMillis()
+        return try {
+            val req = build(item)
+            val text = withTimeout(timeoutMs) {
+                app.catalog.clientFor(p).complete(p, app.catalog.keyFor(p.id), item.modelId, req)
+            }
+            val ms = System.currentTimeMillis() - t0
+            update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
+            app.settings.addUsage(item.key)
+            Attempt.Ok(text, item, ms)
+        } catch (e: TimeoutCancellationException) {
+            // 바깥 작업 자체가 끝난 경우라면 그대로 취소를 전달한다
+            currentCoroutineContext().ensureActive()
+            val msg = "응답이 ${timeoutMs / 1000}초 넘게 없음"
+            markFail(item, ErrType.NETWORK, msg, 20_000L)
+            Attempt.Fail("${item.modelId}: $msg")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: LlmException) {
+            markFail(item, e.type, e.message.orEmpty(), cooldownFor(e))
+            Attempt.Fail("${item.modelId}: ${e.message.orEmpty().take(120)}")
+        } catch (e: Exception) {
+            markFail(item, ErrType.SERVER, e.message.orEmpty(), 5_000L)
+            Attempt.Fail("${item.modelId}: ${e.javaClass.simpleName} ${e.message.orEmpty().take(100)}")
+        }
+    }
+
+    /**
+     * 먼저 [primary] 에 보내고, [hedgeMs] 안에 답이 없으면 [backup] 에도 같이 보내서 먼저 온 답을 쓴다.
+     * (응답이 가끔 크게 늦어지는 무료 서버의 '꼬리 지연'을 줄이는 방법)
+     */
+    private suspend fun race(
+        primary: ChainItem, backup: ChainItem, hedgeMs: Long, timeoutMs: Long,
+        onSwitch: (String) -> Unit, build: suspend (ChainItem) -> LlmRequest,
+    ): List<Attempt> = coroutineScope {
+        val a = async { attempt(primary, timeoutMs, build) }
+        val early = withTimeoutOrNull(hedgeMs) { a.await() }
+        if (early != null) return@coroutineScope listOf(early)
+        onSwitch("${primary.modelId} 응답이 늦어 ${backup.modelId} 에도 함께 물어봅니다")
+        val b = async { attempt(backup, timeoutMs, build) }
+        val (idx, first) = select<Pair<Int, Attempt>> {
+            a.onAwait { 0 to it }
+            b.onAwait { 1 to it }
+        }
+        val result = if (first is Attempt.Ok) listOf(first) else listOf(first, (if (idx == 0) b else a).await())
+        coroutineContext.cancelChildren()
+        result
+    }
+
     /**
      * 요청을 보낸다. [build] 는 모델마다 요청을 만든다 (비전 모델에만 화면 이미지를 붙이기 위해).
+     * [prefer] 를 주면 그 모델을 먼저 쓴다 — 한 작업 안에서는 같은 모델을 계속 써서
+     * 모델이 바뀌며 했던 일을 다시 하는 문제를 막는다.
      * [onSwitch] 는 다른 모델로 넘어갈 때 이유를 알려 준다.
      */
     suspend fun complete(
         requireVision: Boolean = false,
+        prefer: String? = null,
+        hedgeAfterMs: Long = 0L,
+        attemptTimeoutMs: Long = 60_000L,
         onSwitch: (String) -> Unit = {},
         build: suspend (ChainItem) -> LlmRequest,
     ): RouterReply {
@@ -91,67 +175,72 @@ class ModelRouter(private val app: NexusApp) {
         if (cands.isEmpty()) {
             throw LlmException(
                 ErrType.NO_KEY,
-                if (requireVision) "이미지를 볼 수 있는 모델이 체인에 없습니다. AI 모델 화면에서 비전 모델을 켜 주세요."
-                else "사용할 수 있는 모델이 없습니다. AI 모델 화면에서 API 키를 넣고 모델을 켜 주세요."
+                if (requireVision) "이미지를 볼 수 있는 모델이 체인에 없습니다. 설정 → AI 엔진에서 화면을 볼 수 있는 모델을 켜 주세요."
+                else "사용할 수 있는 모델이 없습니다. 설정 → AI 엔진에서 API 키를 넣고 모델을 켜 주세요."
             )
+        }
+        if (prefer != null) {
+            val i = cands.indexOfFirst { it.key == prefer }
+            if (i > 0) cands = listOf(cands[i]) + cands.filterIndexed { j, _ -> j != i }
         }
         val skipped = mutableListOf<String>()
         val started = System.currentTimeMillis()
         var rounds = 0
-        while (true) {
-            rounds++
-            for (item in cands) {
+        try {
+            while (true) {
+                rounds++
+                for ((idx, item) in cands.withIndex()) {
+                    val now = System.currentTimeMillis()
+                    if (isCooling(item, now)) {
+                        val st = _status.value[item.key]!!
+                        skipped += "${item.modelId}: 쉬는 중 ${(st.cooldownUntil - now) / 1000}초 (${st.lastError.take(60)})"
+                        continue
+                    }
+                    val backup = if (hedgeAfterMs > 0) cands.drop(idx + 1).firstOrNull { !isCooling(it, now) } else null
+                    val results = if (backup != null) race(item, backup, hedgeAfterMs, attemptTimeoutMs, onSwitch, build)
+                    else listOf(attempt(item, attemptTimeoutMs, build))
+                    results.filterIsInstance<Attempt.Ok>().firstOrNull()?.let { ok ->
+                        return RouterReply(ok.text, ok.item, ok.ms, skipped)
+                    }
+                    results.filterIsInstance<Attempt.Fail>().forEach { f ->
+                        skipped += f.why
+                        if (cands.size > 1) onSwitch(f.why)
+                    }
+                }
+                _active.value = ""
+                // 모두 실패했거나 쉬는 중이면, 가장 빨리 풀리는 모델을 잠깐 기다렸다가 한 번 더 돈다.
                 val now = System.currentTimeMillis()
-                val st = _status.value[item.key]
-                if (st != null && st.cooldownUntil > now) {
-                    val sec = (st.cooldownUntil - now) / 1000
-                    skipped += "${item.modelId}: 쉬는 중 ${sec}초 (${st.lastError.take(60)})"
+                val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
+                val wait = soonest - now
+                if (rounds < 4 && wait in 0..25_000 && now - started + wait < 60_000) {
+                    onSwitch("모든 모델이 잠시 한도에 걸려 ${(wait / 1000) + 1}초 기다립니다")
+                    delay(wait.coerceAtLeast(500))
                     continue
                 }
-                val p = app.catalog.provider(item.providerId) ?: continue
-                val label = app.catalog.labelFor(item)
-                _active.value = label
-                val t0 = System.currentTimeMillis()
-                try {
-                    val req = build(item)
-                    val text = app.catalog.clientFor(p).complete(p, app.catalog.keyFor(p.id), item.modelId, req)
-                    val ms = System.currentTimeMillis() - t0
-                    update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
-                    app.settings.addUsage(item.key)
-                    _active.value = ""
-                    return RouterReply(text, item, ms, skipped)
-                } catch (e: CancellationException) {
-                    _active.value = ""
-                    throw e
-                } catch (e: LlmException) {
-                    val cd = cooldownFor(e)
-                    update(item.key) {
-                        it.copy(cooldownUntil = System.currentTimeMillis() + cd, lastError = e.message.orEmpty(), lastErrorType = e.type, fail = it.fail + 1)
-                    }
-                    val why = "${item.modelId}: ${e.message.orEmpty().take(120)}"
-                    skipped += why
-                    if (cands.size > 1) onSwitch(why)
-                } catch (e: Exception) {
-                    update(item.key) {
-                        it.copy(cooldownUntil = System.currentTimeMillis() + 5_000L, lastError = e.message.orEmpty(), lastErrorType = ErrType.SERVER, fail = it.fail + 1)
-                    }
-                    val why = "${item.modelId}: ${e.javaClass.simpleName} ${e.message.orEmpty().take(100)}"
-                    skipped += why
-                    if (cands.size > 1) onSwitch(why)
-                }
+                val summary = skipped.distinct().takeLast(8).joinToString("\n• ", prefix = "• ")
+                throw LlmException(ErrType.RATE_LIMIT, "사용 가능한 모델이 모두 실패했습니다.\n$summary")
             }
+        } finally {
             _active.value = ""
-            // 모두 실패했거나 쉬는 중이면, 가장 빨리 풀리는 모델을 잠깐 기다렸다가 한 번 더 돈다.
-            val now = System.currentTimeMillis()
-            val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
-            val wait = soonest - now
-            if (rounds < 4 && wait in 0..25_000 && now - started + wait < 60_000) {
-                onSwitch("모든 모델이 잠시 한도에 걸려 ${(wait / 1000) + 1}초 기다립니다")
-                delay(wait.coerceAtLeast(500))
-                continue
+        }
+    }
+
+    private val warmedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * 첫 요청 전에 AI 서버와 미리 연결(TLS)을 맺어 둔다. 연결은 OkHttp 가 몇 분간 재사용하므로
+     * 실제 요청에서 0.2~0.8초쯤 줄어든다.
+     */
+    fun prewarm() {
+        val hosts = candidates().take(2).mapNotNull { app.catalog.provider(it.providerId)?.baseUrl }.distinct()
+        if (hosts.isEmpty()) return
+        app.appScope.launch(Dispatchers.IO) {
+            hosts.forEach { url ->
+                val now = System.currentTimeMillis()
+                if (now - (warmedAt[url] ?: 0L) < 60_000L) return@forEach
+                warmedAt[url] = now
+                runCatching { app.http.newCall(Request.Builder().url(url).head().build()).execute().close() }
             }
-            val summary = skipped.distinct().takeLast(8).joinToString("\n• ", prefix = "• ")
-            throw LlmException(ErrType.RATE_LIMIT, "사용 가능한 모델이 모두 실패했습니다.\n$summary")
         }
     }
 

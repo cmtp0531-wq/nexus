@@ -77,7 +77,7 @@ class Settings(context: Context) {
 
     /** 행동 후 화면이 바뀌기를 기다리는 최소 시간 (ms) */
     var settleMs: Int
-        get() = p.getInt("settle_ms", 600)
+        get() = p.getInt("settle_ms", 300)
         set(v) { p.edit().putInt("settle_ms", v.coerceIn(100, 5000)).apply(); bump() }
 
     var showOverlay: Boolean

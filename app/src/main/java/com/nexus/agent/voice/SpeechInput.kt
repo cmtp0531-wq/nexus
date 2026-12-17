@@ -14,6 +14,8 @@ class SpeechInput(
     private val onResult: (String) -> Unit,
     private val onListening: (Boolean) -> Unit,
     private val onError: (String) -> Unit,
+    /** 말소리 크기 0~1 (캐릭터 귀·물결 애니메이션용) */
+    private val onLevel: (Float) -> Unit = {},
 ) {
     private var sr: SpeechRecognizer? = null
 
@@ -27,9 +29,9 @@ class SpeechInput(
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) { onListening(true) }
                 override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) { onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() { onListening(false) }
+                override fun onEndOfSpeech() { onLevel(0f); onListening(false) }
                 override fun onError(error: Int) {
                     onListening(false)
                     val msg = when (error) {
