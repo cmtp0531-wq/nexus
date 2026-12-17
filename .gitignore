@@ -1,0 +1,24 @@
+# Gradle / 빌드 산출물
+.gradle/
+build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.hprof
+
+# APK / AAB / 서명 키
+*.apk
+*.aab
+*.ap_
+*.jks
+*.keystore
+output-metadata.json
+
+# OS
+.DS_Store
+Thumbs.db

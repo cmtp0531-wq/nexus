@@ -1,0 +1,536 @@
+package com.nexus.agent.agent
+
+import android.content.Intent
+import com.nexus.agent.NexusApp
+import com.nexus.agent.ai.LlmException
+import com.nexus.agent.ai.LlmRequest
+import com.nexus.agent.data.StepLog
+import com.nexus.agent.data.TaskRecord
+import com.nexus.agent.ui.MainActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class Role { USER, NEXUS, SYSTEM }
+
+data class ChatItem(val role: Role, val text: String, val time: Long = System.currentTimeMillis(), val model: String = "")
+
+data class AgentState(
+    val running: Boolean = false,
+    val goal: String = "",
+    val stepNo: Int = 0,
+    val maxSteps: Int = 30,
+    val status: String = "대기 중",
+    val activeModel: String = "",
+    val steps: List<StepLog> = emptyList(),
+    val pendingApproval: String? = null,
+    val pendingQuestion: String? = null,
+    val overlayResult: String? = null,
+    val lastStatus: String = "",
+    val startedAt: Long = 0L,
+)
+
+/**
+ * NEXUS 의 두뇌: 명령 해석 → 계획 → 실행 → 결과 확인 → (실패하면) 재계획 을 반복한다.
+ */
+class AgentEngine(private val app: NexusApp) {
+
+    private val _state = MutableStateFlow(AgentState())
+    val state: StateFlow<AgentState> = _state
+
+    private val _chat = MutableStateFlow(
+        listOf(ChatItem(Role.NEXUS, "안녕하세요, NEXUS 입니다. 무엇을 할까요? 말하거나 입력해 주세요."))
+    )
+    val chat: StateFlow<List<ChatItem>> = _chat
+
+    private var job: Job? = null
+    private var approval: CompletableDeferred<Boolean>? = null
+    private var question: CompletableDeferred<String>? = null
+
+    private fun set(f: (AgentState) -> AgentState) { _state.value = f(_state.value) }
+
+    fun addChat(item: ChatItem) { _chat.value = (_chat.value + item).takeLast(200) }
+
+    fun clearChat() {
+        _chat.value = listOf(ChatItem(Role.NEXUS, "대화를 비웠습니다. 무엇을 할까요?"))
+    }
+
+    // ─────────── 외부에서 부르는 함수 ───────────
+
+    /** 사용자 입력 처리: 질문을 기다리는 중이면 답으로, 아니면 새 작업으로 */
+    fun submit(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        question?.let { q ->
+            if (q.isActive) {
+                addChat(ChatItem(Role.USER, t))
+                q.complete(t)
+                return
+            }
+        }
+        if (_state.value.running) {
+            addChat(ChatItem(Role.SYSTEM, "이미 작업 중입니다. 먼저 중지하거나 끝날 때까지 기다려 주세요."))
+            return
+        }
+        start(t)
+    }
+
+    fun stop() {
+        job?.cancel(CancellationException("사용자가 중지함"))
+        approval?.complete(false)
+        question?.cancel()
+    }
+
+    fun resolveApproval(ok: Boolean) { approval?.complete(ok) }
+
+    fun dismissOverlayResult() = set { it.copy(overlayResult = null) }
+
+    private fun start(goal: String) {
+        val conversation = _chat.value.filter { it.role != Role.SYSTEM }.takeLast(7)
+            .map { (if (it.role == Role.USER) "사용자" else "NEXUS") to it.text }
+        addChat(ChatItem(Role.USER, goal))
+        app.speaker.stop()
+        val maxSteps = app.settings.maxSteps
+        _state.value = AgentState(running = true, goal = goal, maxSteps = maxSteps, status = "명령을 분석하는 중", startedAt = System.currentTimeMillis())
+        job = app.appScope.launch { run(goal, conversation, maxSteps) }
+    }
+
+    // ─────────── 실행 루프 ───────────
+
+    private suspend fun run(goal: String, conversation: List<Pair<String, String>>, maxSteps: Int) {
+        val steps = mutableListOf<StepLog>()
+        val warnings = mutableListOf<String>()
+        var finalText = ""
+        var status = "failed"
+        var parseFails = 0
+        val startedAt = System.currentTimeMillis()
+        var preSnap: ScreenSnapshot? = null
+
+        try {
+            withTimeout(15 * 60_000L) {
+                for (n in 1..maxSteps) {
+                    set { it.copy(stepNo = n, status = if (n == 1) "명령을 분석하고 계획하는 중" else "다음 행동을 판단하는 중") }
+
+                    // 1) 현재 화면 읽기
+                    val svc = NexusAccessibilityService.instance
+                    val snap = preSnap ?: svc?.let { runCatching { it.snapshot() }.getOrNull() }
+                    preSnap = null
+                    val screenText = when {
+                        svc == null -> "(접근성 서비스가 꺼져 있어 화면을 읽거나 누를 수 없음. 직접 실행 도구만 사용 가능. 화면 조작이 꼭 필요하면 사용자에게 '기기' 화면에서 접근성 켜기를 안내하고 fail)"
+                        snap == null -> "(화면을 읽지 못함)"
+                        else -> snap.text
+                    }
+
+                    // 2) 모델에게 다음 행동 묻기 (비전 모델이면 화면 캡처도 함께)
+                    var shot: String? = null
+                    var shotTried = false
+                    val userPromptNoImg = Prompt.buildUser(
+                        goal, app.memory.items.value.map { it.text }, conversation,
+                        steps.map { Prompt.StepView(it.n, it.thought, it.action, it.args, it.observation) },
+                        screenText, n, maxSteps, nowText(), warnings, hasImage = false
+                    )
+                    val wantShot = app.settings.sendScreenshot && svc != null && snap != null && !snap.ownAppInFront
+                    val reply = app.router.complete(onSwitch = { why ->
+                        set { it.copy(status = "모델 전환: ${why.take(80)}") }
+                    }) { item ->
+                        if (item.vision && wantShot) {
+                            if (!shotTried) { shotTried = true; shot = svc?.screenshotJpegB64() }
+                        }
+                        val img = if (item.vision) shot else null
+                        LlmRequest(
+                            system = Prompt.SYSTEM,
+                            user = if (img != null) userPromptNoImg.replace("\n다음 행동 하나를 JSON 으로 출력하라.", "\n(첨부 이미지 = 현재 화면 캡처. 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동 하나를 JSON 으로 출력하라.") else userPromptNoImg,
+                            imagesJpegB64 = listOfNotNull(img),
+                        )
+                    }
+                    val modelLabel = app.catalog.labelFor(reply.item)
+                    set { it.copy(activeModel = reply.item.modelId) }
+
+                    // 3) 응답 해석
+                    val action = Prompt.parse(reply.text)
+                    if (action == null) {
+                        parseFails++
+                        steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${reply.text.take(200)}", modelLabel, reply.ms, false)
+                        publishSteps(steps)
+                        warnings.clear(); warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"thought\":..., \"action\":..., \"args\":{...}} JSON 하나만 출력하라."
+                        if (parseFails >= 3) {
+                            // 대화형 답을 JSON 없이 준 경우라면 그대로 답으로 쓴다
+                            if (steps.size <= 3 && reply.text.length > 2) { finalText = reply.text; status = "done"; return@withTimeout }
+                            finalText = "모델 응답을 해석하지 못해 작업을 멈췄습니다."
+                            return@withTimeout
+                        }
+                        continue
+                    }
+                    parseFails = 0
+                    warnings.clear()
+                    set { it.copy(status = action.thought.ifBlank { action.name }.take(160)) }
+                    if (app.settings.voiceFeedback == "progress" && action.thought.isNotBlank() && action.name !in setOf("done", "fail")) {
+                        app.speaker.say(action.thought.take(60), flush = true)
+                    }
+
+                    // 4) 실행
+                    val result = execute(action, snap)
+                    var obs = result.observation
+
+                    // 5) 화면 변화 확인 (보고서 6.1 '화면 변화 감지')
+                    if (result.uiAction && svc != null) {
+                        svc.awaitIdle(app.settings.settleMs.toLong())
+                        val after = runCatching { svc.snapshot() }.getOrNull()
+                        if (after != null) {
+                            if (snap != null && after.signature == snap.signature) obs += " (화면 변화 없음)"
+                            preSnap = after
+                        }
+                    }
+
+                    val log = StepLog(n, action.thought, action.name, action.args.toString(), obs, modelLabel, reply.ms, result.ok)
+                    steps += log
+                    publishSteps(steps)
+
+                    // 같은 행동 반복 감지
+                    if (steps.size >= 3) {
+                        val tail = steps.takeLast(3)
+                        if (tail.all { it.action == tail[0].action && it.args == tail[0].args }) {
+                            warnings += "같은 행동(${tail[0].action})을 3번 반복했다. 효과가 없으니 다른 방법을 써라."
+                        }
+                    }
+
+                    if (result.terminal) {
+                        finalText = result.answer.orEmpty()
+                        status = if (action.name == "done") "done" else "failed"
+                        return@withTimeout
+                    }
+                }
+                finalText = "최대 단계(${maxSteps})에 도달해 멈췄습니다. 지금까지: " +
+                    steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" }
+            }
+        } catch (e: TimeoutCancellationException) {
+            finalText = "작업 시간(15분)을 넘겨 멈췄습니다."
+        } catch (e: CancellationException) {
+            status = "stopped"
+            finalText = "작업을 중지했습니다."
+        } catch (e: LlmException) {
+            finalText = e.message ?: "AI 모델 호출 실패"
+        } catch (e: Exception) {
+            finalText = "오류로 멈췄습니다: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+        } finally {
+            approval = null
+            question = null
+            finish(goal, finalText, status, steps, startedAt)
+        }
+    }
+
+    private fun publishSteps(steps: List<StepLog>) = set { it.copy(steps = steps.toList()) }
+
+    private fun finish(goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long) {
+        val answer = text.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty()))
+        app.history.add(TaskRecord(System.currentTimeMillis(), goal, answer, status, steps.toList(), startedAt, System.currentTimeMillis()))
+
+        val svc = NexusAccessibilityService.instance
+        val ownFront = svc?.let { runCatching { it.snapshot().ownAppInFront }.getOrNull() } ?: true
+        set {
+            it.copy(
+                running = false, pendingApproval = null, pendingQuestion = null, activeModel = "",
+                status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
+                lastStatus = status,
+                overlayResult = if (!ownFront && status != "stopped") answer else null,
+            )
+        }
+        if (status != "stopped" && app.settings.voiceFeedback != "off") {
+            app.speaker.say(answer.take(600), flush = true, onDone = {
+                if (app.settings.continuousVoice) app.speaker.requestListen()
+            })
+        }
+        if (app.settings.returnToAppWhenDone && !ownFront && status != "stopped") {
+            runCatching {
+                app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            }
+        }
+    }
+
+    private fun nowText(): String = SimpleDateFormat("yyyy-MM-dd (E) HH:mm", Locale.KOREAN).format(Date())
+
+    // ─────────── 승인·질문 ───────────
+
+    private suspend fun askApproval(text: String): Boolean {
+        val d = CompletableDeferred<Boolean>()
+        approval = d
+        set { it.copy(pendingApproval = text, status = "승인 기다리는 중") }
+        if (app.settings.voiceFeedback != "off") app.speaker.say("승인이 필요합니다. " + text.take(80), flush = true)
+        val ok = withTimeoutOrNull(120_000L) { d.await() } ?: false
+        approval = null
+        set { it.copy(pendingApproval = null) }
+        return ok
+    }
+
+    private suspend fun askUser(q: String): String? {
+        val d = CompletableDeferred<String>()
+        question = d
+        addChat(ChatItem(Role.NEXUS, "❓ $q"))
+        set { it.copy(pendingQuestion = q, status = "사용자 답을 기다리는 중") }
+        if (app.settings.voiceFeedback != "off") app.speaker.say(q, flush = true)
+        val a = withTimeoutOrNull(5 * 60_000L) { runCatching { d.await() }.getOrNull() }
+        question = null
+        set { it.copy(pendingQuestion = null) }
+        return a
+    }
+
+    // ─────────── 행동 실행 ───────────
+
+    class ExecResult(
+        val ok: Boolean,
+        val observation: String,
+        val uiAction: Boolean = false,
+        val terminal: Boolean = false,
+        val answer: String? = null,
+    )
+
+    private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? =
+        if (snap == null || id == null) null else snap.elements.getOrNull(id)
+
+    private fun appLabel(snap: ScreenSnapshot?) = snap?.packageName.orEmpty()
+
+    private suspend fun gate(action: AgentAction, target: String, snap: ScreenSnapshot?, describe: String): ExecResult? {
+        val v = Safety.checkTarget(action.name, target, action.confirm)
+        return when (v.level) {
+            Safety.Level.BLOCK -> ExecResult(false, "차단됨: ${v.reason} 사용자에게 직접 하도록 안내하고 done 으로 마무리하라.")
+            Safety.Level.CONFIRM -> {
+                val ok = askApproval("$describe\n(${v.reason}, 앱: ${appLabel(snap)})")
+                if (ok) null else ExecResult(false, "사용자가 거부했거나 응답이 없어 실행하지 않음: $describe")
+            }
+            Safety.Level.ALLOW -> null
+        }
+    }
+
+    private suspend fun execute(a: AgentAction, snap: ScreenSnapshot?): ExecResult {
+        val args = a.args
+        val svc = NexusAccessibilityService.instance
+        val ctx = svc ?: app
+        fun needSvc(): ExecResult? = if (svc == null) ExecResult(false, "접근성 서비스가 꺼져 있어 화면 조작을 할 수 없음") else null
+        fun intArg(vararg keys: String): Int? = keys.firstNotNullOfOrNull { k -> if (args.has(k)) args.optString(k).trim().toDoubleOrNull()?.toInt() else null }
+        fun strArg(vararg keys: String): String = keys.firstNotNullOfOrNull { k -> args.optString(k).takeIf { it.isNotBlank() && it != "null" } }.orEmpty()
+
+        return try {
+            when (a.name) {
+                // ── 직접 실행 ──
+                "search_web" -> {
+                    val q = strArg("query", "q", "text")
+                    set { it.copy(status = "검색: $q") }
+                    ExecResult(true, Safety.quoteExternal(WebTools.search(app.http, q)))
+                }
+                "fetch_page" -> {
+                    val u = strArg("url", "link")
+                    set { it.copy(status = "페이지 읽는 중: ${u.take(60)}") }
+                    ExecResult(true, Safety.quoteExternal(WebTools.fetch(app.http, u)))
+                }
+                "open_app" -> {
+                    val (ok, msg) = DeviceTools.openApp(ctx, strArg("name", "app", "package"))
+                    ExecResult(ok, msg, uiAction = ok)
+                }
+                "open_url" -> {
+                    val (ok, msg) = DeviceTools.openUrl(ctx, strArg("url", "link"))
+                    ExecResult(ok, msg, uiAction = ok)
+                }
+                "read_calendar" -> {
+                    val (ok, msg) = DeviceTools.readCalendar(app, strArg("start", "date").ifBlank { null }, intArg("days") ?: 1)
+                    ExecResult(ok, msg)
+                }
+                "add_event" -> {
+                    val title = strArg("title", "name")
+                    val start = strArg("start", "begin", "datetime")
+                    val ok = askApproval("일정 등록: '$title'\n시작: $start" + strArg("end").let { if (it.isNotBlank()) "\n끝: $it" else "" } +
+                        strArg("location").let { if (it.isNotBlank()) "\n장소: $it" else "" })
+                    if (!ok) ExecResult(false, "사용자가 일정 등록을 거부함")
+                    else {
+                        val (r, msg) = DeviceTools.addEvent(ctx, title, start, strArg("end").ifBlank { null }, strArg("location"), strArg("description", "memo"))
+                        ExecResult(r, msg, uiAction = msg.contains("열었습니다"))
+                    }
+                }
+                "set_alarm" -> {
+                    val (ok, msg) = DeviceTools.setAlarm(ctx, intArg("hour") ?: 7, intArg("minute", "minutes") ?: 0, strArg("message", "label"))
+                    ExecResult(ok, msg)
+                }
+                "set_timer" -> {
+                    val (ok, msg) = DeviceTools.setTimer(ctx, intArg("seconds") ?: ((intArg("minutes") ?: 1) * 60), strArg("message", "label"))
+                    ExecResult(ok, msg)
+                }
+                "list_files" -> {
+                    val (ok, msg) = DeviceTools.listFiles(strArg("folder", "dir", "path").ifBlank { "Download" }, strArg("ext", "type").ifBlank { null })
+                    ExecResult(ok, msg)
+                }
+                "read_file" -> {
+                    set { it.copy(status = "파일 읽는 중") }
+                    val (ok, msg) = DeviceTools.readFile(app, strArg("path", "file"), strArg("pages").ifBlank { null })
+                    ExecResult(ok, Safety.quoteExternal(msg))
+                }
+                "save_file" -> {
+                    val (ok, msg) = DeviceTools.saveFile(app, strArg("name", "filename"), args.optString("content"))
+                    ExecResult(ok, msg)
+                }
+                "remember" -> {
+                    val t = strArg("text", "fact")
+                    app.memory.add(t)
+                    ExecResult(true, "기억함: $t")
+                }
+
+                // ── 화면 조작 ──
+                "click", "long_click" -> {
+                    needSvc()?.let { return it }
+                    val el = elementAt(snap, intArg("id", "index"))
+                        ?: return ExecResult(false, "번호 ${args.opt("id")} 요소가 현재 화면에 없음. 현재 화면 목록의 번호를 다시 확인하라.")
+                    gate(a, el.text, snap, "'${el.text.ifBlank { el.role }}' ${if (a.name == "click") "누르기" else "길게 누르기"}")?.let { return it }
+                    val ok = if (a.name == "click") clickNode(svc!!, el) else {
+                        el.node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) ||
+                            svc!!.longPress(el.bounds.exactCenterX(), el.bounds.exactCenterY())
+                    }
+                    ExecResult(ok, if (ok) "[${el.index}] ${el.role} \"${el.text.take(40)}\" ${if (a.name == "click") "누름" else "길게 누름"}" else "누르기 실패", uiAction = true)
+                }
+                "tap" -> {
+                    needSvc()?.let { return it }
+                    val (w, h) = svc!!.screenSize()
+                    val nx = (intArg("x") ?: 500).coerceIn(0, 1000); val ny = (intArg("y") ?: 500).coerceIn(0, 1000)
+                    val px = nx * w / 1000f; val py = ny * h / 1000f
+                    val under = snap?.elements?.filter { it.bounds.contains(px.toInt(), py.toInt()) }?.minByOrNull { it.bounds.width() * it.bounds.height() }
+                    gate(a, under?.text.orEmpty(), snap, "화면 (${nx},${ny}) 누르기" + (under?.let { " ('${it.text.take(30)}')" } ?: ""))?.let { return it }
+                    val ok = svc.tap(px, py)
+                    ExecResult(ok, if (ok) "(${nx},${ny}) 누름" else "누르기 실패", uiAction = true)
+                }
+                "type" -> {
+                    needSvc()?.let { return it }
+                    val text = args.optString("text")
+                    val el = elementAt(snap, intArg("id", "index"))
+                    val node = el?.node
+                        ?: svc!!.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+                        ?: snap?.elements?.firstOrNull { it.editable }?.node
+                        ?: return ExecResult(false, "글을 넣을 입력창을 찾지 못함. 먼저 입력창을 눌러라.")
+                    if (el?.password == true || node.isPassword) {
+                        return ExecResult(false, "비밀번호 입력창에는 입력하지 않는다. 사용자에게 직접 입력하도록 안내하라.")
+                    }
+                    var target = node
+                    if (!target.isEditable) {
+                        target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                        delay(400)
+                        target = svc!!.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) ?: target
+                    }
+                    val full = if (args.optBoolean("append")) (target.text?.toString().orEmpty() + text) else text
+                    val bundle = android.os.Bundle().apply {
+                        putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, full)
+                    }
+                    target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS)
+                    val ok = target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
+                    var msg = if (ok) "입력함: \"${text.take(60)}\"" else "입력 실패 (이 입력창은 직접 입력을 막을 수 있음)"
+                    if (ok && args.optBoolean("submit")) {
+                        val label = el?.text ?: target.hintText?.toString().orEmpty()
+                        val v = Safety.checkSubmit(label, snap?.packageName.orEmpty())
+                        val allowed = v.level == Safety.Level.ALLOW || askApproval("입력한 글 전송: \"${text.take(80)}\"\n(${v.reason}, 앱: ${appLabel(snap)})")
+                        msg += if (!allowed) " · 전송은 사용자가 거부함" else {
+                            val sent = target.performAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                            if (sent) " · 엔터(제출)함" else " · 엔터 실패 (검색/전송 버튼을 눌러라)"
+                        }
+                    }
+                    ExecResult(ok, msg, uiAction = true)
+                }
+                "scroll" -> {
+                    needSvc()?.let { return it }
+                    val dir = strArg("direction", "dir").ifBlank { "down" }.lowercase()
+                    val el = elementAt(snap, intArg("id", "index"))
+                    val ok = scroll(svc!!, el, snap, dir)
+                    ExecResult(ok, if (ok) "$dir 방향으로 스크롤" else "스크롤 실패", uiAction = true)
+                }
+                "swipe" -> {
+                    needSvc()?.let { return it }
+                    val (w, h) = svc!!.screenSize()
+                    fun px(k: String, d: Int, size: Int) = (intArg(k) ?: d).coerceIn(0, 1000) * size / 1000f
+                    val ok = svc.swipe(px("x1", 500, w), px("y1", 750, h), px("x2", 500, w), px("y2", 250, h), (intArg("ms") ?: 400).toLong())
+                    ExecResult(ok, if (ok) "스와이프함" else "스와이프 실패", uiAction = true)
+                }
+                "back", "home", "recents", "notifications" -> {
+                    needSvc()?.let { return it }
+                    val g = when (a.name) {
+                        "back" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
+                        "home" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
+                        "recents" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS
+                        else -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+                    }
+                    val ok = svc!!.performGlobalAction(g)
+                    ExecResult(ok, if (ok) "${a.name} 실행" else "${a.name} 실패", uiAction = true)
+                }
+                "wait" -> {
+                    val ms = (intArg("ms") ?: 1500).coerceIn(200, 10_000)
+                    delay(ms.toLong())
+                    ExecResult(true, "${ms}ms 기다림", uiAction = true)
+                }
+
+                // ── 대화·종료 ──
+                "ask_user" -> {
+                    val q = strArg("question", "text")
+                    val ans = askUser(q)
+                    if (ans == null) ExecResult(false, "사용자 답이 없음 (5분 초과)") else ExecResult(true, "사용자 답: $ans")
+                }
+                "done" -> ExecResult(true, "완료", terminal = true, answer = strArg("answer", "result", "text", "message"))
+                "fail" -> ExecResult(false, "실패", terminal = true, answer = "작업을 끝내지 못했습니다: " + strArg("reason", "message"))
+                else -> ExecResult(false, "알 수 없는 행동: ${a.name}")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: LlmException) {
+            ExecResult(false, "도구 실행 중 AI 호출 실패: ${e.message}")
+        } catch (e: Exception) {
+            ExecResult(false, "실행 오류: ${e.javaClass.simpleName} ${e.message.orEmpty()}")
+        }
+    }
+
+    private suspend fun clickNode(svc: NexusAccessibilityService, el: UiElement): Boolean {
+        var n: android.view.accessibility.AccessibilityNodeInfo? = el.node
+        var depth = 0
+        while (n != null && depth < 6) {
+            if (n.isClickable && n.isEnabled) {
+                if (n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true
+                break
+            }
+            n = n.parent
+            depth++
+        }
+        // 클릭 동작이 없는 요소(웹뷰 등)는 실제 손가락처럼 그 위치를 누른다
+        return svc.tap(el.bounds.exactCenterX(), el.bounds.exactCenterY())
+    }
+
+    private suspend fun scroll(svc: NexusAccessibilityService, el: UiElement?, snap: ScreenSnapshot?, dir: String): Boolean {
+        val target = el?.takeIf { it.scrollable } ?: snap?.elements?.filter { it.scrollable }?.maxByOrNull { it.bounds.width() * it.bounds.height() }
+        if (target != null) {
+            val specific = when (dir) {
+                "up" -> android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP
+                "left" -> android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
+                "right" -> android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT
+                else -> android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN
+            }
+            if (target.node.performAction(specific.id)) return true
+            val generic = if (dir == "up" || dir == "left") android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            else android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            if (target.node.performAction(generic)) return true
+        }
+        // 스크롤 동작이 없으면 손가락으로 밀기
+        val (w, h) = svc.screenSize()
+        val b = target?.bounds
+        val cx = b?.exactCenterX() ?: (w / 2f)
+        val cy = b?.exactCenterY() ?: (h / 2f)
+        val dy = (b?.height() ?: h) * 0.35f
+        val dx = (b?.width() ?: w) * 0.35f
+        return when (dir) {
+            "up" -> svc.swipe(cx, cy - dy, cx, cy + dy)
+            "left" -> svc.swipe(cx - dx, cy, cx + dx, cy)
+            "right" -> svc.swipe(cx + dx, cy, cx - dx, cy)
+            else -> svc.swipe(cx, cy + dy, cx, cy - dy)
+        }
+    }
+}

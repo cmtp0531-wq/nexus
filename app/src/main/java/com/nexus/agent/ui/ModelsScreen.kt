@@ -1,0 +1,355 @@
+package com.nexus.agent.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nexus.agent.ai.ChainItem
+import com.nexus.agent.ai.CustomProvider
+import com.nexus.agent.ai.ModelInfo
+import com.nexus.agent.ai.Provider
+import com.nexus.agent.ai.Providers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun ModelsScreen(activity: MainActivity) {
+    val app = activity.app
+    val ver by app.settings.version.collectAsState()
+    val keyVer by app.secure.version.collectAsState()
+    val status by app.router.status.collectAsState()
+    val scope = rememberCoroutineScope()
+    var picker by remember { mutableStateOf<Provider?>(null) }
+    var testResult by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
+
+    val s = app.settings
+    val chain = remember(ver) { s.chain }
+    val providers = remember(ver) { app.catalog.allProviders() }
+    @Suppress("UNUSED_VARIABLE") val k = keyVer
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        ScreenTitle("AI 모델", "여러 무료 AI 를 묶어서 씁니다. 한 곳이 한도에 걸리면 자동으로 다음 모델로 넘어갑니다.")
+
+        // ── 무료 AI 조사 요약 ──
+        SectionCard("무료 AI 엔진 조사 요약 (2026년 12월)", "무료 한도는 회사 사정에 따라 자주 바뀝니다. 키를 여러 회사에 넣어 둘수록 한도에 덜 걸립니다.") {
+            val rows = listOf(
+                Triple("Google Gemini", "정확도 최고 · 화면 이미지 분석", "Flash 하루 ~20회, Flash-Lite 하루 ~500회 (프로젝트별)"),
+                Triple("NVIDIA NIM", "오픈 모델 다수 · 비전 모델 있음", "분당 ~40회, 하루 한도 없음(보고)"),
+                Triple("Groq", "가장 빠름 · 텍스트 전용", "모델별 분당 30회, 하루 1,000회 (축소 보고 있음)"),
+                Triple("OpenRouter", "무료 모델 자동 선택 · 비전", "분당 20회, 하루 50회 (10달러 충전 계정 1,000회)"),
+                Triple("Mistral", "한국어 무난 · 비전", "Free 모드, 낮은 한도"),
+                Triple("Cerebras", "매우 빠름", "체험 크레딧 방식(30일)으로 바뀐 것으로 보고"),
+            )
+            rows.forEach { (name, good, limit) ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text(name, Modifier.width(130.dp), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(good, Modifier.weight(1f), fontSize = 13.sp, color = NexusColors.Dim)
+                    Text(limit, Modifier.weight(1.3f), fontSize = 13.sp, color = NexusColors.Cyan)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "추천: Gemini(정확도) + NVIDIA(넉넉한 한도) + Groq(속도) 세 곳의 키를 넣고 '자동 전환'으로 쓰세요. " +
+                    "👁 표시는 화면 캡처 이미지를 볼 수 있는 모델입니다.",
+                fontSize = 13.sp, color = NexusColors.Text
+            )
+        }
+
+        // ── 작동 방식 ──
+        SectionCard("작동 방식") {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilterChip(selected = s.routingMode == "auto", onClick = { s.routingMode = "auto" }, label = { Text("⚡ 자동 전환 (추천)") })
+                FilterChip(selected = s.routingMode == "single", onClick = {
+                    if (s.singleModelKey.isBlank()) chain.firstOrNull { it.enabled }?.let { s.singleModelKey = it.key }
+                    s.routingMode = "single"
+                }, label = { Text("◉ 단일 모델") })
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (s.routingMode == "auto") "아래 순서대로 시도합니다. 요청 한도(429)·하루 한도·오류가 나면 그 모델은 잠시 쉬게 하고 바로 다음 모델로 넘어갑니다."
+                else "아래 목록에서 동그라미로 고른 모델 하나만 씁니다.",
+                fontSize = 13.sp, color = NexusColors.Dim
+            )
+        }
+
+        // ── 체인 ──
+        SectionCard("모델 순서", "위에 있을수록 먼저 씁니다. 키를 넣지 않은 회사의 모델은 건너뜁니다.") {
+            chain.forEachIndexed { idx, item ->
+                val p = app.catalog.provider(item.providerId)
+                val hasKey = p != null && app.catalog.hasKey(p)
+                val st = status[item.key]
+                val usage = s.usageToday(item.key)
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (s.routingMode == "single") {
+                        RadioButton(selected = s.singleModelKey == item.key, onClick = { s.singleModelKey = item.key })
+                    } else {
+                        Switch(checked = item.enabled, onCheckedChange = { on ->
+                            s.chain = chain.toMutableList().also { it[idx] = item.copy(enabled = on) }
+                        })
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${idx + 1}. ${app.catalog.labelFor(item)}", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            if (item.vision) Badge("👁 비전", NexusColors.Violet)
+                            if (!hasKey) Badge("키 없음", NexusColors.Red)
+                        }
+                        val line = buildString {
+                            append(item.modelId)
+                            append(" · 오늘 ${usage}회")
+                            if (st != null && st.lastMs > 0) append(" · 최근 ${"%.1f".format(st.lastMs / 1000.0)}초")
+                            if (st != null && st.cooldownUntil > now) append(" · 쉬는 중 ${(st.cooldownUntil - now) / 1000}초")
+                        }
+                        Text(line, fontSize = 12.sp, color = NexusColors.Dim)
+                        if (st != null && st.lastError.isNotBlank()) Text("최근 오류: ${st.lastError.take(140)}", fontSize = 12.sp, color = NexusColors.Amber)
+                        testResult[item.key]?.let { Text(it, fontSize = 12.sp, color = if (it.startsWith("성공")) NexusColors.Green else NexusColors.Red) }
+                    }
+                    TextButton(onClick = {
+                        s.chain = chain.toMutableList().also { it[idx] = item.copy(vision = !item.vision) }
+                    }) { Text(if (item.vision) "👁" else "–", fontSize = 16.sp) }
+                    TextButton(enabled = idx > 0, onClick = {
+                        s.chain = chain.toMutableList().also { l -> val t = l[idx - 1]; l[idx - 1] = l[idx]; l[idx] = t }
+                    }) { Text("▲") }
+                    TextButton(enabled = idx < chain.lastIndex, onClick = {
+                        s.chain = chain.toMutableList().also { l -> val t = l[idx + 1]; l[idx + 1] = l[idx]; l[idx] = t }
+                    }) { Text("▼") }
+                    TextButton(enabled = hasKey, onClick = {
+                        testResult = testResult + (item.key to "시험 중…")
+                        scope.launch { val r = app.router.test(item); testResult = testResult + (item.key to r) }
+                    }) { Text("시험") }
+                    TextButton(onClick = { s.chain = chain.filterIndexed { i, _ -> i != idx } }) { Text("✕", color = NexusColors.Red) }
+                }
+                HorizontalDivider(color = NexusColors.Line)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = { s.chain = Providers.recommendedChain() }) { Text("추천 순서로 초기화") }
+                OutlinedButton(onClick = { app.router.resetCooldowns() }) { Text("쉬는 중 모두 해제") }
+            }
+        }
+
+        // ── 제공업체 ──
+        Text("AI 제공업체와 API 키", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+        Text("키는 이 기기 안에 Android Keystore 로 암호화해서 저장되며 APK 에는 들어 있지 않습니다.", fontSize = 13.sp, color = NexusColors.Dim)
+        providers.forEach { p ->
+            ProviderCard(activity, p, onPick = { picker = p }, onAddManual = { id ->
+                if (id.isNotBlank() && chain.none { it.providerId == p.id && it.modelId == id }) {
+                    s.chain = chain + ChainItem(p.id, id, Providers.guessVision(p.id, id))
+                }
+            })
+        }
+        CustomProviderCard(activity)
+        Spacer(Modifier.height(40.dp))
+    }
+
+    picker?.let { p ->
+        ModelPickerDialog(activity, p, onDismiss = { picker = null }, onAdd = { m ->
+            val cur = s.chain
+            if (cur.none { it.providerId == p.id && it.modelId == m.id }) {
+                s.chain = cur + ChainItem(p.id, m.id, m.vision)
+                activity.toast("추가됨: ${m.id}")
+            } else activity.toast("이미 목록에 있습니다")
+        })
+    }
+}
+
+@Composable
+private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit, onAddManual: (String) -> Unit) {
+    val app = activity.app
+    val keyVer by app.secure.version.collectAsState()
+    var keyInput by remember(p.id) { mutableStateOf("") }
+    var manual by remember(p.id) { mutableStateOf("") }
+    val hasKey = remember(keyVer, p.id) { app.catalog.hasKey(p) && (!p.needsKey || app.secure.has("key_${p.id}")) }
+    val masked = remember(keyVer, p.id) { app.secure.masked("key_${p.id}") }
+
+    SectionCard(p.name + if (p.custom) " (직접 추가)" else "", p.freeNote) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (hasKey && masked.isNotBlank()) Badge("키 저장됨 $masked", NexusColors.Green)
+            else if (p.needsKey) Badge("키 없음", NexusColors.Red)
+            else Badge("키 없이 사용 가능", NexusColors.Green)
+            Text(p.baseUrl, fontSize = 11.sp, color = NexusColors.Dim)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = keyInput, onValueChange = { keyInput = it.trim() },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text(if (hasKey) "새 키로 바꾸려면 입력" else "API 키 붙여넣기") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(enabled = keyInput.isNotBlank(), onClick = {
+                app.catalog.setKey(p.id, keyInput); keyInput = ""; app.router.resetCooldowns(); activity.toast("${p.name} 키 저장")
+            }) { Text("저장") }
+            if (app.secure.has("key_${p.id}")) {
+                TextButton(onClick = { app.catalog.setKey(p.id, null) }) { Text("삭제", color = NexusColors.Red) }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (p.keyUrl.isNotBlank()) OutlinedButton(onClick = {
+                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.keyUrl))) }
+            }) { Text("키 발급 페이지 열기") }
+            OutlinedButton(onClick = onPick) { Text("모델 목록 불러오기") }
+            if (p.custom) TextButton(onClick = {
+                app.settings.customProviders = app.settings.customProviders.filterNot { it.id == p.id }
+                app.settings.chain = app.settings.chain.filterNot { it.providerId == p.id }
+            }) { Text("이 제공업체 삭제", color = NexusColors.Red) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = manual, onValueChange = { manual = it.trim() }, singleLine = true,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("모델 ID 직접 입력 (예: ${p.defaultModels.firstOrNull()?.id ?: "model-name"})") },
+            )
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(enabled = manual.isNotBlank(), onClick = { onAddManual(manual); manual = "" }) { Text("순서에 추가") }
+        }
+    }
+}
+
+@Composable
+private fun CustomProviderCard(activity: MainActivity) {
+    val app = activity.app
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    SectionCard(
+        "OpenAI 호환 제공업체 직접 추가",
+        "Cloudflare Workers AI, Together, 로컬 PC 의 Ollama·LM Studio 등 /v1/chat/completions 형식이면 모두 연결됩니다. 예) http://192.168.0.10:11434/v1"
+    ) {
+        OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("이름 (예: 내 PC Ollama)") })
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(value = url, onValueChange = { url = it.trim() }, singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("기본 주소 (…/v1 까지)") })
+        Spacer(Modifier.height(6.dp))
+        Button(enabled = name.isNotBlank() && url.startsWith("http"), onClick = {
+            val id = "custom_" + System.currentTimeMillis()
+            app.settings.customProviders = app.settings.customProviders + CustomProvider(id, name.trim(), url.trimEnd('/'))
+            name = ""; url = ""
+            activity.toast("추가됨. 아래로 내려 키(필요하면)와 모델을 넣으세요.")
+        }) { Text("추가") }
+    }
+}
+
+@Composable
+private fun ModelPickerDialog(activity: MainActivity, p: Provider, onDismiss: () -> Unit, onAdd: (ModelInfo) -> Unit) {
+    val app = activity.app
+    val scope = rememberCoroutineScope()
+    var models by remember(p.id) { mutableStateOf(app.catalog.models(p.id)) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var freeOnly by remember { mutableStateOf(p.id == "openrouter") }
+    var visionOnly by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        loading = true; error = ""
+        scope.launch {
+            try {
+                models = app.catalog.refresh(p.id)
+            } catch (e: Exception) {
+                error = e.message ?: e.javaClass.simpleName
+            } finally {
+                loading = false
+            }
+        }
+    }
+    LaunchedEffect(p.id) {
+        if (app.catalog.catalogFetchedAt(p.id) == 0L && app.catalog.hasKey(p)) refresh()
+    }
+
+    val shown = models.filter {
+        (query.isBlank() || it.id.contains(query, true) || it.label.contains(query, true)) &&
+            (!freeOnly || it.free != false) && (!visionOnly || it.vision)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+        dismissButton = { TextButton(enabled = !loading, onClick = { refresh() }) { Text("새로 불러오기") } },
+        title = { Text("${p.name} 모델 (${shown.size}/${models.size})") },
+        text = {
+            Column {
+                if (!app.catalog.hasKey(p)) Text("키를 먼저 저장해야 최신 목록을 불러올 수 있습니다. 지금은 기본 목록입니다.", color = NexusColors.Amber, fontSize = 13.sp)
+                OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("검색 (예: flash, llama, qwen)") })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = freeOnly, onCheckedChange = { freeOnly = it }); Text("무료만", fontSize = 13.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Checkbox(checked = visionOnly, onCheckedChange = { visionOnly = it }); Text("비전만", fontSize = 13.sp)
+                    if (loading) { Spacer(Modifier.width(12.dp)); CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp) }
+                }
+                if (error.isNotBlank()) Text("불러오기 실패: $error", color = NexusColors.Red, fontSize = 13.sp)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    items(shown, key = { it.id }) { m ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { onAdd(m) }
+                        ) {
+                            Column(Modifier.padding(10.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
+                                    if (m.free == true) Badge("무료", NexusColors.Green)
+                                    if (m.vision) Badge("👁 비전", NexusColors.Violet)
+                                    if (m.context > 0) Badge("${m.context / 1000}K", NexusColors.Dim)
+                                }
+                                Text(m.id, fontSize = 12.sp, color = NexusColors.Dim)
+                                if (m.note.isNotBlank()) Text(m.note, fontSize = 11.sp, color = NexusColors.Dim, maxLines = 2)
+                                Text("눌러서 모델 순서에 추가", fontSize = 11.sp, color = NexusColors.Cyan)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+}

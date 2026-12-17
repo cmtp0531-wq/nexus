@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 바깥 링 -->
+    <path
+        android:strokeColor="#FF22D3EE"
+        android:strokeWidth="3"
+        android:fillColor="#00000000"
+        android:pathData="M54,30a24,24 0,1 1,-0.01,0z" />
+    <!-- N 글자 -->
+    <path
+        android:fillColor="#FFE6F7FF"
+        android:pathData="M42,66V42h5.2l13.6,15.6V42H66v24h-5.2L47.2,50.4V66z" />
+    <!-- 노드 점 -->
+    <path
+        android:fillColor="#FF22D3EE"
+        android:pathData="M54,27m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    <path
+        android:fillColor="#FF22D3EE"
+        android:pathData="M54,81m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+</vector>

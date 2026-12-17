@@ -1,0 +1,78 @@
+package com.nexus.agent.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * API 키 저장소.
+ * 키 값은 Android Keystore 의 AES-256-GCM 키로 암호화해서 SharedPreferences 에 넣는다.
+ * APK 안에는 어떤 키도 들어 있지 않고, 사용자가 설정 화면에서 직접 넣은 값만 기기 안에 암호화되어 남는다.
+ */
+class SecureStore(context: Context) {
+    private val prefs = context.getSharedPreferences("nexus_secure", Context.MODE_PRIVATE)
+    private val alias = "nexus_api_keys_v1"
+
+    /** 키가 바뀔 때 화면이 다시 그려지도록 버전 번호를 흘려 보낸다. */
+    private val _version = MutableStateFlow(0)
+    val version: StateFlow<Int> = _version
+
+    private fun secretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    fun put(name: String, value: String?) {
+        val v = value?.trim().orEmpty()
+        if (v.isEmpty()) {
+            prefs.edit().remove(name).apply()
+        } else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+            val enc = cipher.doFinal(v.toByteArray(Charsets.UTF_8))
+            val packed = cipher.iv + enc
+            prefs.edit().putString(name, Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
+        }
+        _version.value = _version.value + 1
+    }
+
+    fun get(name: String): String? {
+        val raw = prefs.getString(name, null) ?: return null
+        return try {
+            val packed = Base64.decode(raw, Base64.NO_WRAP)
+            val iv = packed.copyOfRange(0, 12)
+            val body = packed.copyOfRange(12, packed.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(body), Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun has(name: String): Boolean = !get(name).isNullOrBlank()
+
+    /** 화면에 보여 줄 때 쓰는 가린 값 (앞 4자리 + 뒤 4자리). */
+    fun masked(name: String): String {
+        val v = get(name) ?: return ""
+        if (v.length <= 10) return "•".repeat(v.length)
+        return v.take(4) + "•".repeat(6) + v.takeLast(4)
+    }
+}

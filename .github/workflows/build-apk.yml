@@ -1,0 +1,134 @@
+name: NEXUS APK 빌드
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nexus-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # 고정 서명 키를 직접 넣고 싶으면 저장소 Settings > Secrets 에 아래 4개를 등록한다 (없으면 자동 생성 키 사용)
+      KS_B64: ${{ secrets.NEXUS_KEYSTORE_BASE64 }}
+      KS_PASS: ${{ secrets.NEXUS_KEYSTORE_PASSWORD }}
+      KS_ALIAS: ${{ secrets.NEXUS_KEY_ALIAS }}
+      KS_KEY_PASS: ${{ secrets.NEXUS_KEY_PASSWORD }}
+
+    steps:
+      - name: 저장소 가져오기
+        uses: actions/checkout@v4
+
+      - name: JDK 17 준비
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK 36 확인
+        run: |
+          if [ -n "$ANDROID_HOME" ] && ! ls "$ANDROID_HOME/platforms" 2>/dev/null | grep -qx android-36; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" || true
+          fi
+
+      - name: Gradle 준비 (캐시)
+        uses: gradle/actions/setup-gradle@v4
+
+      # ── 서명 키 ──
+      # 같은 키로 서명해야 새 APK 를 덮어 설치할 수 있다 (설정·API 키 유지).
+      # 1) Secrets 에 키가 있으면 그것을 쓰고, 2) 없으면 처음 한 번 만든 키를 Actions 캐시에 보관해 계속 쓴다.
+      - name: 서명 키 (Secrets)
+        if: env.KS_B64 != ''
+        run: |
+          mkdir -p "$HOME/.nexus-signing"
+          echo "$KS_B64" | base64 -d > "$HOME/.nexus-signing/nexus.jks"
+          {
+            echo "NEXUS_KEYSTORE=$HOME/.nexus-signing/nexus.jks"
+            echo "NEXUS_KEYSTORE_PASSWORD=$KS_PASS"
+            echo "NEXUS_KEY_ALIAS=$KS_ALIAS"
+            echo "NEXUS_KEY_PASSWORD=$KS_KEY_PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: 서명 키 캐시 불러오기
+        if: env.KS_B64 == ''
+        id: keycache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.nexus-signing
+          key: nexus-signing-key-v1
+
+      - name: 서명 키 처음 만들기
+        if: env.KS_B64 == '' && steps.keycache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.nexus-signing"
+          PASS=$(openssl rand -hex 16)
+          keytool -genkeypair -v -keystore "$HOME/.nexus-signing/nexus.jks" -storetype PKCS12 \
+            -alias nexus -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" -dname "CN=NEXUS, O=NEXUS, C=KR" > /dev/null 2>&1
+          echo "$PASS" > "$HOME/.nexus-signing/pass"
+
+      - name: 서명 키 캐시 저장
+        if: env.KS_B64 == '' && steps.keycache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.nexus-signing
+          key: nexus-signing-key-v1
+
+      - name: 서명 키 환경변수 설정
+        if: env.KS_B64 == ''
+        run: |
+          PASS=$(cat "$HOME/.nexus-signing/pass")
+          echo "::add-mask::$PASS"
+          {
+            echo "NEXUS_KEYSTORE=$HOME/.nexus-signing/nexus.jks"
+            echo "NEXUS_KEYSTORE_PASSWORD=$PASS"
+            echo "NEXUS_KEY_ALIAS=nexus"
+            echo "NEXUS_KEY_PASSWORD=$PASS"
+          } >> "$GITHUB_ENV"
+
+      # ── 빌드 ──
+      - name: 릴리스 APK 빌드
+        env:
+          NEXUS_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: APK 이름 정리
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/NEXUS.apk"
+          cp app/build/outputs/apk/release/app-release.apk "out/NEXUS-1.0.${{ github.run_number }}.apk"
+          ls -la out
+          "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs out/NEXUS.apk | grep -E "SHA-256|DN" | head -3 || true
+
+      - name: APK 업로드 (Actions 아티팩트)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEXUS-1.0.${{ github.run_number }}-apk
+          path: out/NEXUS-1.0.${{ github.run_number }}.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      # 태블릿 브라우저에서 바로 받을 수 있게 고정 주소의 릴리스로도 올린다:
+      #   https://github.com/<계정>/<저장소>/releases/latest/download/NEXUS.apk
+      - name: 최신 릴리스에 APK 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete nexus-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create nexus-latest out/NEXUS.apk "out/NEXUS-1.0.${{ github.run_number }}.apk" \
+            --target "${{ github.sha }}" \
+            --title "NEXUS 1.0.${{ github.run_number }} (최신 빌드)" \
+            --notes "자동 빌드 #${{ github.run_number }} · 커밋 ${GITHUB_SHA::7}
+
+          태블릿에서 아래 NEXUS.apk 를 받아 설치하세요.
+          처음 설치 후: NEXUS > 기기 화면에서 접근성(화면 제어)을 켜고, AI 모델 화면에서 무료 API 키를 넣으면 됩니다." \
+            --latest
