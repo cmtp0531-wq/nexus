@@ -3,7 +3,11 @@ package com.nexus.agent.agent
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.os.SystemClock
 import android.util.Base64
@@ -147,10 +151,18 @@ class NexusAccessibilityService : AccessibilityService() {
         return dispatch(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, durationMs.coerceIn(50, 3000))).build())
     }
 
-    // ─────────── 화면 캡처 (비전 모델용) ───────────
+    // ─────────── 화면 캡처 (비전 모델용 · Set-of-Mark 번호 박스) ───────────
 
-    /** 화면을 찍어 긴 변이 [maxSide] 픽셀인 JPEG(Base64)로 돌려준다. 실패하면 null. */
-    suspend fun screenshotJpegB64(maxSide: Int = 1280, quality: Int = 60): String? {
+    /**
+     * 화면을 찍어 긴 변이 [maxSide] 픽셀인 JPEG(Base64)로 돌려준다. 실패하면 null.
+     * [elements] 를 주면 클릭·입력·스크롤 가능한 요소의 bounds 위에 얇은 테두리와 [번호] 배지를
+     * 직접 그려서 보낸다 (Set-of-Mark — 텍스트 목록의 [번호] 와 같은 번호).
+     */
+    suspend fun screenshotJpegB64(
+        maxSide: Int = 1280,
+        quality: Int = 70,
+        elements: List<UiElement> = emptyList(),
+    ): String? {
         // 시스템은 캡처 간격이 너무 짧으면 거부한다
         val gap = SystemClock.uptimeMillis() - lastShotAt
         if (gap < 400) delay(400 - gap)
@@ -187,12 +199,77 @@ class NexusAccessibilityService : AccessibilityService() {
         bmp ?: return null
         return withContext(Dispatchers.Default) {
             val scale = maxSide.toFloat() / max(bmp.width, bmp.height)
-            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true) else bmp
+            val out: Bitmap = if (elements.isNotEmpty()) {
+                val marked = scaled.copy(Bitmap.Config.ARGB_8888, true)
+                if (marked != null) {
+                    runCatching { drawSetOfMark(marked, elements, screenSize()) }
+                    if (scaled !== bmp) scaled.recycle()
+                    marked
+                } else scaled
+            } else scaled
             val bos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos)
-            if (scaled !== bmp) scaled.recycle()
+            out.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+            if (out !== bmp) out.recycle()
+            if (scaled !== bmp && scaled !== out) scaled.recycle()
             bmp.recycle()
             Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+        }
+    }
+
+    /** 클릭·입력·스크롤 요소 위에 얇은 테두리와 [번호] 배지를 그린다 (Set-of-Mark) */
+    private fun drawSetOfMark(bitmap: Bitmap, elements: List<UiElement>, screen: Pair<Int, Int>) {
+        val canvas = Canvas(bitmap)
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val sw = screen.first.coerceAtLeast(1)
+        val sh = screen.second.coerceAtLeast(1)
+        val kx = w / sw
+        val ky = h / sh
+        val accent = Color.rgb(86, 224, 255)
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (w * 0.0024f).coerceAtLeast(2f)
+            color = accent
+            alpha = 215
+        }
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = accent
+            alpha = 240
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(5, 12, 20)
+            textSize = (w * 0.017f).coerceAtLeast(12f)
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        val box = RectF()
+        var drawn = 0
+        for (e in elements) {
+            if (!(e.clickable || e.editable || e.scrollable)) continue
+            if (drawn >= 70) break
+            val l = (e.bounds.left * kx).coerceIn(0f, w)
+            val t = (e.bounds.top * ky).coerceIn(0f, h)
+            val r = (e.bounds.right * kx).coerceIn(0f, w)
+            val b = (e.bounds.bottom * ky).coerceIn(0f, h)
+            if (r - l < 2f || b - t < 2f) continue
+            box.set(l, t, r, b)
+            val rad = minOf(box.width(), box.height()).coerceAtMost(w * 0.012f)
+            canvas.drawRoundRect(box, rad, rad, stroke)
+            val label = e.index.toString()
+            val tw = textPaint.measureText(label)
+            val bw = (tw + w * 0.012f).coerceAtLeast(textPaint.textSize * 1.25f)
+            val bh = textPaint.textSize * 1.4f
+            val bx = if (box.left + bw > w) (w - bw).coerceAtLeast(0f) else box.left
+            // 보통은 박스 위쪽 바깥에, 위 공간이 없으면 박스 안쪽에 배지를 둔다
+            val by = if (box.top - bh >= 0f) box.top - bh else box.top
+            val br = bh * 0.3f
+            canvas.drawRoundRect(RectF(bx, by, bx + bw, by + bh), br, br, fill)
+            val baseY = by + bh / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText(label, bx + bw / 2f, baseY, textPaint)
+            drawn++
         }
     }
 }

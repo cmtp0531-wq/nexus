@@ -137,6 +137,32 @@ object DeviceTools {
         }
     }
 
+    /**
+     * 앱(유튜브·크롬) 안에서 검색 결과를 바로 연다. 해당 앱이 없으면 기본 브라우저로 같은 주소를 연다.
+     * 둘 다 실패하면 false → 호출부가 AI 루프로 넘긴다.
+     */
+    fun openSearch(ctx: Context, target: FastPath.SearchTarget, query: String): Pair<Boolean, String> {
+        val enc = java.net.URLEncoder.encode(query, "UTF-8")
+        val (pkg, url) = when (target) {
+            FastPath.SearchTarget.YOUTUBE -> "com.google.android.youtube" to "https://www.youtube.com/results?search_query=$enc"
+            FastPath.SearchTarget.CHROME -> "com.android.chrome" to "https://www.google.com/search?q=$enc"
+        }
+        val installed = runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        fun fire(withPkg: Boolean): Boolean = try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (withPkg) i.setPackage(pkg)
+            ctx.startActivity(i)
+            true
+        } catch (e: Exception) {
+            false
+        }
+        return when {
+            installed && fire(true) -> true to "${target.label}에서 '$query' 검색 실행"
+            fire(false) -> true to "기본 브라우저에서 '$query' 검색 실행"
+            else -> false to "검색 화면을 열지 못했습니다."
+        }
+    }
+
     fun setAlarm(ctx: Context, hour: Int, minute: Int, message: String): Pair<Boolean, String> = try {
         ctx.startActivity(
             Intent(AlarmClock.ACTION_SET_ALARM)

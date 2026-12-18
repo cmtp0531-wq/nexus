@@ -7,10 +7,13 @@ package com.nexus.agent.agent
  */
 object FastPath {
 
+    enum class SearchTarget(val label: String) { YOUTUBE("유튜브"), CHROME("크롬") }
+
     sealed interface Cmd {
         data class OpenApp(val name: String) : Cmd
         data class Timer(val seconds: Int) : Cmd
         data class Alarm(val hour: Int, val minute: Int) : Cmd
+        data class Search(val query: String, val target: SearchTarget) : Cmd
     }
 
     private val tail = "\\s*(?:줘|주세요|줄래|줄래요|줘요|봐|봐줘|라)?\\s*[.!?~]*\\s*$"
@@ -33,6 +36,11 @@ object FastPath {
     private val alarmRe2 = Regex(
         "^\\s*알람\\s*(?:내일\\s*)?(?:(오전|오후|아침|저녁|밤|새벽)\\s*)?(\\d{1,2})\\s*시\\s*(?:(\\d{1,2})\\s*분|(반))?\\s*(?:에|으로|로)?\\s*" +
             "(?:맞춰|설정해|켜|해)?$tail"
+    )
+
+    /** "유튜브에서 OO 검색" / "크롬에서 OO 검색" 같은 단순 검색 명령 */
+    private val searchRe = Regex(
+        "^\\s*(유튜브|크롬)\\s*에서\\s+(.{1,60}?)\\s*(?:을|를)?\\s*검색\\s*(?:해)?\\s*" + tail
     )
 
     /** 앱 이름 자리에 오면 단순 명령이 아니라고 보는 말들 */
@@ -64,6 +72,13 @@ object FastPath {
                 "오전", "아침", "새벽" -> if (h == 12) h = 0
             }
             return Cmd.Alarm(h, mi)
+        }
+        searchRe.matchEntire(t)?.let { m ->
+            val app = m.groupValues[1]
+            val q = m.groupValues[2].trim().trimEnd('을', '를').trim()
+            if (q.isNotEmpty() && q.length <= 60 && notSimple.none { q.contains(it) }) {
+                return Cmd.Search(q, if (app == "유튜브") SearchTarget.YOUTUBE else SearchTarget.CHROME)
+            }
         }
         val m = openRe.matchEntire(t) ?: openRe2.matchEntire(t) ?: return null
         val name = m.groupValues[1].trim().trimEnd('을', '를', '좀').trim()

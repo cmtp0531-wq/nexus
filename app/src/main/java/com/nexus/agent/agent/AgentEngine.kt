@@ -160,9 +160,16 @@ class AgentEngine(private val app: NexusApp) {
                 val h12 = (cmd.hour % 12).let { if (it == 0) 12 else it }
                 Triple(ok, msg, "$ampm ${h12}시" + (if (cmd.minute > 0) " ${cmd.minute}분" else "") + " 알람을 맞췄어요.")
             }
+            is FastPath.Cmd.Search -> {
+                val (ok, msg) = DeviceTools.openSearch(ctx, cmd.target, cmd.query)
+                Triple(ok, msg, "${cmd.target.label}에서 '${cmd.query}' 검색 결과를 열었어요.")
+            }
         }
         if (!ok) return null
-        val name = when (cmd) { is FastPath.Cmd.OpenApp -> "open_app"; is FastPath.Cmd.Timer -> "set_timer"; is FastPath.Cmd.Alarm -> "set_alarm" }
+        val name = when (cmd) {
+            is FastPath.Cmd.OpenApp -> "open_app"; is FastPath.Cmd.Timer -> "set_timer"
+            is FastPath.Cmd.Alarm -> "set_alarm"; is FastPath.Cmd.Search -> "search"
+        }
         return Fast(answer, StepLog(1, "간단한 명령이라 AI 없이 바로 처리", name, cmd.toString(), msg, "빠른 처리", System.currentTimeMillis() - t0, true))
     }
 
@@ -178,7 +185,6 @@ class AgentEngine(private val app: NexusApp) {
         var sticky: String? = null
         var progress = ""
         val doneCache = HashMap<String, Pair<Int, String>>()
-        var lastPkg: String? = null
         var leftApp = false
 
         try {
@@ -196,7 +202,9 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 app.router.prewarm()
 
-                for (n in 1..maxSteps) {
+                var n = 0
+                while (n < maxSteps) {
+                    n++
                     set { it.copy(stepNo = n, status = if (n == 1) "명령을 분석하고 계획하는 중" else "다음 행동을 판단하는 중") }
 
                     // 1) 현재 화면 읽기
@@ -209,12 +217,13 @@ class AgentEngine(private val app: NexusApp) {
                         else -> snap.text
                     }
 
-                    // 2) 화면 캡처는 꼭 필요할 때만 (앱이 바뀌었거나, 글자 정보가 적거나, 직전 행동이 안 먹혔을 때)
-                    val pkgChanged = snap?.packageName != lastPkg
-                    lastPkg = snap?.packageName
+                    // 2) 화면 캡처는 최후의 수단 (앱 전환만으로는 찍지 않는다):
+                    //    요소가 6개 미만이거나, 직전 행동이 실패했거나, 화면 변화가 없었거나, 웹뷰에 누를 글자 요소가 거의 없을 때만
                     val last = steps.lastOrNull()
+                    val webviewSparse = snap != null && snap.elements.any { it.role == "웹뷰" } &&
+                        snap.elements.count { it.clickable && it.text.isNotBlank() } < 3
                     val wantShot = app.settings.sendScreenshot && svc != null && snap != null && !snap.ownAppInFront &&
-                        (pkgChanged || snap.elements.size < 8 || last?.ok == false || last?.observation?.contains("화면 변화 없음") == true)
+                        (snap.elements.size < 6 || last?.ok == false || last?.observation?.contains("화면 변화 없음") == true || webviewSparse)
 
                     val userPrompt = Prompt.buildUser(
                         goal, app.memory.items.value.map { it.text }, conversation,
@@ -231,12 +240,19 @@ class AgentEngine(private val app: NexusApp) {
                         onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}") } },
                     ) { item ->
                         val img = if (item.vision && wantShot) shotLock.withLock {
-                            if (!shotTried) { shotTried = true; shot = svc?.screenshotJpegB64(1024, 55) }
+                            if (!shotTried) {
+                                shotTried = true
+                                // Set-of-Mark: 요소 bounds 위에 테두리·[번호] 배지를 그린 캡처 (1280·70)
+                                shot = svc?.screenshotJpegB64(1280, 70, snap?.elements.orEmpty())
+                            }
                             shot
                         } else null
                         LlmRequest(
                             system = Prompt.SYSTEM,
-                            user = if (img != null) userPrompt.replace("\n다음 행동 하나를 JSON 으로 출력하라.", "\n(첨부 이미지 = 현재 화면 캡처. 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동 하나를 JSON 으로 출력하라.") else userPrompt,
+                            user = if (img != null) userPrompt.replace(
+                                "\n다음 행동을 JSON 으로 출력하라.",
+                                "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."
+                            ) else userPrompt,
                             imagesJpegB64 = listOfNotNull(img),
                         )
                     }
@@ -244,9 +260,9 @@ class AgentEngine(private val app: NexusApp) {
                     val modelLabel = app.catalog.labelFor(reply.item)
                     set { it.copy(activeModel = reply.item.modelId) }
 
-                    // 3) 응답 해석
-                    val action = Prompt.parse(reply.text)
-                    if (action == null) {
+                    // 3) 응답 해석 — 단일 형식 {"action":...} 과 묶음 형식 {"actions":[...]} 모두
+                    val actions = Prompt.parseBatch(reply.text)
+                    if (actions.isEmpty()) {
                         parseFails++
                         steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${reply.text.take(200)}", modelLabel, reply.ms, false)
                         publishSteps(steps)
@@ -261,56 +277,100 @@ class AgentEngine(private val app: NexusApp) {
                     }
                     parseFails = 0
                     warnings.clear()
-                    if (action.progress.isNotBlank()) progress = action.progress
-                    set { it.copy(status = action.thought.ifBlank { action.name }.take(160), progress = progress) }
-                    if (app.settings.voiceFeedback == "progress" && action.thought.isNotBlank() && action.name !in setOf("done", "fail")) {
-                        app.speaker.say(action.thought.take(60), flush = true)
+                    val head = actions.first()
+                    if (head.progress.isNotBlank()) progress = head.progress
+                    set { it.copy(status = head.thought.ifBlank { head.name }.take(160), progress = progress) }
+                    if (app.settings.voiceFeedback == "progress" && head.thought.isNotBlank() && head.name !in setOf("done", "fail")) {
+                        app.speaker.say(head.thought.take(60), flush = true)
                     }
 
-                    // 4) 실행 — 이미 끝낸 요청이면 다시 하지 않는다
-                    val dKey = dedupeKey(action)
-                    val prev = dKey?.let { doneCache[it] }
-                    val result = if (prev != null) {
-                        if (action.name in readOnlyTools) ExecResult(true, "(단계 ${prev.first} 에서 이미 같은 요청을 했다. 그 결과를 다시 보여 준다 — 반복하지 말고 다음 일로 넘어가라)\n" + prev.second)
-                        else ExecResult(true, "단계 ${prev.first} 에서 이미 완료한 일이라 다시 실행하지 않았다. 남은 일을 하거나 done.")
-                    } else execute(action, snap).also { r ->
-                        if (dKey != null && r.ok) doneCache[dKey] = n to r.observation
-                        // 바뀐 내용을 다시 확인할 수 있도록, 관련된 읽기 결과는 버린다
-                        when (action.name) {
-                            "add_event" -> doneCache.keys.removeAll { it.startsWith("cal|") }
-                            "save_file" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
+                    // 4) 실행 — 묶음이면 순서대로. 실패·종료·큰 화면 변화가 있으면 남은 묶음은 멈추고 새 화면을 다시 묻는다.
+                    var curSnap = snap
+                    var executed = 0
+                    for ((i, action) in actions.withIndex()) {
+                        val logN = n + i
+                        if (logN > maxSteps) break
+                        executed++
+
+                        // 이미 끝낸 요청이면 다시 하지 않는다
+                        val dKey = dedupeKey(action)
+                        val prev = dKey?.let { doneCache[it] }
+                        val result = if (prev != null) {
+                            if (action.name in readOnlyTools) ExecResult(true, "(단계 ${prev.first} 에서 이미 같은 요청을 했다. 그 결과를 다시 보여 준다 — 반복하지 말고 다음 일로 넘어가라)\n" + prev.second)
+                            else ExecResult(true, "단계 ${prev.first} 에서 이미 완료한 일이라 다시 실행하지 않았다. 남은 일을 하거나 done.")
+                        } else execute(action, curSnap).also { r ->
+                            if (dKey != null && r.ok) doneCache[dKey] = logN to r.observation
+                            // 바뀐 내용을 다시 확인할 수 있도록, 관련된 읽기 결과는 버린다
+                            when (action.name) {
+                                "add_event" -> doneCache.keys.removeAll { it.startsWith("cal|") }
+                                "save_file" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
+                            }
+                        }
+                        var obs = result.observation
+
+                        // 5) 화면 변화 확인 (보고서 6.1 '화면 변화 감지')
+                        var after: ScreenSnapshot? = null
+                        if (result.uiAction && svc != null) {
+                            svc.awaitIdle(app.settings.settleMs.toLong())
+                            after = runCatching { svc.snapshot() }.getOrNull()
+                            if (after != null) {
+                                if (curSnap != null && after.signature == curSnap.signature) obs += " (화면 변화 없음)"
+                                preSnap = after
+                            }
+                        }
+
+                        val log = StepLog(logN, action.thought, action.name, action.args.toString(), obs, modelLabel, if (i == 0) reply.ms else 0L, result.ok)
+                        steps += log
+                        publishSteps(steps)
+
+                        // 같은 행동 반복 감지
+                        if (steps.size >= 3) {
+                            val tail = steps.takeLast(3)
+                            if (tail.all { it.action == tail[0].action && it.args == tail[0].args }) {
+                                warnings += "같은 행동(${tail[0].action})을 3번 반복했다. 효과가 없으니 다른 방법을 써라."
+                            }
+                        }
+
+                        if (result.terminal) {
+                            finalText = result.answer.orEmpty()
+                            status = if (action.name == "done") "done" else "failed"
+                            leftApp = steps.dropLast(1).lastOrNull()?.action in setOf("open_app", "open_url")
+                            return@withTimeout
+                        }
+
+                        // 묶음의 다음 행동을 계속할지 판단
+                        if (i < actions.lastIndex) {
+                            if (!result.ok) break
+                            val next = actions[i + 1]
+                            var nextSnap = curSnap
+                            if (result.uiAction) {
+                                val changed = after != null && curSnap != null &&
+                                    (after.packageName != curSnap.packageName || after.signature != curSnap.signature)
+                                var allow = !changed
+                                if (changed && after != null) {
+                                    // click → type 이 같은 입력창 포커스 목적이면 바뀐 화면에서 id 가 유효한지 보고 진행
+                                    if (action.name == "click" && next.name == "type") {
+                                        val snapAfter = after
+                                        val cid = action.args.optString("id").trim().toDoubleOrNull()?.toInt()
+                                        val tid = next.args.optString("id").trim().toDoubleOrNull()?.toInt()
+                                        val nel = tid?.let { snapAfter.elements.getOrNull(it) }
+                                        if (tid == null || nel?.editable == true || (tid == cid && snapAfter.elements.any { it.editable })) allow = true
+                                    } else if (next.name == "wait" && after.packageName == curSnap?.packageName) {
+                                        // 스크롤·클릭 뒤 잠깐 기다리는 것은 그대로 진행
+                                        allow = true
+                                    }
+                                }
+                                if (after != null) nextSnap = after
+                                if (!allow) break
+                            }
+                            // 남은 행동이 번호를 참조하는데 새 화면에서 그 번호가 사라졌으면 멈춘다
+                            val nid = next.args.optString("id").trim().toDoubleOrNull()?.toInt()
+                            if (nid != null && next.name in setOf("click", "long_click", "type", "scroll") &&
+                                nextSnap != null && nid !in nextSnap.elements.indices) break
+                            curSnap = nextSnap
                         }
                     }
-                    var obs = result.observation
-
-                    // 5) 화면 변화 확인 (보고서 6.1 '화면 변화 감지')
-                    if (result.uiAction && svc != null) {
-                        svc.awaitIdle(app.settings.settleMs.toLong())
-                        val after = runCatching { svc.snapshot() }.getOrNull()
-                        if (after != null) {
-                            if (snap != null && after.signature == snap.signature) obs += " (화면 변화 없음)"
-                            preSnap = after
-                        }
-                    }
-
-                    val log = StepLog(n, action.thought, action.name, action.args.toString(), obs, modelLabel, reply.ms, result.ok)
-                    steps += log
-                    publishSteps(steps)
-
-                    // 같은 행동 반복 감지
-                    if (steps.size >= 3) {
-                        val tail = steps.takeLast(3)
-                        if (tail.all { it.action == tail[0].action && it.args == tail[0].args }) {
-                            warnings += "같은 행동(${tail[0].action})을 3번 반복했다. 효과가 없으니 다른 방법을 써라."
-                        }
-                    }
-
-                    if (result.terminal) {
-                        finalText = result.answer.orEmpty()
-                        status = if (action.name == "done") "done" else "failed"
-                        leftApp = steps.dropLast(1).lastOrNull()?.action in setOf("open_app", "open_url")
-                        return@withTimeout
-                    }
+                    n += (executed - 1).coerceAtLeast(0)
                 }
                 finalText = "최대 단계(${maxSteps})에 도달해 멈췄습니다. 지금까지: " +
                     (progress.ifBlank { steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" } })

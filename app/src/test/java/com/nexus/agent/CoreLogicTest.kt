@@ -170,6 +170,43 @@ class CoreLogicTest {
         assertNull(FastPath.match("알람 다 꺼줘"))
     }
 
+    @Test fun fastPathSearchCommands() {
+        assertEquals(FastPath.Cmd.Search("고양이", FastPath.SearchTarget.YOUTUBE), FastPath.match("유튜브에서 고양이 검색해줘"))
+        assertEquals(FastPath.Cmd.Search("날씨", FastPath.SearchTarget.CHROME), FastPath.match("크롬에서 날씨 검색"))
+        assertEquals(FastPath.Cmd.Search("이무진 노래", FastPath.SearchTarget.YOUTUBE), FastPath.match("유튜브에서 이무진 노래를 검색해"))
+        assertNull(FastPath.match("유튜브에서 고양이 영상 찾아서 틀어줘"))
+        assertNull(FastPath.match("크롬 열어서 날씨 검색해줘"))
+    }
+
+    // ── 연속 행동 묶음 ──
+
+    @Test fun parsesBatchedActions() {
+        val raw = """{"thought":"검색창에 입력","progress":"✓ 앱 열기 / → 검색","actions":[
+            {"action":"click","args":{"id":3}},
+            {"action":"type","args":{"id":3,"text":"고양이","submit":true}},
+            {"action":"click","args":{"id":7}}]}"""
+        val list = Prompt.parseBatch(raw)
+        assertEquals(3, list.size)
+        assertEquals("click", list[0].name)
+        assertEquals(3, list[0].args.getInt("id"))
+        assertEquals("type", list[1].name)
+        assertEquals("고양이", list[1].args.getString("text"))
+        assertEquals("검색창에 입력", list[1].thought)
+        assertEquals("✓ 앱 열기 / → 검색", list[2].progress)
+        // 기존 단일 parse 와도 호환된다 (첫 행동)
+        assertEquals("click", Prompt.parse(raw)!!.name)
+    }
+
+    @Test fun parseBatchKeepsSingleFormatAndLimitsToFour() {
+        val single = Prompt.parseBatch("""{"thought":"t","action":"done","answer":"끝"}""")
+        assertEquals(1, single.size)
+        assertEquals("done", single[0].name)
+        val many = Prompt.parseBatch("""{"action":"back","actions":[
+            {"action":"back","args":{}},{"action":"back","args":{}},{"action":"back","args":{}},
+            {"action":"back","args":{}},{"action":"back","args":{}}]}""")
+        assertEquals(4, many.size)
+    }
+
     // ── 진행 메모 ──
 
     @Test fun parsesProgressNote() {

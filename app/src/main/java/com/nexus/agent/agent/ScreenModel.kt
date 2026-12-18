@@ -18,6 +18,8 @@ class UiElement(
     val focused: Boolean,
     val password: Boolean,
     val pkg: String,
+    /** 리소스 ID 의 짧은 이름 (예: btn_search). 글자가 없거나 모호한 요소를 구분하는 힌트 */
+    val viewId: String = "",
 )
 
 /** 한 시점의 화면 정보 */
@@ -73,6 +75,10 @@ object ScreenReader {
         for (e in elements) {
             sb.append('[').append(e.index).append("] ").append(e.role)
             if (e.text.isNotEmpty()) sb.append(" \"").append(e.text).append('"')
+            // 글자가 없거나 모호한 클릭/입력 요소에는 뷰 ID 짧은 이름을 힌트로 붙인다 (예: id:btn_search)
+            if (e.viewId.isNotEmpty() && (e.clickable || e.editable) && ambiguousText(e.text)) {
+                sb.append(" id:").append(e.viewId)
+            }
             // 좌표는 화면 크기와 상관없이 0~1000 비율 좌표로 보여 준다 (tap/swipe 와 같은 기준)
             sb.append(" @(").append(e.bounds.centerX() * 1000 / screenW.coerceAtLeast(1)).append(',')
                 .append(e.bounds.centerY() * 1000 / screenH.coerceAtLeast(1)).append(')')
@@ -88,7 +94,7 @@ object ScreenReader {
         }
         if (elements.size >= MAX_ELEMENTS) sb.append("(요소가 많아 일부만 표시)\n")
 
-        val sig = elements.joinToString("|") { "${it.role}${it.text}${it.bounds.top / 8}${it.bounds.left / 8}${it.checked}" }.hashCode()
+        val sig = elements.joinToString("|") { "${it.role}${it.text}${it.viewId}${it.bounds.top / 8}${it.bounds.left / 8}${it.checked}" }.hashCode()
         return ScreenSnapshot(elements, sb.toString(), frontPkg, sig, screenW, screenH, ownFront)
     }
 
@@ -121,6 +127,7 @@ object ScreenReader {
                 focused = n.isFocused,
                 password = n.isPassword,
                 pkg = pkg,
+                viewId = shortIdOf(n),
             )
         }
         for (i in 0 until n.childCount) {
@@ -129,6 +136,14 @@ object ScreenReader {
             if (out.size >= MAX_ELEMENTS) return
         }
     }
+
+    /** text/contentDescription 이 없거나 너무 짧아 알아보기 힘든 글자인지 */
+    private fun ambiguousText(text: String): Boolean =
+        text.isEmpty() || text.length <= 2 || text.none { it.isLetterOrDigit() }
+
+    private fun shortIdOf(n: AccessibilityNodeInfo): String =
+        n.viewIdResourceName?.substringAfterLast('/')?.trim()?.take(24)
+            ?.takeIf { it.isNotEmpty() && it != "null" } ?: ""
 
     private fun labelOf(n: AccessibilityNodeInfo): String {
         val parts = mutableListOf<String>()
