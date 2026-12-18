@@ -118,8 +118,10 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
     /**
      * 요청 형식 단계. 앞쪽일수록 빠르다. 모델이 어떤 설정을 거부(400)하면 다음 단계로 내려가고,
      * 성공한 단계를 모델별로 기억해서 다음부터는 바로 그 단계로 보낸다.
+     *  - thinking: null 이면 thinkingConfig 를 아예 보내지 않는다 (gemini-2.0 이하·gemma 등은 이 설정을 거부함)
+     *  - dropImages: 비전이 아닌 모델이 inlineData 를 거부할 때 이미지를 빼고 텍스트만 보낸다
      */
-    data class Variant(val json: Boolean, val mergeSystem: Boolean, val thinking: String?)
+    data class Variant(val json: Boolean, val mergeSystem: Boolean, val thinking: String?, val dropImages: Boolean = false)
 
     private val memo = java.util.concurrent.ConcurrentHashMap<String, Variant>()
 
@@ -127,28 +129,39 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
         val lower = model.lowercase()
         val thinking = when {
             !req.fast || lower.contains("gemma") -> emptyList()
-            // 2.x 세대: Flash 계열만 생각 끄기(budget 0)가 된다. Pro 는 끌 수 없다.
-            Regex("gemini-(1\\.|2\\.)").containsMatchIn(lower) -> if (lower.contains("flash")) listOf("budget0") else emptyList()
+            // 2.5 세대: Flash 계열만 생각 끄기(budget 0)가 된다. Pro 는 끌 수 없다.
+            Regex("gemini-2\\.5").containsMatchIn(lower) -> if (lower.contains("flash")) listOf("budget0") else emptyList()
+            // 1.x·2.0 세대는 thinkingConfig 자체를 지원하지 않는다 (보내면 400) — 빈 왕복을 막는다
+            Regex("gemini-(1\\.|2\\.0)").containsMatchIn(lower) -> emptyList()
             // 3 세대 이후와 -latest 별칭: thinkingLevel. minimal 을 못 쓰는 모델은 low 로.
             else -> listOf("minimal", "low")
         }
         val out = mutableListOf<Variant>()
         thinking.forEach { out += Variant(req.json, false, it) }
         out += Variant(req.json, false, null)
-        out += Variant(false, true, null)
+        // json 모드만 끄고 systemInstruction 은 그대로 두는 단계
+        out += Variant(false, false, null)
+        // 이미지 입력(inlineData)을 거부하는 모델이면 이미지를 빼고 텍스트만으로 재시도
+        if (req.imagesJpegB64.isNotEmpty()) {
+            out += Variant(false, false, null, dropImages = true)
+        }
+        // systemInstruction 마저 거부하면 user 앞에 합쳐 보낸다
+        out += Variant(false, true, null, dropImages = req.imagesJpegB64.isNotEmpty())
         return out.distinct()
     }
 
     override suspend fun complete(p: Provider, key: String?, model: String, req: LlmRequest): String {
         if (key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "Gemini API 키가 없습니다")
-        val all = variantsFor(model, req)
-        val memoKey = "$model|${req.fast}|${req.json}"
+        val modelId = model.trim()
+        if (modelId.isEmpty()) throw LlmException(ErrType.BAD_REQUEST, "모델 이름이 비어 있음")
+        val all = variantsFor(modelId, req)
+        val memoKey = "$modelId|${req.fast}|${req.json}|img=${req.imagesJpegB64.isNotEmpty()}"
         val start = memo[memoKey]?.let { all.indexOf(it) }?.takeIf { it >= 0 } ?: 0
         var last: LlmException? = null
         for (i in start until all.size) {
             val v = all[i]
             try {
-                val out = call(p, key, model, req, v)
+                val out = call(p, key, modelId, req, v)
                 memo[memoKey] = v
                 return out
             } catch (e: LlmException) {
@@ -165,7 +178,8 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
         val mergeSystem = v.mergeSystem
         val parts = JSONArray()
         parts.put(JSONObject().put("text", if (mergeSystem) req.system + "\n\n" + req.user else req.user))
-        req.imagesJpegB64.forEach {
+        // 이미지 거부(400) 폴백에서는 inlineData 를 아예 보내지 않는다
+        if (!v.dropImages) req.imagesJpegB64.forEach {
             parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", it)))
         }
         val gen = JSONObject()
@@ -263,8 +277,20 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
 
 class OpenAiClient(private val http: OkHttpClient) : LlmClient {
 
-    /** 요청 형식 단계: JSON 모드·추론 줄이기 설정을 모델이 거부하면 하나씩 빼고, 통한 형식을 기억한다. */
-    data class Variant(val json: Boolean, val reasoning: Boolean)
+    /**
+     * 요청 형식 단계: JSON 모드·추론 줄이기·system 병합·이미지 제거·temperature 생략을 모델이 거부(400)하면
+     * 하나씩 빼고 내려가며, 통한 형식을 기억한다.
+     *  - mergeSystem: "role":"system" 을 거부하는 모델(Gemma·일부 무료 추론 모델)을 위해 system 을 user 앞에 합친다
+     *  - dropImages: vision=true 로 잘못 추정되었거나 이미지 입력을 거부하는 모델일 때 텍스트만으로 보낸다
+     *  - noTemperature: temperature 를 거부하는 모델일 때 생략한다
+     */
+    data class Variant(
+        val json: Boolean,
+        val reasoning: Boolean,
+        val mergeSystem: Boolean = false,
+        val dropImages: Boolean = false,
+        val noTemperature: Boolean = false,
+    )
 
     private val memo = java.util.concurrent.ConcurrentHashMap<String, Variant>()
 
@@ -281,19 +307,38 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
 
     fun variantsFor(p: Provider, model: String, req: LlmRequest): List<Variant> {
         val r = req.fast && reasoningParams(p, model) != null
-        return listOf(Variant(req.json, r), Variant(req.json, false), Variant(false, false)).distinct()
+        val img = req.imagesJpegB64.isNotEmpty()
+        val out = mutableListOf<Variant>()
+        // 1) 기본 (json 모드 + 추론 줄이기)
+        out += Variant(req.json, r)
+        if (img) {
+            // 2) 이미지가 원인이라면 json 모드는 유지한 채 이미지만 빼 본다
+            out += Variant(req.json, r, dropImages = true)
+        }
+        // 3) 추론 줄이기 설정 제거
+        if (r) out += Variant(req.json, false, dropImages = img)
+        // 4) json(response_format) 모드 끔
+        out += Variant(false, false, dropImages = img)
+        // 5) system 메시지 거부 대응: user 앞에 합침
+        out += Variant(false, false, mergeSystem = true, dropImages = img)
+        // 6) temperature 거부 대응: 생략
+        out += Variant(false, false, mergeSystem = true, dropImages = img, noTemperature = true)
+        // 이미지가 없을 때도 json 만 끄고 system 은 유지하는 단계는 위 4번에 포함된다
+        return out.distinct()
     }
 
     override suspend fun complete(p: Provider, key: String?, model: String, req: LlmRequest): String {
         if (p.needsKey && key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "${p.name} API 키가 없습니다")
-        val all = variantsFor(p, model, req)
-        val memoKey = "${p.id}/$model|${req.fast}|${req.json}"
+        val modelId = model.trim()
+        if (modelId.isEmpty()) throw LlmException(ErrType.BAD_REQUEST, "모델 이름이 비어 있음")
+        val all = variantsFor(p, modelId, req)
+        val memoKey = "${p.id}/$modelId|${req.fast}|${req.json}|img=${req.imagesJpegB64.isNotEmpty()}"
         val start = memo[memoKey]?.let { all.indexOf(it) }?.takeIf { it >= 0 } ?: 0
         var last: LlmException? = null
         for (i in start until all.size) {
             val v = all[i]
             try {
-                val out = call(p, key, model, req, v)
+                val out = call(p, key, modelId, req, v)
                 memo[memoKey] = v
                 return out
             } catch (e: LlmException) {
@@ -309,13 +354,17 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
 
     private suspend fun call(p: Provider, key: String?, model: String, req: LlmRequest, v: Variant): String {
         val json = v.json
+        val sys = req.system.trim()
+        val merged = v.mergeSystem || sys.isEmpty()
+        val userText = if (merged && sys.isNotEmpty()) sys + "\n\n" + req.user else req.user
+        val images = if (v.dropImages) emptyList() else req.imagesJpegB64
         val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", req.system))
-        if (req.imagesJpegB64.isEmpty()) {
-            messages.put(JSONObject().put("role", "user").put("content", req.user))
+        if (!merged) messages.put(JSONObject().put("role", "system").put("content", sys))
+        if (images.isEmpty()) {
+            messages.put(JSONObject().put("role", "user").put("content", userText))
         } else {
-            val content = JSONArray().put(JSONObject().put("type", "text").put("text", req.user))
-            req.imagesJpegB64.forEach {
+            val content = JSONArray().put(JSONObject().put("type", "text").put("text", userText))
+            images.forEach {
                 content.put(
                     JSONObject().put("type", "image_url")
                         .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$it"))
@@ -326,16 +375,18 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
         val body = JSONObject()
             .put("model", model)
             .put("messages", messages)
-            .put("temperature", req.temperature)
-            .put("max_tokens", req.maxTokens)
+            // 일부 모델이 큰 max_tokens(4096)나 이상한 temperature 를 400 으로 거부한다 — 안전한 값으로 제한
+            .put("max_tokens", req.maxTokens.coerceIn(64, 2048))
+        if (!v.noTemperature) body.put("temperature", req.temperature.coerceIn(0.0, 1.0))
         if (json) body.put("response_format", JSONObject().put("type", "json_object"))
         if (v.reasoning) reasoningParams(p, model)?.forEach { (k, value) -> body.put(k, value) }
 
         val rb = Request.Builder()
-            .url("${p.baseUrl.trimEnd('/')}/chat/completions")
+            .url("${p.baseUrl.trim().trimEnd('/')}/chat/completions")
             .post(body.toString().toRequestBody(JSON_TYPE))
-        if (!key.isNullOrBlank()) rb.header("Authorization", "Bearer $key")
-        p.extraHeaders.forEach { (k, v) -> rb.header(k, v) }
+        if (!key.isNullOrBlank()) rb.header("Authorization", "Bearer ${key.trim()}")
+        // 빈 이름·빈 값 헤더는 OkHttp 가 예외를 내므로 걸러 낸다
+        p.extraHeaders.forEach { (hk, hv) -> if (hk.isNotBlank() && hv.isNotBlank()) rb.header(hk.trim(), hv.trim()) }
 
         val resp = try {
             http.newCall(rb.build()).await()

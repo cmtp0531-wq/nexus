@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -87,6 +88,7 @@ import com.nexus.agent.agent.AgentState
 import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Role
+import com.nexus.agent.data.StepLog
 import kotlinx.coroutines.delay
 
 private val suggestions = listOf(
@@ -135,7 +137,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     LaunchedEffect(input.isNotEmpty()) { if (input.isNotEmpty()) app.router.prewarm() }
 
     val mood = when {
-        state.pendingApproval != null || state.pendingQuestion != null -> Mood.ALERT
+        state.pendingQuestion != null -> Mood.ALERT
         listening -> Mood.LISTENING
         state.running && activeModel.isNotBlank() -> Mood.THINKING
         state.running -> Mood.WORKING
@@ -149,7 +151,6 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
 
     val status = when {
         listening -> partial.ifBlank { "듣고 있어요…" }
-        state.pendingApproval != null -> "확인이 필요해요"
         state.pendingQuestion != null -> state.pendingQuestion!!
         state.running -> state.status
         mood == Mood.HAPPY -> "끝났어요!"
@@ -256,7 +257,7 @@ private fun StatusBlock(status: String, state: AgentState, fresh: Boolean, usabl
                 textAlign = TextAlign.Center, maxLines = 2, lineHeight = 24.sp, modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (state.running && state.progress.isNotBlank()) {
+        if (state.running && !state.chatting && state.progress.isNotBlank()) {
             Text(state.progress, color = NexusColors.Dim, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
         } else if (fresh && usableCount > 0 && connected) {
             Text("캐릭터를 누르면 말로 명령할 수 있어요", color = NexusColors.Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
@@ -331,25 +332,20 @@ private fun ChatColumn(
             }
         }
 
+        // 클로드식 작업 카드: 실행 중엔 펼쳐지고, 끝나면 접혀서 남는다 (누르면 다시 펼침)
+        val showTaskCard = !state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank())
         AnimatedVisibility(
-            visible = state.running && state.pendingApproval == null,
+            visible = showTaskCard,
             enter = fadeIn(tween(250)) + expandVertically(spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow)),
             exit = fadeOut(tween(180)) + shrinkVertically(),
         ) {
-            RunningPill(state, activeModel, glowColor) { app.agent.stop() }
-        }
-        AnimatedVisibility(
-            visible = state.pendingApproval != null,
-            enter = fadeIn(tween(250)) + slideInVertically(spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow)) { it / 2 },
-            exit = fadeOut(tween(180)) + slideOutVertically { it / 2 },
-        ) {
-            ApprovalCard(state.pendingApproval.orEmpty(), onApprove = { app.agent.resolveApproval(true) }, onDeny = { app.agent.resolveApproval(false) })
+            TaskProgressCard(state, activeModel, glowColor) { app.agent.stop() }
         }
         InputBar(
             input, onInput, onFocus,
             placeholder = when {
                 state.pendingQuestion != null -> "답을 입력하세요"
-                state.running -> "작업 중이에요…"
+                state.running -> if (state.chatting) "답하는 중…" else "작업 중이에요…"
                 else -> "무엇이든 말하거나 입력하세요"
             },
             color = if (listening) Mood.LISTENING.color else glowColor,
@@ -413,72 +409,104 @@ private fun Spinner(color: Color, size: Dp) {
     Canvas(Modifier.size(size)) { drawSpinner(color, phase, 2.5.dp.toPx()) }
 }
 
-/** 작업 중 표시: 누르면 단계가 펼쳐진다 */
+/** 클로드식 요청 정리 · 추론 · 단계별 실행 카드. 실행 중엔 펼쳐지고, 끝나면 접힌다 (누르면 토글). */
 @Composable
-private fun RunningPill(state: AgentState, activeModel: String, color: Color, onStop: () -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(26.dp)
+private fun TaskProgressCard(state: AgentState, activeModel: String, color: Color, onStop: () -> Unit) {
+    // 새 작업이 시작되면 펼쳐진 채로, 작업이 끝나면 접힌다
+    var expanded by remember(state.startedAt) { mutableStateOf(true) }
+    LaunchedEffect(state.running, state.finishedAt) {
+        if (!state.running) expanded = false
+    }
+    val shape = RoundedCornerShape(22.dp)
+    val summary = state.requestSummary.ifBlank { state.goal }.trim()
+    val model = activeModel.ifBlank { state.activeModel }
+    val ok = state.lastStatus == "done"
+    val edge = if (state.running) color else Color.White
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
-            .glow(color, 22.dp, 26.dp, 0.22f)
-            .clip(shape).background(NexusColors.Panel)
-            .border(0.5.dp, color.copy(alpha = 0.4f), shape)
-            .clickable { open = !open }
+            .glow(if (state.running) color else Color.Transparent, 20.dp, 22.dp, 0.18f)
+            .clip(shape).background(Color(0xFF0E0E11))
+            .border(0.5.dp, edge.copy(alpha = if (state.running) 0.34f else 0.08f), shape)
+            .clickable { expanded = !expanded }
             .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow))
-            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Spinner(color, 26.dp)
-            Spacer(Modifier.width(12.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = if (expanded) 4.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.running) Spinner(color, 18.dp)
+            else GlyphIcon(if (ok) Glyph.CHECK else Glyph.CLOSE, if (ok) NexusColors.Green else NexusColors.Red, size = 16.dp)
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                AnimatedContent(state.status, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) }, label = "pillStatus") {
-                    Text(it, color = NexusColors.Text, fontSize = 15.sp, maxLines = 2, lineHeight = 20.sp)
-                }
-                val model = activeModel.ifBlank { state.activeModel }
                 Text(
-                    "단계 ${state.stepNo}" + (if (model.isNotBlank()) " · $model" else ""),
-                    color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1,
+                    when {
+                        state.running -> "요청 정리 · 실행 중"
+                        else -> "요청 정리 · " + when (state.lastStatus) {
+                            "done" -> "완료 (${state.steps.size}단계)"
+                            "stopped" -> "중지됨"
+                            else -> "실패"
+                        }
+                    },
+                    color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
+                )
+                Text(
+                    summary.ifBlank { "요청을 정리하는 중" }, color = NexusColors.Text,
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, lineHeight = 20.sp,
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            CircleButton(Glyph.STOP, onStop, size = 40.dp, bg = NexusColors.Red.copy(alpha = 0.18f), fg = NexusColors.Red, iconSize = 22.dp)
-        }
-        if (open) {
-            Spacer(Modifier.height(10.dp))
-            if (state.progress.isNotBlank()) {
-                Text(state.progress, color = NexusColors.Accent, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+            if (state.running) {
+                Spacer(Modifier.width(8.dp))
+                CircleButton(Glyph.STOP, onStop, size = 36.dp, bg = NexusColors.Red.copy(alpha = 0.18f), fg = NexusColors.Red, iconSize = 18.dp)
             }
-            state.steps.takeLast(6).forEach { s ->
-                Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
-                    GlyphIcon(if (s.ok) Glyph.CHECK else Glyph.CLOSE, if (s.ok) NexusColors.Green else NexusColors.Red, size = 14.dp, modifier = Modifier.padding(top = 2.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "${s.action} · ${s.observation.replace('\n', ' ').take(90)}",
-                        color = NexusColors.Dim, fontSize = 12.sp, maxLines = 2, lineHeight = 16.sp,
-                    )
+            Spacer(Modifier.width(6.dp))
+            GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 16.dp, modifier = Modifier.rotate(if (expanded) 180f else 0f))
+        }
+        if (expanded) {
+            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
+                // ② 현재 추론 — 지금 왜 이 행동을 하는지
+                if (state.thought.isNotBlank()) {
+                    Row(Modifier.padding(top = 4.dp, bottom = 2.dp)) {
+                        Text("추론", color = NexusColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp, end = 8.dp))
+                        Text(state.thought, color = NexusColors.Text.copy(alpha = 0.86f), fontSize = 13.sp, lineHeight = 18.sp)
+                    }
+                }
+                if (state.progress.isNotBlank()) {
+                    Text("진행 · ${state.progress}", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 4.dp))
+                }
+                // ③ 지금까지 실행한 단계별 목록
+                if (state.steps.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    state.steps.forEach { s -> StepLine(s) }
+                }
+                if (state.running) {
+                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spinner(color, 13.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(state.status.ifBlank { "다음 단계 실행 중" }, color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                    }
+                } else if (model.isNotBlank()) {
+                    Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
                 }
             }
-            if (state.steps.isEmpty()) Text("첫 단계를 준비하고 있어요", color = NexusColors.Dim, fontSize = 12.sp)
         }
     }
 }
 
 @Composable
-private fun ApprovalCard(text: String, onApprove: () -> Unit, onDeny: () -> Unit) {
-    val shape = RoundedCornerShape(28.dp)
-    Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
-            .glow(NexusColors.Amber, 24.dp, 28.dp, 0.28f)
-            .clip(shape).background(NexusColors.Panel)
-            .border(1.dp, NexusColors.Amber.copy(alpha = 0.35f), shape)
-            .padding(18.dp)
-    ) {
-        Text("확인이 필요해요", color = NexusColors.Amber, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Text(text, color = NexusColors.Text, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 8.dp, bottom = 14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PillButton("거부", onDeny, Modifier.weight(1f), bg = NexusColors.Panel3, fg = NexusColors.Text)
-            PillButton("승인", onApprove, Modifier.weight(1f), bg = NexusColors.Amber, fg = Color.Black)
-        }
+private fun StepLine(s: StepLog) {
+    Row(Modifier.padding(vertical = 3.dp).fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Text("${s.n}.", color = NexusColors.Faint, fontSize = 12.sp, modifier = Modifier.padding(top = 1.dp, end = 6.dp))
+        GlyphIcon(if (s.ok) Glyph.CHECK else Glyph.CLOSE, if (s.ok) NexusColors.Green else NexusColors.Red, size = 13.dp, modifier = Modifier.padding(top = 2.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            buildString {
+                append(s.action)
+                val obs = s.observation.replace('\n', ' ').trim()
+                if (obs.isNotBlank()) append(" → ").append(obs.take(110))
+            },
+            color = if (s.ok) NexusColors.Text.copy(alpha = 0.82f) else NexusColors.Red.copy(alpha = 0.9f),
+            fontSize = 12.sp, lineHeight = 17.sp,
+        )
     }
 }
 

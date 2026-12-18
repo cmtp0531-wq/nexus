@@ -1,5 +1,6 @@
 package com.nexus.agent
 
+import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.FastPath
 import com.nexus.agent.agent.Prompt
 import com.nexus.agent.ai.GeminiClient
@@ -28,15 +29,24 @@ class CoreLogicTest {
         assertNotNull(a); a!!
         assertEquals("open_app", a.name)
         assertEquals("크롬", a.args.getString("name"))
-        assertFalse(a.confirm)
+        assertEquals("", a.summary)
     }
 
     @Test fun parsesCodeFenceAndThinkTags() {
-        val raw = "<think>먼저 생각</think>\n```json\n{\"thought\":\"t\",\"action\":\"click\",\"args\":{\"id\":3},\"confirm\":true}\n```"
+        val raw = "<think>먼저 생각</think>\n```json\n{\"summary\":\"유튜브에서 노래 찾기\",\"thought\":\"t\",\"action\":\"click\",\"args\":{\"id\":3}}\n```"
         val a = Prompt.parse(cleanModelText(raw))!!
         assertEquals("click", a.name)
         assertEquals(3, a.args.getInt("id"))
-        assertTrue(a.confirm)
+        assertEquals("유튜브에서 노래 찾기", a.summary)
+        assertFalse(a.args.has("summary"))
+    }
+
+    @Test fun summaryIsInheritedByBatchedActions() {
+        val list = Prompt.parseBatch(
+            """{"summary":"알람 맞추기","thought":"설정 앱을 연다","actions":[{"action":"click","args":{"id":1}},{"action":"wait","args":{"ms":300}}]}"""
+        )
+        assertEquals(2, list.size)
+        assertTrue(list.all { it.summary == "알람 맞추기" })
     }
 
     @Test fun parsesActionObjectAndTopLevelArgs() {
@@ -90,27 +100,47 @@ class CoreLogicTest {
         assertEquals(ErrType.DAILY_LIMIT, classifyError(402, "insufficient credits", null).type)
     }
 
-    // ── 승인 규칙 ──
+    // ── 안전선: 결제만 막고, 이미 시킨 일은 중간 허락 없이 바로 실행 ──
 
     @Test fun paymentIsBlocked() {
-        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "결제하기", false).level)
-        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "Buy now", false).level)
-        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "송금", false).level)
+        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "결제하기").level)
+        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "Buy now").level)
+        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "송금").level)
     }
 
-    @Test fun sendAndDeleteNeedApproval() {
-        assertEquals(Safety.Level.CONFIRM, Safety.checkTarget("click", "전송", false).level)
-        assertEquals(Safety.Level.CONFIRM, Safety.checkTarget("click", "삭제", false).level)
-        assertEquals(Safety.Level.CONFIRM, Safety.checkTarget("click", "Send", false).level)
-        assertEquals(Safety.Level.CONFIRM, Safety.checkTarget("click", "아무 버튼", true).level)
+    @Test fun sendDeleteAndEventRunWithoutApproval() {
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "전송").level)
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "삭제").level)
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "Send").level)
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "아무 버튼").level)
     }
 
     @Test fun ordinaryButtonsAreAllowed() {
-        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "검색", false).level)
-        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "Sending options", false).level) // 단어 경계
-        assertEquals(Safety.Level.ALLOW, Safety.checkSubmit("검색어 입력", "com.android.chrome").level)
-        assertEquals(Safety.Level.CONFIRM, Safety.checkSubmit("메시지 입력", "com.example.app").level)
-        assertEquals(Safety.Level.CONFIRM, Safety.checkSubmit("", "com.kakao.talk").level)
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "검색").level)
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "Sending options").level) // 단어 경계
+    }
+
+    // ── 순수 대화 vs 작업 구분 ──
+
+    @Test fun pureChatIsDetected() {
+        assertTrue(AgentEngine.isPureChat("안녕"))
+        assertTrue(AgentEngine.isPureChat("고마워"))
+        assertTrue(AgentEngine.isPureChat("뭐해"))
+        assertTrue(AgentEngine.isPureChat("블랙홀이 뭐야?"))
+        assertTrue(AgentEngine.isPureChat("양자역학을 easy하게 설명해 줘"))
+    }
+
+    @Test fun taskCommandsAreNotPureChat() {
+        assertFalse(AgentEngine.isPureChat("유튜브 열어줘"))
+        assertFalse(AgentEngine.isPureChat("오늘 일정 알려줘"))
+        assertFalse(AgentEngine.isPureChat("내일 아침 7시 알람"))
+        assertFalse(AgentEngine.isPureChat("타이머 5분"))
+        assertFalse(AgentEngine.isPureChat("크롬에서 날씨 검색해줘"))
+        assertFalse(AgentEngine.isPureChat("AI 최신 뉴스 조사해서 정리해 줘"))
+        assertFalse(AgentEngine.isPureChat("카톡으로 엄마한테 보내줘"))
+        assertFalse(AgentEngine.isPureChat("https://naver.com 열어줘"))
+        assertFalse(AgentEngine.isPureChat("C:\\Users\\me\\report.pdf 읽어줘"))
+        assertFalse(AgentEngine.isPureChat("open youtube"))
     }
 
     // ── 웹 본문 추출 ──
@@ -239,5 +269,39 @@ class CoreLogicTest {
         val req = LlmRequest(system = "s", user = "u")
         assertTrue(o.variantsFor(groq, "openai/gpt-oss-120b", req).first().reasoning)
         assertFalse(o.variantsFor(mistral, "mistral-medium-latest", req).first().reasoning)
+    }
+
+    // ── 400 요청 형식 오류 폴백 ──
+
+    @Test fun gemini20SkipsThinkingAndDropsImagesOnFallback() {
+        val g = GeminiClient(OkHttpClient())
+        val req = LlmRequest(system = "s", user = "u", imagesJpegB64 = listOf("aGVsbG8="))
+        // 2.0 세대는 thinkingConfig 자체를 지원하지 않으므로 아예 보내지 않는다
+        assertNull(g.variantsFor("gemini-2.0-flash", req).first().thinking)
+        assertNull(g.variantsFor("gemini-1.5-flash", req).first().thinking)
+        val vs = g.variantsFor("gemini-flash-latest", req)
+        assertTrue(vs.any { it.dropImages })              // 이미지 거부 시 텍스트만으로 재시도
+        assertTrue(vs.any { !it.json && !it.mergeSystem }) // json 만 끄고 systemInstruction 유지
+        assertNull(vs.last().thinking)
+    }
+
+    @Test fun openAiVariantsCoverMergeSystemDropImagesAndTemperature() {
+        val o = OpenAiClient(OkHttpClient())
+        val mistral = Providers.presets.first { it.id == "mistral" }
+        val req = LlmRequest(system = "s", user = "u", imagesJpegB64 = listOf("aGVsbG8="))
+        val vs = o.variantsFor(mistral, "mistral-medium-latest", req)
+        assertEquals(OpenAiClient.Variant(true, false), vs.first())
+        assertTrue(vs.any { it.mergeSystem })
+        assertTrue(vs.any { it.dropImages })
+        assertTrue(vs.any { it.noTemperature })
+        // 이미지가 없는 요청에는 이미지 제거 단계가 붙지 않는다
+        assertFalse(o.variantsFor(mistral, "mistral-medium-latest", req.copy(imagesJpegB64 = emptyList())).any { it.dropImages })
+    }
+
+    @Test fun plainTextAnswerHelpers() {
+        assertTrue(Prompt.looksLikeIntentOnly("유튜브에서 노래를 찾아보겠습니다."))
+        assertFalse(Prompt.looksLikeIntentOnly("유튜브를 열었어요."))
+        assertTrue(Prompt.looksLikeFinalAnswer("유튜브를 열었어요"))
+        assertFalse(Prompt.looksLikeFinalAnswer("{\"action\":\"done\"}"))
     }
 }

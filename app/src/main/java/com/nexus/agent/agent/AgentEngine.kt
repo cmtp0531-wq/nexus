@@ -38,13 +38,18 @@ data class AgentState(
     val status: String = "대기 중",
     val activeModel: String = "",
     val steps: List<StepLog> = emptyList(),
-    val pendingApproval: String? = null,
     val pendingQuestion: String? = null,
     val overlayResult: String? = null,
     val lastStatus: String = "",
     val startedAt: Long = 0L,
     /** 모델이 적어 둔 진행 메모 (끝낸 일 / 남은 일) */
     val progress: String = "",
+    /** 모델이 정리한 요청 핵심 한 줄 (클로드식 요청 정리). 작업 시작 시 명령으로 채우고 첫 응답에서 다듬는다. */
+    val requestSummary: String = "",
+    /** 지금 왜 이 행동을 하는지 — 현재 추론 한 문장 */
+    val thought: String = "",
+    /** 순수 대화 모드 (화면 조작 없이 짧은 대화만 — 작업 카드를 띄우지 않는다) */
+    val chatting: Boolean = false,
     /** 마지막으로 작업이 끝난 시각 (캐릭터 표정용) */
     val finishedAt: Long = 0L,
 )
@@ -63,8 +68,9 @@ class AgentEngine(private val app: NexusApp) {
     val chat: StateFlow<List<ChatItem>> = _chat
 
     private var job: Job? = null
-    private var approval: CompletableDeferred<Boolean>? = null
     private var question: CompletableDeferred<String>? = null
+    /** 직전 요청이 작업(화면 조작·도구 사용)이었는지 — "계속", "그거 눌러" 같은 이어 가기 판단용 */
+    private var lastWasTask = false
 
     private fun set(f: (AgentState) -> AgentState) { _state.value = f(_state.value) }
 
@@ -96,11 +102,8 @@ class AgentEngine(private val app: NexusApp) {
 
     fun stop() {
         job?.cancel(CancellationException("사용자가 중지함"))
-        approval?.complete(false)
         question?.cancel()
     }
-
-    fun resolveApproval(ok: Boolean) { approval?.complete(ok) }
 
     fun dismissOverlayResult() = set { it.copy(overlayResult = null) }
 
@@ -109,9 +112,148 @@ class AgentEngine(private val app: NexusApp) {
             .map { (if (it.role == Role.USER) "사용자" else "NEXUS") to it.text }
         addChat(ChatItem(Role.USER, goal))
         app.speaker.stop()
+        // 순수 대화(인사·잡담·일반 지식)는 화면 읽기·스크린샷·에이전트 프롬프트를 전혀 타지 않고 바로 대화 경로로
+        val pure = isPureChat(goal) && !(lastWasTask && looksLikeContinuation(goal))
+        lastWasTask = !pure
+        if (pure) {
+            _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true)
+            job = app.appScope.launch { runChat(goal, conversation) }
+            return
+        }
         val maxSteps = app.settings.maxSteps
-        _state.value = AgentState(running = true, goal = goal, maxSteps = maxSteps, status = "명령을 분석하는 중", startedAt = System.currentTimeMillis())
+        val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+        _state.value = AgentState(
+            running = true, goal = goal, maxSteps = maxSteps, status = "명령을 분석하는 중",
+            startedAt = System.currentTimeMillis(), requestSummary = summary,
+        )
         job = app.appScope.launch { run(goal, conversation, maxSteps) }
+    }
+
+    // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
+
+    /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. */
+    private val chatSystem = "너는 NEXUS다. 사용자와 자연스럽고 간결하게 한국어로 대화한다."
+
+    private fun buildChatUser(goal: String, conversation: List<Pair<String, String>>): String {
+        val sb = StringBuilder()
+        if (conversation.isNotEmpty()) {
+            sb.append("# 최근 대화\n")
+            conversation.takeLast(6).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(600)).append('\n') }
+            sb.append('\n')
+        }
+        sb.append("사용자: ").append(goal)
+        return sb.toString()
+    }
+
+    /** 화면·도구를 전혀 쓰지 않는 대화: 접근성 트리·스크린샷·에이전트 프롬프트 없이 1회 LLM 호출로 답한다. */
+    private suspend fun runChat(goal: String, conversation: List<Pair<String, String>>) {
+        val startedAt = System.currentTimeMillis()
+        var finalText = ""
+        var status = "failed"
+        var model = ""
+        try {
+            withTimeout(60_000L) {
+                app.router.prewarm()
+                val reply = app.router.complete(
+                    hedgeAfterMs = 8_000L,
+                    attemptTimeoutMs = 30_000L,
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}") } },
+                ) { item ->
+                    set { it.copy(activeModel = item.modelId) }
+                    LlmRequest(
+                        system = chatSystem,
+                        user = buildChatUser(goal, conversation),
+                        temperature = 0.7,
+                        maxTokens = 1400,
+                        json = false,
+                    )
+                }
+                model = app.catalog.labelFor(reply.item)
+                finalText = reply.text.trim()
+                status = "done"
+            }
+        } catch (e: TimeoutCancellationException) {
+            finalText = "대화 응답이 너무 늦어요. 잠시 뒤에 다시 말해 줘."
+        } catch (e: CancellationException) {
+            status = "stopped"
+            finalText = "대화를 멈췄어요."
+        } catch (e: LlmException) {
+            finalText = e.message ?: "AI 모델 호출 실패"
+        } catch (e: Exception) {
+            finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+        } finally {
+            finishChat(finalText, status, model, startedAt)
+        }
+    }
+
+    private fun finishChat(text: String, status: String, model: String, startedAt: Long) {
+        val answer = text.ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = model))
+        set {
+            it.copy(
+                running = false, chatting = false, activeModel = "",
+                status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
+                lastStatus = status, finishedAt = System.currentTimeMillis(),
+            )
+        }
+        if (status != "stopped" && app.settings.voiceFeedback != "off") {
+            app.speaker.say(answer.take(600), flush = true, onDone = {
+                if (app.settings.continuousVoice) app.speaker.requestListen()
+            })
+        }
+    }
+
+    companion object {
+        /** 이 말들이 있으면 화면 조작·기기 제어·웹 검색·파일·일정·알람이 필요한 작업으로 본다. */
+        private val chatActionWords = listOf(
+            // 화면·기기
+            "화면", "앱", "어플", "설정", "기기", "태블릿", "알람", "타이머", "일정", "캘린더", "리마인더",
+            "파일", "폴더", "다운로드", "저장", "사진", "캡처", "스크린샷", "배터리", "와이파이", "블루투스", "볼륨", "밝기", "잠금",
+            // 화면 조작
+            "눌러", "누르", "클릭", "탭해", "스크롤", "열어", "실행해", "실행시켜", "켜줘", "켜 줘", "꺼줘", "꺼 줘", "끄고", "재생", "틀어", "일시정지",
+            // 웹·검색
+            "검색", "조사", "찾아줘", "찾아봐", "알아봐", "뉴스", "기사", "사이트", "페이지", "링크", "유튜브", "크롬", "네이버", "웹", "인터넷",
+            // 전송·작성·등록
+            "보내", "전송", "문자", "카톡", "메시지", "댓글", "게시", "업로드", "등록", "올려", "예약", "주문", "결제", "구매", "송금", "삭제", "지워",
+            "작성", "써줘", "적어줘", "메모해", "메모장", "기억해", "리마인드",
+            // 실시간 정보 (검색이 필요)
+            "날씨", "환율", "주가", "실시간", "최신",
+        )
+        private val chatActionAscii = listOf(
+            "open", "click", "tap", "scroll", "search", "play", "send", "delete", "remove", "upload", "download",
+            "timer", "alarm", "weather", "news",
+        )
+        private val chatActionPatterns = listOf(
+            Regex("https?://", RegexOption.IGNORE_CASE),
+            Regex("www\\.", RegexOption.IGNORE_CASE),
+            Regex("[A-Za-z]:\\\\"),
+            Regex("[/\\\\][\\w.-]+\\.[A-Za-z0-9]{2,}"),
+            Regex("\\.(apk|pdf|txt|docx?|xlsx?|pptx?|zip|png|jpe?g|mp3|mp4)\\b", RegexOption.IGNORE_CASE),
+        )
+
+        /**
+         * 화면 조작·기기 제어·웹 검색/파일/일정/알람이 전혀 필요 없는 순수 대화인가.
+         * 인사(안녕), 감사(고마워), 잡담(뭐해), 일반 지식 질문/설명만 true. 작업 의도가 조금이라도 보이면 false.
+         */
+        fun isPureChat(goal: String): Boolean {
+            val t = goal.trim()
+            if (t.isEmpty()) return false
+            val lower = t.lowercase()
+            if (chatActionWords.any { lower.contains(it) }) return false
+            if (chatActionAscii.any { Regex("\\b" + Regex.escape(it) + "\\b").containsMatchIn(lower) }) return false
+            if (chatActionPatterns.any { it.containsMatchIn(t) }) return false
+            return true
+        }
+    }
+
+    private val continuationWords = listOf(
+        "계속", "이어서", "그다음", "그 다음", "다음 거", "거기서", "그거", "그걸", "그 화면", "아까 거", "방금 거", "다시 해", "한 번 더", "한번 더",
+    )
+
+    /** 직전 작업의 이어 가기(예: "그거 눌러", "계속")라면 대화가 아니라 작업으로 넘긴다. */
+    private fun looksLikeContinuation(goal: String): Boolean {
+        val t = goal.trim()
+        return t.length <= 20 && continuationWords.any { t.contains(it) }
     }
 
     // ─────────── 실행 루프 ───────────
@@ -184,6 +326,9 @@ class AgentEngine(private val app: NexusApp) {
         // 한 작업 안에서는 마지막으로 잘 답한 모델을 계속 쓴다 (모델이 자꾸 바뀌며 했던 일을 반복하는 문제 방지)
         var sticky: String? = null
         var progress = ""
+        var requestSummary = _state.value.requestSummary.ifBlank {
+            goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+        }
         val doneCache = HashMap<String, Pair<Int, String>>()
         var leftApp = false
 
@@ -263,10 +408,24 @@ class AgentEngine(private val app: NexusApp) {
                     // 3) 응답 해석 — 단일 형식 {"action":...} 과 묶음 형식 {"actions":[...]} 모두
                     val actions = Prompt.parseBatch(reply.text)
                     if (actions.isEmpty()) {
+                        val plain = reply.text.trim()
+                        val hadWork = steps.any { it.action != "형식오류" }
+                        val noBraces = !plain.contains('{') && !plain.contains('}')
+                        // JSON 대신 일반 텍스트로 답한 경우: 첫 턴이거나 이미 형식오류로 한 번 되물었거나 최종 답처럼 보이면
+                        // 무작정 "형식오류"로 3번 돌지 않고 그대로 답으로 쓴다.
+                        val softAccept = noBraces && plain.length > 1 && !Prompt.looksLikeIntentOnly(plain) &&
+                            (!hadWork || parseFails >= 1 || Prompt.looksLikeFinalAnswer(plain))
+                        if (softAccept) {
+                            steps += StepLog(n, "", "답변", "", plain.take(200), modelLabel, reply.ms, true)
+                            publishSteps(steps)
+                            finalText = plain
+                            status = "done"
+                            return@withTimeout
+                        }
                         parseFails++
                         steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${reply.text.take(200)}", modelLabel, reply.ms, false)
                         publishSteps(steps)
-                        warnings.clear(); warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"thought\":..., \"progress\":..., \"action\":..., \"args\":{...}} JSON 하나만 출력하라."
+                        warnings.clear(); warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"summary\":...,\"thought\":...,\"action\":...,\"args\":{...}} JSON 하나만 출력하라."
                         if (parseFails >= 3) {
                             // 대화형 답을 JSON 없이 준 경우라면 그대로 답으로 쓴다
                             if (steps.size <= 3 && reply.text.length > 2) { finalText = reply.text; status = "done"; return@withTimeout }
@@ -279,7 +438,13 @@ class AgentEngine(private val app: NexusApp) {
                     warnings.clear()
                     val head = actions.first()
                     if (head.progress.isNotBlank()) progress = head.progress
-                    set { it.copy(status = head.thought.ifBlank { head.name }.take(160), progress = progress) }
+                    if (head.summary.isNotBlank()) requestSummary = head.summary.take(160)
+                    set {
+                        it.copy(
+                            status = head.thought.ifBlank { head.name }.take(160), progress = progress,
+                            thought = head.thought.take(240), requestSummary = requestSummary,
+                        )
+                    }
                     if (app.settings.voiceFeedback == "progress" && head.thought.isNotBlank() && head.name !in setOf("done", "fail")) {
                         app.speaker.say(head.thought.take(60), flush = true)
                     }
@@ -385,7 +550,6 @@ class AgentEngine(private val app: NexusApp) {
         } catch (e: Exception) {
             finalText = "오류로 멈췄습니다: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
         } finally {
-            approval = null
             question = null
             finish(goal, finalText, status, steps, startedAt, leftApp)
         }
@@ -402,7 +566,7 @@ class AgentEngine(private val app: NexusApp) {
         val ownFront = svc?.let { runCatching { it.snapshot().ownAppInFront }.getOrNull() } ?: true
         set {
             it.copy(
-                running = false, pendingApproval = null, pendingQuestion = null, activeModel = "",
+                running = false, pendingQuestion = null, activeModel = "",
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                 lastStatus = status,
                 finishedAt = System.currentTimeMillis(),
@@ -423,18 +587,7 @@ class AgentEngine(private val app: NexusApp) {
 
     private fun nowText(): String = SimpleDateFormat("yyyy-MM-dd (E) HH:mm", Locale.KOREAN).format(Date())
 
-    // ─────────── 승인·질문 ───────────
-
-    private suspend fun askApproval(text: String): Boolean {
-        val d = CompletableDeferred<Boolean>()
-        approval = d
-        set { it.copy(pendingApproval = text, status = "승인 기다리는 중") }
-        if (app.settings.voiceFeedback != "off") app.speaker.say("승인이 필요합니다. " + text.take(80), flush = true)
-        val ok = withTimeoutOrNull(120_000L) { d.await() } ?: false
-        approval = null
-        set { it.copy(pendingApproval = null) }
-        return ok
-    }
+    // ─────────── 질문 (중간 승인 대기는 없다: 시킨 일은 바로 실행한다) ───────────
 
     private suspend fun askUser(q: String): String? {
         val d = CompletableDeferred<String>()
@@ -461,18 +614,12 @@ class AgentEngine(private val app: NexusApp) {
     private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? =
         if (snap == null || id == null) null else snap.elements.getOrNull(id)
 
-    private fun appLabel(snap: ScreenSnapshot?) = snap?.packageName.orEmpty()
-
-    private suspend fun gate(action: AgentAction, target: String, snap: ScreenSnapshot?, describe: String): ExecResult? {
-        val v = Safety.checkTarget(action.name, target, action.confirm)
-        return when (v.level) {
-            Safety.Level.BLOCK -> ExecResult(false, "차단됨: ${v.reason} 사용자에게 직접 하도록 안내하고 done 으로 마무리하라.")
-            Safety.Level.CONFIRM -> {
-                val ok = askApproval("$describe\n(${v.reason}, 앱: ${appLabel(snap)})")
-                if (ok) null else ExecResult(false, "사용자가 거부했거나 응답이 없어 실행하지 않음: $describe")
-            }
-            Safety.Level.ALLOW -> null
-        }
+    /** 결제·구매·송금만 막는다. 전송·삭제 등은 사용자가 이미 시킨 일이라 중간 허락 없이 바로 실행한다. */
+    private fun gate(target: String): ExecResult? {
+        val v = Safety.checkTarget("click", target)
+        return if (v.level == Safety.Level.BLOCK) {
+            ExecResult(false, "차단됨: ${v.reason} 사용자에게 직접 하도록 안내하고 done 으로 마무리하라.")
+        } else null
     }
 
     private suspend fun execute(a: AgentAction, snap: ScreenSnapshot?): ExecResult {
@@ -522,13 +669,8 @@ class AgentEngine(private val app: NexusApp) {
                 "add_event" -> {
                     val title = strArg("title", "name")
                     val start = strArg("start", "begin", "datetime")
-                    val ok = askApproval("일정 등록: '$title'\n시작: $start" + strArg("end").let { if (it.isNotBlank()) "\n끝: $it" else "" } +
-                        strArg("location").let { if (it.isNotBlank()) "\n장소: $it" else "" })
-                    if (!ok) ExecResult(false, "사용자가 일정 등록을 거부함")
-                    else {
-                        val (r, msg) = DeviceTools.addEvent(ctx, title, start, strArg("end").ifBlank { null }, strArg("location"), strArg("description", "memo"))
-                        ExecResult(r, msg, uiAction = msg.contains("열었습니다"))
-                    }
+                    val (r, msg) = DeviceTools.addEvent(ctx, title, start, strArg("end").ifBlank { null }, strArg("location"), strArg("description", "memo"))
+                    ExecResult(r, msg, uiAction = msg.contains("열었습니다"))
                 }
                 "set_alarm" -> {
                     val (ok, msg) = DeviceTools.setAlarm(ctx, intArg("hour") ?: 7, intArg("minute", "minutes") ?: 0, strArg("message", "label"))
@@ -562,7 +704,7 @@ class AgentEngine(private val app: NexusApp) {
                     needSvc()?.let { return it }
                     val el = elementAt(snap, intArg("id", "index"))
                         ?: return ExecResult(false, "번호 ${args.opt("id")} 요소가 현재 화면에 없음. 현재 화면 목록의 번호를 다시 확인하라.")
-                    gate(a, el.text, snap, "'${el.text.ifBlank { el.role }}' ${if (a.name == "click") "누르기" else "길게 누르기"}")?.let { return it }
+                    gate(el.text)?.let { return it }
                     val ok = if (a.name == "click") clickNode(svc!!, el) else {
                         el.node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) ||
                             svc!!.longPress(el.bounds.exactCenterX(), el.bounds.exactCenterY())
@@ -575,7 +717,7 @@ class AgentEngine(private val app: NexusApp) {
                     val nx = (intArg("x") ?: 500).coerceIn(0, 1000); val ny = (intArg("y") ?: 500).coerceIn(0, 1000)
                     val px = nx * w / 1000f; val py = ny * h / 1000f
                     val under = snap?.elements?.filter { it.bounds.contains(px.toInt(), py.toInt()) }?.minByOrNull { it.bounds.width() * it.bounds.height() }
-                    gate(a, under?.text.orEmpty(), snap, "화면 (${nx},${ny}) 누르기" + (under?.let { " ('${it.text.take(30)}')" } ?: ""))?.let { return it }
+                    gate(under?.text.orEmpty())?.let { return it }
                     val ok = svc.tap(px, py)
                     ExecResult(ok, if (ok) "(${nx},${ny}) 누름" else "누르기 실패", uiAction = true)
                 }
@@ -604,13 +746,9 @@ class AgentEngine(private val app: NexusApp) {
                     val ok = target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
                     var msg = if (ok) "입력함: \"${text.take(60)}\"" else "입력 실패 (이 입력창은 직접 입력을 막을 수 있음)"
                     if (ok && args.optBoolean("submit")) {
-                        val label = el?.text ?: target.hintText?.toString().orEmpty()
-                        val v = Safety.checkSubmit(label, snap?.packageName.orEmpty())
-                        val allowed = v.level == Safety.Level.ALLOW || askApproval("입력한 글 전송: \"${text.take(80)}\"\n(${v.reason}, 앱: ${appLabel(snap)})")
-                        msg += if (!allowed) " · 전송은 사용자가 거부함" else {
-                            val sent = target.performAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                            if (sent) " · 엔터(제출)함" else " · 엔터 실패 (검색/전송 버튼을 눌러라)"
-                        }
+                        // 전송·검색 엔터도 사용자가 시킨 일의 일부이므로 바로 실행한다
+                        val sent = target.performAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        msg += if (sent) " · 엔터(제출)함" else " · 엔터 실패 (검색/전송 버튼을 눌러라)"
                     }
                     ExecResult(ok, msg, uiAction = true)
                 }

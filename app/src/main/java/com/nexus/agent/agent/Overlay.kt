@@ -129,24 +129,14 @@ class Overlay(private val svc: AccessibilityService) {
     /** 에이전트 상태에 맞춰 패널을 다시 그린다 (메인 스레드에서 호출). */
     fun render(s: AgentState) {
         val app = NexusApp.instance
-        val visible = app.settings.showOverlay && (s.running || s.pendingApproval != null || s.pendingQuestion != null || s.overlayResult != null)
+        // 순수 대화(chatting)는 오버레이를 띄우지 않는다
+        val visible = app.settings.showOverlay && !s.chatting && (s.running || s.pendingQuestion != null || s.overlayResult != null)
         if (!visible) { detach(); return }
         build()
         val r = root ?: return
 
         val key: String
         when {
-            s.pendingApproval != null -> {
-                key = "approval:${s.pendingApproval}"
-                titleView.text = "⚠ NEXUS 승인 요청"
-                bodyView.text = s.pendingApproval
-                if (key != lastKey) {
-                    buttons.removeAllViews()
-                    buttons.addView(button("거부", "#2C2C2E") { app.agent.resolveApproval(false) })
-                    buttons.addView(button("승인", "#5B66C9") { app.agent.resolveApproval(true) })
-                    buttons.addView(button("중지", "#C0322B") { app.agent.stop() })
-                }
-            }
             s.pendingQuestion != null -> {
                 key = "question:${s.pendingQuestion}"
                 titleView.text = "? NEXUS 질문"
@@ -160,7 +150,7 @@ class Overlay(private val svc: AccessibilityService) {
             s.running -> {
                 key = "running"
                 titleView.text = "● NEXUS  ${s.stepNo}/${s.maxSteps}" + if (s.activeModel.isNotBlank()) "  · ${s.activeModel.take(28)}" else ""
-                bodyView.text = s.status.take(160)
+                bodyView.text = (if (s.requestSummary.isNotBlank()) s.requestSummary.take(120) + "\n" else "") + s.status.take(160)
                 if (key != lastKey) {
                     buttons.removeAllViews()
                     buttons.addView(button("중지", "#C0322B") { app.agent.stop() })
