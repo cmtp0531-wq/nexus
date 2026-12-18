@@ -16,15 +16,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -38,10 +38,11 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * NEXUS 의 얼굴 캐릭터 — 절제된 도형 느낌의 미래형 AI 코어.
- * 어두운 유리질 팔각 베이스 위에 얇은 궤도 링과 회전하는 다이아몬드 실루엣, 중앙의 부드러운 코어,
- * 미니멀한 기하학적 눈과 파형 인디케이터. 상태(대기·듣기·생각·작업·말하기·완료·실패·확인 필요·졸림)에 따라
- * 링·아크·코어 색과 움직임이 바뀐다. 화면을 만지면 눈이 손가락을 따라오고, 톡 치면 꿈틀한다.
+ * NEXUS 의 캐릭터 — 표정 없는 쿨메탈 입체 구.
+ * 아주 약간 남색이 도는 차가운 회색 금속 구를 다단계 방사형 그라디언트(스페큘러 하이라이트·곡면 음영·
+ * 반대편 바운스 라이트·내부 코어 반사)로 그린다. 얼굴(눈·입)은 어떤 상태에서도 그리지 않으며,
+ * 상태(대기·듣기·생각·작업·말하기·완료·실패·확인 필요·졸림)는 구를 둘러싼 절제된 빛·링·궤도 아크로만 구분한다.
+ * 화면을 만지면 하이라이트와 내부 코어 반사가 손가락 쪽으로 살짝 기울고, 톡 치면 꿈틀한다.
  */
 enum class Mood(val color: Color, val label: String) {
     IDLE(Color(0xFF8C9EFF), "대기"),
@@ -94,6 +95,17 @@ private class Physics {
 
     companion object { const val BLINK = 0.17f }
 }
+
+// ── 쿨메탈 팔레트: 차가운 회색 + 아주 약간의 남색(슬레이트·건메탈 네이비) ──
+private val MetalHi = Color(0xFFD8E0EC)
+private val MetalLight = Color(0xFFA2AEC1)
+private val MetalMid = Color(0xFF6A7488)
+private val MetalDeep = Color(0xFF434E63)
+private val MetalShade = Color(0xFF1B2230)
+private val MetalInk = Color(0xFF0C1018)
+private val MetalRim = Color(0xFF56657D)
+private val MetalNavy = Color(0xFF1A2540)
+private val IceBlue = Color(0xFFA8CBE8)
 
 @Composable
 fun NexiCharacter(
@@ -165,7 +177,7 @@ fun NexiCharacter(
 private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: Float, touch: Offset?, lookDown: Boolean) {
     ph.t += dt
     val t = ph.t
-    // 눈 깜빡임 (가끔 두 번 연속)
+    // 눈 깜빡임 스프링 (표정은 그리지 않지만 기존 물리 필드는 그대로 유지)
     if (mood != Mood.SLEEPY) {
         if (ph.blinkT < 0f && t > ph.blinkAt) ph.blinkT = 0f
         if (ph.blinkT >= 0f) {
@@ -176,7 +188,7 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
             }
         }
     }
-    // 시선
+    // 시선 → 스페큘러 하이라이트·내부 코어 반사의 기울기
     if (t > ph.wanderAt) {
         ph.wx = (Random.nextFloat() * 2f - 1f) * 0.55f
         ph.wy = (Random.nextFloat() * 2f - 1f) * 0.3f
@@ -196,7 +208,7 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
     ph.gx.step(tx, dt, 70f, 13f)
     ph.gy.step(ty, dt, 70f, 13f)
 
-    // 좌우 아크: 듣기·확인 필요면 위로 쫑긋, 속상하거나 졸리면 아래로 처짐. 소리 크기에 맞춰 살랑.
+    // 좌우 궤도 아크: 듣기·확인 필요면 위로 쫑긋, 속상하거나 졸리면 아래로 처짐. 소리 크기에 맞춰 살랑.
     val earBase = when (mood) {
         Mood.LISTENING -> -0.16f
         Mood.ALERT -> -0.12f
@@ -245,177 +257,260 @@ private fun DrawScope.drawNexi(ph: Physics, mood: Mood, color: Color, level: Flo
     val breath = 1f + sin(t * speed) * 0.012f
     val sy = breath * (1f + ph.squash.x)
     val sx = 1f - ph.squash.x * 0.6f
+    val sr = r * 0.90f
+    val gx = ph.gx.x.coerceIn(-1f, 1f)
+    val gy = ph.gy.x.coerceIn(-1f, 1f)
+    val m = ph.mouth.x
+    val matte = if (mood == Mood.SAD || mood == Mood.SLEEPY) 0.42f else 1f
 
-    val pulse = when (mood) {
-        Mood.SPEAKING -> 0.8f + ph.mouth.x * 0.4f
-        Mood.ALERT -> 0.85f + 0.25f * sin(t * 6f)
-        Mood.SLEEPY -> 0.5f
-        Mood.SAD -> 0.62f
-        else -> 0.9f + 0.1f * sin(t * speed)
-    }
+    // 상태별 빛의 세기 (구 질감 위에 절제된 빛으로만 표현)
+    val glow = when (mood) {
+        Mood.SPEAKING -> 0.58f + m * 0.42f
+        Mood.HAPPY -> 0.86f + 0.14f * sin(t * 8f)
+        Mood.LISTENING -> 0.76f + level * 0.24f
+        Mood.THINKING -> 0.70f + 0.08f * sin(t * 4f)
+        Mood.WORKING -> 0.70f + 0.10f * sin(t * 6f)
+        Mood.ALERT -> 0.82f + 0.18f * sin(t * 6f)
+        Mood.SLEEPY -> 0.30f
+        Mood.SAD -> 0.36f
+        else -> 0.62f + 0.06f * sin(t * speed)
+    }.coerceIn(0f, 1.2f)
+    val accent = if (mood == Mood.SAD || mood == Mood.SLEEPY) lerp(IceBlue, color, 0.15f) else lerp(IceBlue, color, 0.28f)
 
-    // ── 바탕 빛 ──
+    // ── 0. 배경광과 바닥 그림자 ──
     drawCircle(
         Brush.radialGradient(
-            listOf(color.copy(alpha = 0.20f * pulse), color.copy(alpha = 0.055f * pulse), Color.Transparent),
+            0.00f to MetalRim.copy(alpha = 0.22f * glow),
+            0.45f to MetalNavy.copy(alpha = 0.12f * glow),
+            1.00f to Color.Transparent,
             center = center, radius = r * 2.5f
         ),
         radius = r * 2.5f, center = center
     )
-    // 듣는 중: 퍼져 나가는 얇은 물결 3겹
-    if (mood == Mood.LISTENING) {
-        for (i in 0..2) {
-            val p = (t * 0.7f + i / 3f) % 1f
-            drawCircle(
-                color.copy(alpha = (1f - p) * (0.22f + level * 0.3f)),
-                radius = r * (1.10f + p * (1.0f + level * 0.45f)), center = center,
-                style = Stroke(width = r * 0.012f + 1f)
-            )
-        }
-    }
-    // 완료: 바깥으로 한 번 퍼지는 얇은 링
-    if (happy) {
-        val p = (t * 1.6f) % 1f
-        drawCircle(
-            color.copy(alpha = (1f - p) * 0.32f), radius = r * (1.05f + p * 0.55f), center = center,
-            style = Stroke(width = r * 0.014f + 1f)
-        )
-    }
-    // 바닥 그림자 빛
     drawOval(
-        Brush.radialGradient(listOf(color.copy(alpha = 0.20f), Color.Transparent), center = Offset(cx, cy + r * 1.06f), radius = r * 0.9f),
-        topLeft = Offset(cx - r * 0.85f, cy + r * 0.92f), size = Size(r * 1.7f, r * 0.24f)
+        Brush.radialGradient(
+            0.00f to Color(0xFF05070C).copy(alpha = 0.62f),
+            1.00f to Color.Transparent,
+            center = Offset(cx, cy + sr * 1.02f), radius = sr * 0.95f
+        ),
+        topLeft = Offset(cx - sr * 0.95f, cy + sr * 0.88f), size = Size(sr * 1.9f, sr * 0.28f)
     )
 
     withTransform({ scale(sx, sy, pivot = Offset(cx, cy + r * 0.92f)) }) {
-        // ── 1. 바깥 궤도 링: 얇은 원 + 좌우 아크(earL/earR 스프링으로 위로 쫑긋 / 아래로 처짐) ──
-        val orbitR = r * 1.02f
-        drawCircle(color.copy(alpha = 0.13f), radius = orbitR, center = center, style = Stroke(width = r * 0.010f))
-        val degL = ph.earL.x * 57.3f
-        val degR = ph.earR.x * 57.3f
-        val arcSweep = 34f
-        val arcCenterL = 180f - degL   // 양수(처짐)면 왼쪽 아래(135° 쪽)로
-        val arcCenterR = degR          // 양수(처짐)면 오른쪽 아래(45° 쪽)로
+        // ── 1. 상태 표현: 구 바깥으로 퍼지는 빛·궤도 아크 ──
+        if (mood == Mood.LISTENING) {
+            for (i in 0..2) {
+                val p = (t * 0.7f + i / 3f) % 1f
+                drawCircle(
+                    accent.copy(alpha = (1f - p) * (0.26f + level * 0.32f)),
+                    radius = sr * (1.08f + p * (0.72f + level * 0.36f)), center = center,
+                    style = Stroke(width = sr * 0.012f + 1f)
+                )
+            }
+        }
+        if (happy) {
+            val p = (t * 1.6f) % 1f
+            drawCircle(
+                lerp(MetalHi, accent, 0.35f).copy(alpha = (1f - p) * 0.42f),
+                radius = sr * (1.05f + p * 0.55f), center = center,
+                style = Stroke(width = sr * 0.016f + 1f)
+            )
+        }
+
+        val orbitR = sr * 1.12f
         val arcTopLeft = Offset(cx - orbitR, cy - orbitR)
         val arcSize = Size(orbitR * 2f, orbitR * 2f)
-        drawArc(color.copy(alpha = 0.78f), arcCenterL - arcSweep / 2f, arcSweep, false, arcTopLeft, arcSize,
-            style = Stroke(width = r * 0.026f, cap = StrokeCap.Round))
-        drawArc(color.copy(alpha = 0.78f), arcCenterR - arcSweep / 2f, arcSweep, false, arcTopLeft, arcSize,
-            style = Stroke(width = r * 0.026f, cap = StrokeCap.Round))
-        // 아크 위를 떠다니는 작은 다이아몬드 서브도형
-        drawDiamond(polar(cx, cy, orbitR, arcCenterL), r * 0.052f, lerp(color, Color.White, 0.6f))
-        drawDiamond(polar(cx, cy, orbitR, arcCenterR), r * 0.052f, lerp(color, Color.White, 0.6f))
+        when (mood) {
+            Mood.IDLE -> {
+                // 아주 얇은 미세 림 + 느리게 도는 한 줄기 실광
+                drawCircle(MetalRim.copy(alpha = 0.20f + 0.05f * sin(t * speed)), radius = orbitR, center = center, style = Stroke(width = sr * 0.012f))
+                val a = (t * 16f) % 360f
+                drawArc(MetalHi.copy(alpha = 0.42f), a, 46f, false, arcTopLeft, arcSize, style = Stroke(width = sr * 0.018f, cap = StrokeCap.Round))
+            }
+            Mood.LISTENING -> {
+                // 얇은 슬레이트-아이스블루 궤도 아크 2개가 earL/earR 스프링으로 쫑긋
+                drawCircle(MetalRim.copy(alpha = 0.14f), radius = orbitR, center = center, style = Stroke(width = sr * 0.010f))
+                val degL = ph.earL.x * 57.3f
+                val degR = ph.earR.x * 57.3f
+                val arcSweep = 34f
+                val arcCenterL = 180f - degL
+                val arcCenterR = degR
+                drawArc(accent.copy(alpha = 0.86f), arcCenterL - arcSweep / 2f, arcSweep, false, arcTopLeft, arcSize, style = Stroke(width = sr * 0.028f, cap = StrokeCap.Round))
+                drawArc(accent.copy(alpha = 0.86f), arcCenterR - arcSweep / 2f, arcSweep, false, arcTopLeft, arcSize, style = Stroke(width = sr * 0.028f, cap = StrokeCap.Round))
+                drawDiamond(polar(cx, cy, orbitR, arcCenterL), sr * 0.052f, lerp(accent, Color.White, 0.6f))
+                drawDiamond(polar(cx, cy, orbitR, arcCenterR), sr * 0.052f, lerp(accent, Color.White, 0.6f))
+            }
+            Mood.THINKING -> {
+                // 구 둘레를 도는 얇고 날렵한 메탈릭 궤도 아크
+                drawCircle(MetalRim.copy(alpha = 0.15f), radius = orbitR, center = center, style = Stroke(width = sr * 0.011f))
+                val a = (t * 150f) % 360f
+                drawArc(lerp(MetalHi, accent, 0.30f).copy(alpha = 0.90f), a, 78f, false, arcTopLeft, arcSize, style = Stroke(width = sr * 0.030f, cap = StrokeCap.Round))
+                drawArc(MetalRim.copy(alpha = 0.75f), (a + 172f) % 360f, 52f, false, arcTopLeft, arcSize, style = Stroke(width = sr * 0.022f, cap = StrokeCap.Round))
+                for (i in 0..2) {
+                    val ang = t * 1.8f + i * (2f * PI.toFloat() / 3f)
+                    drawCircle(lerp(MetalHi, accent, 0.45f).copy(alpha = 0.85f), sr * 0.024f, Offset(cx + cos(ang) * orbitR, cy + sin(ang) * orbitR))
+                }
+            }
+            Mood.WORKING -> {
+                drawCircle(MetalRim.copy(alpha = 0.15f), radius = orbitR, center = center, style = Stroke(width = sr * 0.011f))
+                val a = (t * 230f) % 360f
+                drawArc(lerp(MetalHi, accent, 0.35f).copy(alpha = 0.92f), a, 86f, false, arcTopLeft, arcSize, style = Stroke(width = sr * 0.030f, cap = StrokeCap.Round))
+                drawArc(MetalHi.copy(alpha = 0.70f), (a + 130f) % 360f, 54f, false, arcTopLeft, arcSize, style = Stroke(width = sr * 0.020f, cap = StrokeCap.Round))
+                drawArc(MetalRim.copy(alpha = 0.75f), (a + 236f) % 360f, 46f, false, arcTopLeft, arcSize, style = Stroke(width = sr * 0.020f, cap = StrokeCap.Round))
+            }
+            Mood.SPEAKING -> {
+                // mouth 스프링 값에 맞춰 테두리 림이 맥박치듯 숨쉼 (얼굴/입 아님)
+                drawCircle(lerp(MetalHi, accent, 0.35f).copy(alpha = 0.16f + m * 0.30f), radius = orbitR, center = center, style = Stroke(width = sr * 0.014f + sr * 0.010f * m))
+            }
+            Mood.HAPPY -> {
+                drawCircle(lerp(MetalHi, accent, 0.35f).copy(alpha = 0.36f + 0.10f * sin(t * 8f)), radius = orbitR, center = center, style = Stroke(width = sr * 0.018f))
+            }
+            Mood.ALERT -> {
+                drawCircle(accent.copy(alpha = 0.40f + 0.22f * sin(t * 6f)), radius = orbitR, center = center, style = Stroke(width = sr * 0.020f))
+            }
+            Mood.SAD, Mood.SLEEPY -> {
+                drawCircle(MetalRim.copy(alpha = 0.12f), radius = orbitR, center = center, style = Stroke(width = sr * 0.011f))
+            }
+        }
 
-        // ── 2. 어두운 유리질 팔각 베이스 ──
-        val baseR = r * 0.88f
-        val base = roundedPolygon(cx, cy, baseR, sides = 8, rotDeg = 22.5f, corner = r * 0.11f)
-        drawPath(base, Brush.verticalGradient(
-            listOf(Color(0xFF1B1F29), Color(0xFF0C0E14)),
-            startY = cy - baseR, endY = cy + baseR
-        ))
-        drawPath(base, Color.White.copy(alpha = 0.05f), style = Stroke(width = r * 0.012f, join = StrokeJoin.Round))
-        drawPath(base, color.copy(alpha = 0.34f), style = Stroke(width = r * 0.012f, join = StrokeJoin.Round))
-        // 위쪽 유리 하이라이트
+        // ── 2. 쿨메탈 입체 구 ──
+        val spherePath = Path().apply { addOval(Rect(cx - sr, cy - sr, cx + sr, cy + sr)) }
+        clipPath(spherePath) {
+            // 2-1) 기본 곡면 음영 — 좌상단 광원에서 곡면을 따라 어두워진다
+            val litC = Offset(cx - sr * 0.30f + gx * sr * 0.10f, cy - sr * 0.36f + gy * sr * 0.09f)
+            val bodyR = sr * 1.55f
+            drawCircle(
+                Brush.radialGradient(
+                    0.00f to lerp(MetalHi, Color.White, 0.06f),
+                    0.16f to MetalHi,
+                    0.30f to MetalLight,
+                    0.46f to MetalMid,
+                    0.64f to MetalDeep,
+                    0.82f to MetalShade,
+                    1.00f to MetalInk,
+                    center = litC, radius = bodyR
+                ),
+                radius = sr, center = center
+            )
+            // 2-2) 가장자리 음영 — 빛 반대쪽 림을 깊게
+            drawCircle(
+                Brush.radialGradient(
+                    0.00f to Color.Transparent,
+                    0.56f to Color.Transparent,
+                    0.76f to MetalNavy.copy(alpha = 0.30f),
+                    0.90f to MetalInk.copy(alpha = 0.72f),
+                    1.00f to Color(0xFF070A10).copy(alpha = 0.94f),
+                    center = litC, radius = bodyR
+                ),
+                radius = sr, center = center
+            )
+            // 2-3) 반대편 바운스 라이트(림 리플렉션) — 우하단의 은은한 반사
+            val bounceC = Offset(cx + sr * 0.50f + gx * sr * 0.06f, cy + sr * 0.56f + gy * sr * 0.05f)
+            drawCircle(
+                Brush.radialGradient(
+                    0.00f to MetalRim.copy(alpha = 0.60f * matte),
+                    0.45f to MetalNavy.copy(alpha = 0.34f * matte),
+                    1.00f to Color.Transparent,
+                    center = bounceC, radius = sr * 0.78f
+                ),
+                radius = sr * 0.78f, center = bounceC
+            )
+            // 2-4) 아래쪽 차가운 남색 환경광
+            drawCircle(
+                Brush.radialGradient(
+                    0.00f to MetalNavy.copy(alpha = 0.42f),
+                    1.00f to Color.Transparent,
+                    center = Offset(cx - sr * 0.18f + gx * sr * 0.05f, cy + sr * 0.70f + gy * sr * 0.05f), radius = sr * 0.62f
+                ),
+                radius = sr, center = center
+            )
+            // 2-5) 내부 코어 반사 — 시선/터치(gx, gy)를 따라 살짝 기울어 움직인다
+            val coreC = Offset(cx - sr * 0.05f + gx * sr * 0.22f, cy + sr * 0.02f + gy * sr * 0.18f)
+            val coreAlpha = when (mood) {
+                Mood.SPEAKING -> 0.34f + m * 0.30f
+                Mood.LISTENING -> 0.34f + level * 0.22f
+                Mood.THINKING, Mood.WORKING -> 0.36f + 0.08f * sin(t * 4f)
+                Mood.HAPPY -> 0.44f + 0.10f * sin(t * 8f)
+                Mood.ALERT -> 0.42f + 0.14f * sin(t * 6f)
+                Mood.SAD -> 0.16f
+                Mood.SLEEPY -> 0.12f
+                else -> 0.26f + 0.05f * sin(t * speed)
+            }.coerceIn(0f, 0.9f)
+            drawCircle(
+                Brush.radialGradient(
+                    0.00f to lerp(MetalHi, IceBlue, 0.55f).copy(alpha = coreAlpha),
+                    0.38f to lerp(accent, MetalRim, 0.50f).copy(alpha = coreAlpha * 0.45f),
+                    1.00f to Color.Transparent,
+                    center = coreC, radius = sr * 0.46f
+                ),
+                radius = sr * 0.46f, center = coreC
+            )
+            // 2-6) 스페큘러 하이라이트 — gx, gy 로 손가락 쪽을 따라 움직인다
+            val specC = Offset(cx - sr * 0.34f + gx * sr * 0.20f, cy - sr * 0.38f + gy * sr * 0.16f)
+            val spec = (0.78f + glow * 0.22f) * matte
+            drawCircle(
+                Brush.radialGradient(
+                    0.00f to Color.White.copy(alpha = 0.88f * spec),
+                    0.34f to MetalHi.copy(alpha = 0.52f * spec),
+                    1.00f to Color.Transparent,
+                    center = specC, radius = sr * 0.46f
+                ),
+                radius = sr * 0.46f, center = specC
+            )
+            val hotC = Offset(specC.x - sr * 0.05f, specC.y - sr * 0.05f)
+            drawCircle(
+                Brush.radialGradient(
+                    0.00f to Color.White.copy(alpha = 0.95f * spec),
+                    0.55f to Color(0xFFE6EEF8).copy(alpha = 0.34f * spec),
+                    1.00f to Color.Transparent,
+                    center = hotC, radius = sr * 0.15f
+                ),
+                radius = sr * 0.15f, center = hotC
+            )
+            // 2-7) 림 글로우 — 말하기/듣기/완료 때 테두리 안쪽이 맥박친다
+            val rimGlow = when (mood) {
+                Mood.SPEAKING -> 0.30f + m * 0.50f
+                Mood.LISTENING -> 0.22f + level * 0.30f
+                Mood.HAPPY -> 0.34f + 0.12f * sin(t * 8f)
+                Mood.ALERT -> 0.30f + 0.14f * sin(t * 6f)
+                Mood.THINKING, Mood.WORKING -> 0.18f
+                Mood.SAD, Mood.SLEEPY -> 0.06f
+                else -> 0.12f + 0.04f * sin(t * speed)
+            }.coerceIn(0f, 0.9f)
+            drawCircle(
+                Brush.radialGradient(
+                    0.00f to Color.Transparent,
+                    0.72f to Color.Transparent,
+                    0.90f to lerp(MetalHi, accent, 0.30f).copy(alpha = rimGlow),
+                    0.97f to MetalHi.copy(alpha = rimGlow * 0.75f),
+                    1.00f to Color.Transparent,
+                    center = center, radius = sr
+                ),
+                radius = sr, center = center
+            )
+            // 2-8) 실패·졸림: 반사광을 가라앉힌 어두운 무광 메탈
+            if (mood == Mood.SAD || mood == Mood.SLEEPY) {
+                drawCircle(Color(0xFF0A0E16).copy(alpha = if (mood == Mood.SAD) 0.30f else 0.36f), radius = sr, center = center)
+            }
+        }
+
+        // 2-9) 스페큘러 엣지 림 아크
+        val edgeTL = Offset(cx - sr * 0.995f, cy - sr * 0.995f)
+        val edgeSize = Size(sr * 1.99f, sr * 1.99f)
+        val arcShift = gx * 18f
+        val spec = (0.78f + glow * 0.22f) * matte
         drawArc(
-            Color.White.copy(alpha = 0.07f), 200f, 140f, false,
-            topLeft = Offset(cx - baseR * 0.80f, cy - baseR * 0.80f), size = Size(baseR * 1.6f, baseR * 1.6f),
-            style = Stroke(width = r * 0.030f, cap = StrokeCap.Round)
+            MetalHi.copy(alpha = 0.62f * spec), 198f + arcShift, 86f, false, edgeTL, edgeSize,
+            style = Stroke(width = sr * 0.030f, cap = StrokeCap.Round)
         )
-
-        // ── 3. 안쪽 기하학 링 (상태에 따라 도는 속도가 다르다) ──
-        val ringR = r * 0.58f
-        val ringTopLeft = Offset(cx - ringR, cy - ringR)
-        val ringSize = Size(ringR * 2f, ringR * 2f)
-        drawCircle(color.copy(alpha = 0.16f), radius = ringR, center = center, style = Stroke(width = r * 0.012f))
-        val spin = when (mood) {
-            Mood.THINKING -> t * 70f
-            Mood.WORKING -> t * 110f
-            Mood.SPEAKING -> t * 40f
-            Mood.LISTENING -> t * 24f
-            else -> t * 14f
-        }
-        drawArc(color.copy(alpha = 0.68f), spin % 360f, 64f, false, ringTopLeft, ringSize,
-            style = Stroke(width = r * 0.022f, cap = StrokeCap.Round))
-        if (mood == Mood.WORKING) {
-            drawArc(lerp(color, Color.White, 0.4f).copy(alpha = 0.55f), (spin + 180f) % 360f, 42f, false, ringTopLeft, ringSize,
-                style = Stroke(width = r * 0.014f, cap = StrokeCap.Round))
-        }
-        if (mood == Mood.THINKING) {
-            for (i in 0..2) {
-                val a = t * 1.8f + i * (2f * PI.toFloat() / 3f)
-                val p = Offset(cx + cos(a) * ringR, cy + sin(a) * ringR)
-                drawCircle(lerp(color, Color.White, 0.55f).copy(alpha = 0.9f), r * 0.022f, p)
-            }
-        }
-
-        // ── 4. 중앙 코어: 천천히 도는 다이아몬드 실루엣 + 부드러운 빛 원 ──
-        val m = ph.mouth.x
-        val coreR = r * 0.30f * (1f + m * 0.10f + if (mood == Mood.LISTENING) level * 0.06f else 0f)
-        val diaR = r * 0.42f * (1f + m * 0.05f)
-        val diaDeg = 45f + (t * when (mood) {
-            Mood.THINKING -> 26f
-            Mood.WORKING -> 44f
-            Mood.SPEAKING -> 12f
-            else -> 6f
-        }) % 90f
-        val dia = Path().apply {
-            moveTo(cx, cy - diaR); lineTo(cx + diaR, cy); lineTo(cx, cy + diaR); lineTo(cx - diaR, cy); close()
-        }
-        rotate(degrees = diaDeg, pivot = center) {
-            drawPath(dia, color.copy(alpha = 0.36f), style = Stroke(width = r * 0.014f, join = StrokeJoin.Round))
-        }
-        // 코어 글로우
-        drawCircle(
-            Brush.radialGradient(
-                listOf(lerp(color, Color.White, 0.5f).copy(alpha = 0.55f * pulse), color.copy(alpha = 0.25f * pulse), Color.Transparent),
-                center = center, radius = coreR * 1.9f
-            ),
-            radius = coreR * 1.9f, center = center
+        drawArc(
+            MetalRim.copy(alpha = 0.72f * matte), 24f - arcShift * 0.5f, 58f, false, edgeTL, edgeSize,
+            style = Stroke(width = sr * 0.034f, cap = StrokeCap.Round)
         )
-        // 코어 디스크
-        drawCircle(
-            Brush.radialGradient(
-                listOf(lerp(color, Color.White, 0.72f), lerp(color, Color.White, 0.30f), color),
-                center = Offset(cx - coreR * 0.28f, cy - coreR * 0.32f), radius = coreR * 1.7f
-            ),
-            radius = coreR, center = center
+        drawArc(
+            lerp(MetalRim, MetalNavy, 0.4f).copy(alpha = 0.55f * matte), 126f, 34f, false, edgeTL, edgeSize,
+            style = Stroke(width = sr * 0.020f, cap = StrokeCap.Round)
         )
-
-        // ── 5. 미니멀한 기하학적 눈 (어두운 캡슐) ──
-        val shiftX = ph.gx.x * r * 0.060f
-        val shiftY = ph.gy.x * r * 0.036f
-        val es = ph.eyeScale.x
-        val closed = ph.open < 0.35f || mood == Mood.SLEEPY
-        val ink = Color(0xFF0A0D16)
-        for (side in -1..1 step 2) {
-            val ex = cx + side * r * 0.105f + shiftX
-            val ey = cy + shiftY
-            if (closed) {
-                drawLine(ink.copy(alpha = 0.9f), Offset(ex - r * 0.032f, ey), Offset(ex + r * 0.032f, ey),
-                    strokeWidth = r * 0.024f, cap = StrokeCap.Round)
-            } else {
-                val eh = r * 0.135f * es * (0.55f + 0.45f * ph.open)
-                val ew = r * 0.060f * es.coerceAtMost(1.15f)
-                drawLine(ink.copy(alpha = 0.94f), Offset(ex, ey - eh / 2f), Offset(ex, ey + eh / 2f),
-                    strokeWidth = ew, cap = StrokeCap.Round)
-            }
-        }
-
-        // ── 6. 입: 말하기·듣기 파형 (평소에는 짧은 가로 캡슐) ──
-        val mouthY = cy + r * 0.175f + shiftY * 0.4f + m * r * 0.02f
-        if (talking || m > 0.04f) {
-            for (i in 0 until 5) {
-                val k = i - 2f
-                val wave = 0.45f + 0.55f * abs(sin(t * 11f + i * 1.3f) * sin(t * 7.3f + i * 0.7f + 1f))
-                val bh = r * (0.022f + 0.125f * m * wave * (1f - abs(k) * 0.16f))
-                val bx = cx + k * r * 0.052f + shiftX * 0.4f
-                drawLine(ink.copy(alpha = 0.9f), Offset(bx, mouthY - bh / 2f), Offset(bx, mouthY + bh / 2f),
-                    strokeWidth = r * 0.027f, cap = StrokeCap.Round)
-            }
-        } else {
-            drawLine(ink.copy(alpha = 0.72f), Offset(cx - r * 0.045f + shiftX * 0.4f, mouthY), Offset(cx + r * 0.045f + shiftX * 0.4f, mouthY),
-                strokeWidth = r * 0.022f, cap = StrokeCap.Round)
-        }
     }
 
     // 졸림: 작고 옅은 Z 표시
@@ -449,28 +544,4 @@ private fun DrawScope.drawDiamond(c: Offset, radius: Float, color: Color) {
         close()
     }
     drawPath(path, color)
-}
-
-/** 모서리를 부드럽게 깎은 정다각형 (팔각 베이스) */
-private fun roundedPolygon(cx: Float, cy: Float, radius: Float, sides: Int, rotDeg: Float, corner: Float): Path {
-    val path = Path()
-    val pts = (0 until sides).map { i ->
-        val a = (rotDeg + i * 360f / sides) * PI.toFloat() / 180f
-        Offset(cx + cos(a) * radius, cy + sin(a) * radius)
-    }
-    for (i in pts.indices) {
-        val prev = pts[(i - 1 + sides) % sides]
-        val cur = pts[i]
-        val next = pts[(i + 1) % sides]
-        val v1 = prev - cur
-        val v2 = next - cur
-        val d1 = v1.getDistance().coerceAtLeast(0.001f)
-        val d2 = v2.getDistance().coerceAtLeast(0.001f)
-        val p1 = cur + v1 * (min(corner, d1 * 0.45f) / d1)
-        val p2 = cur + v2 * (min(corner, d2 * 0.45f) / d2)
-        if (i == 0) path.moveTo(p1.x, p1.y) else path.lineTo(p1.x, p1.y)
-        path.quadraticBezierTo(cur.x, cur.y, p2.x, p2.y)
-    }
-    path.close()
-    return path
 }
