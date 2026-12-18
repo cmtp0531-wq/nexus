@@ -469,8 +469,8 @@ private fun DrawScope.drawNexi(ph: Physics, mood: Mood, color: Color, level: Flo
             )
             // 2-7) 림 글로우 — 말하기/듣기/완료 때 테두리 안쪽이 맥박친다
             val rimGlow = when (mood) {
-                Mood.SPEAKING -> 0.30f + m * 0.50f
-                Mood.LISTENING -> 0.22f + level * 0.30f
+                Mood.SPEAKING -> 0.24f + m * 0.42f
+                Mood.LISTENING -> 0.18f + level * 0.26f
                 Mood.HAPPY -> 0.34f + 0.12f * sin(t * 8f)
                 Mood.ALERT -> 0.30f + 0.14f * sin(t * 6f)
                 Mood.THINKING, Mood.WORKING -> 0.18f
@@ -480,9 +480,9 @@ private fun DrawScope.drawNexi(ph: Physics, mood: Mood, color: Color, level: Flo
             drawCircle(
                 Brush.radialGradient(
                     0.00f to Color.Transparent,
-                    0.72f to Color.Transparent,
-                    0.90f to lerp(MetalHi, accent, 0.30f).copy(alpha = rimGlow),
-                    0.97f to MetalHi.copy(alpha = rimGlow * 0.75f),
+                    0.78f to Color.Transparent,
+                    0.92f to lerp(MetalHi, accent, 0.30f).copy(alpha = rimGlow),
+                    0.98f to MetalHi.copy(alpha = rimGlow * 0.75f),
                     1.00f to Color.Transparent,
                     center = center, radius = sr
                 ),
