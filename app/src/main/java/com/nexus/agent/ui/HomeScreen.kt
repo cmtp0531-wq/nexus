@@ -463,17 +463,24 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, color: Colo
         }
         if (expanded) {
             Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
-                // ② 현재 추론 — 지금 왜 이 행동을 하는지
-                if (state.thought.isNotBlank()) {
-                    Row(Modifier.padding(top = 4.dp, bottom = 2.dp)) {
+                // ② 현재 추론 — 지금 왜 이 행동을 하는지 (클로드처럼 여러 줄도 깔끔하게)
+                val lastStepThought = state.steps.lastOrNull()?.thought.orEmpty().trim()
+                val liveThought = state.thought.trim()
+                if (liveThought.isNotBlank() && (state.running || liveThought != lastStepThought)) {
+                    Row(
+                        Modifier.padding(top = 4.dp, bottom = 2.dp).fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp)).background(NexusColors.Accent.copy(alpha = 0.08f))
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
                         Text("추론", color = NexusColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp, end = 8.dp))
-                        Text(state.thought, color = NexusColors.Text.copy(alpha = 0.86f), fontSize = 13.sp, lineHeight = 18.sp)
+                        Text(liveThought, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
                     }
                 }
                 if (state.progress.isNotBlank()) {
                     Text("진행 · ${state.progress}", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 4.dp))
                 }
-                // ③ 지금까지 실행한 단계별 목록
+                // ③ 지금까지 실행한 단계별 추론 + 행동 + 결과 (단계가 넘어가도 이전 추론이 그대로 남는다)
                 if (state.steps.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     state.steps.forEach { s -> StepLine(s) }
@@ -494,19 +501,28 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, color: Colo
 
 @Composable
 private fun StepLine(s: StepLog) {
-    Row(Modifier.padding(vertical = 3.dp).fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Text("${s.n}.", color = NexusColors.Faint, fontSize = 12.sp, modifier = Modifier.padding(top = 1.dp, end = 6.dp))
-        GlyphIcon(if (s.ok) Glyph.CHECK else Glyph.CLOSE, if (s.ok) NexusColors.Green else NexusColors.Red, size = 13.dp, modifier = Modifier.padding(top = 2.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(
-            buildString {
-                append(s.action)
-                val obs = s.observation.replace('\n', ' ').trim()
-                if (obs.isNotBlank()) append(" → ").append(obs.take(110))
-            },
-            color = if (s.ok) NexusColors.Text.copy(alpha = 0.82f) else NexusColors.Red.copy(alpha = 0.9f),
-            fontSize = 12.sp, lineHeight = 17.sp,
-        )
+    Column(Modifier.padding(vertical = 4.dp).fillMaxWidth()) {
+        // 단계마다 그때의 추론을 옅은 강조색으로 남긴다 — 이전 단계의 생각도 사라지지 않는다
+        if (s.thought.isNotBlank()) {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, bottom = 2.dp), verticalAlignment = Alignment.Top) {
+                Text("추론", color = NexusColors.Accent.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 1.dp, end = 6.dp))
+                Text(s.thought, color = NexusColors.Text.copy(alpha = 0.62f), fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Text("${s.n}.", color = NexusColors.Faint, fontSize = 12.sp, modifier = Modifier.padding(top = 1.dp, end = 6.dp))
+            GlyphIcon(if (s.ok) Glyph.CHECK else Glyph.CLOSE, if (s.ok) NexusColors.Green else NexusColors.Red, size = 13.dp, modifier = Modifier.padding(top = 2.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                buildString {
+                    append(s.action)
+                    val obs = s.observation.replace('\n', ' ').trim()
+                    if (obs.isNotBlank()) append(" → ").append(obs.take(110))
+                },
+                color = if (s.ok) NexusColors.Text.copy(alpha = 0.82f) else NexusColors.Red.copy(alpha = 0.9f),
+                fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 

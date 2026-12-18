@@ -13,6 +13,7 @@ import com.nexus.agent.ai.ErrType
 import com.nexus.agent.ai.Providers
 import com.nexus.agent.ai.classifyError
 import com.nexus.agent.ai.cleanModelText
+import com.nexus.agent.data.StepLog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -303,5 +304,75 @@ class CoreLogicTest {
         assertFalse(Prompt.looksLikeIntentOnly("유튜브를 열었어요."))
         assertTrue(Prompt.looksLikeFinalAnswer("유튜브를 열었어요"))
         assertFalse(Prompt.looksLikeFinalAnswer("{\"action\":\"done\"}"))
+    }
+
+    // ── 거절 응답 판별 & 앞 대화 맥락 이어받기 (1.0.10) ──
+
+    @Test fun refusalResponsesAreDetected() {
+        assertTrue(Prompt.looksLikeRefusal("저는 AI라서 화면을 조작할 수 없어요."))
+        assertTrue(Prompt.looksLikeRefusal("죄송합니다만 직접 조작할 수 없습니다."))
+        assertTrue(Prompt.looksLikeRefusal("기기에 접근할 수 없어요."))
+        assertTrue(Prompt.looksLikeRefusal("화면 제어 권한이 없습니다."))
+        assertTrue(Prompt.looksLikeRefusal("저는 텍스트 기반 AI라서 불가능합니다."))
+        assertTrue(Prompt.looksLikeRefusal("As an AI, I cannot control the screen."))
+        assertFalse(Prompt.looksLikeRefusal("유튜브를 열었어요."))
+        assertFalse(Prompt.looksLikeRefusal("완료했습니다."))
+        assertFalse(Prompt.looksLikeRefusal("지금 화면은 설정 앱이에요."))
+    }
+
+    @Test fun actionRequestsAreNeverPureChat() {
+        listOf(
+            "화면 봐줘", "이거 확인해", "볼륨 바꿔", "와이파이 꺼", "블루투스 켜", "뒤로 가", "홈으로",
+            "다음 장", "멈춰", "다시 해", "앱 설치", "지워줘", "찾아봐", "정리해줘", "폴더 만들어", "그거 해줘",
+        ).forEach { assertFalse(it, AgentEngine.isPureChat(it)) }
+        // 인사·잡담·일반 지식은 여전히 대화
+        assertTrue(AgentEngine.isPureChat("안녕"))
+        assertTrue(AgentEngine.isPureChat("고마워"))
+        assertTrue(AgentEngine.isPureChat("뭐해"))
+        assertTrue(AgentEngine.isPureChat("블랙홀이 뭐야?"))
+    }
+
+    @Test fun buildUserKeepsSixteenConversationMessagesAndRecentActions() {
+        val convo = (1..16).map { i -> (if (i % 2 == 0) "NEXUS" else "사용자") to "메시지 $i" }
+        val recent = "[실행: open_app(유튜브) → click(3)]"
+        val prompt = Prompt.buildUser(
+            goal = "거기서 다음 눌러줘",
+            memory = emptyList(),
+            conversation = convo,
+            steps = emptyList(),
+            screen = "(화면)",
+            stepNo = 1, maxSteps = 30, now = "2026-12-18 (금) 22:40",
+            warnings = emptyList(), hasImage = false, progress = "", recentActions = recent,
+        )
+        // 7개가 아니라 16개 모두, 400자가 아니라 600자까지 이어서 들어간다
+        assertTrue(prompt.contains("사용자: 메시지 1\n"))
+        assertTrue(prompt.contains("NEXUS: 메시지 16\n"))
+        // 이전 대화 헤더에서 과도한 억제 문구가 빠지고 이어서 판단하라는 안내가 들어간다
+        assertFalse(prompt.contains("이미 끝난 일. 지금 명령이 다시 하라고 하지 않으면"))
+        assertTrue(prompt.contains("앞 대화와 맥락을 이어서 판단하라"))
+        // 직전 작업 요약이 함께 들어간다
+        assertTrue(prompt.contains("# 직전 작업 기록"))
+        assertTrue(prompt.contains(recent))
+
+        val long = "가".repeat(590)
+        val prompt2 = Prompt.buildUser(
+            "계속", emptyList(), listOf("사용자" to long), emptyList(), "(화면)", 1, 30, "now", emptyList(), false,
+        )
+        assertTrue(prompt2.contains("사용자: $long"))
+    }
+
+    @Test fun summarizeActionsKeepsCoreStepsForModelSwitchContext() {
+        val steps = listOf(
+            StepLog(1, "유튜브를 연다", "open_app", "{\"name\":\"유튜브\"}", "유튜브 열었습니다", "Gemini", 100, true),
+            StepLog(2, "검색창을 누른다", "click", "{\"id\":3}", "[3] 버튼 \"검색\" 누름", "Gemini", 90, true),
+            StepLog(3, "", "형식오류", "", "형식 아님", "Groq", 50, false),
+            StepLog(4, "", "거절", "", "거절", "Groq", 40, false),
+            StepLog(5, "입력한다", "type", "{\"id\":3,\"text\":\"이무진\"}", "입력함", "Groq", 80, true),
+        )
+        assertEquals("[실행: open_app(유튜브) → click(3) → type(이무진)]", AgentEngine.summarizeActions(steps))
+        assertEquals("", AgentEngine.summarizeActions(emptyList()))
+        // 빠른 처리 로그(JSON 아님)도 괄호 안 값만 짧게 남긴다
+        val fast = listOf(StepLog(1, "간단한 명령이라 AI 없이 바로 처리", "open_app", "OpenApp(name=유튜브)", "유튜브 열었습니다", "빠른 처리", 10, true))
+        assertEquals("[실행: open_app(유튜브)]", AgentEngine.summarizeActions(fast))
     }
 }

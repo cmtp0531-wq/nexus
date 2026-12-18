@@ -7,6 +7,7 @@ import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.data.StepLog
 import com.nexus.agent.data.TaskRecord
 import com.nexus.agent.ui.MainActivity
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -71,6 +72,8 @@ class AgentEngine(private val app: NexusApp) {
     private var question: CompletableDeferred<String>? = null
     /** 직전 요청이 작업(화면 조작·도구 사용)이었는지 — "계속", "그거 눌러" 같은 이어 가기 판단용 */
     private var lastWasTask = false
+    /** 직전 작업(run)에서 실제로 실행한 핵심 행동 요약 — 모델이 바뀌어도 앞 작업 맥락을 이어받게 */
+    private var recentActions = ""
 
     private fun set(f: (AgentState) -> AgentState) { _state.value = f(_state.value) }
 
@@ -78,6 +81,8 @@ class AgentEngine(private val app: NexusApp) {
 
     fun clearChat() {
         _chat.value = listOf(ChatItem(Role.NEXUS, "대화를 비웠습니다. 무엇을 할까요?"))
+        recentActions = ""
+        lastWasTask = false
     }
 
     // ─────────── 외부에서 부르는 함수 ───────────
@@ -108,7 +113,8 @@ class AgentEngine(private val app: NexusApp) {
     fun dismissOverlayResult() = set { it.copy(overlayResult = null) }
 
     private fun start(goal: String) {
-        val conversation = _chat.value.filter { it.role != Role.SYSTEM }.takeLast(7)
+        // 모델이 바뀌어도 앞 대화 맥락을 잃지 않게 최근 16개까지 그대로 넘긴다 (각 600자 유지)
+        val conversation = _chat.value.filter { it.role != Role.SYSTEM }.takeLast(16)
             .map { (if (it.role == Role.USER) "사용자" else "NEXUS") to it.text }
         addChat(ChatItem(Role.USER, goal))
         app.speaker.stop()
@@ -131,14 +137,17 @@ class AgentEngine(private val app: NexusApp) {
 
     // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
 
-    /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. */
-    private val chatSystem = "너는 NEXUS다. 사용자와 자연스럽고 간결하게 한국어로 대화한다."
+    /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 한다. */
+    private val chatSystem = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 NEXUS AI 에이전트다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다."
 
     private fun buildChatUser(goal: String, conversation: List<Pair<String, String>>): String {
         val sb = StringBuilder()
+        if (recentActions.isNotBlank()) {
+            sb.append("# 직전 작업 기록\n").append(recentActions).append("\n\n")
+        }
         if (conversation.isNotEmpty()) {
             sb.append("# 최근 대화\n")
-            conversation.takeLast(6).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(600)).append('\n') }
+            conversation.takeLast(16).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(600)).append('\n') }
             sb.append('\n')
         }
         sb.append("사용자: ").append(goal)
@@ -211,6 +220,8 @@ class AgentEngine(private val app: NexusApp) {
             "파일", "폴더", "다운로드", "저장", "사진", "캡처", "스크린샷", "배터리", "와이파이", "블루투스", "볼륨", "밝기", "잠금",
             // 화면 조작
             "눌러", "누르", "클릭", "탭해", "스크롤", "열어", "실행해", "실행시켜", "켜줘", "켜 줘", "꺼줘", "꺼 줘", "끄고", "재생", "틀어", "일시정지",
+            "봐줘", "봐 줘", "봐봐", "보여줘", "보여 줘", "들어가", "해줘", "바꿔", "확인해", "꺼", "켜", "뒤로", "홈", "다음",
+            "멈춰", "다시", "설치", "지워", "찾아", "정리", "만들",
             // 웹·검색
             "검색", "조사", "찾아줘", "찾아봐", "알아봐", "뉴스", "기사", "사이트", "페이지", "링크", "유튜브", "크롬", "네이버", "웹", "인터넷",
             // 전송·작성·등록
@@ -244,10 +255,46 @@ class AgentEngine(private val app: NexusApp) {
             if (chatActionPatterns.any { it.containsMatchIn(t) }) return false
             return true
         }
+
+        /**
+         * 작업 단계들을 한 줄 맥락으로 요약한다: "[실행: open_app(유튜브) → click(3)]".
+         * 모델이 바뀐 다음 턴에도 방금 어떤 앱·화면을 조작했는지 이어서 알 수 있게 한다.
+         */
+        fun summarizeActions(steps: List<StepLog>, max: Int = 8): String {
+            val useful = steps.filter { it.ok && it.action !in setOf("형식오류", "거절", "답변") }
+            if (useful.isEmpty()) return ""
+            val parts = useful.takeLast(max).map { s ->
+                val arg = shortArg(s.args)
+                if (arg.isBlank()) s.action else "${s.action}($arg)"
+            }
+            return "[실행: " + parts.joinToString(" → ") + "]"
+        }
+
+        private fun shortArg(argsJson: String): String {
+            val t = argsJson.trim()
+            if (t.isEmpty()) return ""
+            val o = runCatching { JSONObject(t) }.getOrNull()
+            if (o != null) {
+                val keys = listOf(
+                    "text", "query", "q", "name", "app", "package", "title", "url", "link",
+                    "direction", "folder", "path", "id", "hour", "seconds", "ms", "reason", "question",
+                )
+                for (k in keys) {
+                    val v = o.optString(k).trim()
+                    if (v.isNotBlank() && v != "null") return v.replace(Regex("\\s+"), " ").take(24)
+                }
+                return ""
+            }
+            // 빠른 처리 로그(OpenApp(name=유튜브))처럼 JSON 이 아니면 괄호 안 값만 짧게
+            val inner = Regex("\\(([^)]*)\\)").find(t)?.groupValues?.get(1) ?: return ""
+            val v = inner.substringAfterLast('=').trim()
+            return if (v.isBlank() || v == "null") "" else v.replace(Regex("\\s+"), " ").take(24)
+        }
     }
 
     private val continuationWords = listOf(
-        "계속", "이어서", "그다음", "그 다음", "다음 거", "거기서", "그거", "그걸", "그 화면", "아까 거", "방금 거", "다시 해", "한 번 더", "한번 더",
+        "계속", "이어서", "이어", "그다음", "그 다음", "다음 거", "다음거", "거기서", "거기", "그거", "그걸", "저거", "그 화면",
+        "아까 거", "아까", "방금 거", "방금", "다시 해", "다시", "한 번 더", "한번 더", "한번더", "더 해",
     )
 
     /** 직전 작업의 이어 가기(예: "그거 눌러", "계속")라면 대화가 아니라 작업으로 넘긴다. */
@@ -321,6 +368,7 @@ class AgentEngine(private val app: NexusApp) {
         var finalText = ""
         var status = "failed"
         var parseFails = 0
+        var refusalCount = 0
         val startedAt = System.currentTimeMillis()
         var preSnap: ScreenSnapshot? = null
         // 한 작업 안에서는 마지막으로 잘 답한 모델을 계속 쓴다 (모델이 자꾸 바뀌며 했던 일을 반복하는 문제 방지)
@@ -374,6 +422,7 @@ class AgentEngine(private val app: NexusApp) {
                         goal, app.memory.items.value.map { it.text }, conversation,
                         steps.map { Prompt.StepView(it.n, it.thought, it.action, it.args, it.observation) },
                         screenText, n, maxSteps, nowText(), warnings, hasImage = false, progress = progress,
+                        recentActions = recentActions,
                     )
                     val shotLock = Mutex()
                     var shot: String? = null
@@ -409,12 +458,14 @@ class AgentEngine(private val app: NexusApp) {
                     val actions = Prompt.parseBatch(reply.text)
                     if (actions.isEmpty()) {
                         val plain = reply.text.trim()
-                        val hadWork = steps.any { it.action != "형식오류" }
+                        val hadWork = steps.any { it.action !in setOf("형식오류", "거절") }
                         val noBraces = !plain.contains('{') && !plain.contains('}')
-                        // JSON 대신 일반 텍스트로 답한 경우: 첫 턴이거나 이미 형식오류로 한 번 되물었거나 최종 답처럼 보이면
-                        // 무작정 "형식오류"로 3번 돌지 않고 그대로 답으로 쓴다.
-                        val softAccept = noBraces && plain.length > 1 && !Prompt.looksLikeIntentOnly(plain) &&
-                            (!hadWork || parseFails >= 1 || Prompt.looksLikeFinalAnswer(plain))
+                        val refusal = Prompt.looksLikeRefusal(plain)
+                        // JSON 대신 일반 텍스트로 답한 경우: 첫 턴(!hadWork)에는 절대 완료로 받지 않는다.
+                        // 이미 작업을 한 뒤에만, 형식오류로 되물었거나 최종 답처럼 보이면 그대로 답으로 쓴다.
+                        // 'AI라서 화면을 조작할 수 없다'는 거절은 어떤 경우에도 완료로 받지 않는다.
+                        val softAccept = !refusal && noBraces && plain.length > 1 && !Prompt.looksLikeIntentOnly(plain) &&
+                            hadWork && (parseFails >= 1 || Prompt.looksLikeFinalAnswer(plain))
                         if (softAccept) {
                             steps += StepLog(n, "", "답변", "", plain.take(200), modelLabel, reply.ms, true)
                             publishSteps(steps)
@@ -422,10 +473,21 @@ class AgentEngine(private val app: NexusApp) {
                             status = "done"
                             return@withTimeout
                         }
+                        if (refusal) {
+                            // 'AI라서 화면을 조작할 수 없다'는 거절은 어떤 경우에도 완료로 받지 않고 경고를 넣어 재시도
+                            refusalCount++
+                            steps += StepLog(n, "", "거절", "", "거절·변명 응답(실행 안 함): " + reply.text.take(200), modelLabel, reply.ms, false)
+                            publishSteps(steps)
+                            warnings.clear()
+                            warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
+                            if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; return@withTimeout }
+                            continue
+                        }
                         parseFails++
                         steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${reply.text.take(200)}", modelLabel, reply.ms, false)
                         publishSteps(steps)
-                        warnings.clear(); warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"summary\":...,\"thought\":...,\"action\":...,\"args\":{...}} JSON 하나만 출력하라."
+                        warnings.clear()
+                        warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"summary\":...,\"thought\":...,\"action\":...,\"args\":{...}} JSON 하나만 출력하라."
                         if (parseFails >= 3) {
                             // 대화형 답을 JSON 없이 준 경우라면 그대로 답으로 쓴다
                             if (steps.size <= 3 && reply.text.length > 2) { finalText = reply.text; status = "done"; return@withTimeout }
@@ -497,7 +559,21 @@ class AgentEngine(private val app: NexusApp) {
                         }
 
                         if (result.terminal) {
-                            finalText = result.answer.orEmpty()
+                            val ans = result.answer.orEmpty()
+                            // JSON 'done' 에 '화면을 조작할 수 없다'는 거절을 담아 끝내려 해도 완료로 받지 않는다
+                            if (action.name == "done" && Prompt.looksLikeRefusal(ans)) {
+                                refusalCount++
+                                steps[steps.lastIndex] = log.copy(
+                                    action = "거절", ok = false,
+                                    observation = "거절·변명 응답(실행 안 함): " + ans.take(200),
+                                )
+                                publishSteps(steps)
+                                warnings.clear()
+                                warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
+                                if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; return@withTimeout }
+                                break
+                            }
+                            finalText = ans
                             status = if (action.name == "done") "done" else "failed"
                             leftApp = steps.dropLast(1).lastOrNull()?.action in setOf("open_app", "open_url")
                             return@withTimeout
@@ -559,6 +635,8 @@ class AgentEngine(private val app: NexusApp) {
 
     private fun finish(goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long, leftApp: Boolean = false) {
         val answer = text.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+        // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다
+        summarizeActions(steps).takeIf { it.isNotBlank() }?.let { recentActions = it }
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty()))
         app.history.add(TaskRecord(System.currentTimeMillis(), goal, answer, status, steps.toList(), startedAt, System.currentTimeMillis()))
 

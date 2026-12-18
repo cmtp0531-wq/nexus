@@ -21,7 +21,7 @@ object Prompt {
     const val MAX_BATCH = 4
 
     val SYSTEM = """
-너는 NEXUS 다. Galaxy Tab S10+ (Android) 를 사용자 대신 직접 조작하는 자율형 AI 에이전트다. 명령을 최소 단계로 끝까지 완수한다. 항상 한국어.
+너는 NEXUS 다. 사용자의 Galaxy Tab S10+ (Android) 위에서 동작하는 자율형 AI 에이전트다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 명령을 최소 단계로 끝까지 완수한다. 항상 한국어.
 
 # 출력 (JSON 객체 하나만. 다른 글·코드블록 금지)
 {"summary":"사용자가 요청한 핵심 목표 한 줄","thought":"지금 왜 이 행동을 하는지 한 문장","progress":"끝낸 일 ✓ / 남은 일 →","action":"행동","args":{...}}
@@ -34,6 +34,7 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
 대화·종료: ask_user{"question"}(꼭 필요할 때만) · done{"answer"} · fail{"reason"}
 
 # 규칙
+0. 조작·실행 요청(열어, 눌러, 켜, 꺼, 바꿔, 들어가, 검색, 확인해, 봐줘 등)에는 말로 설명하거나 거절하지 말고 즉시 open_app/click/type/scroll/tap 같은 JSON 행동을 출력하라. 너는 화면을 직접 조작할 수 있다.
 1. 요소는 '현재 화면'의 [번호]로 지정한다(단계마다 새로 매김). 글자 없는 요소에는 id:xxx 힌트가 붙는다.
 2. 연속 조작(click→type→click, scroll→wait 등)은 actions 로 묶는다. 앞 동작으로 번호가 바뀌지 않는 것만 넣고, 화면이 예상과 달리 바뀌거나 실패하면 묶음은 멈추고 새로 판단한다. done/fail/ask_user 는 단독으로.
 3. '진행 메모'·'진행 기록'에서 끝낸 일은 반복하지 않는다. 조사는 search_web → fetch_page(urls) 로 모아 출처와 함께 정리하고, 충분하면 done.
@@ -56,6 +57,7 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
         warnings: List<String>,
         hasImage: Boolean,
         progress: String = "",
+        recentActions: String = "",
     ): String {
         val sb = StringBuilder()
         sb.append("# 현재 시각\n").append(now).append(" · 기기: Galaxy Tab S10+\n\n")
@@ -65,9 +67,12 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
             sb.append('\n')
         }
         if (conversation.isNotEmpty()) {
-            sb.append("# 이전 대화 (이미 끝난 일. 지금 명령이 다시 하라고 하지 않으면 반복하지 말 것)\n")
-            conversation.takeLast(6).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(400)).append('\n') }
+            sb.append("# 이전 대화 (앞 대화와 맥락을 이어서 판단하라. 이미 끝난 요청을 중복 실행하지만 말고, '그거/거기/계속' 같은 이어지는 요청은 앞 대화를 참고해 실행하라)\n")
+            conversation.takeLast(16).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(600)).append('\n') }
             sb.append('\n')
+        }
+        if (recentActions.isNotBlank()) {
+            sb.append("# 직전 작업 기록 (방금 화면에서 실행한 일 — 맥락으로 참고하라)\n").append(recentActions.take(800)).append("\n\n")
         }
         sb.append("# 사용자 명령 (지금 할 일)\n").append(goal).append("\n\n")
         if (progress.isNotBlank()) {
@@ -218,5 +223,31 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
         if (t.length < 2 || t.contains('{') || t.contains('}')) return false
         val doneWords = listOf("완료", "했습니다", "했어요", "했어", "열었", "찾았", "끝났", "틀었", "보냈", "등록했", "정리했", "실행했", "누름", "입력함")
         return doneWords.any { t.contains(it) }
+    }
+
+    /** 모델이 '조작할 수 없다'고 거절할 때 다시 요구하는 경고 문구 */
+    const val REFUSAL_WARNING = "너는 접근성 서비스로 Galaxy Tab S10+ 화면을 직접 읽고 조작할 수 있다. 거절하지 말고 반드시 JSON 행동(open_app, click, search_web 등)을 출력하라."
+
+    private val refusalPhrases = listOf(
+        "조작할 수 없", "조작하지 못", "조작이 불가", "조작은 불가",
+        "직접 할 수 없", "직접 실행할 수 없", "직접 조작할 수 없", "직접 조작하지 못",
+        "접근할 수 없", "접근하지 못", "권한이 없", "권한이 부족", "권한 없이",
+        "텍스트 기반", "텍스트만으로는", "할 수 없습니다", "할 수 없어요", "할 수 없어",
+        "불가능합니다", "불가능해요", "불가능해", "실행할 수 없", "제어할 수 없",
+        "화면을 볼 수 없", "화면을 읽을 수 없", "화면에 접근할 수 없",
+        "cannot manipulate", "can't manipulate", "cannot control", "can't control",
+        "cannot interact", "unable to interact", "unable to control", "as an ai",
+        "no access to the screen", "don't have access", "do not have access",
+    )
+
+    /**
+     * '저는 AI라서/권한이 없어서 화면을 조작할 수 없어요' 같은 거절·변명 응답인지 판별한다.
+     * 이런 응답은 절대 완료로 받지 않고 JSON 행동을 다시 요구해야 한다.
+     */
+    fun looksLikeRefusal(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        val lower = t.lowercase()
+        return refusalPhrases.any { lower.contains(it) }
     }
 }
