@@ -407,10 +407,10 @@ private fun DrawScope.drawNexi(ph: Physics, mood: Mood, color: Color, level: Flo
             for (i in 0 until 5) {
                 val k = i - 2f
                 val wave = 0.45f + 0.55f * abs(sin(t * 11f + i * 1.3f) * sin(t * 7.3f + i * 0.7f + 1f))
-                val bh = r * (0.020f + 0.085f * m * wave * (1f - abs(k) * 0.16f))
+                val bh = r * (0.022f + 0.125f * m * wave * (1f - abs(k) * 0.16f))
                 val bx = cx + k * r * 0.052f + shiftX * 0.4f
                 drawLine(ink.copy(alpha = 0.9f), Offset(bx, mouthY - bh / 2f), Offset(bx, mouthY + bh / 2f),
-                    strokeWidth = r * 0.030f, cap = StrokeCap.Round)
+                    strokeWidth = r * 0.027f, cap = StrokeCap.Round)
             }
         } else {
             drawLine(ink.copy(alpha = 0.72f), Offset(cx - r * 0.045f + shiftX * 0.4f, mouthY), Offset(cx + r * 0.045f + shiftX * 0.4f, mouthY),
