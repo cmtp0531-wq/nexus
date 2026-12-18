@@ -134,15 +134,15 @@ fun NexiCharacter(
 ) {
     val color by animateColorAsState(mood.color, tween(700), label = "moodColor")
     val art = BlackyArt(
-        earL = imageResource(R.drawable.blacky_ear_l),
-        earR = imageResource(R.drawable.blacky_ear_r),
-        head = imageResource(R.drawable.blacky_head),
-        ring = imageResource(R.drawable.blacky_ring),
-        eyeLOpen = imageResource(R.drawable.blacky_eye_l_open),
-        eyeLClosed = imageResource(R.drawable.blacky_eye_l_closed),
-        eyeROpen = imageResource(R.drawable.blacky_eye_r_open),
-        eyeRClosed = imageResource(R.drawable.blacky_eye_r_closed),
-        mouth = imageResource(R.drawable.blacky_mouth),
+        earL = ImageBitmap.imageResource(R.drawable.blacky_ear_l),
+        earR = ImageBitmap.imageResource(R.drawable.blacky_ear_r),
+        head = ImageBitmap.imageResource(R.drawable.blacky_head),
+        ring = ImageBitmap.imageResource(R.drawable.blacky_ring),
+        eyeLOpen = ImageBitmap.imageResource(R.drawable.blacky_eye_l_open),
+        eyeLClosed = ImageBitmap.imageResource(R.drawable.blacky_eye_l_closed),
+        eyeROpen = ImageBitmap.imageResource(R.drawable.blacky_eye_r_open),
+        eyeRClosed = ImageBitmap.imageResource(R.drawable.blacky_eye_r_closed),
+        mouth = ImageBitmap.imageResource(R.drawable.blacky_mouth),
     )
     // 처음 그릴 때부터 자연스러운 자세가 되도록 물리를 미리 1.5초 돌려 둔다
     val ph = remember { Physics().also { p -> repeat(90) { update(p, 1f / 60f, mood, talking, level, null, lookDown) } } }
