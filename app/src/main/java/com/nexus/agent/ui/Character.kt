@@ -15,34 +15,35 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.nexus.agent.R
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * NEXUS 의 얼굴 캐릭터 '넥시'.
- * 둥근 까만 찹쌀떡 몸, 둥근 귀, 반짝이는 큰 눈, 머리 위 빛 고리.
+ * NEXUS 의 얼굴 캐릭터 '블래키'.
+ * 검은 몸, 노란 고리 무늬의 큰 귀, 빨간 눈, 이마의 노란 고리.
  * 상태(듣기·생각·말하기·기쁨·속상함·확인 필요·졸림)에 따라 표정, 귀, 빛 색이 바뀌고
  * 스프링 물리로 말랑하게 움직인다. 화면을 만지면 눈이 손가락을 따라오고, 톡 치면 꿈틀한다.
  */
@@ -96,6 +97,32 @@ private class Physics {
     companion object { const val BLINK = 0.17f }
 }
 
+/** 블래키 파츠 이미지 (res/drawable-nodpi/blacky_*.png) */
+private class BlackyArt(
+    val earL: ImageBitmap,
+    val earR: ImageBitmap,
+    val head: ImageBitmap,
+    val ring: ImageBitmap,
+    val eyeLOpen: ImageBitmap,
+    val eyeLClosed: ImageBitmap,
+    val eyeROpen: ImageBitmap,
+    val eyeRClosed: ImageBitmap,
+    val mouth: ImageBitmap,
+)
+
+/** blacky.html 의 870×1184 기준 좌표 (x, y, w, h) */
+private data class BlackyPart(val x: Float, val y: Float, val w: Float, val h: Float)
+
+private const val BLACKY_W = 870f
+private const val BLACKY_H = 1184f
+private val BLACKY_EAR_L = BlackyPart(1f, 2f, 322f, 592f)
+private val BLACKY_EAR_R = BlackyPart(532f, 7f, 318f, 588f)
+private val BLACKY_HEAD = BlackyPart(73f, 494f, 721f, 690f)
+private val BLACKY_RING = BlackyPart(321f, 550f, 209f, 299f)
+private val BLACKY_EYE_L = BlackyPart(125f, 838f, 233f, 167f)
+private val BLACKY_EYE_R = BlackyPart(504f, 831f, 233f, 167f)
+private val BLACKY_MOUTH = BlackyPart(405f, 943f, 65f, 31f)
+
 @Composable
 fun NexiCharacter(
     mood: Mood,
@@ -106,6 +133,17 @@ fun NexiCharacter(
     onTap: () -> Unit = {},
 ) {
     val color by animateColorAsState(mood.color, tween(700), label = "moodColor")
+    val art = BlackyArt(
+        earL = imageResource(R.drawable.blacky_ear_l),
+        earR = imageResource(R.drawable.blacky_ear_r),
+        head = imageResource(R.drawable.blacky_head),
+        ring = imageResource(R.drawable.blacky_ring),
+        eyeLOpen = imageResource(R.drawable.blacky_eye_l_open),
+        eyeLClosed = imageResource(R.drawable.blacky_eye_l_closed),
+        eyeROpen = imageResource(R.drawable.blacky_eye_r_open),
+        eyeRClosed = imageResource(R.drawable.blacky_eye_r_closed),
+        mouth = imageResource(R.drawable.blacky_mouth),
+    )
     // 처음 그릴 때부터 자연스러운 자세가 되도록 물리를 미리 1.5초 돌려 둔다
     val ph = remember { Physics().also { p -> repeat(90) { update(p, 1f / 60f, mood, talking, level, null, lookDown) } } }
     val frame = remember { mutableLongStateOf(0L) }
@@ -159,7 +197,7 @@ fun NexiCharacter(
             }
     ) {
         frame.longValue // 매 프레임 다시 그리기
-        drawNexi(ph, moodS.value, color, levelS.value, talkS.value)
+        drawNexi(ph, moodS.value, color, levelS.value, talkS.value, art)
     }
 }
 
@@ -230,11 +268,7 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
     ph.eyeScale.step(es, dt, 120f, 12f)
 }
 
-private val BodyTop = Color(0xFF1E1E26)
-private val BodyBottom = Color(0xFF09090C)
-private val Blush = Color(0xFFFF7AA8)
-
-private fun DrawScope.drawNexi(ph: Physics, mood: Mood, color: Color, level: Float, talking: Boolean) {
+private fun DrawScope.drawNexi(ph: Physics, mood: Mood, color: Color, level: Float, talking: Boolean, art: BlackyArt) {
     val w = size.width
     val h = size.height
     val r = min(w, h) * 0.27f
@@ -282,33 +316,69 @@ private fun DrawScope.drawNexi(ph: Physics, mood: Mood, color: Color, level: Flo
         topLeft = Offset(cx - r, h * 0.56f + r * 0.82f), size = Size(r * 2f, r * 0.26f)
     )
 
-    withTransform({ scale(sx, sy, pivot = Offset(cx, cy + r * 0.85f)) }) {
-        // ── 귀 ──
-        drawEar(cx, cy, r, -1, ph.earL.x, color)
-        drawEar(cx, cy, r, 1, ph.earR.x, color)
-        // ── 발 ──
-        for (s in listOf(-1, 1)) {
-            val fx = cx + s * r * 0.42f
-            drawOval(BodyBottom, Offset(fx - r * 0.2f, cy + r * 0.72f), Size(r * 0.4f, r * 0.2f))
-            drawOval(color.copy(alpha = 0.35f), Offset(fx - r * 0.2f, cy + r * 0.72f), Size(r * 0.4f, r * 0.2f), style = Stroke(r * 0.015f + 0.5f))
-        }
-        // ── 몸 ──
-        val body = Path().apply {
-            addRoundRect(RoundRect(cx - r, cy - r * 0.92f, cx + r, cy + r * 0.85f, CornerRadius(r * 0.94f, r * 0.88f)))
-        }
-        drawPath(body, Brush.verticalGradient(listOf(BodyTop, BodyBottom), startY = cy - r * 0.92f, endY = cy + r * 0.85f))
-        drawPath(body, color.copy(alpha = 0.08f), style = Stroke(r * 0.12f))
-        drawPath(body, color.copy(alpha = 0.20f), style = Stroke(r * 0.045f))
-        drawPath(body, lerp(color, Color.White, 0.25f).copy(alpha = 0.75f), style = Stroke(r * 0.012f + 0.8f))
-        // 윤기
-        drawOval(
-            Brush.radialGradient(listOf(Color.White.copy(alpha = 0.11f), Color.Transparent), center = Offset(cx - r * 0.32f, cy - r * 0.55f), radius = r * 0.55f),
-            topLeft = Offset(cx - r * 0.85f, cy - r * 0.9f), size = Size(r * 1.1f, r * 0.75f)
-        )
-        drawFace(ph, mood, color, cx, cy, r, happy, talking)
+    // ── 블래키 (870×1184 기준 좌표계) ──
+    val bh = min(w, h) * 0.82f
+    val bw = bh * (BLACKY_W / BLACKY_H)
+    val s = bh / BLACKY_H
+    val ox = cx - bw / 2f
+    val oy = cy - bh / 2f
+
+    // 생각 중·작업 중: 블래키 뒤쪽에 은은한 궤도 빛 (머리 위 링 대신)
+    if (mood == Mood.THINKING || mood == Mood.WORKING) {
+        drawBlackyOrbit(ph, mood, color, cx, cy, bw, bh)
     }
 
-    drawHalo(ph, mood, color, cx, cy - r * 1.2f + sin(t * 1.6f) * r * 0.035f, r)
+    withTransform({ scale(sx, sy, pivot = Offset(cx, cy + bh * 0.5f)) }) {
+        // ── 머리 ──
+        drawBlackyPart(art.head, BLACKY_HEAD, ox, oy, s)
+        // ── 귀: 뿌리 피벗 기준 회전 (기존 넥시의 귀 스프링 그대로) ──
+        val earLPivot = Offset(ox + (BLACKY_EAR_L.x + BLACKY_EAR_L.w * 0.85f) * s, oy + (BLACKY_EAR_L.y + BLACKY_EAR_L.h * 0.95f) * s)
+        val earRPivot = Offset(ox + (BLACKY_EAR_R.x + BLACKY_EAR_R.w * 0.15f) * s, oy + (BLACKY_EAR_R.y + BLACKY_EAR_R.h * 0.95f) * s)
+        rotate(degrees = -ph.earL.x * 57.3f, pivot = earLPivot) {
+            drawBlackyPart(art.earL, BLACKY_EAR_L, ox, oy, s)
+        }
+        rotate(degrees = ph.earR.x * 57.3f, pivot = earRPivot) {
+            drawBlackyPart(art.earR, BLACKY_EAR_R, ox, oy, s)
+        }
+        // ── 이마 고리: 상태 색 글로우를 살짝 깔고 원본 노란 고리를 선명히 ──
+        val ringCx = ox + (BLACKY_RING.x + BLACKY_RING.w * 0.5f) * s
+        val ringCy = oy + (BLACKY_RING.y + BLACKY_RING.h * 0.5f) * s
+        val ringGlow = BLACKY_RING.w * s * 0.78f
+        drawCircle(
+            Brush.radialGradient(
+                listOf(color.copy(alpha = 0.20f), color.copy(alpha = 0.06f), Color.Transparent),
+                center = Offset(ringCx, ringCy), radius = ringGlow
+            ),
+            radius = ringGlow, center = Offset(ringCx, ringCy)
+        )
+        drawBlackyPart(art.ring, BLACKY_RING, ox, oy, s)
+        // ── 눈: 시선 추적 + 깜박임 + 상태별 크기 ──
+        val shiftX = ph.gx.x * bw * 0.028f
+        val shiftY = ph.gy.x * bh * 0.014f
+        val es = ph.eyeScale.x
+        val closed = ph.open < 0.35f || mood == Mood.SLEEPY
+        val blinkY = if (closed) 1f else 0.55f + 0.45f * ph.open
+        for (i in 0..1) {
+            val part = if (i == 0) BLACKY_EYE_L else BLACKY_EYE_R
+            val img = if (i == 0) {
+                if (closed) art.eyeLClosed else art.eyeLOpen
+            } else {
+                if (closed) art.eyeRClosed else art.eyeROpen
+            }
+            val ecx = ox + (part.x + part.w * 0.5f) * s + shiftX
+            val ecy = oy + (part.y + part.h * 0.5f) * s + shiftY
+            withTransform({ scale(es, es * blinkY, pivot = Offset(ecx, ecy)) }) {
+                drawBlackyPart(img, part, ox, oy, s, dx = shiftX, dy = shiftY)
+            }
+        }
+        // ── 입: 말할 때·들을 때 살짝 내려가며 세로로 벌어짐 ──
+        val m = ph.mouth.x
+        val mcx = ox + (BLACKY_MOUTH.x + BLACKY_MOUTH.w * 0.5f) * s
+        val mcy = oy + (BLACKY_MOUTH.y + BLACKY_MOUTH.h * 0.5f) * s + m * bh * 0.006f
+        withTransform({ scale(1f + m * 0.12f, 1f + m * 1.4f, pivot = Offset(mcx, mcy)) }) {
+            drawBlackyPart(art.mouth, BLACKY_MOUTH, ox, oy, s)
+        }
+    }
 
     if (mood == Mood.SLEEPY) {
         for (i in 0..1) {
@@ -325,158 +395,53 @@ private fun DrawScope.drawNexi(ph: Physics, mood: Mood, color: Color, level: Flo
     }
 }
 
-private fun DrawScope.drawEar(cx: Float, cy: Float, r: Float, side: Int, angle: Float, color: Color) {
-    val b1 = Offset(cx + side * r * 0.86f, cy - r * 0.38f)
-    val b2 = Offset(cx + side * r * 0.20f, cy - r * 0.86f)
-    val tip = Offset(cx + side * r * 0.92f, cy - r * 1.36f)
-    val pivot = Offset((b1.x + b2.x) / 2, (b1.y + b2.y) / 2)
-    rotate(degrees = side * angle * 57.3f, pivot = pivot) {
-        val ear = Path().apply {
-            moveTo(b1.x, b1.y)
-            quadraticTo(b1.x + side * r * 0.12f, (b1.y + tip.y) / 2, tip.x, tip.y)
-            quadraticTo((b2.x + tip.x) / 2 - side * r * 0.05f, (b2.y + tip.y) / 2 + r * 0.02f, b2.x, b2.y)
-            close()
-        }
-        drawPath(ear, Brush.verticalGradient(listOf(BodyTop, BodyBottom), startY = tip.y, endY = b1.y))
-        drawPath(ear, BodyTop, style = Stroke(r * 0.09f, join = StrokeJoin.Round))
-        drawPath(ear, lerp(color, Color.White, 0.2f).copy(alpha = 0.6f), style = Stroke(r * 0.012f + 0.8f, join = StrokeJoin.Round))
-        // 귀 안쪽의 은은한 빛
-        val cxEar = (b1.x + b2.x + tip.x) / 3
-        val cyEar = (b1.y + b2.y + tip.y) / 3
-        fun shrink(p: Offset, k: Float) = Offset(cxEar + (p.x - cxEar) * k, cyEar + (p.y - cyEar) * k)
-        val inner = Path().apply {
-            val a = shrink(b1, 0.5f); val b = shrink(tip, 0.62f); val c = shrink(b2, 0.5f)
-            moveTo(a.x, a.y); lineTo(b.x, b.y); lineTo(c.x, c.y); close()
-        }
-        drawPath(inner, Brush.radialGradient(listOf(color.copy(alpha = 0.55f), color.copy(alpha = 0.12f)), center = Offset(cxEar, cyEar + r * 0.05f), radius = r * 0.35f))
-        drawPath(inner, color.copy(alpha = 0.25f), style = Stroke(r * 0.06f, join = StrokeJoin.Round))
-    }
+private fun DrawScope.drawBlackyPart(
+    img: ImageBitmap,
+    part: BlackyPart,
+    ox: Float,
+    oy: Float,
+    s: Float,
+    dx: Float = 0f,
+    dy: Float = 0f,
+) {
+    val left = (ox + part.x * s + dx).roundToInt()
+    val top = (oy + part.y * s + dy).roundToInt()
+    val ww = (part.w * s).roundToInt().coerceAtLeast(1)
+    val hh = (part.h * s).roundToInt().coerceAtLeast(1)
+    drawImage(
+        image = img,
+        dstOffset = IntOffset(left, top),
+        dstSize = IntSize(ww, hh),
+        filterQuality = FilterQuality.High,
+    )
 }
 
-private fun DrawScope.drawFace(ph: Physics, mood: Mood, color: Color, cx: Float, cy: Float, r: Float, happy: Boolean, talking: Boolean) {
-    val eyeY = cy - r * 0.06f + ph.gy.x * r * 0.04f
-    val shiftX = ph.gx.x * r * 0.06f
-    val es = ph.eyeScale.x
-    val ew = r * 0.27f * es
-    val eh = r * 0.35f * es
-    val white = lerp(Color.White, color, 0.12f)
-
-    // 볼 홍조
-    for (s in listOf(-1, 1)) {
-        drawOval(
-            Brush.radialGradient(listOf(Blush.copy(alpha = if (happy) 0.42f else 0.26f), Color.Transparent), center = Offset(cx + s * r * 0.6f + shiftX, eyeY + r * 0.3f), radius = r * 0.17f),
-            topLeft = Offset(cx + s * r * 0.6f + shiftX - r * 0.17f, eyeY + r * 0.22f), size = Size(r * 0.34f, r * 0.16f)
-        )
-    }
-
-    for (s in listOf(-1, 1)) {
-        val ex = cx + s * r * 0.37f + shiftX
-        val ey = eyeY
-        // 눈 뒤의 빛
-        drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.45f), Color.Transparent), center = Offset(ex, ey), radius = ew * 1.25f), radius = ew * 1.25f, center = Offset(ex, ey))
-        when {
-            happy && !talking -> {
-                // ^ ^ 웃는 눈
-                val st = Stroke(r * 0.075f, cap = StrokeCap.Round)
-                drawArc(color.copy(alpha = 0.35f), 200f, 140f, false, Offset(ex - ew * 0.55f, ey - eh * 0.2f), Size(ew * 1.1f, eh * 0.75f), style = Stroke(r * 0.14f, cap = StrokeCap.Round))
-                drawArc(white, 200f, 140f, false, Offset(ex - ew * 0.55f, ey - eh * 0.2f), Size(ew * 1.1f, eh * 0.75f), style = st)
-            }
-            mood == Mood.SLEEPY -> {
-                drawArc(white.copy(alpha = 0.8f), 20f, 140f, false, Offset(ex - ew * 0.5f, ey - eh * 0.3f), Size(ew, eh * 0.5f), style = Stroke(r * 0.06f, cap = StrokeCap.Round))
-            }
-            else -> {
-                val eyeH = eh * ph.open
-                val top = ey - eyeH / 2
-                drawOval(
-                    Brush.verticalGradient(listOf(Color.White, lerp(Color.White, color, 0.4f)), startY = top, endY = top + eyeH),
-                    topLeft = Offset(ex - ew / 2, top), size = Size(ew, eyeH)
-                )
-                if (ph.open > 0.35f) {
-                    val clip = Path().apply { addOval(androidx.compose.ui.geometry.Rect(ex - ew / 2, top, ex + ew / 2, top + eyeH)) }
-                    clipPath(clip) {
-                        val pw = ew * 0.66f
-                        val phh = eyeH * 0.7f
-                        val px = ex + ph.gx.x * ew * 0.22f
-                        val py = ey + ph.gy.x * eyeH * 0.18f
-                        drawOval(Color(0xFF0B0B14), Offset(px - pw / 2, py - phh / 2), Size(pw, phh))
-                        drawOval(color.copy(alpha = 0.55f), Offset(px - pw / 2, py - phh / 2), Size(pw, phh), style = Stroke(pw * 0.13f))
-                        drawCircle(Color.White, pw * 0.2f, Offset(px - pw * 0.17f, py - phh * 0.2f))
-                        drawCircle(Color.White.copy(alpha = 0.8f), pw * 0.09f, Offset(px + pw * 0.16f, py + phh * 0.19f))
-                    }
-                }
-            }
-        }
-        // 눈썹: 속상함(안쪽이 올라감)·생각(한쪽만)·확인 필요(둘 다 올라감)
-        val browY = ey - eh * 0.78f
-        val bw = ew * 0.42f
-        val sw = r * 0.045f
-        val bc = lerp(color, Color.White, 0.3f).copy(alpha = 0.85f)
-        when (mood) {
-            // 바깥쪽은 내려가고 안쪽(얼굴 가운데 쪽)은 올라간 눈썹
-            Mood.SAD -> drawLine(bc, Offset(ex + s * bw, browY + r * 0.03f), Offset(ex - s * bw, browY - r * 0.07f), sw, StrokeCap.Round)
-            Mood.ALERT -> drawLine(bc, Offset(ex - bw, browY - r * 0.08f), Offset(ex + bw, browY - r * 0.08f), sw, StrokeCap.Round)
-            Mood.THINKING -> if (s == 1) drawLine(bc, Offset(ex - bw, browY - r * 0.04f), Offset(ex + bw, browY - r * 0.1f), sw, StrokeCap.Round)
-            else -> {}
-        }
-    }
-
-    // 입
-    val mx = cx + shiftX * 0.8f
-    val my = cy + r * 0.32f
-    val m = ph.mouth.x
-    when {
-        m > 0.06f -> {
-            val mw = r * (0.15f + 0.07f * m)
-            val mh = r * 0.22f * m + r * 0.03f
-            val o = Path().apply { addOval(androidx.compose.ui.geometry.Rect(mx - mw / 2, my - mh / 2, mx + mw / 2, my + mh / 2)) }
-            drawPath(o, Color(0xFF2B0C18))
-            clipPath(o) {
-                drawOval(Color(0xFFFF6B8E).copy(alpha = 0.85f), Offset(mx - mw * 0.35f, my), Size(mw * 0.7f, mh * 0.7f))
-            }
-            drawPath(o, color.copy(alpha = 0.45f), style = Stroke(r * 0.015f + 0.6f))
-        }
-        happy -> {
-            val mw = r * 0.26f
-            val mh = r * 0.2f
-            val d = Path().apply {
-                moveTo(mx - mw / 2, my - mh * 0.3f)
-                quadraticTo(mx, my - mh * 0.38f, mx + mw / 2, my - mh * 0.3f)
-                quadraticTo(mx + mw * 0.45f, my + mh * 0.75f, mx, my + mh * 0.72f)
-                quadraticTo(mx - mw * 0.45f, my + mh * 0.75f, mx - mw / 2, my - mh * 0.3f)
-                close()
-            }
-            drawPath(d, Color(0xFF2B0C18))
-            clipPath(d) { drawOval(Color(0xFFFF6B8E).copy(alpha = 0.9f), Offset(mx - mw * 0.3f, my + mh * 0.2f), Size(mw * 0.6f, mh * 0.6f)) }
-        }
-        mood == Mood.SAD -> drawArc(Color.White.copy(alpha = 0.85f), 200f, 140f, false, Offset(mx - r * 0.09f, my), Size(r * 0.18f, r * 0.12f), style = Stroke(r * 0.04f, cap = StrokeCap.Round))
-        else -> drawArc(Color.White.copy(alpha = 0.9f), 20f, 140f, false, Offset(mx - r * 0.09f, my - r * 0.08f), Size(r * 0.18f, r * 0.12f), style = Stroke(r * 0.04f, cap = StrokeCap.Round))
-    }
-}
-
-private fun DrawScope.drawHalo(ph: Physics, mood: Mood, color: Color, hx: Float, hy: Float, r: Float) {
+/** THINKING / WORKING 일 때 블래키 뒤쪽에 은은하게 도는 오비탈 빛 */
+private fun DrawScope.drawBlackyOrbit(ph: Physics, mood: Mood, color: Color, cx: Float, cy: Float, bw: Float, bh: Float) {
     val t = ph.t
-    val rx = r * 0.6f
-    val ry = r * 0.14f
-    val tl = Offset(hx - rx, hy - ry)
-    val sz = Size(rx * 2, ry * 2)
-    val dim = if (mood == Mood.SLEEPY) 0.35f else 1f
+    val rx = bw * 0.64f
+    val ry = bh * 0.115f
     val bright = lerp(color, Color.White, 0.4f)
-    drawOval(color.copy(alpha = 0.08f * dim), tl, sz, style = Stroke(r * 0.16f))
-    drawOval(color.copy(alpha = 0.22f * dim), tl, sz, style = Stroke(r * 0.07f))
-    drawOval(bright.copy(alpha = 0.95f * dim), tl, sz, style = Stroke(r * 0.028f + 0.8f))
-    if (mood == Mood.THINKING || mood == Mood.WORKING) {
-        // 고리를 따라 도는 빛줄기
+    val tl = Offset(cx - rx, cy - ry)
+    val sz = Size(rx * 2f, ry * 2f)
+    rotate(degrees = -18f, pivot = Offset(cx, cy)) {
+        drawOval(color.copy(alpha = 0.10f), tl, sz, style = Stroke(bw * 0.022f))
+        drawOval(color.copy(alpha = 0.20f), tl, sz, style = Stroke(bw * 0.009f))
         val start = (t * if (mood == Mood.THINKING) 260f else 380f) % 360f
-        drawArc(Color.White.copy(alpha = 0.9f), start, 60f, false, tl, sz, style = Stroke(r * 0.05f, cap = StrokeCap.Round))
-        drawArc(color.copy(alpha = 0.35f), start, 60f, false, tl, sz, style = Stroke(r * 0.12f, cap = StrokeCap.Round))
+        drawArc(bright.copy(alpha = 0.35f), start, 58f, false, tl, sz, style = Stroke(bw * 0.012f, cap = StrokeCap.Round))
+        drawArc(color.copy(alpha = 0.14f), start, 58f, false, tl, sz, style = Stroke(bw * 0.035f, cap = StrokeCap.Round))
+    }
+    rotate(degrees = 24f, pivot = Offset(cx, cy)) {
+        drawOval(color.copy(alpha = 0.08f), tl, sz, style = Stroke(bw * 0.014f))
+        drawOval(bright.copy(alpha = 0.12f), tl, sz, style = Stroke(bw * 0.006f))
     }
     if (mood == Mood.THINKING) {
         for (i in 0..2) {
             val a = t * 2.2f + i * (2f * PI.toFloat() / 3f)
-            val px = hx + cos(a) * rx * 1.35f
-            val py = hy + sin(a) * ry * 1.8f - r * 0.05f
-            drawCircle(color.copy(alpha = 0.3f), r * 0.055f, Offset(px, py))
-            drawCircle(bright, r * 0.025f, Offset(px, py))
+            val px = cx + cos(a) * rx * 1.05f
+            val py = cy + sin(a) * ry * 2.2f
+            drawCircle(color.copy(alpha = 0.28f), bw * 0.02f, Offset(px, py))
+            drawCircle(bright, bw * 0.009f, Offset(px, py))
         }
     }
 }
