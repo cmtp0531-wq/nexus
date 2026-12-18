@@ -326,10 +326,24 @@ fun SettingsScreen(activity: MainActivity) {
         }
 
         SectionCard("에이전트") {
-            Text("한 작업의 최대 단계: ${s.maxSteps}", fontSize = 14.sp)
-            Slider(value = s.maxSteps.toFloat(), onValueChange = { s.maxSteps = it.toInt() }, valueRange = 5f..80f)
+            val unlimited = s.maxSteps >= com.nexus.agent.data.Settings.MAX_STEPS_MAX
+            Text("한 작업의 최대 단계: ${s.maxSteps}" + if (unlimited) " (무제한)" else "", fontSize = 14.sp)
+            Slider(
+                value = s.maxSteps.coerceIn(10, 300).toFloat(),
+                onValueChange = { s.maxSteps = ((it / 5).toInt() * 5).coerceIn(10, 300) },
+                valueRange = 10f..300f,
+                enabled = !unlimited,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(
+                    selected = unlimited,
+                    onClick = { s.maxSteps = if (unlimited) 300 else com.nexus.agent.data.Settings.MAX_STEPS_MAX },
+                    label = { Text("무제한 (500단계)") },
+                )
+                Text("오래 걸리는 작업도 끝까지 진행", fontSize = 12.sp, color = NexusColors.Dim)
+            }
             Text("행동 후 화면을 기다리는 시간: ${s.settleMs}ms (느린 앱이면 늘리세요)", fontSize = 14.sp)
-            Slider(value = s.settleMs.toFloat(), onValueChange = { s.settleMs = (it / 50).toInt() * 50 }, valueRange = 200f..2500f)
+            Slider(value = s.settleMs.toFloat(), onValueChange = { s.settleMs = (it / 25).toInt() * 25 }, valueRange = 50f..2000f)
             ToggleRow("비전 모델에 화면 캡처 이미지 보내기", "정확도가 올라가지만 요청이 커집니다", s.sendScreenshot) { s.sendScreenshot = it }
             ToggleRow("작업 중 플로팅 패널 표시", "다른 앱 위에 진행 상황과 긴급 중지 버튼을 띄웁니다", s.showOverlay) { s.showOverlay = it }
             ToggleRow("작업이 끝나면 NEXUS 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }

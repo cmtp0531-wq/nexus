@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Download/NEXUS 등 외부 저장소 전체 (MANAGE_EXTERNAL_STORAGE 권한이 있는 경우) -->
+    <external-path name="external" path="." />
+    <!-- 앱 전용 외부 저장소 (모든 파일 접근 권한이 없어 MediaStore 로 저장한 경우의 대체 경로) -->
+    <external-files-path name="external_files" path="." />
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>

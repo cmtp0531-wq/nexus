@@ -35,7 +35,7 @@ data class AgentState(
     val running: Boolean = false,
     val goal: String = "",
     val stepNo: Int = 0,
-    val maxSteps: Int = 30,
+    val maxSteps: Int = 60,
     val status: String = "대기 중",
     val activeModel: String = "",
     val steps: List<StepLog> = emptyList(),
@@ -325,6 +325,7 @@ class AgentEngine(private val app: NexusApp) {
             "set_alarm" -> "alarm|" + f("hour") + ":" + f("minute")
             "set_timer" -> "timer|" + f("seconds") + "|" + f("minutes")
             "save_file" -> "save|" + f("name") + "|" + g.optString("content").hashCode()
+            "save_docx" -> "docx|" + f("name") + "|" + f("title") + "|" + g.optString("content").hashCode()
             "remember" -> "remember|" + f("text")
             else -> null
         }
@@ -536,7 +537,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 바뀐 내용을 다시 확인할 수 있도록, 관련된 읽기 결과는 버린다
                             when (action.name) {
                                 "add_event" -> doneCache.keys.removeAll { it.startsWith("cal|") }
-                                "save_file" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
+                                "save_file", "save_docx" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
                             }
                         }
                         var obs = result.observation
@@ -544,8 +545,21 @@ class AgentEngine(private val app: NexusApp) {
                         // 5) 화면 변화 확인 (보고서 6.1 '화면 변화 감지')
                         var after: ScreenSnapshot? = null
                         if (result.uiAction && svc != null) {
-                            svc.awaitIdle(app.settings.settleMs.toLong())
+                            // 앱 열기·주소 열기는 최소 대기만 두고, 화면이 실제로 바뀔 때까지 짧게 더 기다린다
+                            val fastSwitch = action.name == "open_app" || action.name == "open_url"
+                            val minWait = if (fastSwitch) minOf(app.settings.settleMs.toLong(), 150L) else app.settings.settleMs.toLong()
+                            svc.awaitIdle(minWait)
                             after = runCatching { svc.snapshot() }.getOrNull()
+                            if (fastSwitch && after != null && curSnap != null &&
+                                after.packageName == curSnap.packageName && after.signature == curSnap.signature) {
+                                var waited = 0L
+                                while (waited < 900L && after != null &&
+                                    after.packageName == curSnap.packageName && after.signature == curSnap.signature) {
+                                    delay(120); waited += 120
+                                    after = runCatching { svc.snapshot() }.getOrNull() ?: after
+                                }
+                                if (waited > 0L) svc.awaitIdle(120)
+                            }
                             if (after != null) {
                                 if (curSnap != null && after.signature == curSnap.signature) obs += " (화면 변화 없음)"
                                 preSnap = after
@@ -777,6 +791,17 @@ class AgentEngine(private val app: NexusApp) {
                     val (ok, msg) = DeviceTools.saveFile(app, strArg("name", "filename"), args.optString("content"))
                     ExecResult(ok, msg)
                 }
+                "save_docx" -> {
+                    val (ok, msg) = DeviceTools.saveDocx(
+                        app, strArg("name", "filename", "file"), strArg("title"), args.optString("content"),
+                        open = args.optBoolean("open"),
+                    )
+                    ExecResult(ok, msg)
+                }
+                "open_file" -> {
+                    val (ok, msg) = DeviceTools.openFile(ctx, strArg("path", "file", "name"))
+                    ExecResult(ok, msg, uiAction = ok)
+                }
                 "remember" -> {
                     val t = strArg("text", "fact")
                     app.memory.add(t)
@@ -808,32 +833,9 @@ class AgentEngine(private val app: NexusApp) {
                 "type" -> {
                     needSvc()?.let { return it }
                     val text = args.optString("text")
-                    val el = elementAt(snap, intArg("id", "index"))
-                    val node = el?.node
-                        ?: svc!!.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
-                        ?: snap?.elements?.firstOrNull { it.editable }?.node
-                        ?: return ExecResult(false, "글을 넣을 입력창을 찾지 못함. 먼저 입력창을 눌러라.")
-                    if (el?.password == true || node.isPassword) {
-                        return ExecResult(false, "비밀번호 입력창에는 입력하지 않는다. 사용자에게 직접 입력하도록 안내하라.")
-                    }
-                    var target = node
-                    if (!target.isEditable) {
-                        target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-                        delay(400)
-                        target = svc!!.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) ?: target
-                    }
-                    val full = if (args.optBoolean("append")) (target.text?.toString().orEmpty() + text) else text
-                    val bundle = android.os.Bundle().apply {
-                        putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, full)
-                    }
-                    target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS)
-                    val ok = target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
-                    var msg = if (ok) "입력함: \"${text.take(60)}\"" else "입력 실패 (이 입력창은 직접 입력을 막을 수 있음)"
-                    if (ok && args.optBoolean("submit")) {
-                        // 전송·검색 엔터도 사용자가 시킨 일의 일부이므로 바로 실행한다
-                        val sent = target.performAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                        msg += if (sent) " · 엔터(제출)함" else " · 엔터 실패 (검색/전송 버튼을 눌러라)"
-                    }
+                    // id 가 없으면 화면에서 편집 가능한 입력창을 찾아 쓴다
+                    val el = elementAt(snap, intArg("id", "index")) ?: snap?.elements?.firstOrNull { it.editable }
+                    val (ok, msg) = svc!!.smartType(el, text, args.optBoolean("append"), args.optBoolean("submit"))
                     ExecResult(ok, msg, uiAction = true)
                 }
                 "scroll" -> {

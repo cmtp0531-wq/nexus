@@ -2,18 +2,23 @@ package com.nexus.agent.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.hardware.display.DisplayManager
+import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,14 +115,170 @@ class NexusAccessibilityService : AccessibilityService() {
     }
 
     /** 행동 뒤 화면 변화가 잠잠해질 때까지 기다린다. */
-    suspend fun awaitIdle(minWaitMs: Long, quietMs: Long = 250, maxMs: Long = 2500) {
+    suspend fun awaitIdle(minWaitMs: Long, quietMs: Long = 160, maxMs: Long = 1500) {
         val start = SystemClock.uptimeMillis()
         delay(minWaitMs)
         while (SystemClock.uptimeMillis() - start < maxMs) {
             val sinceEvent = SystemClock.uptimeMillis() - lastEventAt
             if (sinceEvent >= quietMs) return
-            delay(50)
+            delay(40)
         }
+    }
+
+    // ─────────── 글자 입력 (SET_TEXT → 클립보드 붙여넣기 폴백) ───────────
+
+    private fun nodeText(n: AccessibilityNodeInfo?): String = runCatching { n?.text?.toString() }.getOrNull().orEmpty()
+
+    /** 노드의 속성을 새로고침해서 최신 글자를 읽는다 (ACTION_SET_TEXT 뒤 검증용) */
+    @Suppress("DEPRECATION")
+    private fun freshText(n: AccessibilityNodeInfo?): String {
+        if (n == null) return ""
+        runCatching { n.refresh() }
+        return nodeText(n)
+    }
+
+    private fun sameField(a: AccessibilityNodeInfo?, b: AccessibilityNodeInfo?): Boolean {
+        if (a == null || b == null) return false
+        val ra = Rect(); runCatching { a.getBoundsInScreen(ra) }
+        val rb = Rect(); runCatching { b.getBoundsInScreen(rb) }
+        return ra == rb && runCatching { a.viewIdResourceName == b.viewIdResourceName }.getOrDefault(false)
+    }
+
+    private fun probeOf(text: String): String = text.filter { !it.isWhitespace() }.take(12)
+
+    /** ACTION_SET_TEXT 가 true 를 돌려줘도 실제 노드 글자에 반영되지 않는 경우(WebView·리치 에디터)를 걸러낸다 */
+    private fun textReflected(node: AccessibilityNodeInfo, text: String, append: Boolean): Boolean {
+        if (text.isBlank()) return true
+        val probe = probeOf(text)
+        if (probe.isEmpty()) return true
+        val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        return listOf(node, focused).filterNotNull().any { n ->
+            freshText(n).filter { !it.isWhitespace() }.contains(probe)
+        }
+    }
+
+    private fun selectRange(node: AccessibilityNodeInfo, start: Int, end: Int) {
+        val b = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        }
+        runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, b) }
+    }
+
+    private fun setNodeText(node: AccessibilityNodeInfo, value: String): Boolean = runCatching {
+        val b = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+        }
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+    }.getOrDefault(false)
+
+    private fun restoreClipboard(cm: ClipboardManager, old: ClipData?) {
+        if (old == null) return
+        runCatching { cm.setPrimaryClip(old) }
+    }
+
+    /**
+     * 글자를 입력한다. Google Docs·Notion·WebView·커스텀 에디터처럼 ACTION_SET_TEXT 를 무시하는 곳을 위해
+     *   1) 요소가 있으면 실제 좌표 터치 + ACTION_FOCUS 로 커서 포커스를 확실히 잡고
+     *   2) ACTION_SET_TEXT 를 시도하되, false 를 반환하거나 true 여도 실제 글자에 반영되지 않으면
+     *   3) 클립보드에 넣고 ACTION_PASTE 로 붙여넣는 폴백을 자동으로 실행한다.
+     * [submit] 이 true 면 ACTION_IME_ENTER 로 제출하고, 실패하면 화면의 검색·전송 버튼을 누른다.
+     */
+    suspend fun smartType(el: UiElement?, text: String, append: Boolean, submit: Boolean): Pair<Boolean, String> {
+        var target: AccessibilityNodeInfo = el?.node
+            ?: runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            ?: return false to "글을 넣을 입력창을 찾지 못함. 먼저 입력창을 눌러라."
+        if (el?.password == true || runCatching { target.isPassword }.getOrDefault(false)) {
+            return false to "비밀번호 입력창에는 입력하지 않는다. 사용자에게 직접 입력하도록 안내하라."
+        }
+
+        // 1) 포커스 확보
+        if (el != null) {
+            val cur = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            val already = sameField(cur, target) && runCatching { cur?.isFocused == true }.getOrDefault(false)
+            runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            if (!already) {
+                val tapped = runCatching { tap(el.bounds.exactCenterX(), el.bounds.exactCenterY()) }.getOrDefault(false)
+                if (!tapped) runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                delay(if (tapped) 180 else 120)
+                val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                if (focused != null) target = focused
+                else if (runCatching { el.node.isEditable }.getOrDefault(false)) target = el.node
+            }
+        }
+
+        // 2) ACTION_SET_TEXT 시도 + 실제 반영 검증
+        val before = freshText(target)
+        val full = if (append) before + text else text
+        val setRet = setNodeText(target, full)
+        var ok = setRet && textReflected(target, text, append)
+        var how = "입력함"
+
+        // 3) 실패(또는 반영 안 됨) → 클립보드 붙여넣기 폴백
+        if (!ok) {
+            val cm = runCatching { getSystemService(ClipboardManager::class.java) }.getOrNull()
+            val old = runCatching { cm?.primaryClip }.getOrNull()
+            val clipOk = cm != null && runCatching { cm.setPrimaryClip(ClipData.newPlainText("nexus", full)) }.isSuccess
+            if (clipOk) {
+                if (!append) {
+                    // 기존 글이 있는 일반 입력창이면 비우거나 전체 선택(붙여넣기가 선택 영역을 대체)
+                    val existing = freshText(target)
+                    if (existing.isNotEmpty()) {
+                        val cleared = setNodeText(target, "")
+                        val afterClear = freshText(target)
+                        if (!cleared || afterClear.isNotEmpty()) {
+                            val len = afterClear.length.coerceAtLeast(existing.length)
+                            selectRange(target, 0, len)
+                        }
+                    }
+                } else {
+                    val existing = freshText(target)
+                    if (existing.isNotEmpty()) selectRange(target, existing.length, existing.length)
+                }
+                var pasteNode = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: target
+                var pasted = runCatching { pasteNode.performAction(AccessibilityNodeInfo.ACTION_PASTE) }.getOrDefault(false)
+                if (!pasted && pasteNode !== target) {
+                    pasted = runCatching { target.performAction(AccessibilityNodeInfo.ACTION_PASTE) }.getOrDefault(false)
+                }
+                if (pasted) {
+                    delay(280)
+                    ok = true
+                    how = "붙여넣기로 입력함"
+                }
+                restoreClipboard(cm!!, old)
+            }
+        }
+
+        // 4) 제출 (엔터 → 실패 시 검색·전송 버튼)
+        var msg = when {
+            ok -> "$how: \"${text.take(60)}\""
+            else -> "입력 실패 (이 입력창은 직접 입력을 막을 수 있음)"
+        }
+        if (ok && submit) {
+            val sent = submitEnter(target)
+            msg += if (sent) " · 엔터(제출)함" else " · 엔터 실패 (검색/전송 버튼을 눌러라)"
+        }
+        return ok to msg
+    }
+
+    /** IME 엔터(ACTION_IME_ENTER)로 제출한다. 앱이 무시하면 화면의 검색·전송 버튼을 누른다. */
+    private suspend fun submitEnter(target: AccessibilityNodeInfo): Boolean {
+        val imeEnter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+        val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val n = focused ?: target
+        if (runCatching { n.performAction(imeEnter) }.getOrDefault(false)) return true
+        if (n !== target && runCatching { target.performAction(imeEnter) }.getOrDefault(false)) return true
+        delay(120)
+        if (runCatching { n.performAction(imeEnter) }.getOrDefault(false)) return true
+        val snapNow = runCatching { snapshot() }.getOrNull() ?: return false
+        val words = listOf("검색", "search", "전송", "send", "보내기", "엔터", "enter", "이동", "go")
+        val btn = snapNow.elements.firstOrNull { e ->
+            if (!e.clickable || e.editable || e.text.isBlank()) return@firstOrNull false
+            val label = e.text.trim().lowercase()
+            words.any { w -> label == w || label.contains(w) }
+        } ?: return false
+        if (runCatching { btn.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) return true
+        return runCatching { tap(btn.bounds.exactCenterX(), btn.bounds.exactCenterY()) }.getOrDefault(false)
     }
 
     // ─────────── 제스처 ───────────

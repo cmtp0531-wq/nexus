@@ -67,8 +67,8 @@ class Settings(context: Context) {
     // ───────── 에이전트 ─────────
 
     var maxSteps: Int
-        get() = p.getInt("max_steps", 30)
-        set(v) { p.edit().putInt("max_steps", v.coerceIn(3, 100)).apply(); bump() }
+        get() = clampMaxSteps(p.getInt("max_steps", MAX_STEPS_DEFAULT))
+        set(v) { p.edit().putInt("max_steps", clampMaxSteps(v)).apply(); bump() }
 
     /** 비전 모델일 때 화면 캡처 이미지를 함께 보낼지 */
     var sendScreenshot: Boolean
@@ -77,8 +77,8 @@ class Settings(context: Context) {
 
     /** 행동 후 화면이 바뀌기를 기다리는 최소 시간 (ms) */
     var settleMs: Int
-        get() = p.getInt("settle_ms", 300)
-        set(v) { p.edit().putInt("settle_ms", v.coerceIn(100, 5000)).apply(); bump() }
+        get() = clampSettleMs(p.getInt("settle_ms", SETTLE_MS_DEFAULT))
+        set(v) { p.edit().putInt("settle_ms", clampSettleMs(v)).apply(); bump() }
 
     var showOverlay: Boolean
         get() = p.getBoolean("show_overlay", true)
@@ -173,6 +173,18 @@ class Settings(context: Context) {
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
     companion object {
+        /** 한 작업의 최대 단계 (기본 60, 5~500) */
+        const val MAX_STEPS_DEFAULT = 60
+        const val MAX_STEPS_MIN = 5
+        const val MAX_STEPS_MAX = 500
+        fun clampMaxSteps(v: Int): Int = v.coerceIn(MAX_STEPS_MIN, MAX_STEPS_MAX)
+
+        /** 행동 후 최소 대기 (기본 200ms, 50~5000ms) */
+        const val SETTLE_MS_DEFAULT = 200
+        const val SETTLE_MS_MIN = 50
+        const val SETTLE_MS_MAX = 5000
+        fun clampSettleMs(v: Int): Int = v.coerceIn(SETTLE_MS_MIN, SETTLE_MS_MAX)
+
         const val PERSONALITY_DEFAULT = "default"
         const val PERSONALITY_FRIENDLY = "friendly"
         const val PERSONALITY_TSUNDERE = "tsundere"

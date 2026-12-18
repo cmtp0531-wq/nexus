@@ -1,11 +1,13 @@
 package com.nexus.agent.agent
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.core.content.FileProvider
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
@@ -430,32 +432,100 @@ object DeviceTools {
     fun saveFile(ctx: Context, name: String, content: String): Pair<Boolean, String> {
         val safe = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "nexus_${System.currentTimeMillis()}.txt" }
             .let { if (it.contains('.')) it else "$it.txt" }
+        return writeBytes(ctx, safe, content.toByteArray(Charsets.UTF_8), ext = safe.substringAfterLast('.', "txt").lowercase())
+    }
+
+    /**
+     * 표준 OOXML(.docx) 문서를 만들어 Download/NEXUS 폴더에 저장한다.
+     * 외부 라이브러리 없이 [DocxBuilder] 가 만든 바이트를 그대로 쓴다.
+     * [open] 이 true 면 저장 직후 문서 뷰어(구글 문서·Word·한컴 등)로 바로 연다.
+     */
+    fun saveDocx(ctx: Context, name: String, title: String, content: String, open: Boolean = false): Pair<Boolean, String> {
+        val base = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "nexus_${System.currentTimeMillis()}" }
+        val stem = base.substringBeforeLast('.', base).ifBlank { "nexus" }
+        val safe = "$stem.docx"
+        val docTitle = title.trim().ifBlank { stem }
+        val bytes = try {
+            DocxBuilder.build(docTitle, content)
+        } catch (e: Exception) {
+            return false to "DOCX 생성 실패: ${e.message}"
+        }
+        val saved = writeBytes(ctx, safe, bytes, ext = "docx")
+        if (!saved.first || !open) return saved
+        val path = saved.second.removePrefix("저장 완료:").trim()
+        val (ok, msg) = openFile(ctx, path)
+        return saved.first to (saved.second + " · " + msg + if (ok) "" else " (파일 경로: $path)")
+    }
+
+    /** 파일 이름에 맞는 MIME 을 돌려준다 (docx 등 MimeTypeMap 이 모르는 형식 포함). */
+    private fun mimeOf(ext: String): String = when (ext.lowercase()) {
+        "docx" -> DocxBuilder.MIME
+        "txt", "md", "log" -> "text/plain"
+        "pdf" -> "application/pdf"
+        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase()) ?: "*/*"
+    }
+
+    private fun writeBytes(ctx: Context, safe: String, bytes: ByteArray, ext: String): Pair<Boolean, String> {
         if (hasAllFilesAccess()) {
             @Suppress("DEPRECATION")
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "NEXUS")
             dir.mkdirs()
             val f = File(dir, safe)
             return try {
-                f.writeText(content)
+                f.writeBytes(bytes)
                 true to "저장 완료: ${f.absolutePath}"
             } catch (e: Exception) {
                 false to "저장 실패: ${e.message}"
             }
         }
-        val ext = safe.substringAfterLast('.', "txt").lowercase()
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "text/plain"
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, safe)
-            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.MIME_TYPE, mimeOf(ext))
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/NEXUS")
         }
         return try {
             val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: return false to "저장 실패"
-            ctx.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
+            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
             true to "저장 완료: Download/NEXUS/$safe"
         } catch (e: Exception) {
             false to "저장 실패: ${e.message}"
+        }
+    }
+
+    /** "저장 완료: /경로/파일.docx" 나 "Download/NEXUS/파일.docx" 같은 경로를 실제 파일로 찾는다. */
+    @Suppress("DEPRECATION")
+    private fun resolveFile(pathIn: String): File? {
+        val p = pathIn.trim().removePrefix("저장 완료:").trim()
+        if (p.isEmpty()) return null
+        val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val base = p.substringAfterLast('/')
+        val candidates = listOf(
+            File(p),
+            File(dl, p),
+            File(File(dl, "NEXUS"), p),
+            File(File(dl, "NEXUS"), base),
+            File(dl, base),
+        )
+        return candidates.firstOrNull { it.isFile }
+    }
+
+    /** 저장된 파일을 다른 앱(문서 뷰어 등)으로 연다. FileProvider URI + ACTION_VIEW. */
+    fun openFile(ctx: Context, pathIn: String): Pair<Boolean, String> {
+        val f = resolveFile(pathIn) ?: return false to "파일을 찾지 못했습니다: $pathIn"
+        val ext = f.extension.lowercase()
+        val mime = mimeOf(ext)
+        return try {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+            val i = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+            true to "열기: ${f.name}"
+        } catch (e: ActivityNotFoundException) {
+            false to "이 파일($ext)을 열 수 있는 앱이 없습니다"
+        } catch (e: Exception) {
+            false to "파일을 열지 못했습니다: ${e.message}"
         }
     }
 }

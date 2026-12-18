@@ -1,6 +1,7 @@
 package com.nexus.agent
 
 import com.nexus.agent.agent.AgentEngine
+import com.nexus.agent.agent.DocxBuilder
 import com.nexus.agent.agent.FastPath
 import com.nexus.agent.agent.Prompt
 import com.nexus.agent.ai.GeminiClient
@@ -433,5 +434,107 @@ class CoreLogicTest {
         assertTrue(out.contains("ask_user.question"))
         // 말투는 answer·question 에만, JSON 형식은 그대로 지키라는 지시가 들어간다
         assertTrue(out.contains("JSON 출력 형식"))
+    }
+
+    // ── NEXUS 1.0.12: .docx 생성 · 단계 상한 · 대안 제안 ──
+
+    @Test fun docxBuilderCreatesValidOoxmlZip() {
+        val bytes = DocxBuilder.build(
+            title = "시험 대비 보고서",
+            content = "# 1단원 정리\n첫 문단 & <태그> \"따옴표\"\n- 항목 하나\n- 항목 둘\n\n## 심화\n마지막 줄",
+            createdIso = "2026-12-19T00:00:00Z",
+        )
+        assertTrue(bytes.isNotEmpty())
+        val entries = LinkedHashMap<String, String>()
+        java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { zin ->
+            while (true) {
+                val e = zin.nextEntry ?: break
+                entries[e.name] = zin.readBytes().toString(Charsets.UTF_8)
+            }
+        }
+        // 최소 OOXML 구성
+        assertTrue(entries.containsKey("[Content_Types].xml"))
+        assertTrue(entries.containsKey("_rels/.rels"))
+        assertTrue(entries.containsKey("word/document.xml"))
+        assertTrue(entries.containsKey("word/styles.xml"))
+        assertTrue(entries.containsKey("word/_rels/document.xml.rels"))
+        // document.xml 은 XML 로 파싱 가능하고 제목·본문·이스케이프가 들어 있다
+        val doc = entries["word/document.xml"]!!
+        assertTrue(doc.contains("w:document"))
+        assertTrue(doc.contains("시험 대비 보고서"))
+        assertTrue(doc.contains("첫 문단 &amp; &lt;태그&gt; &quot;따옴표&quot;"))
+        assertTrue(doc.contains("• 항목 하나"))
+        assertTrue(doc.contains("w:pStyle w:val=\"Heading1\""))
+        assertTrue(doc.contains("w:pStyle w:val=\"Heading2\""))
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        dbf.isNamespaceAware = true
+        dbf.newDocumentBuilder().parse(java.io.ByteArrayInputStream(doc.toByteArray(Charsets.UTF_8)))
+        dbf.newDocumentBuilder().parse(java.io.ByteArrayInputStream(entries["[Content_Types].xml"]!!.toByteArray(Charsets.UTF_8)))
+        // content types 에 main 문서와 styles 가 선언돼 있다
+        val ct = entries["[Content_Types].xml"]!!
+        assertTrue(ct.contains("/word/document.xml"))
+        assertTrue(ct.contains("wordprocessingml.document.main+xml"))
+        // rels 가 document.xml 을 가리킨다
+        assertTrue(entries["_rels/.rels"]!!.contains("Target=\"word/document.xml\""))
+        assertEquals(DocxBuilder.MIME, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    }
+
+    @Test fun docxBuilderHandlesEmptyAndControlChars() {
+        val bytes = DocxBuilder.build("", "", createdIso = "2026-12-19T00:00:00Z")
+        val doc = java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { zin ->
+            var found = ""
+            while (true) {
+                val e = zin.nextEntry ?: break
+                val t = zin.readBytes().toString(Charsets.UTF_8)
+                if (e.name == "word/document.xml") found = t
+            }
+            found
+        }
+        assertTrue(doc.contains("<w:p/>"))
+        assertEquals("a &amp; b &lt;c&gt;", DocxBuilder.esc("a & b <c>"))
+        assertEquals("ab", DocxBuilder.esc("a\u0000b"))
+    }
+
+    @Test fun settingsClampsMaxStepsAndSettleMs() {
+        // 기본값 60 · 상한 500 · 하한 5
+        assertEquals(60, com.nexus.agent.data.Settings.MAX_STEPS_DEFAULT)
+        assertEquals(500, com.nexus.agent.data.Settings.clampMaxSteps(1000))
+        assertEquals(500, com.nexus.agent.data.Settings.clampMaxSteps(500))
+        assertEquals(60, com.nexus.agent.data.Settings.clampMaxSteps(60))
+        assertEquals(5, com.nexus.agent.data.Settings.clampMaxSteps(1))
+        // settleMs 기본 200 · 하한 50 · 상한 5000
+        assertEquals(200, com.nexus.agent.data.Settings.SETTLE_MS_DEFAULT)
+        assertEquals(50, com.nexus.agent.data.Settings.clampSettleMs(10))
+        assertEquals(2000, com.nexus.agent.data.Settings.clampSettleMs(2000))
+        assertEquals(5000, com.nexus.agent.data.Settings.clampSettleMs(99999))
+    }
+
+    @Test fun promptKnowsSaveDocxAndOpenFileActions() {
+        val a = Prompt.parse("""{"thought":"보고서를 docx 로 만든다","action":"save_docx","args":{"name":"보고서","title":"보고서","content":"내용","open":true}}""")
+        assertNotNull(a); a!!
+        assertEquals("save_docx", a.name)
+        assertEquals("보고서", a.args.getString("name"))
+        assertEquals(true, a.args.getBoolean("open"))
+        val b = Prompt.parse("""{"action":"open_file","args":{"path":"Download/NEXUS/보고서.docx"}}""")
+        assertNotNull(b)
+        assertEquals("open_file", b!!.name)
+        assertTrue(Prompt.SYSTEM.contains("save_docx"))
+        assertTrue(Prompt.SYSTEM.contains("open_file"))
+        // 의도 파악·대안 선제안 규칙
+        assertTrue(Prompt.SYSTEM.contains("대안"))
+        assertTrue(Prompt.SYSTEM.contains("ask_user"))
+        assertTrue(Prompt.SYSTEM.contains("이대로 할까요"))
+        assertTrue(Prompt.SYSTEM.contains("열려 있는 독스"))
+    }
+
+    @Test fun proposalQuestionsAreNotMistakenForRefusal() {
+        val proposal = "이렇게 하는 게 더 빠르고 안정적인데 이대로 할까요, 아니면 말씀하신 대로 앱에서 직접 할까요?"
+        assertFalse(Prompt.looksLikeRefusal(proposal))
+        assertFalse(Prompt.looksLikeRefusal("docx 파일로 바로 만들어 드릴 수 있는데, 이대로 할까요?"))
+        assertFalse(Prompt.looksLikeRefusal("문서 앱에서는 직접 조작이 불안정해요. docx 로 만들까요, 아니면 앱에서 할까요?"))
+        // 진짜 거절은 질문 모양이어도 그대로 거절로 본다
+        assertTrue(Prompt.looksLikeRefusal("저는 AI라서 화면을 조작할 수 없어요. 어떻게 할까요?"))
+        assertTrue(Prompt.looksLikeRefusal("죄송합니다만 직접 조작할 수 없습니다."))
+        assertTrue(Prompt.looksLikeRefusal("기기에 접근할 수 없어요."))
     }
 }
