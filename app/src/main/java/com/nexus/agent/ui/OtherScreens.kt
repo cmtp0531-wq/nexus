@@ -292,7 +292,38 @@ fun SettingsScreen(activity: MainActivity) {
     @Suppress("UNUSED_VARIABLE") val v = ver + keyVer
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("음성·동작", "에이전트가 움직이는 방식과 목소리")
+        ScreenTitle("성격·음성·동작", "성격·말투, 에이전트가 움직이는 방식과 목소리")
+
+        SectionCard("성격 · 말투", "대화할 때와 결과를 보고할 때의 말투입니다.") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "default" to "기본",
+                    "friendly" to "다정함",
+                    "tsundere" to "시크·츤데레",
+                    "concise" to "초간결",
+                    "custom" to "직접 입력",
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = s.personalityPreset == key,
+                        onClick = { s.personalityPreset = key },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = s.personalityCustom,
+                onValueChange = { s.personalityCustom = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                placeholder = { Text("예: 반말 쓰는 츤데레, 가끔 유행어 섞기") },
+                minLines = 2,
+                maxLines = 4,
+            )
+            Text(
+                if (s.personalityPreset == "custom") "직접 입력한 내용만 성격·말투로 사용합니다. 비워 두면 기본 말투를 씁니다."
+                else "프리셋 말투에 덧붙이는 추가 지침입니다. 비워 두면 프리셋만 사용합니다.",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
 
         SectionCard("에이전트") {
             Text("한 작업의 최대 단계: ${s.maxSteps}", fontSize = 14.sp)

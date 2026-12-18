@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NEXUS 런처 아이콘 — 단색(테마 아이콘, Android 13+) 레이어
+  시스템이 알파 실루엣에 단일 색을 입히므로 그라데이션 없이 도형 외곽만 남긴다.
+  (궤도 링 + 코어 링 + 코어 크리스털 + 궤도 노드)
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 외곽 헤일로 링 -->
+    <path
+        android:pathData="M23.6,54A30.4,30.4 0 1 1 84.4,54A30.4,30.4 0 1 1 23.6,54Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#66FFFFFF"
+        android:strokeWidth="0.9" />
+    <!-- 궤도 링 A / B -->
+    <path
+        android:pathData="M79.43,40.48A28.8,9.4 -28 1 1 28.57,67.52A28.8,9.4 -28 1 1 79.43,40.48Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.1" />
+    <path
+        android:pathData="M79.43,67.52A28.8,9.4 28 1 1 28.57,40.48A28.8,9.4 28 1 1 79.43,67.52Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.1" />
+    <!-- 코어 링 -->
+    <path
+        android:pathData="M38.6,54A15.4,15.4 0 1 1 69.4,54A15.4,15.4 0 1 1 38.6,54Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.1" />
+    <!-- 코어 크리스털 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,41.7L63.4,54L54,66.3L44.6,54Z" />
+    <!-- 궤도 노드 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M74.84,48.58A2,2 0 1 1 74.84,52.58A2,2 0 1 1 74.84,48.58Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M33.16,48.58A2,2 0 1 1 33.16,52.58A2,2 0 1 1 33.16,48.58Z" />
+</vector>

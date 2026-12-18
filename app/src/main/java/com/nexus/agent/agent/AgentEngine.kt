@@ -137,8 +137,14 @@ class AgentEngine(private val app: NexusApp) {
 
     // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
 
-    /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 한다. */
-    private val chatSystem = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 NEXUS AI 에이전트다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다."
+    /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 설정된 성격·말투를 그대로 반영한다. */
+    private fun chatSystem(): String {
+        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 NEXUS AI 에이전트다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다."
+        val personality = app.settings.personalityInstruction().trim()
+        if (personality.isEmpty()) return base
+        return base + "\n\n# 말투·성격\n" + personality +
+            "\n- 위 말투·성격은 답변 말투에만 적용하고, NEXUS 정체성과 화면을 조작할 수 있다는 규칙은 그대로 지킨다."
+    }
 
     private fun buildChatUser(goal: String, conversation: List<Pair<String, String>>): String {
         val sb = StringBuilder()
@@ -170,7 +176,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId) }
                     LlmRequest(
-                        system = chatSystem,
+                        system = chatSystem(),
                         user = buildChatUser(goal, conversation),
                         temperature = 0.7,
                         maxTokens = 1400,
@@ -442,7 +448,7 @@ class AgentEngine(private val app: NexusApp) {
                             shot
                         } else null
                         LlmRequest(
-                            system = Prompt.SYSTEM,
+                            system = Prompt.systemWith(app.settings.personalityInstruction()),
                             user = if (img != null) userPrompt.replace(
                                 "\n다음 행동을 JSON 으로 출력하라.",
                                 "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."

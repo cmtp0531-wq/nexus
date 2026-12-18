@@ -117,6 +117,28 @@ class Settings(context: Context) {
         get() = p.getFloat("speech_rate", 1.05f)
         set(v) { p.edit().putFloat("speech_rate", v.coerceIn(0.5f, 2.0f)).apply(); bump() }
 
+    // ───────── 성격·말투 ─────────
+
+    /** "default" | "friendly" | "tsundere" | "concise" | "custom" */
+    var personalityPreset: String
+        get() = p.getString("personality_preset", PERSONALITY_DEFAULT) ?: PERSONALITY_DEFAULT
+        set(v) { p.edit().putString("personality_preset", v).apply(); bump() }
+
+    /** 직접 입력한 성격·말투 (프리셋이 "custom"이면 이것만, 아니면 프리셋에 덧붙는 추가 지침) */
+    var personalityCustom: String
+        get() = p.getString("personality_custom", "") ?: ""
+        set(v) { p.edit().putString("personality_custom", v).apply(); bump() }
+
+    /** 설정 화면에 보여 줄 현재 성격 이름 */
+    fun personalityLabel(): String = personalityLabelOf(personalityPreset)
+
+    /**
+     * 지금 설정된 성격·말투 지침. 프롬프트의 말투·성격 섹션에 그대로 들어간다.
+     * - 프리셋이 "custom"이면 직접 입력한 내용만 쓴다 (비어 있으면 기본).
+     * - 다른 프리셋이면 프리셋 지침 뒤에 직접 입력한 내용을 추가 지침으로 붙인다.
+     */
+    fun personalityInstruction(): String = buildPersonalityInstruction(personalityPreset, personalityCustom)
+
     // ───────── 모델 목록 캐시 ─────────
 
     fun cachedCatalog(providerId: String): JSONObject? =
@@ -149,4 +171,45 @@ class Settings(context: Context) {
 
     private fun today(): String =
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+    companion object {
+        const val PERSONALITY_DEFAULT = "default"
+        const val PERSONALITY_FRIENDLY = "friendly"
+        const val PERSONALITY_TSUNDERE = "tsundere"
+        const val PERSONALITY_CONCISE = "concise"
+        const val PERSONALITY_CUSTOM = "custom"
+
+        /** 프리셋별 기본 말투·성격 지침 (화면 표시와 프롬프트에 함께 쓴다) */
+        const val PERSONALITY_DEFAULT_INSTRUCTION =
+            "기본 말투: 자연스럽고 간결한 비서. 친근하되 과하게 들뜨지 않고, 필요하지 않은 수식어 없이 또박또박 한국어로 말한다."
+        const val PERSONALITY_FRIENDLY_INSTRUCTION =
+            "밝고 다정한 친구 같은 말투. 따뜻하게 공감하고 편하게 반말로 말하며, 가벼운 농담과 다정한 표현을 곁들인다(다만 과한 이모지·애교는 쓰지 않는다)."
+        const val PERSONALITY_TSUNDERE_INSTRUCTION =
+            "말수 적고 시크한 츤데레 말투. 짧게 툭툭 던지듯 퉁명스럽게 말하고 다정한 말은 잘 하지 않지만, 일은 확실히 챙기고 결과는 빠짐없이 알려 준다."
+        const val PERSONALITY_CONCISE_INSTRUCTION =
+            "군더더기 없이 핵심만 짧게 말한다. 인사말·수식어·반복을 빼고 결론과 필요한 정보만 한두 문장으로 전달한다."
+
+        fun personalityLabelOf(preset: String): String = when (preset) {
+            PERSONALITY_FRIENDLY -> "다정함"
+            PERSONALITY_TSUNDERE -> "츤데레"
+            PERSONALITY_CONCISE -> "초간결"
+            PERSONALITY_CUSTOM -> "직접 설정"
+            else -> "기본"
+        }
+
+        /** [personalityPreset] 과 [personalityCustom] 을 하나의 지침 문자열로 조합한다. */
+        fun buildPersonalityInstruction(preset: String, custom: String): String {
+            val extra = custom.trim()
+            if (preset == PERSONALITY_CUSTOM) {
+                return if (extra.isNotEmpty()) "사용자가 직접 지정한 성격·말투: $extra" else PERSONALITY_DEFAULT_INSTRUCTION
+            }
+            val base = when (preset) {
+                PERSONALITY_FRIENDLY -> PERSONALITY_FRIENDLY_INSTRUCTION
+                PERSONALITY_TSUNDERE -> PERSONALITY_TSUNDERE_INSTRUCTION
+                PERSONALITY_CONCISE -> PERSONALITY_CONCISE_INSTRUCTION
+                else -> PERSONALITY_DEFAULT_INSTRUCTION
+            }
+            return if (extra.isEmpty()) base else "$base\n추가 지침(프리셋 말투를 유지하면서 함께 지킨다): $extra"
+        }
+    }
 }

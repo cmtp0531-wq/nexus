@@ -45,6 +45,21 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
 8. 최소 단계로 빠르게 끝낸다.
 """.trimIndent()
 
+    /**
+     * 기본 [SYSTEM] 끝에 사용자의 말투·성격 설정을 `# 말투·성격` 섹션으로 붙인다.
+     * - [personality] 가 비어 있으면 [SYSTEM] 그대로.
+     * - 이 섹션은 `done.answer` 와 `ask_user.question` 의 말투에만 적용되고,
+     *   JSON 출력 형식·행동 규칙·안전 규칙은 절대 바꾸지 않는다는 점을 프롬프트에 명시한다.
+     */
+    fun systemWith(personality: String): String {
+        val p = personality.trim()
+        if (p.isEmpty()) return SYSTEM
+        return SYSTEM + "\n\n# 말투·성격\n" + p +
+            "\n- 위 말투·성격은 done.answer 와 ask_user.question 의 말하는 방식에만 적용한다." +
+            "\n- JSON 출력 형식(객체 하나만, 다른 글·코드블록 금지), 행동 규칙, 안전 규칙은 말투와 상관없이 그대로 지킨다." +
+            "\n- thought·summary·progress 는 원래대로 짧게 적고, 말투는 사용자에게 전하는 answer·question 에만 입힌다."
+    }
+
     fun buildUser(
         goal: String,
         memory: List<String>,

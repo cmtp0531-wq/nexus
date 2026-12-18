@@ -375,4 +375,63 @@ class CoreLogicTest {
         val fast = listOf(StepLog(1, "간단한 명령이라 AI 없이 바로 처리", "open_app", "OpenApp(name=유튜브)", "유튜브 열었습니다", "빠른 처리", 10, true))
         assertEquals("[실행: open_app(유튜브)]", AgentEngine.summarizeActions(fast))
     }
+
+    // ── 성격·말투 설정 (1.0.11) ──
+
+    @Test fun personalityPresetsMapToLabelsAndInstructions() {
+        assertEquals("기본", com.nexus.agent.data.Settings.personalityLabelOf("default"))
+        assertEquals("다정함", com.nexus.agent.data.Settings.personalityLabelOf("friendly"))
+        assertEquals("츤데레", com.nexus.agent.data.Settings.personalityLabelOf("tsundere"))
+        assertEquals("초간결", com.nexus.agent.data.Settings.personalityLabelOf("concise"))
+        assertEquals("직접 설정", com.nexus.agent.data.Settings.personalityLabelOf("custom"))
+        assertEquals("기본", com.nexus.agent.data.Settings.personalityLabelOf("알 수 없는 값"))
+
+        val d = com.nexus.agent.data.Settings.buildPersonalityInstruction("default", "")
+        val f = com.nexus.agent.data.Settings.buildPersonalityInstruction("friendly", "   ")
+        val t = com.nexus.agent.data.Settings.buildPersonalityInstruction("tsundere", "")
+        val c = com.nexus.agent.data.Settings.buildPersonalityInstruction("concise", "")
+        listOf(d, f, t, c).forEach { assertTrue(it.isNotBlank()) }
+        assertEquals(4, setOf(d, f, t, c).size)
+        assertTrue(f.contains("친구"))
+        assertTrue(t.contains("츤데레"))
+        assertTrue(c.contains("핵심만"))
+    }
+
+    @Test fun personalityCustomIsCombinedCleanly() {
+        // custom 프리셋이면 직접 입력한 내용만 쓴다
+        val only = com.nexus.agent.data.Settings.buildPersonalityInstruction("custom", "  반말 쓰는 해적 말투 ")
+        assertTrue(only.contains("반말 쓰는 해적 말투"))
+        assertFalse(only.contains("기본 말투"))
+        // custom 인데 비어 있으면 기본 지침으로 떨어진다
+        assertEquals(
+            com.nexus.agent.data.Settings.PERSONALITY_DEFAULT_INSTRUCTION,
+            com.nexus.agent.data.Settings.buildPersonalityInstruction("custom", "   "),
+        )
+        // 다른 프리셋이면 프리셋 뒤에 추가 지침으로 붙는다
+        val mixed = com.nexus.agent.data.Settings.buildPersonalityInstruction("tsundere", "가끔 최신 유행어 섞기")
+        assertTrue(mixed.startsWith(com.nexus.agent.data.Settings.PERSONALITY_TSUNDERE_INSTRUCTION))
+        assertTrue(mixed.contains("추가 지침"))
+        assertTrue(mixed.contains("가끔 최신 유행어 섞기"))
+        // 빈 추가 입력은 프리셋 그대로
+        assertEquals(
+            com.nexus.agent.data.Settings.PERSONALITY_FRIENDLY_INSTRUCTION,
+            com.nexus.agent.data.Settings.buildPersonalityInstruction("friendly", ""),
+        )
+    }
+
+    @Test fun systemWithAppendsPersonalitySectionWithoutBreakingJsonRules() {
+        assertEquals(Prompt.SYSTEM, Prompt.systemWith(""))
+        assertEquals(Prompt.SYSTEM, Prompt.systemWith("   "))
+        val out = Prompt.systemWith("말수 적고 시크한 츤데레 말투")
+        assertTrue(out.startsWith(Prompt.SYSTEM))
+        assertTrue(out.contains("# 말투·성격"))
+        assertTrue(out.contains("말수 적고 시크한 츤데레 말투"))
+        // JSON 출력 형식·안전 규칙은 그대로 남아 있다
+        assertTrue(out.contains("JSON 객체 하나만"))
+        assertTrue(out.contains("결제·구매·송금·주문만 하지 않는다"))
+        assertTrue(out.contains("done.answer"))
+        assertTrue(out.contains("ask_user.question"))
+        // 말투는 answer·question 에만, JSON 형식은 그대로 지키라는 지시가 들어간다
+        assertTrue(out.contains("JSON 출력 형식"))
+    }
 }
