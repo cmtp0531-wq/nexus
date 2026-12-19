@@ -87,6 +87,14 @@ class Settings(context: Context) {
 
     // ───────── 에이전트 ─────────
 
+    /** AI 에이전트 이름 (기본 "NOX"). 비어 있으면 "NOX" 로 폴백한다. */
+    var agentName: String
+        get() = p.getString("agent_name", AGENT_NAME_DEFAULT)?.trim()?.takeIf { it.isNotEmpty() } ?: AGENT_NAME_DEFAULT
+        set(v) { p.edit().putString("agent_name", v.trim().take(24).ifEmpty { AGENT_NAME_DEFAULT }).apply(); bump() }
+
+    /** 설정 화면에 보여 줄 현재 에이전트 이름 */
+    fun agentNameOr(): String = agentName.ifBlank { AGENT_NAME_DEFAULT }
+
     var maxSteps: Int
         get() = clampMaxSteps(p.getInt("max_steps", MAX_STEPS_DEFAULT))
         set(v) { p.edit().putInt("max_steps", clampMaxSteps(v)).apply(); bump() }
@@ -172,6 +180,7 @@ class Settings(context: Context) {
             Providers.recommendedChain().forEach { arr.put(it.toJson()) }
         }.toString()
         return SettingsSnapshot(
+            agentName = agentNameOr(),
             routingMode = routingMode,
             singleModelKey = singleModelKey,
             chainJson = chainRaw,
@@ -198,6 +207,7 @@ class Settings(context: Context) {
     fun applySnapshot(s: SettingsSnapshot) {
         val c = s.sanitized()
         val e = p.edit()
+        e.putString("agent_name", c.agentName)
         e.putString("routing_mode", c.routingMode)
         e.putString("single_model", c.singleModelKey)
         if (SettingsSnapshot.isJsonArray(c.chainJson)) e.putString("chain", c.chainJson)
@@ -266,6 +276,12 @@ class Settings(context: Context) {
         const val SETTLE_MS_MIN = 50
         const val SETTLE_MS_MAX = 5000
         fun clampSettleMs(v: Int): Int = v.coerceIn(SETTLE_MS_MIN, SETTLE_MS_MAX)
+
+        /** 기본 에이전트·앱 표시 이름 */
+        const val AGENT_NAME_DEFAULT = "NOX"
+
+        /** 에이전트 이름 정리: 비어 있으면 NOX, 너무 길면 24자 */
+        fun cleanAgentName(v: String?): String = v?.trim()?.take(24)?.takeIf { it.isNotEmpty() } ?: AGENT_NAME_DEFAULT
 
         /** 처음 실행했을 때의 기기 이름: 제조사 모델명 (예: SM-X810) */
         fun defaultDeviceName(): String = runCatching { Build.MODEL }.getOrNull()?.takeIf { it.isNotBlank() } ?: "내 기기"

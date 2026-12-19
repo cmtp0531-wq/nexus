@@ -8,8 +8,8 @@ plugins {
 // 서명 키: GitHub Actions 가 환경변수로 넘겨준다.
 // 값이 없으면(로컬 빌드 등) 디버그 키로 서명해서 그대로 설치할 수 있게 한다.
 val releaseStoreFile = System.getenv("NEXUS_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
-// CI 는 run_number 를 넘겨준다 (1.0.13 -> 13). 로컬 빌드 기본값은 13.
-val buildVersionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 13)
+// CI 는 run_number 를 넘겨준다 (1.0.14 -> 14). 로컬 빌드 기본값은 14.
+val buildVersionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 14)
 
 android {
     namespace = "com.nexus.agent"

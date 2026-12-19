@@ -1,58 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  NEXUS 런처 아이콘 — 배경 (다크 네이비 + 중심 글로우)
-  108dp × 108dp 적응형 아이콘 레이어 (안전 영역: 중앙 66dp 원 안에 핵심 요소 배치)
-  그라데이션은 <aapt:attr> + <gradient> 로 표현한다 (API 24+ VectorDrawable 그라데이션).
--->
+<!-- NEXUS 런처 아이콘 — 순수 검은 배경 (#000000) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-
-    <!-- 깊은 다크 네이비 바탕 (#060A12 → #0E1729 세로 그라데이션) -->
     <path
-        android:pathData="M0,0H108V108H0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="54" android:startY="0"
-                android:endX="54" android:endY="108">
-                <item android:offset="0" android:color="#FF060A12" />
-                <item android:offset="0.52" android:color="#FF0A111E" />
-                <item android:offset="1" android:color="#FF0E1729" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- 중심 글로우 — 코어 뒤에서 은은하게 퍼지는 블루·시안 빛 -->
-    <path
-        android:pathData="M8,52.5A46,46 0 1 1 100,52.5A46,46 0 1 1 8,52.5Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="54" android:centerY="52.5"
-                android:gradientRadius="46">
-                <item android:offset="0" android:color="#5C2E86FF" />
-                <item android:offset="0.42" android:color="#2422D3EE" />
-                <item android:offset="1" android:color="#000E1729" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- 가장자리 비네팅 — 깊이감 -->
-    <path
-        android:pathData="M0,0H108V108H0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="54" android:centerY="54"
-                android:gradientRadius="64">
-                <item android:offset="0" android:color="#0002050B" />
-                <item android:offset="0.62" android:color="#0002050B" />
-                <item android:offset="1" android:color="#9902050B" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:pathData="M0,0H108V108H0Z"
+        android:fillColor="#FF000000" />
 </vector>

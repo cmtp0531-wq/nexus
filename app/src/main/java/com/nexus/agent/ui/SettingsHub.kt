@@ -58,14 +58,14 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             ) { go(Screen.DEVICE) }
         }
         GroupBox {
-            GroupRow(Glyph.WAVE, NexusColors.Amber, "성격·음성·동작", app.settings.personalityLabel()) { go(Screen.PREFS) }
+            GroupRow(Glyph.WAVE, NexusColors.Amber, "에이전트 이름·성격·음성", "${app.settings.agentNameOr()} · ${app.settings.personalityLabel()}") { go(Screen.PREFS) }
             GroupRow(Glyph.BOOK, NexusColors.Violet, "기억", "${memory.size}개") { go(Screen.MEMORY) }
             GroupRow(Glyph.CLOCK, NexusColors.Cyan, "작업 기록", "${history.size}개") { go(Screen.HISTORY) }
             GroupRow(Glyph.LIST, NexusColors.Dim, "최근 작업 단계", divider = false) { go(Screen.TASKS) }
         }
         Spacer(Modifier.height(18.dp))
         Text(
-            "NEXUS ${BuildConfig.VERSION_NAME}",
+            "NOX ${BuildConfig.VERSION_NAME}",
             color = NexusColors.Faint, fontSize = 12.sp, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
         )

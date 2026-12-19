@@ -4,6 +4,7 @@ import android.app.Application
 import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.ai.ModelCatalog
 import com.nexus.agent.ai.ModelRouter
+import com.nexus.agent.data.ChatSessionStore
 import com.nexus.agent.data.HistoryStore
 import com.nexus.agent.data.MemoryStore
 import com.nexus.agent.data.SecureStore
@@ -34,6 +35,7 @@ class NexusApp : Application() {
     lateinit var settings: Settings; private set
     lateinit var secure: SecureStore; private set
     lateinit var history: HistoryStore; private set
+    lateinit var sessionStore: ChatSessionStore; private set
     lateinit var memory: MemoryStore; private set
     lateinit var catalog: ModelCatalog; private set
     lateinit var router: ModelRouter; private set
@@ -47,6 +49,7 @@ class NexusApp : Application() {
         settings = Settings(this)
         secure = SecureStore(this)
         history = HistoryStore(this)
+        sessionStore = ChatSessionStore(this)
         memory = MemoryStore(this)
         catalog = ModelCatalog(this)
         router = ModelRouter(this)

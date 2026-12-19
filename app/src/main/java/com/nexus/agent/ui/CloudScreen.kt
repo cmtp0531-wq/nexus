@@ -197,7 +197,7 @@ fun CloudScreen(activity: MainActivity) {
                 }
             } else {
                 Text(
-                    "이 기기는 원격 제어가 켜져 있어요.\n• 다른 기기에서 보낸 명령을 받아 실행할 수 있어요 (NEXUS 앱이 켜져 있거나 화면 제어 권한이 켜져 있는 동안).\n• 홈에서 \"휴대폰에서 유튜브 틀어줘\"처럼 말해 다른 기기를 조종할 수 있어요.",
+                    "이 기기는 원격 제어가 켜져 있어요.\n• 다른 기기에서 보낸 명령을 받아 실행할 수 있어요 (NOX 앱이 켜져 있거나 화면 제어 권한이 켜져 있는 동안).\n• 홈에서 \"휴대폰에서 유튜브 틀어줘\"처럼 말해 다른 기기를 조종할 수 있어요.",
                     fontSize = 13.sp, color = NexusColors.Dim,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -278,7 +278,7 @@ fun CloudScreen(activity: MainActivity) {
                 }
             } else if (account != null && devices.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                Text("다른 기기가 아직 없어요. 그 기기에서도 NEXUS 에 같은 구글 계정으로 로그인해 주세요.", fontSize = 12.sp, color = NexusColors.Dim)
+                Text("다른 기기가 아직 없어요. 그 기기에서도 NOX 에 같은 구글 계정으로 로그인해 주세요.", fontSize = 12.sp, color = NexusColors.Dim)
             }
         }
 

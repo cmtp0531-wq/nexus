@@ -148,3 +148,172 @@ class MemoryStore(context: Context) {
         file.writeText(arr.toString())
     }
 }
+
+// ─────────── 대화 세션 (ChatGPT식 왼쪽 사이드바) ───────────
+
+/** 대화방 하나. 메시지 목록과 제목·마지막 수정 시각을 함께 보관한다. */
+data class ChatSession(
+    val id: Long,
+    val title: String,
+    val messages: List<com.nexus.agent.agent.ChatItem>,
+    val createdAt: Long,
+    val updatedAt: Long,
+) {
+    fun toJson(): JSONObject {
+        val arr = JSONArray()
+        messages.forEach { m ->
+            arr.put(
+                JSONObject().put("role", m.role.name).put("text", m.text)
+                    .put("time", m.time).put("model", m.model)
+            )
+        }
+        return JSONObject().put("id", id).put("title", title).put("messages", arr)
+            .put("createdAt", createdAt).put("updatedAt", updatedAt)
+    }
+
+    companion object {
+        const val DEFAULT_TITLE = "새 대화"
+        const val MAX_TITLE = 30
+
+        /** 첫 사용자 메시지에서 대화방 제목을 만든다. */
+        fun titleFrom(text: String): String {
+            val line = text.trim().lineSequence().firstOrNull().orEmpty()
+                .replace(Regex("\\s+"), " ").trim()
+            return line.take(MAX_TITLE).trim().ifBlank { DEFAULT_TITLE }
+        }
+
+        fun fromJson(o: JSONObject): ChatSession {
+            val arr = o.optJSONArray("messages") ?: JSONArray()
+            val messages = (0 until arr.length()).mapNotNull { i ->
+                val m = arr.optJSONObject(i) ?: return@mapNotNull null
+                val role = runCatching {
+                    com.nexus.agent.agent.Role.valueOf(m.optString("role").uppercase())
+                }.getOrDefault(com.nexus.agent.agent.Role.NEXUS)
+                com.nexus.agent.agent.ChatItem(
+                    role = role,
+                    text = m.optString("text"),
+                    time = m.optLong("time"),
+                    model = m.optString("model"),
+                )
+            }
+            return ChatSession(
+                id = o.optLong("id"),
+                title = o.optString("title").ifBlank { DEFAULT_TITLE },
+                messages = messages,
+                createdAt = o.optLong("createdAt"),
+                updatedAt = o.optLong("updatedAt"),
+            )
+        }
+
+        /** 사이드바에 보여 줄 마지막 시각 (오늘은 시:분, 어제는 '어제', 그 외 날짜) */
+        fun timeLabel(at: Long, now: Long = System.currentTimeMillis(), tz: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
+            if (at <= 0L) return ""
+            val fmtDay = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).apply { timeZone = tz }
+            val cNow = java.util.Calendar.getInstance(tz).apply { timeInMillis = now }
+            val cAt = java.util.Calendar.getInstance(tz).apply { timeInMillis = at }
+            val today = fmtDay.format(cNow.time)
+            val that = fmtDay.format(cAt.time)
+            if (today == that) return java.text.SimpleDateFormat("HH:mm", java.util.Locale.KOREA).apply { timeZone = tz }.format(java.util.Date(at))
+            val yesterday = java.util.Calendar.getInstance(tz).apply {
+                timeInMillis = now; add(java.util.Calendar.DAY_OF_YEAR, -1)
+            }
+            if (fmtDay.format(yesterday.time) == that) return "어제"
+            return if (cNow.get(java.util.Calendar.YEAR) == cAt.get(java.util.Calendar.YEAR)) {
+                java.text.SimpleDateFormat("M월 d일", java.util.Locale.KOREA).apply { timeZone = tz }.format(java.util.Date(at))
+            } else {
+                java.text.SimpleDateFormat("yyyy.M.d", java.util.Locale.US).apply { timeZone = tz }.format(java.util.Date(at))
+            }
+        }
+    }
+}
+
+/** 세션 JSON 직렬화 (단위 테스트에서 파일 없이 검증할 수 있게 분리) */
+object SessionCodec {
+    fun encode(sessions: List<ChatSession>): String {
+        val arr = JSONArray()
+        sessions.forEach { arr.put(it.toJson()) }
+        return arr.toString()
+    }
+
+    fun decode(json: String): List<ChatSession> = try {
+        val arr = JSONArray(json)
+        (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { ChatSession.fromJson(it) } }
+            .filter { it.id != 0L }
+            .sortedByDescending { it.updatedAt }
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
+/** 대화방 목록을 앱 내부 저장소(chat_sessions.json)에 보관한다. */
+class ChatSessionStore(context: Context) {
+    private val file = File(context.filesDir, "chat_sessions.json")
+    private val activeFile = File(context.filesDir, "chat_active.txt")
+    private val _sessions = MutableStateFlow(load())
+    val sessions: StateFlow<List<ChatSession>> = _sessions
+
+    var activeId: Long? = readActive()
+
+    private fun load(): List<ChatSession> = try {
+        if (!file.exists()) emptyList() else SessionCodec.decode(file.readText())
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    private fun readActive(): Long? = runCatching {
+        if (!activeFile.exists()) null else activeFile.readText().trim().toLongOrNull()
+    }.getOrNull()
+
+    private fun nextId(): Long {
+        val max = _sessions.value.maxOfOrNull { it.id } ?: 0L
+        return maxOf(System.currentTimeMillis(), max + 1)
+    }
+
+    @Synchronized
+    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis()): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now)
+        _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }
+        save()
+        setActive(s.id)
+        return s
+    }
+
+    @Synchronized
+    fun upsert(session: ChatSession) {
+        val cur = _sessions.value
+        val merged = if (cur.any { it.id == session.id }) cur.map { if (it.id == session.id) session else it } else listOf(session) + cur
+        _sessions.value = merged.sortedByDescending { it.updatedAt }.take(100)
+        save()
+    }
+
+    @Synchronized
+    fun delete(id: Long) {
+        _sessions.value = _sessions.value.filterNot { it.id == id }
+        if (activeId == id) activeId = null
+        save()
+        saveActive()
+    }
+
+    @Synchronized
+    fun clear() {
+        _sessions.value = emptyList()
+        activeId = null
+        save()
+        saveActive()
+    }
+
+    fun setActive(id: Long?) {
+        activeId = id
+        saveActive()
+    }
+
+    private fun save() {
+        runCatching { file.writeText(SessionCodec.encode(_sessions.value)) }
+    }
+
+    private fun saveActive() {
+        runCatching {
+            if (activeId == null) activeFile.delete() else activeFile.writeText(activeId.toString())
+        }
+    }
+}

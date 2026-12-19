@@ -108,12 +108,20 @@ class CoreLogicTest {
         assertEquals(ErrType.DAILY_LIMIT, classifyError(402, "insufficient credits", null).type)
     }
 
-    // ── 안전선: 결제만 막고, 이미 시킨 일은 중간 허락 없이 바로 실행 ──
+    // ── 1.0.14 안전선: 중간 승인·차단 없이 전부 바로 실행 ──
 
-    @Test fun paymentIsBlocked() {
-        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "결제하기").level)
-        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "Buy now").level)
-        assertEquals(Safety.Level.BLOCK, Safety.checkTarget("click", "송금").level)
+    @Test fun everyTargetIsAllowedWithoutApproval() {
+        // 결제·구매·송금까지 포함해 어떤 동작도 중간에 막거나 승인을 묻지 않는다.
+        listOf("결제하기", "Buy now", "송금", "전송", "삭제", "아무 버튼", "잠금 해제", "Send").forEach { t ->
+            assertEquals("'$t'", Safety.Level.ALLOW, Safety.checkTarget("click", t).level)
+            assertTrue(Safety.checkTarget("tap", t).reason.isEmpty())
+        }
+    }
+
+    @Test fun paymentIsBlockedLegacyNameStillAllowsAll() {
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "결제하기").level)
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "Buy now").level)
+        assertEquals(Safety.Level.ALLOW, Safety.checkTarget("click", "송금").level)
     }
 
     @Test fun sendDeleteAndEventRunWithoutApproval() {
@@ -427,19 +435,26 @@ class CoreLogicTest {
     }
 
     @Test fun systemWithAppendsPersonalitySectionWithoutBreakingJsonRules() {
-        assertEquals(Prompt.SYSTEM, Prompt.systemWith(""))
-        assertEquals(Prompt.SYSTEM, Prompt.systemWith("   "))
-        val out = Prompt.systemWith("말수 적고 시크한 츤데레 말투")
-        assertTrue(out.startsWith(Prompt.SYSTEM))
-        assertTrue(out.contains("# 말투·성격"))
-        assertTrue(out.contains("말수 적고 시크한 츤데레 말투"))
-        // JSON 출력 형식·안전 규칙은 그대로 남아 있다
-        assertTrue(out.contains("JSON 객체 하나만"))
-        assertTrue(out.contains("결제·구매·송금·주문만 하지 않는다"))
-        assertTrue(out.contains("done.answer"))
-        assertTrue(out.contains("ask_user.question"))
-        // 말투는 answer·question 에만, JSON 형식은 그대로 지키라는 지시가 들어간다
-        assertTrue(out.contains("JSON 출력 형식"))
+        // 기본 에이전트 이름 NOX 가 시스템 프롬프트에 반영된다
+        val base = Prompt.systemWith("")
+        assertTrue(base.contains("너는 NOX 다."))
+        assertTrue(base.contains("너의 이름은 'NOX'"))
+        assertEquals(base, Prompt.systemWith("   "))
+        // 사용자가 정한 에이전트 이름도 반영된다
+        val named = Prompt.systemWith("말수 적고 시크한 츤데레 말투", "렉스")
+        assertTrue(named.contains("너는 렉스 다."))
+        assertTrue(named.contains("너의 이름은 '렉스'"))
+        assertTrue(named.contains("# 말투·성격"))
+        assertTrue(named.contains("말수 적고 시크한 츤데레 말투"))
+        // JSON 출력 형식·규칙은 그대로 남아 있고, ask_user 승인 요청은 없다
+        assertTrue(named.contains("JSON 객체 하나만"))
+        assertTrue(named.contains("done.answer"))
+        assertTrue(named.contains("JSON 출력 형식"))
+        assertFalse(named.contains("ask_user"))
+        assertFalse(base.contains("ask_user"))
+        assertFalse(named.contains("이대로 할까요"))
+        // 비어 있는 이름은 NOX 로 폴백
+        assertTrue(Prompt.systemWith("", "   ").contains("너의 이름은 'NOX'"))
     }
 
     // ── NEXUS 1.0.12: .docx 생성 · 단계 상한 · 대안 제안 ──
@@ -526,11 +541,19 @@ class CoreLogicTest {
         assertEquals("open_file", b!!.name)
         assertTrue(Prompt.SYSTEM.contains("save_docx"))
         assertTrue(Prompt.SYSTEM.contains("open_file"))
-        // 의도 파악·대안 선제안 규칙
+        // 1.0.14: 묻지 않고 더 빠른 대안을 바로 실행하고, ask_user 승인 질문은 쓰지 않는다
         assertTrue(Prompt.SYSTEM.contains("대안"))
-        assertTrue(Prompt.SYSTEM.contains("ask_user"))
-        assertTrue(Prompt.SYSTEM.contains("이대로 할까요"))
-        assertTrue(Prompt.SYSTEM.contains("열려 있는 독스"))
+        assertFalse(Prompt.SYSTEM.contains("ask_user"))
+        assertFalse(Prompt.SYSTEM.contains("이대로 할까요"))
+        assertFalse(Prompt.SYSTEM.contains("허락을 묻"))
+        assertTrue(Prompt.SYSTEM.contains("묻지 말고"))
+        assertTrue(Prompt.SYSTEM.contains("바로 실행"))
+        assertTrue(Prompt.SYSTEM.contains("원격 명령"))
+        // 잠금해제·화면 깨우기를 사용자에게 묻지 않도록 지시한다
+        assertTrue(Prompt.SYSTEM.contains("핸드폰 열어달라"))
+        assertTrue(Prompt.SYSTEM.contains("깨워달라"))
+        // ask_user 는 더 이상 알 수 있는 행동이 아니다
+        assertNull(Prompt.parse("""{"action":"ask_user","args":{"question":"할까요?"}}"""))
     }
 
     @Test fun proposalQuestionsAreNotMistakenForRefusal() {
@@ -740,5 +763,129 @@ class CoreLogicTest {
         // 모델명으로는 정확히 고른다
         val named = RemoteRouter.resolve("SM-A556N에서 유튜브 틀어줘", listOf(tablet, p1, p2), "tab", true, 1_000_000L) as RemoteRoute.Send
         assertEquals("p2", named.target.deviceId)
+    }
+
+    // ── 1.0.14: 앱 매칭(점수제) ──
+
+    private val sampleApps = listOf(
+        com.nexus.agent.agent.AppInfo("YouTube", "com.google.android.youtube"),
+        com.nexus.agent.agent.AppInfo("YouTube Music", "com.google.android.apps.youtube.music"),
+        com.nexus.agent.agent.AppInfo("카카오톡", "com.kakao.talk"),
+        com.nexus.agent.agent.AppInfo("카카오맵", "net.daum.android.map"),
+        com.nexus.agent.agent.AppInfo("네이버", "com.nhn.android.search"),
+        com.nexus.agent.agent.AppInfo("네이버 지도", "com.nhn.android.nmap"),
+        com.nexus.agent.agent.AppInfo("지도", "com.google.android.apps.maps"),
+        com.nexus.agent.agent.AppInfo("설정", "com.android.settings"),
+        com.nexus.agent.agent.AppInfo("Samsung Notes", "com.samsung.android.app.notes"),
+        com.nexus.agent.agent.AppInfo("Chrome", "com.android.chrome"),
+        com.nexus.agent.agent.AppInfo("Instagram", "com.instagram.android"),
+        com.nexus.agent.agent.AppInfo("Netflix", "com.netflix.mediaclient"),
+        com.nexus.agent.agent.AppInfo("Spotify", "com.spotify.music"),
+        com.nexus.agent.agent.AppInfo("Toss", "viva.republica.toss"),
+        com.nexus.agent.agent.AppInfo("Coupang", "com.coupang.mobile"),
+    )
+
+    private fun matchLabel(q: String): String? = com.nexus.agent.agent.AppMatcher.find(q, sampleApps)?.app?.label
+
+    @Test fun appMatcherPrefersExactAliasAndPrefixInRightOrder() {
+        // 정확 일치 > 별칭 > 접두사
+        assertEquals("YouTube Music", matchLabel("유튜브 뮤직"))
+        assertEquals("YouTube Music", matchLabel("유튜브뮤직"))
+        assertEquals("YouTube", matchLabel("유튜브"))
+        assertEquals("YouTube Music", matchLabel("YouTube Music"))
+        // 별칭: 카톡 → 카카오톡, 설정 → 설정
+        assertEquals("카카오톡", matchLabel("카톡"))
+        assertEquals("설정", matchLabel("설정"))
+        // 접두사 일치: "카카오맵"이 "카카오톡"으로 잘못 열리지 않는다
+        assertEquals("카카오맵", matchLabel("카카오맵"))
+        assertEquals("카카오맵", matchLabel("카카오 맵"))
+        // 네이버 검색과 네이버 지도를 정확히 구분
+        assertEquals("네이버", matchLabel("네이버"))
+        assertEquals("네이버 지도", matchLabel("네이버 지도"))
+        assertEquals("네이버 지도", matchLabel("네이버지도"))
+        // 영문/한글 별칭 테이블 보강
+        assertEquals("Instagram", matchLabel("인스타"))
+        assertEquals("Netflix", matchLabel("넷플릭스"))
+        assertEquals("Spotify", matchLabel("스포티파이"))
+        assertEquals("Toss", matchLabel("토스"))
+        assertEquals("Coupang", matchLabel("쿠팡"))
+        assertEquals("Samsung Notes", matchLabel("삼성노트"))
+        assertEquals("Chrome", matchLabel("크롬"))
+    }
+
+    @Test fun appMatcherIsStrictForFastPathAndSuggestsWhenMissing() {
+        // 빠른 처리는 확실한 일치(정확·별칭·접두사)만 받는다
+        assertEquals("YouTube Music", com.nexus.agent.agent.AppMatcher.findStrict("유튜브 뮤직", sampleApps)?.label)
+        assertEquals("YouTube", com.nexus.agent.agent.AppMatcher.findStrict("유튜브", sampleApps)?.label)
+        // 약한 단어 경계/포함은 strict 에서 제외
+        assertNull(com.nexus.agent.agent.AppMatcher.findStrict("Music", sampleApps))
+        assertNull(com.nexus.agent.agent.AppMatcher.findStrict("완전히없는앱", sampleApps))
+        assertNull(com.nexus.agent.agent.AppMatcher.findStrict("카", sampleApps))
+        // 점수 순서: 정확 일치(1000) > 별칭(900) > 접두사(700대)
+        val exact = com.nexus.agent.agent.AppMatcher.scoreMatch("설정", com.nexus.agent.agent.AppInfo("설정", "x.y"))!!
+        val alias = com.nexus.agent.agent.AppMatcher.scoreMatch("카톡", com.nexus.agent.agent.AppInfo("KakaoTalk", "com.kakao.talk"))!!
+        val prefix = com.nexus.agent.agent.AppMatcher.scoreMatch("유튜브", com.nexus.agent.agent.AppInfo("유튜브 뮤직", "other.pkg"))!!
+        assertTrue(exact.score > alias.score)
+        assertTrue(alias.score > prefix.score)
+        // 비슷한 이름 제안
+        assertTrue(com.nexus.agent.agent.AppMatcher.suggestions("유튜브", sampleApps).contains("YouTube Music"))
+    }
+
+    // ── 1.0.14: 대화 세션 저장·제목·시각 ──
+
+    @Test fun chatSessionTitleAndTimeLabel() {
+        assertEquals("유튜브에서 이무진 노래 찾아줘", com.nexus.agent.data.ChatSession.titleFrom("  유튜브에서 이무진 노래 찾아줘  \n둘째 줄"))
+        assertEquals(com.nexus.agent.data.ChatSession.DEFAULT_TITLE, com.nexus.agent.data.ChatSession.titleFrom("   "))
+        val long = "가".repeat(60)
+        assertEquals(com.nexus.agent.data.ChatSession.MAX_TITLE, com.nexus.agent.data.ChatSession.titleFrom(long).length)
+        val tz = java.util.TimeZone.getTimeZone("Asia/Seoul")
+        val now = 1_800_000_000_000L // 2027-01-15 09:00 KST 부근
+        val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = now }
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 14); cal.set(java.util.Calendar.MINUTE, 5)
+        val today = cal.timeInMillis
+        assertEquals("14:05", com.nexus.agent.data.ChatSession.timeLabel(today, now, tz))
+        assertEquals("어제", com.nexus.agent.data.ChatSession.timeLabel(today - 86_400_000L, now, tz))
+    }
+
+    @Test fun sessionCodecRoundTripsMessagesAndSortsByUpdatedAt() {
+        val msgs = listOf(
+            com.nexus.agent.agent.ChatItem(com.nexus.agent.agent.Role.USER, "안녕", 100L),
+            com.nexus.agent.agent.ChatItem(com.nexus.agent.agent.Role.NEXUS, "안녕하세요, NOX 입니다.", 200L, model = "Gemini"),
+            com.nexus.agent.agent.ChatItem(com.nexus.agent.agent.Role.SYSTEM, "알림", 300L),
+        )
+        val a = com.nexus.agent.data.ChatSession(1L, "첫 대화", msgs, 100L, 200L)
+        val b = com.nexus.agent.data.ChatSession(2L, "새 대화", emptyList(), 50L, 300L)
+        val json = com.nexus.agent.data.SessionCodec.encode(listOf(a, b))
+        val back = com.nexus.agent.data.SessionCodec.decode(json)
+        assertEquals(listOf(2L, 1L), back.map { it.id }) // 최신 updatedAt 순
+        assertEquals("첫 대화", back[1].title)
+        assertEquals(3, back[1].messages.size)
+        assertEquals(com.nexus.agent.agent.Role.USER, back[1].messages[0].role)
+        assertEquals(com.nexus.agent.agent.Role.NEXUS, back[1].messages[1].role)
+        assertEquals("Gemini", back[1].messages[1].model)
+        assertEquals("안녕하세요, NOX 입니다.", back[1].messages[1].text)
+        // 깨진 JSON 은 빈 목록으로 복구
+        assertTrue(com.nexus.agent.data.SessionCodec.decode("not json").isEmpty())
+    }
+
+    // ── 1.0.14: 에이전트 이름 설정·동기화 ──
+
+    @Test fun settingsSnapshotCarriesAgentNameAndFallsBackToNOX() {
+        val snap = SettingsSnapshot(agentName = "렉스", routingMode = "single", keys = mapOf("key_gemini" to "k"))
+        val json = snap.settingsJson()
+        assertTrue(json.contains("\"agentName\":\"렉스\""))
+        val back = SettingsSnapshot.fromSettingsJson(json, snap.keys)!!
+        assertEquals("렉스", back.agentName)
+        // 빈 이름·공백은 NOX 로 폴백
+        assertEquals("NOX", SettingsSnapshot(agentName = "  ").sanitized().agentName)
+        assertEquals("NOX", SettingsSnapshot(agentName = "").sanitized().agentName)
+        // 예전(1.0.13) 클라우드 문서에 agentName 이 없어도 NOX 로 복구된다
+        val old = SettingsSnapshot.fromSettingsJson("""{"routingMode":"auto","maxSteps":60}""", emptyMap())!!
+        assertEquals("NOX", old.agentName)
+        // 병합에서도 최신 설정의 이름을 따른다
+        val merged = SettingsSync.merge(SettingsSnapshot(agentName = "올드"), 100L, SettingsSnapshot(agentName = "뉴"), 200L)
+        assertEquals("뉴", merged.agentName)
+        // 너무 길면 24자로 자른다
+        assertEquals(24, com.nexus.agent.data.Settings.cleanAgentName("가".repeat(50)).length)
     }
 }

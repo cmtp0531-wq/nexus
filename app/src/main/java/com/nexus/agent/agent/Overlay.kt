@@ -2,122 +2,239 @@ package com.nexus.agent.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.nexus.agent.NexusApp
+import com.nexus.agent.ui.EmoFaceState
+import com.nexus.agent.ui.EmoRobotRenderer
 import com.nexus.agent.ui.MainActivity
+import com.nexus.agent.ui.Mood
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.min
+import kotlin.math.sin
 
 /**
- * 다른 앱 위에 떠 있는 작은 NEXUS 패널.
- * 접근성 오버레이 창(TYPE_ACCESSIBILITY_OVERLAY)이라 '다른 앱 위에 그리기' 권한이 따로 필요 없다.
- * 진행 상황, 긴급 중지 버튼, 승인 요청, 결과를 보여 준다.
+ * 다른 앱 위에 떠 있는 실행 중 오버레이.
+ *  - 접근성 오버레이(TYPE_ACCESSIBILITY_OVERLAY)라 별도 권한이 필요 없다.
+ *  - 작업 실행 중: 화면 전체 엣지 글로우 + 상단 가운데 원형 EMO 표정 배지(진행 상태 한 줄 + × 중지)
+ *  - 작업이 끝나면: 결과 패널 (앱 열기 / 닫기)
+ *  - hiddenWhile 동안에는 모든 오버레이를 즉시 투명·터치 불가로 숨겨 제스처·화면 캡처를 방해하지 않는다.
  */
 class Overlay(private val svc: AccessibilityService) {
 
     private val wm = svc.getSystemService(WindowManager::class.java)
     private val density = svc.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
+    private fun dpf(v: Float) = v * density
 
-    private var root: LinearLayout? = null
-    private lateinit var params: WindowManager.LayoutParams
-    private lateinit var titleView: TextView
-    private lateinit var bodyView: TextView
-    private lateinit var bodyScroll: ScrollView
-    private lateinit var buttons: LinearLayout
-    private var attached = false
+    private class Win(val view: View, val params: WindowManager.LayoutParams, val alwaysNotTouchable: Boolean = false) {
+        var attached = false
+    }
+
+    private var edgeWin: Win? = null
+    private var badgeWin: Win? = null
+    private var panelWin: Win? = null
+
+    private var badgeFace: EmoBadgeView? = null
+    private var badgeName: TextView? = null
+    private var badgeStatus: TextView? = null
+
+    private var panelTitle: TextView? = null
+    private var panelBody: TextView? = null
+    private var panelScroll: ScrollView? = null
+    private var panelButtons: LinearLayout? = null
+    private var panelKey = ""
+
     private var hiddenDepth = 0
-    private var lastKey = ""
+
+    private fun agentNameNow(): String =
+        runCatching { NexusApp.instance.settings.agentName.ifBlank { "NOX" } }.getOrDefault("NOX")
+
+    // ─────────── 실행 중: 엣지 글로우 ───────────
+
+    private fun ensureEdge() {
+        if (edgeWin != null) return
+        val view = EdgeGlowView(svc)
+        val p = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0; y = 0
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        }
+        edgeWin = Win(view, p, alwaysNotTouchable = true)
+    }
+
+    // ─────────── 실행 중: 상단 가운데 EMO 원형 배지 ───────────
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun build() {
-        if (root != null) return
+    private fun ensureBadge() {
+        if (badgeWin != null) return
+        val pill = LinearLayout(svc).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(7), dp(6), dp(6), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dpf(28f)
+                setColor(Color.parseColor("#F20A0D16"))
+                setStroke(dp(1), Color.parseColor("#66DCE3EE"))
+            }
+            elevation = dpf(10f).toFloat()
+            outlineAmbientShadowColor = Color.parseColor("#8C9EFF")
+            outlineSpotShadowColor = Color.parseColor("#8C9EFF")
+        }
+        val face = EmoBadgeView(svc)
+        pill.addView(face, LinearLayout.LayoutParams(dp(42), dp(42)))
+        badgeFace = face
+
+        val texts = LinearLayout(svc).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(9), 0, dp(10), 0)
+        }
+        val name = TextView(svc).apply {
+            setTextColor(Color.parseColor("#9FB0CF"))
+            textSize = 10f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = 0.08f
+            maxLines = 1
+            includeFontPadding = false
+        }
+        val status = TextView(svc).apply {
+            setTextColor(Color.parseColor("#E7ECF5"))
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(224)
+            includeFontPadding = false
+            setPadding(0, dp(1), 0, 0)
+        }
+        texts.addView(name)
+        texts.addView(status)
+        badgeName = name
+        badgeStatus = status
+        pill.addView(texts, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        // 작은 × 중지 버튼
+        val stop = TextView(svc).apply {
+            text = "×"
+            setTextColor(Color.parseColor("#FFD0D5"))
+            textSize = 17f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#33FF5A66"))
+                setStroke(dp(1), Color.parseColor("#66FF8A93"))
+            }
+            setOnClickListener { runCatching { NexusApp.instance.agent.stop() } }
+        }
+        pill.addView(stop, LinearLayout.LayoutParams(dp(30), dp(30)))
+
+        val p = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = dp(14)
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        badgeWin = Win(pill, p)
+    }
+
+    // ─────────── 완료 결과 패널 ───────────
+
+    private fun ensurePanel() {
+        if (panelWin != null) return
         val panel = LinearLayout(svc).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(14))
             background = GradientDrawable().apply {
-                cornerRadius = dp(28).toFloat()
-                setColor(Color.parseColor("#F2000000"))
-                setStroke(dp(1), Color.parseColor("#668C9EFF"))
+                cornerRadius = dpf(26f)
+                setColor(Color.parseColor("#F20A0D16"))
+                setStroke(dp(1), Color.parseColor("#4DDCE3EE"))
             }
-            elevation = dp(12).toFloat()
+            elevation = dpf(12f).toFloat()
             outlineAmbientShadowColor = Color.parseColor("#8C9EFF")
             outlineSpotShadowColor = Color.parseColor("#8C9EFF")
         }
-        titleView = TextView(svc).apply {
-            setTextColor(Color.parseColor("#8C9EFF"))
+        panelTitle = TextView(svc).apply {
+            setTextColor(Color.parseColor("#DCE3EE"))
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
         }
-        bodyView = TextView(svc).apply {
-            setTextColor(Color.parseColor("#F5F5F7"))
+        panelBody = TextView(svc).apply {
+            setTextColor(Color.parseColor("#F2F5FA"))
             textSize = 14f
             setPadding(0, dp(4), 0, dp(4))
         }
-        bodyScroll = ScrollView(svc).apply {
-            addView(bodyView)
-            isVerticalScrollBarEnabled = true
-        }
-        buttons = LinearLayout(svc).apply {
+        panelScroll = ScrollView(svc).apply { addView(panelBody) }
+        panelButtons = LinearLayout(svc).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
-        panel.addView(titleView)
-        panel.addView(bodyScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        panel.addView(buttons)
+        panel.addView(panelTitle)
+        panel.addView(panelScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        panel.addView(panelButtons)
 
-        // 제목 줄을 끌어서 패널 위치를 옮길 수 있다
-        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
-        titleView.setOnTouchListener { _, ev ->
-            when (ev.action) {
-                MotionEvent.ACTION_DOWN -> { downX = ev.rawX; downY = ev.rawY; startX = params.x; startY = params.y; true }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (ev.rawX - downX).toInt()
-                    params.y = startY + (ev.rawY - downY).toInt()
-                    if (attached) runCatching { wm.updateViewLayout(root, params) }
-                    true
-                }
-                else -> false
-            }
-        }
-
-        params = WindowManager.LayoutParams(
+        val p = WindowManager.LayoutParams(
             dp(400),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
+            PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.END
             x = dp(24)
             y = dp(72)
         }
-        root = panel
+        panelWin = Win(panel, p)
     }
 
-    private fun button(text: String, color: String, onClick: () -> Unit): Button =
-        Button(svc).apply {
+    private fun panelButton(text: String, color: String, onClick: () -> Unit): TextView =
+        TextView(svc).apply {
             this.text = text
-            isAllCaps = false
             textSize = 13f
             setTextColor(Color.WHITE)
-            minHeight = 0; minimumHeight = 0
-            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setPadding(dp(18), dp(9), dp(18), dp(9))
             background = GradientDrawable().apply {
-                cornerRadius = dp(50).toFloat()
+                cornerRadius = dpf(50f)
                 setColor(Color.parseColor(color))
             }
             setOnClickListener { onClick() }
@@ -126,101 +243,252 @@ class Overlay(private val svc: AccessibilityService) {
             ).apply { marginStart = dp(8); topMargin = dp(4) }
         }
 
-    /** 에이전트 상태에 맞춰 패널을 다시 그린다 (메인 스레드에서 호출). */
+    // ─────────── 상태 반영 ───────────
+
     fun render(s: AgentState) {
         val app = NexusApp.instance
-        // 순수 대화(chatting)는 오버레이를 띄우지 않는다
-        val visible = app.settings.showOverlay && !s.chatting && (s.running || s.pendingQuestion != null || s.overlayResult != null)
-        if (!visible) { detach(); return }
-        build()
-        val r = root ?: return
+        val base = app.settings.showOverlay && !s.chatting
+        val showRun = base && s.running
+        val showResult = base && !s.running && s.overlayResult != null
 
-        val key: String
-        when {
-            s.pendingQuestion != null -> {
-                key = "question:${s.pendingQuestion}"
-                titleView.text = "? NEXUS 질문"
-                bodyView.text = s.pendingQuestion + "\n\nNEXUS 앱에서 답을 입력하거나 말해 주세요."
-                if (key != lastKey) {
-                    buttons.removeAllViews()
-                    buttons.addView(button("앱에서 답하기", "#5B66C9") { openApp() })
-                    buttons.addView(button("중지", "#C0322B") { app.agent.stop() })
-                }
+        if (showRun) {
+            ensureEdge()
+            ensureBadge()
+            badgeName?.text = agentNameNow()
+            val what = s.status.ifBlank { s.thought }.ifBlank { "작업 중" }.replace('\n', ' ').take(140)
+            badgeStatus?.text = what
+            badgeFace?.mood = when {
+                s.stepNo == 0 || what.contains("분석") || what.contains("판단") || what.contains("계획") || what.contains("생각") -> Mood.THINKING
+                else -> Mood.WORKING
             }
-            s.running -> {
-                key = "running"
-                titleView.text = "● NEXUS  ${s.stepNo}/${s.maxSteps}" + if (s.activeModel.isNotBlank()) "  · ${s.activeModel.take(28)}" else ""
-                bodyView.text = (if (s.requestSummary.isNotBlank()) s.requestSummary.take(120) + "\n" else "") + s.status.take(160)
-                if (key != lastKey) {
-                    buttons.removeAllViews()
-                    buttons.addView(button("중지", "#C0322B") { app.agent.stop() })
-                }
-            }
-            else -> {
-                key = "result:${s.overlayResult}"
-                titleView.text = if (s.lastStatus == "done") "✓ NEXUS 완료" else "✕ NEXUS 종료"
-                bodyView.text = s.overlayResult
-                if (key != lastKey) {
-                    buttons.removeAllViews()
-                    buttons.addView(button("NEXUS 열기", "#5B66C9") { app.agent.dismissOverlayResult(); openApp() })
-                    buttons.addView(button("닫기", "#2C2C2E") { app.agent.dismissOverlayResult() })
-                }
-            }
+            edgeWin?.let { attach(it) }
+            badgeWin?.let { attach(it) }
+            detach(panelWin)
+        } else {
+            detach(edgeWin)
+            detach(badgeWin)
         }
-        lastKey = key
-        // 긴 결과는 패널 안에서 스크롤
-        bodyScroll.layoutParams = bodyScroll.layoutParams.apply {
-            height = if ((bodyView.text?.length ?: 0) > 260) dp(220) else LinearLayout.LayoutParams.WRAP_CONTENT
+
+        if (showResult) {
+            ensurePanel()
+            val result = s.overlayResult.orEmpty()
+            val key = "result:$result"
+            panelTitle?.text = if (s.lastStatus == "done") "✓ ${agentNameNow()} 완료" else "✕ ${agentNameNow()} 종료"
+            panelBody?.text = result
+            if (key != panelKey) {
+                panelKey = key
+                panelButtons?.removeAllViews()
+                panelButtons?.addView(panelButton("${agentNameNow()} 열기", "#3B4B7A") {
+                    runCatching { app.agent.dismissOverlayResult() }
+                    openApp()
+                })
+                panelButtons?.addView(panelButton("닫기", "#252A38") {
+                    runCatching { app.agent.dismissOverlayResult() }
+                })
+            }
+            panelScroll?.layoutParams = panelScroll?.layoutParams?.apply {
+                height = if (result.length > 260) dp(220) else LinearLayout.LayoutParams.WRAP_CONTENT
+            }
+            panelWin?.let { attach(it) }
+        } else {
+            detach(panelWin)
         }
-        attach(r)
     }
 
     private fun openApp() {
-        val i = Intent(svc, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        val i = Intent(svc, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         runCatching { svc.startActivity(i) }
     }
 
-    private fun attach(r: View) {
-        if (!attached) {
-            runCatching { wm.addView(r, params); attached = true }
-        } else {
-            runCatching { wm.updateViewLayout(r, params) }
+    private fun attach(w: Win) {
+        if (w.attached) return
+        runCatching {
+            wm.addView(w.view, w.params)
+            w.attached = true
+            if (hiddenDepth > 0) hideWin(w)
         }
     }
+
+    private fun detach(w: Win?) {
+        w ?: return
+        if (!w.attached) return
+        runCatching { wm.removeView(w.view) }
+        w.attached = false
+    }
+
+    private fun hideWin(w: Win) {
+        w.view.visibility = View.INVISIBLE
+        if (!w.alwaysNotTouchable) {
+            w.params.flags = w.params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            if (w.attached) runCatching { wm.updateViewLayout(w.view, w.params) }
+        }
+    }
+
+    private fun showWin(w: Win) {
+        w.view.visibility = View.VISIBLE
+        if (!w.alwaysNotTouchable) {
+            w.params.flags = w.params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            if (w.attached) runCatching { wm.updateViewLayout(w.view, w.params) }
+        }
+    }
+
+    private fun attachedWins(): List<Win> = listOfNotNull(edgeWin, badgeWin, panelWin).filter { it.attached }
 
     fun detach() {
-        val r = root ?: return
-        if (attached) runCatching { wm.removeView(r) }
-        attached = false
-        lastKey = ""
+        detach(edgeWin); detach(badgeWin); detach(panelWin)
+        panelKey = ""
     }
 
-    /** 제스처·화면 캡처 동안 잠깐 패널을 숨긴다 (패널이 터치를 가로채거나 캡처에 찍히지 않도록). */
+    /** 제스처·화면 캡처 동안 잠깐 모든 오버레이를 숨긴다 (터치 가로채기·캡처 방해 금지). */
     suspend fun <T> hiddenWhile(block: suspend () -> T): T {
-        val wasShown = withContext(Dispatchers.Main) {
-            val r = root
-            if (r != null && attached) {
+        val any = withContext(Dispatchers.Main) {
+            val wins = attachedWins().filter { it.view.visibility == View.VISIBLE }
+            if (wins.isEmpty()) false else {
                 hiddenDepth++
-                r.visibility = View.INVISIBLE
-                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                runCatching { wm.updateViewLayout(r, params) }
+                wins.forEach { hideWin(it) }
                 true
-            } else false
+            }
         }
-        if (wasShown) delay(50)
+        if (any) delay(50)
         try {
             return block()
         } finally {
-            if (wasShown) withContext(Dispatchers.Main) {
-                hiddenDepth--
-                val r = root
-                if (r != null && hiddenDepth <= 0) {
-                    hiddenDepth = 0
-                    r.visibility = View.VISIBLE
-                    params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                    if (attached) runCatching { wm.updateViewLayout(r, params) }
-                }
+            if (any) withContext(Dispatchers.Main) {
+                hiddenDepth = (hiddenDepth - 1).coerceAtLeast(0)
+                if (hiddenDepth == 0) attachedWins().forEach { showWin(it) }
             }
         }
+    }
+}
+
+/** 화면 전체를 감싸는 얇고 세련된 페일 네이비-블루 엣지 글로우 (터치 불가). */
+private class EdgeGlowView(context: Context) : View(context) {
+    private val density = context.resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    private val startAt = SystemClock.uptimeMillis()
+    private var ticking = false
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!ticking) return
+            if (isShown) invalidate()
+            postOnAnimation(this)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ticking = true
+        postOnAnimation(tick)
+    }
+
+    override fun onDetachedFromWindow() {
+        ticking = false
+        removeCallbacks(tick)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val t = (SystemClock.uptimeMillis() - startAt) / 1000f
+        val pulse = 0.68f + 0.32f * sin(t * 2.1f)
+        val inset = 1.5f * density
+        val rad = 26f * density
+        rect.set(inset, inset, w - inset, h - inset)
+
+        paint.style = Paint.Style.STROKE
+        paint.shader = LinearGradient(
+            0f, 0f, w, h,
+            intArrayOf(0xFF8C9EFF.toInt(), 0xFFDCE3EE.toInt(), 0xFF8C9EFF.toInt(), 0xFFB9C6E6.toInt()),
+            floatArrayOf(0f, 0.34f, 0.68f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        paint.strokeCap = Paint.Cap.ROUND
+        // 바깥으로 번지는 넓고 옅은 빛
+        val widths = floatArrayOf(22f, 12f, 6f, 2.2f)
+        val alphas = floatArrayOf(0.055f, 0.11f, 0.24f, 0.72f)
+        for (i in widths.indices) {
+            paint.strokeWidth = widths[i] * density * (if (i == widths.lastIndex) 1f else 0.9f + 0.1f * pulse)
+            paint.alpha = (alphas[i] * pulse * 255).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(rect, rad, rad, paint)
+        }
+        // 안쪽 얇은 페일 라인
+        paint.shader = null
+        paint.color = 0xFFDCE3EE.toInt()
+        paint.alpha = (0.28f * pulse * 255).toInt().coerceIn(0, 255)
+        paint.strokeWidth = 1.1f * density
+        rect.set(inset + 4f * density, inset + 4f * density, w - inset - 4f * density, h - inset - 4f * density)
+        canvas.drawRoundRect(rect, rad * 0.9f, rad * 0.9f, paint)
+    }
+}
+
+/** 상단 배지 안의 동그란 EMO 표정 아이콘 (실시간 깜빡임·시선 이동). */
+private class EmoBadgeView(context: Context) : View(context) {
+    private val density = context.resources.displayMetrics.density
+    private val startAt = SystemClock.uptimeMillis()
+    var mood: Mood = Mood.WORKING
+    private var ticking = false
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!ticking) return
+            if (isShown) invalidate()
+            postOnAnimation(this)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ticking = true
+        postOnAnimation(tick)
+    }
+
+    override fun onDetachedFromWindow() {
+        ticking = false
+        removeCallbacks(tick)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val t = (SystemClock.uptimeMillis() - startAt) / 1000f
+        val cx = w / 2f
+        val cy = h / 2f
+        val r = min(w, h) / 2f
+
+        // 둥근 어두운 남색 받침 + 페일 림
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+        bg.shader = RadialGradient(
+            cx, cy, r,
+            intArrayOf(0xFF28324C.toInt(), 0xFF141B2D.toInt(), 0xFF0A0E19.toInt()),
+            floatArrayOf(0f, 0.62f, 1f), Shader.TileMode.CLAMP,
+        )
+        canvas.drawCircle(cx, cy, r, bg)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.1f * density
+        paint.color = 0xFF9FB2D2.toInt()
+        paint.alpha = 160
+        canvas.drawCircle(cx, cy, r - 0.5f * density, paint)
+
+        canvas.save()
+        canvas.clipPath(android.graphics.Path().apply { addCircle(cx, cy, r - 0.8f * density, android.graphics.Path.Direction.CW) })
+        val state = EmoFaceState(
+            mood = mood,
+            t = t,
+            talking = false,
+            level = 0f,
+            lookX = sin(t * 1.05f) * 0.35f,
+            lookY = 0.05f,
+            eyeOpen = EmoRobotRenderer.autoBlink(t),
+            squash = 0f,
+            speech = 0.3f + 0.2f * kotlin.math.abs(sin(t * 4f)),
+        )
+        EmoRobotRenderer.draw(canvas, w, h, state)
+        canvas.restore()
     }
 }

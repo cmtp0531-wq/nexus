@@ -1,47 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  NEXUS 런처 아이콘 — 단색(테마 아이콘, Android 13+) 레이어
-  시스템이 알파 실루엣에 단일 색을 입히므로 그라데이션 없이 도형 외곽만 남긴다.
-  (궤도 링 + 코어 링 + 코어 크리스털 + 궤도 노드)
--->
+<!-- NEXUS 런처 아이콘 — 단색(테마 아이콘, Android 13+) 레이어. 같은 기하 심볼의 실루엣. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-
-    <!-- 외곽 헤일로 링 -->
-    <path
-        android:pathData="M23.6,54A30.4,30.4 0 1 1 84.4,54A30.4,30.4 0 1 1 23.6,54Z"
-        android:fillColor="#00000000"
-        android:strokeColor="#66FFFFFF"
-        android:strokeWidth="0.9" />
-    <!-- 궤도 링 A / B -->
-    <path
-        android:pathData="M79.43,40.48A28.8,9.4 -28 1 1 28.57,67.52A28.8,9.4 -28 1 1 79.43,40.48Z"
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.1" />
-    <path
-        android:pathData="M79.43,67.52A28.8,9.4 28 1 1 28.57,40.48A28.8,9.4 28 1 1 79.43,67.52Z"
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.1" />
-    <!-- 코어 링 -->
-    <path
-        android:pathData="M38.6,54A15.4,15.4 0 1 1 69.4,54A15.4,15.4 0 1 1 38.6,54Z"
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.1" />
-    <!-- 코어 크리스털 -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M54,41.7L63.4,54L54,66.3L44.6,54Z" />
-    <!-- 궤도 노드 -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M74.84,48.58A2,2 0 1 1 74.84,52.58A2,2 0 1 1 74.84,48.58Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M33.16,48.58A2,2 0 1 1 33.16,52.58A2,2 0 1 1 33.16,48.58Z" />
+        android:fillType="evenOdd"
+        android:pathData="M43.05,25.75 L64.95,25.75 Q69.60,25.75 71.96,29.76 L83.89,49.99 Q86.25,54.00 83.89,58.01 L71.96,78.24 Q69.60,82.25 64.95,82.25 L43.05,82.25 Q38.40,82.25 36.04,78.24 L24.11,58.01 Q21.75,54.00 24.11,49.99 L36.04,29.76 Q38.40,25.75 43.05,25.75 Z M66.20,31.48 L70.90,39.77 Q71.17,40.25 70.63,40.26 L48.62,40.49 Q48.08,40.50 47.79,40.97 L39.16,55.28 Q38.88,55.75 39.15,56.23 L50.45,75.87 Q50.73,76.35 50.18,76.36 L41.27,76.49 Q40.73,76.50 40.45,76.02 L28.40,55.13 Q28.12,54.65 28.41,54.18 L42.19,31.67 Q42.48,31.20 43.02,31.20 L65.38,31.00 Q65.92,31.00 66.20,31.48 Z M51.62,45.75 L61.42,45.75 Q61.97,45.75 61.70,46.22 L56.00,55.98 Q55.72,56.45 55.99,56.93 L66.66,76.02 Q66.92,76.50 66.38,76.50 L57.92,76.50 Q57.38,76.50 57.10,76.03 L45.40,56.12 Q45.12,55.65 45.41,55.18 L50.79,46.22 Q51.08,45.75 51.62,45.75 Z M64.62,45.75 L73.83,45.75 Q74.38,45.75 74.66,46.22 L79.39,54.03 Q79.67,54.50 79.39,54.97 L70.31,70.08 Q70.03,70.55 69.74,70.08 L65.46,62.97 Q65.17,62.50 65.46,62.03 L69.14,55.97 Q69.42,55.50 69.16,55.02 L64.34,46.23 Q64.08,45.75 64.62,45.75 Z" />
 </vector>

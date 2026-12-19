@@ -314,6 +314,15 @@ class NexusAccessibilityService : AccessibilityService() {
         return dispatch(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, durationMs.coerceIn(50, 3000))).build())
     }
 
+    /**
+     * 잠금 화면이 떠 있으면 화면 중앙 하단 → 상단으로 한 번 밀어 올린다.
+     * 사용자에게 잠금을 풀어 달라고 묻지 않고, 할 수 있는 만큼만 조용히 시도한다.
+     */
+    suspend fun unlockSwipeOnce(): Boolean {
+        val (w, h) = screenSize()
+        return swipe(w * 0.5f, h * 0.82f, w * 0.5f, h * 0.27f, 300)
+    }
+
     // ─────────── 화면 캡처 (비전 모델용 · Set-of-Mark 번호 박스) ───────────
 
     /**

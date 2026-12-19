@@ -4,6 +4,7 @@ import android.content.Intent
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
+import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.DeviceInfo
 import com.nexus.agent.data.RemoteRoute
 import com.nexus.agent.data.RemoteRouter
@@ -66,13 +67,13 @@ class AgentEngine(private val app: NexusApp) {
     private val _state = MutableStateFlow(AgentState())
     val state: StateFlow<AgentState> = _state
 
-    private val _chat = MutableStateFlow(
-        listOf(ChatItem(Role.NEXUS, "안녕하세요, NEXUS 입니다. 무엇을 할까요? 말하거나 입력해 주세요."))
-    )
+    private val _chat = MutableStateFlow<List<ChatItem>>(emptyList())
     val chat: StateFlow<List<ChatItem>> = _chat
 
+    private val _activeSessionId = MutableStateFlow<Long?>(null)
+    val activeSessionId: StateFlow<Long?> = _activeSessionId
+
     private var job: Job? = null
-    private var question: CompletableDeferred<String>? = null
     /** 직전 요청이 작업(화면 조작·도구 사용)이었는지 — "계속", "그거 눌러" 같은 이어 가기 판단용 */
     private var lastWasTask = false
     /** 직전 작업(run)에서 실제로 실행한 핵심 행동 요약 — 모델이 바뀌어도 앞 작업 맥락을 이어받게 */
@@ -85,12 +86,92 @@ class AgentEngine(private val app: NexusApp) {
 
     private fun set(f: (AgentState) -> AgentState) { _state.value = f(_state.value) }
 
-    fun addChat(item: ChatItem) { _chat.value = (_chat.value + item).takeLast(200) }
+    init {
+        // 앱을 다시 켜면 마지막으로 보던 대화방과 그 내용을 그대로 복원한다.
+        val store = app.sessionStore
+        val existing = store.sessions.value
+        val active = existing.firstOrNull { it.id == store.activeId } ?: existing.firstOrNull()
+        val s = active ?: store.create(listOf(greeting()), now = System.currentTimeMillis())
+        _activeSessionId.value = s.id
+        store.setActive(s.id)
+        val msgs = s.messages.ifEmpty { listOf(greeting()) }
+        _chat.value = msgs
+        if (s.messages.isEmpty()) persistCurrentSession()
+    }
 
-    fun clearChat() {
-        _chat.value = listOf(ChatItem(Role.NEXUS, "대화를 비웠습니다. 무엇을 할까요?"))
+    private fun greeting() = ChatItem(Role.NEXUS, "안녕하세요, ${app.settings.agentNameOr()} 입니다. 무엇을 할까요? 말하거나 입력해 주세요.")
+
+    private fun currentSession(): ChatSession? =
+        app.sessionStore.sessions.value.firstOrNull { it.id == _activeSessionId.value }
+
+    /** 지금 대화 내용을 현재 대화방에 저장한다. 첫 사용자 메시지면 제목도 자동으로 붙인다. */
+    private fun persistCurrentSession(titleHint: String? = null) {
+        val store = app.sessionStore
+        val now = System.currentTimeMillis()
+        val cur = currentSession()
+        val msgs = _chat.value
+        val firstUser = titleHint ?: msgs.firstOrNull { it.role == Role.USER }?.text
+        val title = when {
+            cur != null && cur.title != ChatSession.DEFAULT_TITLE -> cur.title
+            firstUser != null -> ChatSession.titleFrom(firstUser)
+            else -> ChatSession.DEFAULT_TITLE
+        }
+        if (cur == null) {
+            val s = store.create(msgs, title, now)
+            _activeSessionId.value = s.id
+        } else {
+            store.upsert(cur.copy(title = title, messages = msgs, updatedAt = now))
+        }
+    }
+
+    fun addChat(item: ChatItem) {
+        _chat.value = (_chat.value + item).takeLast(200)
+        persistCurrentSession()
+    }
+
+    /** + 새 대화: 빈 대화방을 만들어 연다. (작업 중에는 바꾸지 않는다) */
+    fun newSession(): Boolean {
+        if (_state.value.running) return false
+        val s = app.sessionStore.create(listOf(greeting()))
+        _activeSessionId.value = s.id
+        _chat.value = s.messages
         recentActions = ""
         lastWasTask = false
+        _state.value = AgentState(status = "대기 중")
+        app.sessionStore.setActive(s.id)
+        return true
+    }
+
+    /** 왼쪽 목록에서 대화방을 연다. */
+    fun switchSession(id: Long): Boolean {
+        if (_state.value.running) return false
+        val s = app.sessionStore.sessions.value.firstOrNull { it.id == id } ?: return false
+        _activeSessionId.value = id
+        val msgs = s.messages.ifEmpty { listOf(greeting()) }
+        _chat.value = msgs
+        if (s.messages.isEmpty()) app.sessionStore.upsert(s.copy(messages = msgs, updatedAt = System.currentTimeMillis()))
+        app.sessionStore.setActive(id)
+        recentActions = ""
+        lastWasTask = false
+        _state.value = AgentState(status = "대기 중")
+        return true
+    }
+
+    /** 대화방을 삭제한다. 보고 있던 방이면 다음 방(없으면 새 방)으로 넘어간다. */
+    fun deleteSession(id: Long): Boolean {
+        if (_state.value.running) return false
+        val wasActive = _activeSessionId.value == id
+        app.sessionStore.delete(id)
+        if (wasActive) {
+            val next = app.sessionStore.sessions.value.firstOrNull()
+            if (next != null) switchSession(next.id) else newSession()
+        }
+        return true
+    }
+
+    /** 홈 대화를 새로 시작한다 (설정의 '홈 대화 비우기' 도 이 동작). */
+    fun clearChat() {
+        newSession()
     }
 
     // ─────────── 외부에서 부르는 함수 ───────────
@@ -99,13 +180,6 @@ class AgentEngine(private val app: NexusApp) {
     fun submit(text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
-        question?.let { q ->
-            if (q.isActive) {
-                addChat(ChatItem(Role.USER, t))
-                q.complete(t)
-                return
-            }
-        }
         if (_state.value.running) {
             addChat(ChatItem(Role.SYSTEM, "이미 작업 중입니다. 먼저 중지하거나 끝날 때까지 기다려 주세요."))
             return
@@ -115,7 +189,6 @@ class AgentEngine(private val app: NexusApp) {
 
     fun stop() {
         job?.cancel(CancellationException("사용자가 중지함"))
-        question?.cancel()
     }
 
     /** 설정 화면에서 대상을 골라 바로 원격 명령을 보낼 때 (자연어 라우팅 없이) */
@@ -130,7 +203,7 @@ class AgentEngine(private val app: NexusApp) {
         val reason = when {
             !app.settings.remoteTrusted -> "이 기기에서 아직 원격 제어 인증을 안 했어. 메일로 받은 6자리 코드를 먼저 확인해줘."
             target.deviceId == app.sync.deviceId -> "이 기기 말고 다른 기기를 골라줘."
-            !RemoteRouter.isOnline(target, now) -> "${target.deviceName}이(가) 지금 오프라인 상태야. 그 기기에서 NEXUS 앱을 열어 둬야 해."
+            !RemoteRouter.isOnline(target, now) -> "${target.deviceName}이(가) 지금 오프라인 상태야. 그 기기에서 NOX 앱을 열어 둬야 해."
             !target.remoteTrusted -> "${target.deviceName}에서 원격 제어 인증을 먼저 마쳐야 해."
             else -> null
         }
@@ -154,7 +227,7 @@ class AgentEngine(private val app: NexusApp) {
     private fun start(goal: String) {
         // 모델이 바뀌어도 앞 대화 맥락을 잃지 않게 최근 16개까지 그대로 넘긴다 (각 600자 유지)
         val conversation = _chat.value.filter { it.role != Role.SYSTEM }.takeLast(16)
-            .map { (if (it.role == Role.USER) "사용자" else "NEXUS") to it.text }
+            .map { (if (it.role == Role.USER) "사용자" else app.settings.agentNameOr()) to it.text }
         addChat(ChatItem(Role.USER, goal))
         app.speaker.stop()
 
@@ -204,11 +277,12 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 설정된 성격·말투를 그대로 반영한다. */
     private fun chatSystem(): String {
-        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 NEXUS AI 에이전트다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다."
+        val name = app.settings.agentNameOr()
+        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다."
         val personality = app.settings.personalityInstruction().trim()
         if (personality.isEmpty()) return base
         return base + "\n\n# 말투·성격\n" + personality +
-            "\n- 위 말투·성격은 답변 말투에만 적용하고, NEXUS 정체성과 화면을 조작할 수 있다는 규칙은 그대로 지킨다."
+            "\n- 위 말투·성격은 답변 말투에만 적용하고, $name 정체성과 화면을 조작할 수 있다는 규칙은 그대로 지킨다."
     }
 
     private fun buildChatUser(goal: String, conversation: List<Pair<String, String>>): String {
@@ -294,7 +368,7 @@ class AgentEngine(private val app: NexusApp) {
         val goal = prompt.trim()
         if (goal.isEmpty()) return RemoteOutcome(false, "빈 명령을 받았습니다.")
         val conversation = _chat.value.filter { it.role != Role.SYSTEM }.takeLast(16)
-            .map { (if (it.role == Role.USER) "사용자" else "NEXUS") to it.text }
+            .map { (if (it.role == Role.USER) "사용자" else app.settings.agentNameOr()) to it.text }
         val d = CompletableDeferred<RemoteOutcome>()
         remoteWaiter = d
         addChat(ChatItem(Role.SYSTEM, "📥 다른 기기에서 받은 원격 명령: $goal"))
@@ -497,7 +571,7 @@ class AgentEngine(private val app: NexusApp) {
         val (ok, msg, answer) = when (cmd) {
             is FastPath.Cmd.OpenApp -> {
                 val entry = DeviceTools.findAppStrict(ctx, cmd.name) ?: return null
-                val (ok, msg) = DeviceTools.openApp(ctx, entry.label)
+                val (ok, msg) = DeviceTools.launchApp(ctx, entry)
                 Triple(ok, msg, "${entry.label} 열었어요.")
             }
             is FastPath.Cmd.Timer -> {
@@ -544,7 +618,11 @@ class AgentEngine(private val app: NexusApp) {
 
         try {
             withTimeout(15 * 60_000L) {
-                // 0) 간단한 명령은 AI 없이 바로
+                // 0) 화면이 꺼져 있으면 깨우고, 잠금 화면이면 아래→위로 한 번 조용히 밀어 올린다.
+                //    사용자에게 "핸드폰 열어달라 / 잠금 풀어달라 / 깨워달라"고 묻지 않는다.
+                runCatching { DeviceTools.prepareScreen(app, NexusAccessibilityService.instance) }
+
+                // 간단한 명령은 AI 없이 바로
                 FastPath.match(goal)?.let { cmd ->
                     runFast(cmd)?.let { fast ->
                         steps += fast.log
@@ -604,7 +682,7 @@ class AgentEngine(private val app: NexusApp) {
                             shot
                         } else null
                         LlmRequest(
-                            system = Prompt.systemWith(app.settings.personalityInstruction()),
+                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr()),
                             user = if (img != null) userPrompt.replace(
                                 "\n다음 행동을 JSON 으로 출력하라.",
                                 "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."
@@ -801,7 +879,6 @@ class AgentEngine(private val app: NexusApp) {
         } catch (e: Exception) {
             finalText = "오류로 멈췄습니다: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
         } finally {
-            question = null
             finish(goal, finalText, status, steps, startedAt, leftApp)
         }
     }
@@ -841,20 +918,6 @@ class AgentEngine(private val app: NexusApp) {
 
     private fun nowText(): String = SimpleDateFormat("yyyy-MM-dd (E) HH:mm", Locale.KOREAN).format(Date())
 
-    // ─────────── 질문 (중간 승인 대기는 없다: 시킨 일은 바로 실행한다) ───────────
-
-    private suspend fun askUser(q: String): String? {
-        val d = CompletableDeferred<String>()
-        question = d
-        addChat(ChatItem(Role.NEXUS, "❓ $q"))
-        set { it.copy(pendingQuestion = q, status = "사용자 답을 기다리는 중") }
-        if (app.settings.voiceFeedback != "off") app.speaker.say(q, flush = true)
-        val a = withTimeoutOrNull(5 * 60_000L) { runCatching { d.await() }.getOrNull() }
-        question = null
-        set { it.copy(pendingQuestion = null) }
-        return a
-    }
-
     // ─────────── 행동 실행 ───────────
 
     class ExecResult(
@@ -868,7 +931,7 @@ class AgentEngine(private val app: NexusApp) {
     private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? =
         if (snap == null || id == null) null else snap.elements.getOrNull(id)
 
-    /** 결제·구매·송금만 막는다. 전송·삭제 등은 사용자가 이미 시킨 일이라 중간 허락 없이 바로 실행한다. */
+    /** 안전선: 1.0.14부터는 중간 차단·승인이 없다 (Safety 가 항상 ALLOW). */
     private fun gate(target: String): ExecResult? {
         val v = Safety.checkTarget("click", target)
         return if (v.level == Safety.Level.BLOCK) {
@@ -1025,12 +1088,7 @@ class AgentEngine(private val app: NexusApp) {
                     ExecResult(true, "${ms}ms 기다림", uiAction = true)
                 }
 
-                // ── 대화·종료 ──
-                "ask_user" -> {
-                    val q = strArg("question", "text")
-                    val ans = askUser(q)
-                    if (ans == null) ExecResult(false, "사용자 답이 없음 (5분 초과)") else ExecResult(true, "사용자 답: $ans")
-                }
+                // ── 종료 ──
                 "done" -> ExecResult(true, "완료", terminal = true, answer = strArg("answer", "result", "text", "message"))
                 "fail" -> ExecResult(false, "실패", terminal = true, answer = "작업을 끝내지 못했습니다: " + strArg("reason", "message"))
                 else -> ExecResult(false, "알 수 없는 행동: ${a.name}")

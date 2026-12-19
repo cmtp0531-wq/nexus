@@ -21,7 +21,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** 외부 아이콘 라이브러리 없이 선으로 그리는 둥근 아이콘들 */
-enum class Glyph { MIC, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD }
+enum class Glyph { MIC, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -99,6 +99,18 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
                 drawCircle(color, sw * 0.8f, Offset(w * 0.24f, h * y))
                 line(0.38f, y, 0.8f, y)
             }
+        }
+        Glyph.MENU -> {
+            line(0.2f, 0.3f, 0.8f, 0.3f)
+            line(0.2f, 0.5f, 0.8f, 0.5f)
+            line(0.2f, 0.7f, 0.8f, 0.7f)
+        }
+        Glyph.TRASH -> {
+            line(0.22f, 0.3f, 0.78f, 0.3f)
+            line(0.4f, 0.18f, 0.6f, 0.18f)
+            drawRoundRect(color, Offset(w * 0.3f, h * 0.36f), Size(w * 0.4f, h * 0.46f), CornerRadius(w * 0.08f), style = st)
+            line(0.44f, 0.48f, 0.44f, 0.70f)
+            line(0.56f, 0.48f, 0.56f, 0.70f)
         }
         Glyph.BOLT -> {
             val p = Path()

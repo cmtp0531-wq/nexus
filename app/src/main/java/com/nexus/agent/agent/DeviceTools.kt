@@ -14,6 +14,9 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.app.KeyguardManager
+import android.os.PowerManager
+import kotlinx.coroutines.delay
 import android.os.ParcelFileDescriptor
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -33,12 +36,12 @@ import java.util.TimeZone
 /** 앱 실행, 일정, 알람, 파일 같은 직접 실행 도구 */
 object DeviceTools {
 
-    data class AppEntry(val label: String, val pkg: String)
+    private fun norm(s: String) = AppMatcher.norm(s)
 
-    private var appsCache: List<AppEntry> = emptyList()
+    private var appsCache: List<AppInfo> = emptyList()
     private var appsCacheAt = 0L
 
-    fun launchableApps(ctx: Context): List<AppEntry> {
+    fun launchableApps(ctx: Context): List<AppInfo> {
         val now = System.currentTimeMillis()
         if (appsCache.isNotEmpty() && now - appsCacheAt < 60_000) return appsCache
         val pm = ctx.packageManager
@@ -50,83 +53,92 @@ object DeviceTools {
             pm.queryIntentActivities(intent, 0)
         }
         val list = infos
-            .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
+            .map { AppInfo(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
             .distinctBy { it.pkg }
             .sortedBy { it.label }
         appsCache = list; appsCacheAt = now
         return list
     }
 
-    private val aliases: Map<String, List<String>> = mapOf(
-        "인터넷" to listOf("com.sec.android.app.sbrowser", "com.android.chrome"),
-        "브라우저" to listOf("com.sec.android.app.sbrowser", "com.android.chrome"),
-        "삼성인터넷" to listOf("com.sec.android.app.sbrowser"),
-        "크롬" to listOf("com.android.chrome"),
-        "chrome" to listOf("com.android.chrome"),
-        "파일" to listOf("com.sec.android.app.myfiles", "com.google.android.documentsui"),
-        "내파일" to listOf("com.sec.android.app.myfiles"),
-        "파일관리자" to listOf("com.sec.android.app.myfiles", "com.google.android.documentsui"),
-        "캘린더" to listOf("com.samsung.android.calendar", "com.google.android.calendar"),
-        "일정" to listOf("com.samsung.android.calendar", "com.google.android.calendar"),
-        "달력" to listOf("com.samsung.android.calendar", "com.google.android.calendar"),
-        "노트" to listOf("com.samsung.android.app.notes"),
-        "메모" to listOf("com.samsung.android.app.notes", "com.google.android.keep"),
-        "삼성노트" to listOf("com.samsung.android.app.notes"),
-        "설정" to listOf("com.android.settings"),
-        "유튜브" to listOf("com.google.android.youtube"),
-        "카메라" to listOf("com.sec.android.app.camera"),
-        "갤러리" to listOf("com.sec.android.gallery3d", "com.google.android.apps.photos"),
-        "사진" to listOf("com.sec.android.gallery3d", "com.google.android.apps.photos"),
-        "플레이스토어" to listOf("com.android.vending"),
-        "시계" to listOf("com.sec.android.app.clockpackage"),
-        "알람" to listOf("com.sec.android.app.clockpackage"),
-        "계산기" to listOf("com.sec.android.app.popupcalculator"),
-        "지메일" to listOf("com.google.android.gm"),
-        "메일" to listOf("com.google.android.gm", "com.samsung.android.email.provider"),
-        "문서" to listOf("com.google.android.apps.docs.editors.docs", "com.hancom.office.editor.hidden", "com.microsoft.office.officehubrow"),
-        "구글문서" to listOf("com.google.android.apps.docs.editors.docs"),
-        "드라이브" to listOf("com.google.android.apps.docs"),
-        "지도" to listOf("com.google.android.apps.maps", "net.daum.android.map", "com.nhn.android.nmap"),
-        "카카오톡" to listOf("com.kakao.talk"),
-        "메시지" to listOf("com.samsung.android.messaging", "com.google.android.apps.messaging"),
-    )
-
-    private fun norm(s: String) = s.lowercase(Locale.ROOT).replace(Regex("[\\s_\\-·.]"), "")
-
     /** 빠른 처리용: 이름이 앱과 확실히 맞을 때만 돌려준다 (애매하면 null → AI 에게 맡김). */
-    fun findAppStrict(ctx: Context, name: String): AppEntry? {
-        val q = norm(name)
-        if (q.length < 2) return null
-        val apps = launchableApps(ctx)
-        return aliases[q]?.firstNotNullOfOrNull { pkg -> apps.firstOrNull { it.pkg == pkg } }
-            ?: apps.firstOrNull { norm(it.label) == q }
-            ?: apps.filter { norm(it.label).startsWith(q) }.minByOrNull { it.label.length }
-    }
+    fun findAppStrict(ctx: Context, name: String): AppInfo? =
+        AppMatcher.findStrict(name, launchableApps(ctx))
 
-    fun openApp(ctx: Context, name: String): Pair<Boolean, String> {
-        val apps = launchableApps(ctx)
-        val q = norm(name)
-        if (q.isEmpty()) return false to "앱 이름이 비어 있습니다."
-        val byAlias = aliases[q]?.firstNotNullOfOrNull { pkg -> apps.firstOrNull { it.pkg == pkg } }
-        val best = byAlias
-            ?: apps.firstOrNull { norm(it.label) == q }
-            ?: apps.firstOrNull { it.pkg.equals(name.trim(), ignoreCase = true) }
-            ?: apps.filter { norm(it.label).contains(q) }.minByOrNull { it.label.length }
-            ?: apps.filter { q.contains(norm(it.label)) && norm(it.label).length >= 2 }.maxByOrNull { it.label.length }
-            ?: apps.firstOrNull { it.pkg.lowercase().contains(q) }
-        if (best == null) {
-            val similar = apps.filter { a -> q.any { ch -> norm(a.label).contains(ch) } }.take(12).joinToString(", ") { it.label }
-            return false to "'$name' 앱을 찾지 못했습니다. 비슷한 앱: $similar"
-        }
-        val launch = ctx.packageManager.getLaunchIntentForPackage(best.pkg)
-            ?: return false to "${best.label} 앱을 실행할 수 없습니다."
+    /** 매칭된 앱을 실제로 실행한다. */
+    fun launchApp(ctx: Context, app: AppInfo): Pair<Boolean, String> {
+        val launch = ctx.packageManager.getLaunchIntentForPackage(app.pkg)
+            ?: return false to "${app.label} 앱을 실행할 수 없습니다."
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try {
             ctx.startActivity(launch)
-            true to "${best.label}(${best.pkg}) 실행"
+            true to "${app.label}(${app.pkg}) 실행"
         } catch (e: Exception) {
-            false to "${best.label} 실행 실패: ${e.message}"
+            false to "${app.label} 실행 실패: ${e.message}"
         }
+    }
+
+    /** 점수 기반으로 가장 잘 맞는 앱을 찾아 실행한다. 비슷한 앱을 잘못 여는 문제를 막는다. */
+    fun openApp(ctx: Context, name: String): Pair<Boolean, String> {
+        val apps = launchableApps(ctx)
+        if (name.isBlank()) return false to "앱 이름이 비어 있습니다."
+        val best = AppMatcher.find(name, apps)
+            ?: return false to "'${name.trim()}' 앱을 찾지 못했습니다. 비슷한 앱: " +
+                AppMatcher.suggestions(name, apps).joinToString(", ").ifBlank { "없음" }
+        return launchApp(ctx, best.app)
+    }
+
+    // ─────────── 화면 깨우기 · 잠금 대응 ───────────
+
+    /**
+     * 화면이 꺼져 있으면 켠다. WAKE_LOCK 권한이 있을 때만 동작하며,
+     * 구형 상수(ACQUIRE_CAUSES_WAKEUP)는 일부 기기 호환을 위해 그대로 쓴다.
+     */
+    @Suppress("DEPRECATION")
+    fun wakeScreen(ctx: Context): Boolean {
+        if (ctx.checkSelfPermission(Manifest.permission.WAKE_LOCK) != PackageManager.PERMISSION_GRANTED) return false
+        val pm = ctx.getSystemService(PowerManager::class.java) ?: return false
+        if (pm.isInteractive) return true
+        return try {
+            val lock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                "nexus:screen-wake",
+            )
+            lock.setReferenceCounted(false)
+            lock.acquire(3000L)
+            true
+        } catch (e: Exception) {
+            try {
+                val lock = pm.newWakeLock(
+                    PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "nexus:screen-wake-dim",
+                )
+                lock.setReferenceCounted(false)
+                lock.acquire(3000L)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    fun isLocked(ctx: Context): Boolean {
+        val km = ctx.getSystemService(KeyguardManager::class.java) ?: return false
+        return km.isKeyguardLocked
+    }
+
+    /**
+     * 화면을 깨우고, 잠금 화면이면 아래→위 스와이프를 한 번 시도한다.
+     * 사용자에게 "핸드폰 열어 달라 / 잠금을 풀어 달라 / 깨워 달라"고 묻지 않는다.
+     */
+    suspend fun prepareScreen(ctx: Context, svc: NexusAccessibilityService?, swipe: Boolean = true) {
+        wakeScreen(ctx)
+        if (!isLocked(ctx)) return
+        if (swipe && svc != null) {
+            runCatching { svc.unlockSwipeOnce() }
+            delay(350)
+        }
+        // 화면이 켜지고 잠금 화면이 올라올 시간을 아주 짧게 준다
+        delay(150)
     }
 
     fun openUrl(ctx: Context, url: String): Pair<Boolean, String> {
@@ -212,7 +224,7 @@ object DeviceTools {
 
     fun readCalendar(ctx: Context, start: String?, days: Int): Pair<Boolean, String> {
         if (!granted(ctx, Manifest.permission.READ_CALENDAR)) {
-            return false to "캘린더 읽기 권한이 없습니다. NEXUS 설정 → 화면 제어 권한에서 캘린더 권한을 켜야 합니다. (대신 캘린더 앱을 열어 화면으로 확인할 수 있음)"
+            return false to "캘린더 읽기 권한이 없습니다. NOX 설정 → 화면 제어 권한에서 캘린더 권한을 켜야 합니다. (대신 캘린더 앱을 열어 화면으로 확인할 수 있음)"
         }
         val begin = dayStart(start).timeInMillis
         val end = begin + days.coerceIn(1, 31) * 86_400_000L
@@ -339,7 +351,7 @@ object DeviceTools {
 
     fun listFiles(folder: String, ext: String?): Pair<Boolean, String> {
         if (!hasAllFilesAccess()) {
-            return false to "'모든 파일 접근' 권한이 없어 파일 목록을 볼 수 없습니다. 사용자가 NEXUS 설정 → 화면 제어 권한에서 권한을 켜야 합니다. (대신 내 파일 앱을 열어 화면으로 볼 수 있음)"
+            return false to "'모든 파일 접근' 권한이 없어 파일 목록을 볼 수 없습니다. 사용자가 NOX 설정 → 화면 제어 권한에서 권한을 켜야 합니다. (대신 내 파일 앱을 열어 화면으로 볼 수 있음)"
         }
         val dir = resolveFolder(folder)
         if (!dir.isDirectory) return false to "폴더가 없습니다: ${dir.absolutePath}"

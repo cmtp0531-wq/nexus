@@ -68,9 +68,9 @@ object ScreenReader {
         }
 
         val sb = StringBuilder()
-        sb.append("앞에 있는 앱: ").append(if (ownFront) "NEXUS(이 앱)" else frontPkg.ifBlank { "알 수 없음" })
+        sb.append("앞에 있는 앱: ").append(if (ownFront) "NOX(이 앱)" else frontPkg.ifBlank { "알 수 없음" })
         sb.append(" · 화면 ").append(screenW).append("x").append(screenH).append(" (좌표는 0~1000 비율)").append('\n')
-        if (ownFront) sb.append("(NEXUS 앱 화면은 목록에서 뺐습니다. 작업할 앱을 open_app 으로 여세요.)\n")
+        if (ownFront) sb.append("(NOX 앱 화면은 목록에서 뺐습니다. 작업할 앱을 open_app 으로 여세요.)\n")
         if (elements.isEmpty() && !ownFront) sb.append("(읽을 수 있는 화면 요소가 없습니다. 게임·영상·보안 화면이거나 아직 로딩 중일 수 있습니다.)\n")
         for (e in elements) {
             sb.append('[').append(e.index).append("] ").append(e.role)

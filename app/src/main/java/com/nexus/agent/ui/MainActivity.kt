@@ -10,7 +10,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -56,7 +55,7 @@ import com.nexus.agent.voice.SpeechInput
 
 /** 화면 목록. depth 는 전환 애니메이션 방향을 정하는 데 쓴다. */
 enum class Screen(val title: String, val depth: Int) {
-    HOME("NEXUS", 0),
+    HOME("NOX", 0),
     SETTINGS("설정", 1),
     MODELS("AI 엔진", 2),
     DEVICE("권한", 2),
@@ -155,13 +154,16 @@ fun NexusRoot(activity: MainActivity) {
             targetState = screen,
             transitionSpec = {
                 val forward = targetState.depth > initialState.depth
-                val slide = spring<IntOffset>(dampingRatio = 0.92f, stiffness = 420f)
+                val slide = NexusMotion.easeOut<IntOffset>(360)
+                val fadeInSpec = tween<Float>(280, easing = NexusMotion.EaseOut)
+                val fadeOutSpec = tween<Float>(200, easing = NexusMotion.EaseOut)
+                val scaleSpec = tween<Float>(320, easing = NexusMotion.EaseOut)
                 if (forward) {
-                    (slideInHorizontally(slide) { it / 3 } + fadeIn(tween(280))) togetherWith
-                        (slideOutHorizontally(slide) { -it / 10 } + fadeOut(tween(180)) + scaleOut(tween(280), 0.96f))
+                    (slideInHorizontally(slide) { it / 3 } + fadeIn(fadeInSpec)) togetherWith
+                        (slideOutHorizontally(slide) { -it / 10 } + fadeOut(fadeOutSpec) + scaleOut(scaleSpec, 0.96f))
                 } else {
-                    (slideInHorizontally(slide) { -it / 10 } + fadeIn(tween(280)) + scaleIn(tween(280), 0.96f)) togetherWith
-                        (slideOutHorizontally(slide) { it / 3 } + fadeOut(tween(180)))
+                    (slideInHorizontally(slide) { -it / 10 } + fadeIn(fadeInSpec) + scaleIn(scaleSpec, 0.96f)) togetherWith
+                        (slideOutHorizontally(slide) { it / 3 } + fadeOut(fadeOutSpec))
                 }
             },
             label = "nav",

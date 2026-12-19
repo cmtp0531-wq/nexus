@@ -2,6 +2,6 @@
 <resources>
     <color name="nexus_bg">#FF070B14</color>
     <color name="nexus_accent">#FF22D3EE</color>
-    <!-- 런처 아이콘 바탕 (ic_launcher_background.xml 그라데이션의 시작·끝 색과 같은 계열) -->
-    <color name="nexus_icon_bg">#FF060A12</color>
+    <!-- 런처 아이콘 바탕 (순수 검은색) -->
+    <color name="nexus_icon_bg">#FF000000</color>
 </resources>

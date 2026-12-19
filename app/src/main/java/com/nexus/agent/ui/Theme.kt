@@ -1,9 +1,9 @@
 package com.nexus.agent.ui
 
 import android.graphics.BlurMaskFilter
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,28 +47,40 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 완전 검은 바탕 + 은은한 빛 (애플 다크 모드 계열 색) */
+/** 깊은 남색 기가 도는 어두운 바탕 + 남색·회색이 섞인 엄청나게 연한 페일 미스트 포인트 */
 object NexusColors {
-    val Bg = Color(0xFF000000)
-    val Panel = Color(0xFF111113)
-    val Panel2 = Color(0xFF1C1C1E)
-    val Panel3 = Color(0xFF2C2C2E)
-    val Line = Color(0xFF26262A)
+    val Bg = Color(0xFF07080D)
+    val Panel = Color(0xFF10131C)
+    val Panel2 = Color(0xFF181C28)
+    val Panel3 = Color(0xFF272D3E)
+    val Line = Color(0xFF232838)
     val Accent = Color(0xFF8C9EFF)
+    /** EMO 캐릭터·핵심 포인트에 쓰는 연한 남회색 */
+    val Mist = Color(0xFFDCE3EE)
+    val MistSoft = Color(0xFFE7ECF5)
+    val MistDeep = Color(0xFFC6D0E1)
+    val Navy = Color(0xFF1A2540)
     val Cyan = Color(0xFF64D2FF)
     val Violet = Color(0xFFBF5AF2)
     val Green = Color(0xFF30D158)
     val Amber = Color(0xFFFFD60A)
     val Red = Color(0xFFFF453A)
     val Text = Color(0xFFF5F5F7)
-    val Dim = Color(0xFF8E8E93)
-    val Faint = Color(0xFF5A5A60)
+    val Dim = Color(0xFF8E94A6)
+    val Faint = Color(0xFF5C6276)
+}
+
+/** 모든 모션 공통: 빠르게 시작해 끝에서 매끄럽게 감속하는 Ease-Out 곡선 */
+object NexusMotion {
+    val EaseOut: CubicBezierEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    fun <T> easeOut(duration: Int = 320, delay: Int = 0): TweenSpec<T> =
+        TweenSpec(duration, delay, EaseOut)
 }
 
 private val scheme = darkColorScheme(
     primary = NexusColors.Accent,
     onPrimary = Color(0xFF0A0B14),
-    primaryContainer = Color(0xFF1E2140),
+    primaryContainer = Color(0xFF1C2540),
     onPrimaryContainer = NexusColors.Text,
     secondary = NexusColors.Violet,
     onSecondary = Color(0xFF14092E),
@@ -86,7 +98,7 @@ private val scheme = darkColorScheme(
     surfaceContainer = NexusColors.Panel,
     surfaceContainerHigh = NexusColors.Panel2,
     surfaceContainerHighest = NexusColors.Panel3,
-    outline = Color(0xFF48484A),
+    outline = Color(0xFF46506A),
     outlineVariant = NexusColors.Line,
     error = NexusColors.Red,
 )
@@ -125,7 +137,7 @@ fun Modifier.glow(color: Color, radius: Dp = 18.dp, corner: Dp = 24.dp, alpha: F
 fun Modifier.bouncyClick(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val s by animateFloatAsState(if (pressed) 0.94f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "press")
+    val s by animateFloatAsState(if (pressed) 0.94f else 1f, NexusMotion.easeOut(140), label = "press")
     return this.scale(s).clickable(src, indication = null, enabled = enabled, onClick = onClick)
 }
 

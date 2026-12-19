@@ -665,7 +665,7 @@ class FirebaseSync(private val app: NexusApp) {
                     val fresh = runCatching { docRef.get().await() }.getOrNull()
                     val st = fresh?.getString("status") ?: latest.get().status
                     if (st == "pending") {
-                        markTimeout("${target.deviceName}이(가) 응답하지 않아. 그 기기에서 NEXUS 앱이 열려 있는지, 같은 계정으로 로그인돼 있는지, 원격 제어 인증이 켜져 있는지 확인해줘.")
+                        markTimeout("${target.deviceName}이(가) 응답하지 않아. 그 기기에서 NOX 앱이 열려 있는지, 같은 계정으로 로그인돼 있는지, 원격 제어 인증이 켜져 있는지 확인해줘.")
                         finish(latest.get())
                         return@launch
                     }

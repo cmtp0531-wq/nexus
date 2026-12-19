@@ -127,14 +127,14 @@ fun DeviceScreen(activity: MainActivity) {
     val files = remember(tick) { Environment.isExternalStorageManager() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("권한", "NEXUS 가 태블릿을 직접 조작하려면 아래 권한이 필요합니다.")
+        ScreenTitle("권한", "NOX 가 태블릿을 직접 조작하려면 아래 권한이 필요합니다.")
 
         SectionCard("① 화면 제어 (접근성 서비스) — 필수", "앱 실행 후 화면 읽기, 누르기, 스크롤, 글자 입력, 화면 캡처를 합니다.") {
             StatusDot(connected, if (connected) "켜져 있음" else "꺼져 있음")
             Spacer(Modifier.height(8.dp))
             Text(
-                "켜는 방법: 설정 → 접근성 → 설치된 앱 → 'NEXUS 화면 제어' → 켜기.\n" +
-                    "스위치가 회색으로 막혀 있으면(사이드로드한 앱 보호): 설정 → 애플리케이션 → NEXUS → 오른쪽 위 ⋮ → '제한된 설정 허용' 을 누른 뒤 다시 켜세요.",
+                "켜는 방법: 설정 → 접근성 → 설치된 앱 → 'NOX 화면 제어' → 켜기.\n" +
+                    "스위치가 회색으로 막혀 있으면(사이드로드한 앱 보호): 설정 → 애플리케이션 → NOX → 오른쪽 위 ⋮ → '제한된 설정 허용' 을 누른 뒤 다시 켜세요.",
                 fontSize = 13.sp, color = NexusColors.Dim
             )
             Spacer(Modifier.height(8.dp))
@@ -158,7 +158,7 @@ fun DeviceScreen(activity: MainActivity) {
             if (!mic) Button(onClick = { activity.permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) }, modifier = Modifier.padding(top = 8.dp)) { Text("마이크 허용") }
         }
 
-        SectionCard("③ 캘린더 — 일정 확인·등록", "일정 등록은 실행 전에 항상 승인을 받습니다.") {
+        SectionCard("③ 캘린더 — 일정 확인·등록", "일정 등록도 중간 승인 없이 바로 실행합니다.") {
             StatusDot(cal, if (cal) "허용됨" else "허용 안 됨")
             if (!cal) Button(onClick = {
                 activity.permissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
@@ -211,7 +211,7 @@ fun MemoryScreen(activity: MainActivity) {
     val items by app.memory.items.collectAsState()
     var input by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
-        ScreenTitle("기억", "NEXUS 가 매번 참고하는 사용자 정보입니다. \"○○을 기억해\" 라고 말해도 추가됩니다.")
+        ScreenTitle("기억", "NOX 가 매번 참고하는 사용자 정보입니다. \"○○을 기억해\" 라고 말해도 추가됩니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f), singleLine = true,
                 placeholder = { Text("예: 보고서는 마크다운으로 저장해 줘") })
@@ -292,7 +292,27 @@ fun SettingsScreen(activity: MainActivity) {
     @Suppress("UNUSED_VARIABLE") val v = ver + keyVer
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("성격·음성·동작", "성격·말투, 에이전트가 움직이는 방식과 목소리")
+        ScreenTitle("성격·음성·동작", "에이전트 이름, 성격·말투, 움직이는 방식과 목소리")
+
+        SectionCard("에이전트 이름", "앱·채팅·오버레이에서 불리는 이름입니다. 기본값은 NOX이며 비우면 NOX로 돌아갑니다.") {
+            var draft by remember { mutableStateOf(s.agentName) }
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { v ->
+                    val t = v.take(24)
+                    draft = t
+                    s.agentName = t.ifBlank { com.nexus.agent.data.Settings.AGENT_NAME_DEFAULT }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("에이전트 이름") },
+                placeholder = { Text("NOX") },
+            )
+            Text(
+                "지금 이름: ${s.agentNameOr()} · 홈 상단과 실행 중 배지, AI 응답에 바로 반영됩니다.",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
 
         SectionCard("성격 · 말투", "대화할 때와 결과를 보고할 때의 말투입니다.") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -346,9 +366,9 @@ fun SettingsScreen(activity: MainActivity) {
             Slider(value = s.settleMs.toFloat(), onValueChange = { s.settleMs = (it / 25).toInt() * 25 }, valueRange = 50f..2000f)
             ToggleRow("비전 모델에 화면 캡처 이미지 보내기", "정확도가 올라가지만 요청이 커집니다", s.sendScreenshot) { s.sendScreenshot = it }
             ToggleRow("작업 중 플로팅 패널 표시", "다른 앱 위에 진행 상황과 긴급 중지 버튼을 띄웁니다", s.showOverlay) { s.showOverlay = it }
-            ToggleRow("작업이 끝나면 NEXUS 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
+            ToggleRow("작업이 끝나면 NOX 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
             Spacer(Modifier.height(6.dp))
-            TextButton(onClick = { app.agent.clearChat() }) { Text("홈 대화 비우기") }
+            TextButton(onClick = { app.agent.clearChat() }) { Text("새 대화 시작") }
         }
 
         SectionCard("음성 안내") {
@@ -365,7 +385,7 @@ fun SettingsScreen(activity: MainActivity) {
                 FilterChip(selected = s.ttsEngine == "elevenlabs", onClick = { s.ttsEngine = "elevenlabs" }, label = { Text("ElevenLabs") })
             }
             Spacer(Modifier.height(6.dp))
-            OutlinedButton(onClick = { app.speaker.say("안녕하세요. 저는 NEXUS 입니다. 무엇을 도와드릴까요?") }) { Text("▶ 미리 듣기") }
+            OutlinedButton(onClick = { app.speaker.say("안녕하세요. 저는 ${app.settings.agentNameOr()} 입니다. 무엇을 도와드릴까요?") }) { Text("▶ 미리 듣기") }
             if (ttsErr.isNotBlank()) Text(ttsErr, color = NexusColors.Amber, fontSize = 12.sp)
         }
 
@@ -401,9 +421,9 @@ fun SettingsScreen(activity: MainActivity) {
 
         SectionCard("정보") {
             Text(
-                "NEXUS ${BuildConfig.VERSION_NAME}\n" +
+                "NOX · ${app.settings.agentNameOr()} ${BuildConfig.VERSION_NAME}\n" +
                     "자율형 태블릿 AI 에이전트 — 명령 해석 → 계획 → 실행 → 검증\n" +
-                    "결제·구매·송금은 자동 실행하지 않고, 전송·삭제·일정 등록은 승인 후 실행합니다.",
+                    "시킨 일은 중간 승인 없이 바로 실행합니다. (설정한 에이전트 이름: ${app.settings.agentNameOr()})",
                 fontSize = 13.sp, color = NexusColors.Dim
             )
         }

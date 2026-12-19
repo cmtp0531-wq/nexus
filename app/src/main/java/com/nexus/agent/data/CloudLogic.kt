@@ -18,6 +18,7 @@ import java.util.Random
  * keys 는 SecureStore 의 "key_*" 값들이며, 빈 문자열("")은 삭제 표시(묘비)다.
  */
 data class SettingsSnapshot(
+    val agentName: String = Settings.AGENT_NAME_DEFAULT,
     val routingMode: String = "auto",
     val singleModelKey: String = "",
     val chainJson: String = "[]",
@@ -45,6 +46,7 @@ data class SettingsSnapshot(
         val cat = JSONObject()
         catalogs.forEach { (id, json) -> cat.put(id, json) }
         return JSONObject()
+            .put("agentName", agentName)
             .put("routingMode", routingMode)
             .put("singleModelKey", singleModelKey)
             .put("chain", chainJson)
@@ -68,6 +70,7 @@ data class SettingsSnapshot(
 
     /** 값 범위를 안전하게 다듬는다 (다른 기기에서 올라온 값이 범위를 벗어나지 않게) */
     fun sanitized(): SettingsSnapshot = copy(
+        agentName = Settings.cleanAgentName(agentName),
         maxSteps = Settings.clampMaxSteps(maxSteps),
         settleMs = Settings.clampSettleMs(settleMs),
         speechRate = speechRate.coerceIn(0.5f, 2.0f),
@@ -86,6 +89,7 @@ data class SettingsSnapshot(
                 c.keys().forEach { k -> c.optString(k).takeIf { it.isNotBlank() }?.let { cats[k] = it } }
             }
             return SettingsSnapshot(
+                agentName = Settings.cleanAgentName(o.optString("agentName", Settings.AGENT_NAME_DEFAULT)),
                 routingMode = o.optString("routingMode", "auto"),
                 singleModelKey = o.optString("singleModelKey", ""),
                 chainJson = o.optString("chain", "[]"),
@@ -165,9 +169,9 @@ object AuthCodeUtil {
 
     /** Gmail API messages.send 에 넣을 RFC 822 메일을 base64url 문자열로 만든다. */
     fun buildGmailRaw(to: String, code: String, deviceName: String, expiresMinutes: Int = 10): String {
-        val subject = "[NEXUS] 원격 제어 인증 코드 $code"
+        val subject = "[NOX] 원격 제어 인증 코드 $code"
         val body = listOf(
-            "NEXUS 원격 제어 인증 코드",
+            "NOX 원격 제어 인증 코드",
             "",
             "인증 코드: $code",
             "",
@@ -329,7 +333,7 @@ object RemoteRouter {
             }
             if (!isOnline(d, now)) {
                 return RemoteRoute.Blocked(
-                    "${d.deviceName}이(가) 지금 오프라인 상태야. 그 기기에서 NEXUS 앱을 열어 두고 같은 구글 계정으로 로그인돼 있어야 해.",
+                    "${d.deviceName}이(가) 지금 오프라인 상태야. 그 기기에서 NOX 앱을 열어 두고 같은 구글 계정으로 로그인돼 있어야 해.",
                     d,
                 )
             }
@@ -343,7 +347,7 @@ object RemoteRouter {
         }
         val kind = unregisteredKindMention(text, list)
         if (kind != null) {
-            return RemoteRoute.Blocked("같은 계정에 연결된 ${kind}이(가) 없어. 두 기기 모두 NEXUS에서 같은 구글 계정으로 로그인해줘.")
+            return RemoteRoute.Blocked("같은 계정에 연결된 ${kind}이(가) 없어. 두 기기 모두 NOX에서 같은 구글 계정으로 로그인해줘.")
         }
         return RemoteRoute.Local
     }

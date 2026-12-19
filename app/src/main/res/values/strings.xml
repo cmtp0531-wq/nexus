@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">NEXUS</string>
-    <string name="accessibility_label">NEXUS 화면 제어</string>
-    <string name="accessibility_desc">NEXUS AI가 사용자의 명령을 수행하기 위해 화면의 내용을 읽고, 버튼 누르기·스크롤·글자 입력 같은 조작을 대신합니다. 작업 중에는 화면 위에 작은 NEXUS 패널과 중지 버튼이 표시됩니다. 결제·구매·송금은 실행하지 않으며, 메시지 전송·삭제·일정 등록은 실행 전에 승인을 요청합니다.</string>
+    <string name="app_name">NOX</string>
+    <string name="accessibility_label">NOX 화면 제어</string>
+    <string name="accessibility_desc">NOX AI가 사용자의 명령을 수행하기 위해 화면의 내용을 읽고, 버튼 누르기·스크롤·글자 입력 같은 조작을 대신합니다. 작업 중에는 화면 가장자리 빛과 상단에 작은 NOX 표정 배지·중지 버튼이 표시됩니다. 중간에 승인을 묻지 않고 시킨 일을 바로 실행합니다.</string>
 </resources>
