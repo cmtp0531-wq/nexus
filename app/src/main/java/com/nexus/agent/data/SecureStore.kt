@@ -30,6 +30,11 @@ class SecureStore(context: Context) {
 
     private val namesKey = "__key_names__"
 
+    // 1.0.19 — 성능: 화면을 그릴 때마다 Android Keystore 로 AES-GCM 복호화를 반복하지 않도록
+    // 복호화한 값을 메모리에 캐시한다. put/applyKeyEntries/applySnapshot 에서만 갱신한다.
+    private val cacheValues = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val cacheAbsent: MutableSet<String> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+
     /** 한 번이라도 저장된(key_*) 이름들 — 삭제 후에도 남겨 두어 동기화에서 삭제 표시("")를 보낼 수 있게 한다 */
     fun knownKeyNames(): Set<String> = prefs.getStringSet(namesKey, emptySet()).orEmpty().filter { it.startsWith("key_") }.toSet()
 
@@ -48,19 +53,31 @@ class SecureStore(context: Context) {
     }
 
     fun put(name: String, value: String?) {
+        putInternal(name, value)
+        bump()
+    }
+
+    private fun putInternal(name: String, value: String?) {
         val v = value?.trim().orEmpty()
         if (v.isEmpty()) {
             prefs.edit().remove(name).apply()
+            cacheValues.remove(name)
+            cacheAbsent.add(name)
         } else {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, secretKey())
             val enc = cipher.doFinal(v.toByteArray(Charsets.UTF_8))
             val packed = cipher.iv + enc
             prefs.edit().putString(name, Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
+            cacheValues[name] = v
+            cacheAbsent.remove(name)
         }
         if (name.startsWith("key_")) {
             prefs.edit().putStringSet(namesKey, knownKeyNames() + name).apply()
         }
+    }
+
+    private fun bump() {
         _version.value = _version.value + 1
         onChange?.invoke()
     }
@@ -69,21 +86,37 @@ class SecureStore(context: Context) {
     fun keyEntries(): Map<String, String> =
         knownKeyNames().associateWith { get(it).orEmpty() }
 
-    /** 클라우드에서 받은 키 묶음을 적용한다 ("" 면 삭제) */
+    /** 클라우드에서 받은 키 묶음을 적용한다 ("" 면 삭제). 여러 키를 한 번에 반영하고 버전은 한 번만 올린다. */
     fun applyKeyEntries(entries: Map<String, String>) {
-        entries.forEach { (name, value) -> if (name.startsWith("key_")) put(name, value.takeIf { it.isNotBlank() }) }
+        var changed = false
+        entries.forEach { (name, value) ->
+            if (name.startsWith("key_")) {
+                putInternal(name, value.takeIf { it.isNotBlank() })
+                changed = true
+            }
+        }
+        if (changed) bump()
     }
 
     fun get(name: String): String? {
-        val raw = prefs.getString(name, null) ?: return null
+        cacheValues[name]?.let { return it }
+        if (name in cacheAbsent) return null
+        val raw = prefs.getString(name, null)
+        if (raw == null) {
+            cacheAbsent.add(name)
+            return null
+        }
         return try {
             val packed = Base64.decode(raw, Base64.NO_WRAP)
             val iv = packed.copyOfRange(0, 12)
             val body = packed.copyOfRange(12, packed.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(body), Charsets.UTF_8)
+            val v = String(cipher.doFinal(body), Charsets.UTF_8)
+            cacheValues[name] = v
+            v
         } catch (e: Exception) {
+            cacheAbsent.add(name)
             null
         }
     }

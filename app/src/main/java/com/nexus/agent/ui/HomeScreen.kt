@@ -168,13 +168,16 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
 
-    // 끝난 직후 잠깐 보여 주는 표정
+    // 끝난 직후 잠깐 보여 주는 표정 — AI 가 고른 답변 표정(responseMood)을 우선 보여 준다 (1.0.19)
     var flash by remember { mutableStateOf<Mood?>(null) }
     LaunchedEffect(state.finishedAt) {
         if (state.finishedAt > 0 && System.currentTimeMillis() - state.finishedAt < 3000) {
-            flash = when (state.lastStatus) { "done" -> Mood.HAPPY; "failed" -> Mood.SAD; else -> null }
-            delay(3200)
-            flash = null
+            flash = when (state.lastStatus) {
+                "done" -> state.responseMood ?: Mood.COMPLETE
+                "failed" -> state.responseMood ?: Mood.APOLOGETIC
+                else -> null
+            }
+            if (flash != null) { delay(5200); flash = null }
         }
     }
     // 한참 아무 일 없으면 조용히 쉬는 표정
@@ -190,8 +193,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
 
     val mood = when {
         listening -> Mood.LISTENING
-        state.running && activeModel.isNotBlank() -> Mood.THINKING
-        state.running -> Mood.WORKING
+        // 실행 중에는 AI 가 고른 단계 표정(stageMood)을 쓰고, 없으면 모델 추론 중 → 생각 중, 아니면 작업 중 (1.0.19)
+        state.running -> state.stageMood ?: if (activeModel.isNotBlank()) Mood.THINKING else Mood.WORKING
+        speaking && flash != null -> flash!!        // 답을 읽어 주는 동안에도 AI 가 고른 표정 유지
         speaking -> Mood.SPEAKING
         flash != null -> flash!!
         sleepy -> Mood.SLEEPY
@@ -203,8 +207,11 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val status = when {
         listening -> partial.ifBlank { "듣고 있어요…" }
         state.running -> state.status
-        mood == Mood.HAPPY -> "끝났어요!"
-        mood == Mood.SAD -> "이번엔 잘 안 됐어요"
+        flash != null -> when (state.lastStatus) {
+            "done" -> "끝났어요!"
+            "failed" -> "이번엔 잘 안 됐어요"
+            else -> ""
+        }
         mood == Mood.SLEEPY -> "조용히 쉬는 중"
         !started -> "무엇을 도와드릴까요?"
         else -> ""

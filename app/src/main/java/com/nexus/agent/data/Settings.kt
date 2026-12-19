@@ -53,36 +53,50 @@ class Settings(context: Context) {
         get() = p.getString("single_model", "") ?: ""
         set(v) { p.edit().putString("single_model", v).apply(); bump() }
 
+    // 1.0.19 — 성능: 체인·직접 추가 제공업체 JSON 을 화면을 다시 그릴 때마다 파싱하지 않도록 메모리에 캐시한다.
+    @Volatile private var chainCache: List<ChainItem>? = null
+    @Volatile private var customCache: List<CustomProvider>? = null
+
     var chain: List<ChainItem>
         get() {
+            chainCache?.let { return it }
             val raw = p.getString("chain", null) ?: return Providers.recommendedChain()
-            return try {
+            val parsed = try {
                 val arr = JSONArray(raw)
                 (0 until arr.length()).map { ChainItem.fromJson(arr.getJSONObject(it)) }
             } catch (e: Exception) {
                 Providers.recommendedChain()
             }
+            chainCache = parsed
+            return parsed
         }
         set(v) {
             val arr = JSONArray()
             v.forEach { arr.put(it.toJson()) }
-            p.edit().putString("chain", arr.toString()).apply(); bump()
+            p.edit().putString("chain", arr.toString()).apply()
+            chainCache = v
+            bump()
         }
 
     var customProviders: List<CustomProvider>
         get() {
+            customCache?.let { return it }
             val raw = p.getString("custom_providers", null) ?: return emptyList()
-            return try {
+            val parsed = try {
                 val arr = JSONArray(raw)
                 (0 until arr.length()).map { CustomProvider.fromJson(arr.getJSONObject(it)) }
             } catch (e: Exception) {
                 emptyList()
             }
+            customCache = parsed
+            return parsed
         }
         set(v) {
             val arr = JSONArray()
             v.forEach { arr.put(it.toJson()) }
-            p.edit().putString("custom_providers", arr.toString()).apply(); bump()
+            p.edit().putString("custom_providers", arr.toString()).apply()
+            customCache = v
+            bump()
         }
 
     // ───────── 에이전트 ─────────
@@ -228,6 +242,8 @@ class Settings(context: Context) {
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
         c.catalogs.forEach { (id, json) -> if (runCatching { JSONObject(json) }.isSuccess) e.putString("catalog_$id", json) }
         e.apply()
+        chainCache = null
+        customCache = null
         bump()
     }
 

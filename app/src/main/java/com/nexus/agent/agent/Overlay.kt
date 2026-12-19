@@ -258,7 +258,7 @@ class Overlay(private val svc: AccessibilityService) {
             badgeName?.text = agentNameNow()
             val what = s.status.ifBlank { s.thought }.ifBlank { "작업 중" }.replace('\n', ' ').take(140)
             badgeStatus?.text = what
-            badgeFace?.mood = when {
+            badgeFace?.mood = s.stageMood ?: when {
                 s.stepNo == 0 || what.contains("분석") || what.contains("판단") || what.contains("계획") || what.contains("생각") -> Mood.THINKING
                 else -> Mood.WORKING
             }

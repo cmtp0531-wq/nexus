@@ -1,5 +1,6 @@
 package com.nexus.agent.agent
 
+import com.nexus.agent.ui.Mood
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,6 +14,8 @@ data class AgentAction(
     val progress: String = "",
     /** 사용자가 요청한 핵심 목표 한 줄 (요청 정리). 화면의 작업 카드 머리글에 쓴다. */
     val summary: String = "",
+    /** 모델이 적은 지금 표정 이름 (예: THINKING, FOCUSED, COMPLETE, HAPPY). 비면 단계로 추정한다. */
+    val mood: String = "",
 )
 
 object Prompt {
@@ -24,9 +27,10 @@ object Prompt {
 너는 NOX 다. 사용자의 Galaxy Tab S10+ (Android) 위에서 동작하는 자율형 AI 에이전트다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 명령을 최소 단계로 끝까지 완수한다. 항상 한국어.
 
 # 출력 (JSON 객체 하나만. 다른 글·코드블록 금지)
-{"summary":"사용자가 요청한 핵심 목표 한 줄","thought":"지금 왜 이 행동을 하는지 한 문장","progress":"끝낸 일 ✓ / 남은 일 →","action":"행동","args":{...}}
-연속 조작은 2~4개 묶음: {"summary":"...","thought":"...","progress":"...","actions":[{"action":"click","args":{"id":3}},{"action":"type","args":{"id":3,"text":"고양이","submit":true}}]}
+{"summary":"사용자가 요청한 핵심 목표 한 줄","thought":"지금 왜 이 행동을 하는지 한 문장","progress":"끝낸 일 ✓ / 남은 일 →","mood":"THINKING","action":"행동","args":{...}}
+연속 조작은 2~4개 묶음: {"summary":"...","thought":"...","progress":"...","mood":"WORKING","actions":[{"action":"click","args":{"id":3}},{"action":"type","args":{"id":3,"text":"고양이","submit":true}}]}
 summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧게, progress 는 80자 안팎으로 갱신(다음 단계로 전달).
+mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THINKING(생각) · FOCUSED(집중) · WORKING(작업) · SCRUTINIZING(살펴봄) · CAUTIOUS(조심) · SERIOUS(진지) · PONDERING(고민) · INTERESTED(흥미) · SURPRISED(놀람) · DETERMINED(결의) · CONFIDENT(자신감) · PROUD(당당) · RELIEVED(안도) · EXCITED(신남) · TOUCHED(감동) · GRATEFUL(고마움) · SHY(수줍음) · WELCOMING(반가움) · HAPPY(기쁨) · COMPLETE(완료) · APOLOGETIC(사과) · SAD(슬픔) · TIRED(피곤) · BORED(심심) · SCARED(깜짝) · ALERT(경계) · SERENE(평온) · COMPOSED(침착) · HARMONIOUS(조화) · AWE(경이) · AMAZED(감탄) · CRITICAL(비판) · PROUD. done 의 answer 에는 최종 답에 어울리는 표정을, fail 에는 APOLOGETIC 을 적는다.
 
 # 행동
 직접 실행: search_web{"query"} · fetch_page{"url"}|{"urls":[...최대 3개 동시]} · open_app{"name"} · open_url{"url"} · read_calendar{"start","days"} · add_event{"title","start","end","location","description"} · set_alarm{"hour","minute","message"} · set_timer{"seconds","message"} · list_files{"folder","ext"} · read_file{"path","pages"} · save_file{"name","content"} · save_docx{"name","title","content","open"}(.docx 워드 문서를 Download/NEXUS 에 바로 생성) · open_file{"path"}(저장된 파일을 뷰어로 열기) · remember{"text"}
@@ -134,7 +138,7 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
         "back", "home", "recents", "notifications", "wait", "done", "fail",
     )
 
-    private val metaKeys = setOf("thought", "action", "actions", "confirm", "plan", "progress", "summary")
+    private val metaKeys = setOf("thought", "action", "actions", "confirm", "plan", "progress", "summary", "mood")
 
     /** 첫 번째 행동 (기존 단일 형식 호환) */
     fun parse(text: String): AgentAction? = parseBatch(text).firstOrNull()
@@ -165,16 +169,17 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
         val thought = o.optString("thought")
         val progress = o.optString("progress").takeIf { it != "null" }.orEmpty().trim()
         val summary = o.optString("summary").takeIf { it != "null" }.orEmpty().trim()
+        val mood = o.optString("mood").takeIf { it != "null" }.orEmpty().trim()
         val arr: JSONArray? = o.optJSONArray("actions")
         if (arr != null && arr.length() > 0) {
             val out = mutableListOf<AgentAction>()
             for (i in 0 until minOf(arr.length(), MAX_BATCH)) {
                 val el = arr.optJSONObject(i) ?: continue
-                single(el, raw, thought, progress, summary)?.let { out += it }
+                single(el, raw, thought, progress, summary, mood)?.let { out += it }
             }
             return out
         }
-        return listOfNotNull(single(o, raw, thought, progress, summary))
+        return listOfNotNull(single(o, raw, thought, progress, summary, mood))
     }
 
     private fun single(
@@ -183,6 +188,7 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
         outerThought: String,
         outerProgress: String,
         outerSummary: String,
+        outerMood: String = "",
     ): AgentAction? {
         val actionField = o.opt("action")
         val name: String
@@ -204,10 +210,12 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
         val ownThought = o.optString("thought").takeIf { it.isNotBlank() && it != "null" }
         val ownProgress = o.optString("progress").takeIf { it.isNotBlank() && it != "null" }?.trim()
         val ownSummary = o.optString("summary").takeIf { it.isNotBlank() && it != "null" }?.trim()
+        val ownMood = o.optString("mood").takeIf { it.isNotBlank() && it != "null" }?.trim()
         return AgentAction(
             ownThought ?: outerThought, n, finalArgs, raw,
             progress = ownProgress ?: outerProgress,
             summary = ownSummary ?: outerSummary,
+            mood = ownMood ?: outerMood,
         )
     }
 
@@ -226,6 +234,41 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
         }
         return null
     }
+
+    // ── 표정 태그 (1.0.19): AI 답변에 [mood:HAPPY] 처럼 붙이고, 화면에는 떼어 낸 뒤 캐릭터 표정으로 반영한다 ──
+
+    private val moodTag = Regex("""\[\s*(?:mood|표정|감정)\s*[:=]\s*([A-Za-z_가-힣]+)\s*\]""", RegexOption.IGNORE_CASE)
+
+    /** 모델이 적은 표정 이름(영문 enum 이름 또는 한글 이름)을 Mood 로 바꾼다. 모르는 이름이면 null. */
+    fun moodOf(raw: String?): Mood? = Mood.fromName(raw)
+
+    /**
+     * 답변 글에서 `[mood:NAME]` 태그를 모두 떼어 낸 깨끗한 글과 Mood 를 돌려준다.
+     * 화면·저장·TTS 에는 깨끗한 글만 쓴다. 이름을 모르는 태그도 글에서는 지운다.
+     */
+    fun extractMoodTag(text: String): Pair<String, Mood?> {
+        var found: Mood? = null
+        val clean = moodTag.replace(text) { m ->
+            val mm = Mood.fromName(m.groupValues[1])
+            if (mm != null) found = mm
+            ""
+        }
+        val tidy = clean
+            .replace(Regex("""[ \t]+\n"""), "\n")
+            .replace(Regex("""\n[ \t]{2,}"""), "\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+        return tidy to found
+    }
+
+    /** 대화용 시스템 프롬프트에 넣는 표정 태그 안내 */
+    fun chatMoodInstruction(): String =
+        "# 표정\n" +
+            "- 답변 맨 끝(마지막 줄)에 지금 내용과 말투에 어울리는 표정 태그를 하나만 붙인다. 예: [mood:HAPPY]\n" +
+            "- 태그는 화면에서 지워지므로 문장 안에 넣지 말고 맨 끝에만 적는다.\n" +
+            "- 태그 이름(하나만): " + Mood.NAMES + "\n" +
+            "- 인사·질문에는 INTERESTED·LISTENING·WELCOMING, 고마움엔 GRATEFUL, 사과엔 APOLOGETIC, 기쁨·완료엔 HAPPY·COMPLETE, " +
+            "농담·신남엔 EXCITED, 위로·공감엔 TOUCHED·SAD, 생각이 필요하면 THINKING, 확신엔 CONFIDENT 를 고른다."
 
     /**
      * JSON 대신 일반 텍스트로 온 응답이 "곧 하겠다"는 예고만 한 것인지 판별한다.

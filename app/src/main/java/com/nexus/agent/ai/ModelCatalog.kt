@@ -12,8 +12,31 @@ class ModelCatalog(private val app: NexusApp) {
 
     fun clientFor(p: Provider): LlmClient = if (p.kind == ApiKind.GEMINI) gemini else openai
 
-    fun allProviders(): List<Provider> =
-        Providers.presets.map { resolvePlaceholders(it) } + app.settings.customProviders.map { it.toProvider() }
+    // 1.0.19 — 성능: 제공업체 목록·모델 목록·라벨을 화면을 다시 그릴 때마다 새로 만들거나 JSON 파싱하지 않도록 캐시한다.
+    @Volatile private var providersCache: List<Provider>? = null
+    @Volatile private var providersCustomKey: List<CustomProvider>? = null
+    @Volatile private var providersAccount: String = "\u0000"
+    private val providerById = HashMap<String, Provider>()
+    private val modelsCache = HashMap<String, List<ModelInfo>>()
+    @Volatile private var modelsVersion: Int = -1
+    private val labelCache = HashMap<String, String>()
+
+    fun allProviders(): List<Provider> {
+        val custom = app.settings.customProviders
+        val acc = runCatching { accountId() }.getOrDefault("")
+        val c = providersCache
+        if (c != null && custom == providersCustomKey && acc == providersAccount) return c
+        val list = Providers.presets.map { resolvePlaceholders(it) } + custom.map { it.toProvider() }
+        providersCache = list
+        providersCustomKey = custom
+        providersAccount = acc
+        synchronized(providerById) {
+            providerById.clear()
+            list.forEach { providerById[it.id] = it }
+        }
+        synchronized(modelsCache) { modelsCache.clear(); labelCache.clear() }
+        return list
+    }
 
     /** Cloudflare Workers AI 처럼 주소에 계정 ID 가 들어가는 제공업체의 자리표시자를 사용자 값으로 바꾼다. */
     private fun resolvePlaceholders(p: Provider): Provider {
@@ -23,7 +46,10 @@ class ModelCatalog(private val app: NexusApp) {
         return p.copy(baseUrl = p.baseUrl.replace(Providers.CLOUDFLARE_ACCOUNT_PLACEHOLDER, acc))
     }
 
-    fun provider(id: String): Provider? = allProviders().firstOrNull { it.id == id }
+    fun provider(id: String): Provider? {
+        allProviders()
+        synchronized(providerById) { return providerById[id] }
+    }
 
     fun keyFor(providerId: String): String? = app.secure.get("key_$providerId")
 
@@ -36,20 +62,33 @@ class ModelCatalog(private val app: NexusApp) {
 
     fun hasKey(p: Provider): Boolean = !p.needsKey || app.secure.has("key_${p.id}")
 
+    /** 설정(카탈로그)이 바뀌면 모델·라벨 캐시를 한 번만 비운다. */
+    private fun ensureModelsFresh() {
+        val ver = app.settings.version.value
+        if (modelsVersion != ver) synchronized(modelsCache) {
+            if (modelsVersion != ver) { modelsCache.clear(); labelCache.clear(); modelsVersion = ver }
+        }
+    }
+
     /** 화면에 보여 줄 모델 목록: 불러온 목록이 있으면 그것, 없으면 기본 목록 */
     fun models(providerId: String): List<ModelInfo> {
         val p = provider(providerId) ?: return emptyList()
-        val cached = app.settings.cachedCatalog(providerId)?.optJSONArray("models")
-        if (cached != null && cached.length() > 0) {
-            return (0 until cached.length()).map {
-                val o = cached.getJSONObject(it)
-                ModelInfo(
-                    o.getString("id"), o.optString("label", o.getString("id")), o.optBoolean("vision"),
-                    if (o.has("free")) o.optBoolean("free") else null, o.optInt("ctx"), o.optString("note")
-                )
-            }.distinctBy { it.id }
+        ensureModelsFresh()
+        synchronized(modelsCache) {
+            modelsCache[providerId]?.let { return it }
+            val cached = app.settings.cachedCatalog(providerId)?.optJSONArray("models")
+            val list = if (cached != null && cached.length() > 0) {
+                (0 until cached.length()).map {
+                    val o = cached.getJSONObject(it)
+                    ModelInfo(
+                        o.getString("id"), o.optString("label", o.getString("id")), o.optBoolean("vision"),
+                        if (o.has("free")) o.optBoolean("free") else null, o.optInt("ctx"), o.optString("note")
+                    )
+                }.distinctBy { it.id }
+            } else p.defaultModels
+            modelsCache[providerId] = list
+            return list
         }
-        return p.defaultModels
     }
 
     fun catalogFetchedAt(providerId: String): Long = app.settings.cachedCatalog(providerId)?.optLong("at") ?: 0L
@@ -75,9 +114,14 @@ class ModelCatalog(private val app: NexusApp) {
     }
 
     fun labelFor(item: ChainItem): String {
+        val key = item.providerId + "/" + item.modelId
+        ensureModelsFresh()
+        synchronized(modelsCache) { labelCache[key]?.let { return it } }
         val p = provider(item.providerId)
         val m = models(item.providerId).firstOrNull { it.id == item.modelId }
-        return "${m?.label ?: item.modelId} · ${p?.name ?: item.providerId}"
+        val label = "${m?.label ?: item.modelId} · ${p?.name ?: item.providerId}"
+        synchronized(modelsCache) { labelCache[key] = label }
+        return label
     }
 
     companion object {

@@ -38,11 +38,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.data.Settings as AgentSettings
 import com.nexus.agent.data.StepLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -125,6 +130,8 @@ fun DeviceScreen(activity: MainActivity) {
     val mic = remember(tick) { granted(Manifest.permission.RECORD_AUDIO) }
     val cal = remember(tick) { granted(Manifest.permission.READ_CALENDAR) && granted(Manifest.permission.WRITE_CALENDAR) }
     val files = remember(tick) { Environment.isExternalStorageManager() }
+    // 1.0.19 — 재그리기마다 PackageManager 전체 조회를 반복하지 않도록 한 번만 센다
+    val launchableCount = remember(tick) { runCatching { DeviceTools.launchableApps(activity).size }.getOrDefault(0) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("권한", "NOX 가 태블릿을 직접 조작하려면 아래 권한이 필요합니다.")
@@ -182,7 +189,7 @@ fun DeviceScreen(activity: MainActivity) {
                     "화면: ${dm.widthPixels}x${dm.heightPixels}, ${dm.densityDpi}dpi\n" +
                     "화면 캡처: 접근성 캡처 사용 (API 30 이상, 별도 동의 화면 없음)\n" +
                     "PDF 글자 추출: " + (if (Build.VERSION.SDK_INT >= 35) "지원 (Android 15 이상)" else "이미지 판독으로 대체") + "\n" +
-                    "설치된 앱(실행 가능): ${DeviceTools.launchableApps(activity).size}개",
+                    "설치된 앱(실행 가능): ${launchableCount}개",
                 fontSize = 13.sp, color = NexusColors.Dim
             )
         }
@@ -278,6 +285,13 @@ fun HistoryScreen(activity: MainActivity, go: (Screen) -> Unit) {
 
 // ─────────────────────────── 설정 ───────────────────────────
 
+/**
+ * 1.0.19 — 설정 화면 렉 제거:
+ *  - 글자 입력칸은 입력 중에는 로컬 초안만 바꾸고, 입력이 멈추고 ~0.3초 뒤(또는 화면을 떠날 때)에만 Settings 에 쓴다.
+ *    (예전에는 글자 하나마다 SharedPreferences 쓰기 + 버전 증가 + 화면 전체 재구성 + 클라우드 동기화 예약이 걸렸다)
+ *  - 슬라이더는 끄는 동안 로컬 값만 바꾸고 손을 뗐을 때(onValueChangeFinished) 한 번만 저장한다.
+ *  - 키 보유·가린 값(Keystore 복호화)은 keyVer 가 바뀔 때만 다시 읽는다.
+ */
 @Composable
 fun SettingsScreen(activity: MainActivity) {
     val app = activity.app
@@ -289,29 +303,15 @@ fun SettingsScreen(activity: MainActivity) {
     var elevenKey by remember { mutableStateOf("") }
     var listDialog by remember { mutableStateOf<Pair<String, List<Pair<String, String>>>?>(null) }
     var listErr by remember { mutableStateOf("") }
-    @Suppress("UNUSED_VARIABLE") val v = ver + keyVer
+    @Suppress("UNUSED_VARIABLE") val v = ver
+    val elevenHas = remember(keyVer) { app.secure.has("key_elevenlabs") }
+    val elevenMasked = remember(keyVer) { app.secure.masked("key_elevenlabs") }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("성격·음성·동작", "에이전트 이름, 성격·말투, 움직이는 방식과 목소리")
 
         SectionCard("에이전트 이름", "앱·채팅·오버레이에서 불리는 이름입니다. 기본값은 NOX이며 비우면 NOX로 돌아갑니다.") {
-            var draft by remember { mutableStateOf(s.agentName) }
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { v ->
-                    val t = v.take(24)
-                    draft = t
-                    s.agentName = t.ifBlank { com.nexus.agent.data.Settings.AGENT_NAME_DEFAULT }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("에이전트 이름") },
-                placeholder = { Text("NOX") },
-            )
-            Text(
-                "지금 이름: ${s.agentNameOr()} · 홈 상단과 실행 중 배지, AI 응답에 바로 반영됩니다.",
-                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
-            )
+            AgentNameField(s)
         }
 
         SectionCard("성격 · 말투", "대화할 때와 결과를 보고할 때의 말투입니다.") {
@@ -330,14 +330,7 @@ fun SettingsScreen(activity: MainActivity) {
                     )
                 }
             }
-            OutlinedTextField(
-                value = s.personalityCustom,
-                onValueChange = { s.personalityCustom = it },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                placeholder = { Text("예: 반말 쓰는 츤데레, 가끔 유행어 섞기") },
-                minLines = 2,
-                maxLines = 4,
-            )
+            PersonalityCustomField(s)
             Text(
                 if (s.personalityPreset == "custom") "직접 입력한 내용만 성격·말투로 사용합니다. 비워 두면 기본 말투를 씁니다."
                 else "프리셋 말투에 덧붙이는 추가 지침입니다. 비워 두면 프리셋만 사용합니다.",
@@ -346,24 +339,8 @@ fun SettingsScreen(activity: MainActivity) {
         }
 
         SectionCard("에이전트") {
-            val unlimited = s.maxSteps >= com.nexus.agent.data.Settings.MAX_STEPS_MAX
-            Text("한 작업의 최대 단계: ${s.maxSteps}" + if (unlimited) " (무제한)" else "", fontSize = 14.sp)
-            Slider(
-                value = s.maxSteps.coerceIn(10, 300).toFloat(),
-                onValueChange = { s.maxSteps = ((it / 5).toInt() * 5).coerceIn(10, 300) },
-                valueRange = 10f..300f,
-                enabled = !unlimited,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(
-                    selected = unlimited,
-                    onClick = { s.maxSteps = if (unlimited) 300 else com.nexus.agent.data.Settings.MAX_STEPS_MAX },
-                    label = { Text("무제한 (500단계)") },
-                )
-                Text("오래 걸리는 작업도 끝까지 진행", fontSize = 12.sp, color = NexusColors.Dim)
-            }
-            Text("행동 후 화면을 기다리는 시간: ${s.settleMs}ms (느린 앱이면 늘리세요)", fontSize = 14.sp)
-            Slider(value = s.settleMs.toFloat(), onValueChange = { s.settleMs = (it / 25).toInt() * 25 }, valueRange = 50f..2000f)
+            MaxStepsControl(s)
+            SettleControl(s)
             ToggleRow("비전 모델에 화면 캡처 이미지 보내기", "정확도가 올라가지만 요청이 커집니다", s.sendScreenshot) { s.sendScreenshot = it }
             ToggleRow("작업 중 플로팅 패널 표시", "다른 앱 위에 진행 상황과 긴급 중지 버튼을 띄웁니다", s.showOverlay) { s.showOverlay = it }
             ToggleRow("작업이 끝나면 NOX 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
@@ -378,8 +355,7 @@ fun SettingsScreen(activity: MainActivity) {
                 }
             }
             ToggleRow("연속 대화", "답을 읽은 뒤 자동으로 다시 듣습니다", s.continuousVoice) { s.continuousVoice = it }
-            Text("말하기 속도: ${"%.2f".format(s.speechRate)}", fontSize = 14.sp)
-            Slider(value = s.speechRate, onValueChange = { s.speechRate = it }, valueRange = 0.6f..1.8f)
+            SpeechRateControl(s)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = s.ttsEngine == "system", onClick = { s.ttsEngine = "system" }, label = { Text("기기 음성 (무료)") })
                 FilterChip(selected = s.ttsEngine == "elevenlabs", onClick = { s.ttsEngine = "elevenlabs" }, label = { Text("ElevenLabs") })
@@ -393,24 +369,20 @@ fun SettingsScreen(activity: MainActivity) {
             "ElevenLabs 음성 (선택)",
             "보고서의 'Apollo v2' 라는 이름은 ElevenLabs 공개 모델 목록에서 확인되지 않았습니다. 아래 '모델 목록'으로 내 계정에서 쓸 수 있는 모델 ID 를 고르세요. 무료 계정은 월 1만 크레딧입니다."
         ) {
-            val has = app.secure.has("key_elevenlabs")
-            if (has) Badge("키 저장됨 ${app.secure.masked("key_elevenlabs")}", NexusColors.Green) else Badge("키 없음", NexusColors.Red)
+            if (elevenHas) Badge("키 저장됨 $elevenMasked", NexusColors.Green) else Badge("키 없음", NexusColors.Red)
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it.trim() }, singleLine = true, modifier = Modifier.weight(1f),
+                OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it }, singleLine = true, modifier = Modifier.weight(1f),
                     visualTransformation = PasswordVisualTransformation(), placeholder = { Text("ElevenLabs API 키") })
                 Spacer(Modifier.width(8.dp))
-                Button(enabled = elevenKey.isNotBlank(), onClick = { app.secure.put("key_elevenlabs", elevenKey); elevenKey = "" }) { Text("저장") }
+                Button(enabled = elevenKey.isNotBlank(), onClick = { app.secure.put("key_elevenlabs", elevenKey.trim()); elevenKey = "" }) { Text("저장") }
             }
-            OutlinedTextField(value = s.elevenVoiceId, onValueChange = { s.elevenVoiceId = it }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("Voice ID") })
-            OutlinedTextField(value = s.elevenModelId, onValueChange = { s.elevenModelId = it }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("모델 ID (기본 eleven_multilingual_v2)") })
+            ElevenFields(s)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                OutlinedButton(enabled = has, onClick = {
+                OutlinedButton(enabled = elevenHas, onClick = {
                     listErr = ""
                     scope.launch { runCatching { app.speaker.elevenVoices() }.onSuccess { listDialog = "voice" to it }.onFailure { listErr = it.message.orEmpty() } }
                 }) { Text("목소리 목록") }
-                OutlinedButton(enabled = has, onClick = {
+                OutlinedButton(enabled = elevenHas, onClick = {
                     listErr = ""
                     scope.launch { runCatching { app.speaker.elevenModels() }.onSuccess { listDialog = "model" to it }.onFailure { listErr = it.message.orEmpty() } }
                 }) { Text("모델 목록") }
@@ -451,6 +423,138 @@ fun SettingsScreen(activity: MainActivity) {
             }
         )
     }
+}
+
+/** 에이전트 이름 입력칸 — 입력 중엔 초안만, 0.3초 멈추거나 화면을 떠날 때 저장한다. */
+@Composable
+private fun AgentNameField(s: AgentSettings) {
+    val defaultName = AgentSettings.AGENT_NAME_DEFAULT
+    var draft by remember { mutableStateOf(s.agentName) }
+    val latest by rememberUpdatedState(draft)
+    DisposableEffect(Unit) {
+        onDispose {
+            val v = latest.take(24).trim().ifBlank { defaultName }
+            if (v != s.agentName) s.agentName = v
+        }
+    }
+    LaunchedEffect(draft) {
+        delay(300)
+        val v = draft.take(24).trim().ifBlank { defaultName }
+        if (v != s.agentName) s.agentName = v
+    }
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { v -> draft = v.take(24) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("에이전트 이름") },
+        placeholder = { Text("NOX") },
+    )
+    Text(
+        "지금 이름: ${s.agentNameOr()} · 홈 상단과 실행 중 배지, AI 응답에 바로 반영됩니다.",
+        fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+    )
+}
+
+/** 성격·말투 직접 입력 — 입력이 멈추면 0.32초 뒤 저장. */
+@Composable
+private fun PersonalityCustomField(s: AgentSettings) {
+    var draft by remember { mutableStateOf(s.personalityCustom) }
+    val latest by rememberUpdatedState(draft)
+    DisposableEffect(Unit) {
+        onDispose { if (latest != s.personalityCustom) s.personalityCustom = latest }
+    }
+    LaunchedEffect(draft) {
+        delay(320)
+        if (draft != s.personalityCustom) s.personalityCustom = draft
+    }
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { draft = it },
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        placeholder = { Text("예: 반말 쓰는 츤데레, 가끔 유행어 섞기") },
+        minLines = 2,
+        maxLines = 4,
+    )
+}
+
+/** 최대 단계 슬라이더 — 끄는 동안은 로컬 값만 바꾸고 손을 뗐을 때 한 번 저장한다. */
+@Composable
+private fun MaxStepsControl(s: AgentSettings) {
+    val maxMax = AgentSettings.MAX_STEPS_MAX
+    val unlimited = s.maxSteps >= maxMax
+    var draft by remember { mutableFloatStateOf(s.maxSteps.coerceIn(10, 300).toFloat()) }
+    LaunchedEffect(s.maxSteps) {
+        if (s.maxSteps < maxMax) draft = s.maxSteps.coerceIn(10, 300).toFloat()
+    }
+    val shown = if (unlimited) s.maxSteps else draft.toInt()
+    Text("한 작업의 최대 단계: $shown" + if (unlimited) " (무제한)" else "", fontSize = 14.sp)
+    Slider(
+        value = draft,
+        onValueChange = { v -> draft = ((v / 5).toInt() * 5).coerceIn(10, 300).toFloat() },
+        valueRange = 10f..300f,
+        enabled = !unlimited,
+        onValueChangeFinished = { if (!unlimited) s.maxSteps = draft.toInt() },
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(
+            selected = unlimited,
+            onClick = { s.maxSteps = if (unlimited) 300 else maxMax },
+            label = { Text("무제한 (500단계)") },
+        )
+        Text("오래 걸리는 작업도 끝까지 진행", fontSize = 12.sp, color = NexusColors.Dim)
+    }
+}
+
+/** 화면 대기 시간 슬라이더 — 손을 뗐을 때 한 번 저장. */
+@Composable
+private fun SettleControl(s: AgentSettings) {
+    var draft by remember { mutableFloatStateOf(s.settleMs.toFloat()) }
+    LaunchedEffect(s.settleMs) { draft = s.settleMs.toFloat() }
+    Text("행동 후 화면을 기다리는 시간: ${draft.toInt()}ms (느린 앱이면 늘리세요)", fontSize = 14.sp)
+    Slider(
+        value = draft,
+        onValueChange = { v -> draft = (((v / 25).toInt() * 25).coerceIn(AgentSettings.SETTLE_MS_MIN, 2000)).toFloat() },
+        valueRange = 50f..2000f,
+        onValueChangeFinished = { s.settleMs = draft.toInt() },
+    )
+}
+
+/** 말하기 속도 슬라이더 — 손을 뗐을 때 한 번 저장. */
+@Composable
+private fun SpeechRateControl(s: AgentSettings) {
+    var draft by remember { mutableFloatStateOf(s.speechRate) }
+    LaunchedEffect(s.speechRate) { if (kotlin.math.abs(draft - s.speechRate) > 0.02f) draft = s.speechRate }
+    Text("말하기 속도: ${"%.2f".format(draft)}", fontSize = 14.sp)
+    Slider(
+        value = draft,
+        onValueChange = { v -> draft = (v * 20f).toInt() / 20f },
+        valueRange = 0.6f..1.8f,
+        onValueChangeFinished = { s.speechRate = draft },
+    )
+}
+
+/** ElevenLabs Voice ID · 모델 ID 입력칸 — 입력이 멈추면 저장. */
+@Composable
+private fun ElevenFields(s: AgentSettings) {
+    var voice by remember { mutableStateOf(s.elevenVoiceId) }
+    var model by remember { mutableStateOf(s.elevenModelId) }
+    val latestVoice by rememberUpdatedState(voice)
+    val latestModel by rememberUpdatedState(model)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestVoice != s.elevenVoiceId) s.elevenVoiceId = latestVoice
+            if (latestModel != s.elevenModelId) s.elevenModelId = latestModel
+        }
+    }
+    LaunchedEffect(voice) { delay(320); if (voice != s.elevenVoiceId) s.elevenVoiceId = voice }
+    LaunchedEffect(model) { delay(320); if (model != s.elevenModelId) s.elevenModelId = model }
+    LaunchedEffect(s.elevenVoiceId) { if (s.elevenVoiceId != voice) voice = s.elevenVoiceId }
+    LaunchedEffect(s.elevenModelId) { if (s.elevenModelId != model) model = s.elevenModelId }
+    OutlinedTextField(value = voice, onValueChange = { voice = it }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("Voice ID") })
+    OutlinedTextField(value = model, onValueChange = { model = it }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("모델 ID (기본 eleven_multilingual_v2)") })
 }
 
 @Composable

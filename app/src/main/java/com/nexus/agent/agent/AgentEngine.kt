@@ -11,6 +11,7 @@ import com.nexus.agent.data.RemoteRouter
 import com.nexus.agent.data.StepLog
 import com.nexus.agent.data.TaskRecord
 import com.nexus.agent.ui.MainActivity
+import com.nexus.agent.ui.Mood
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -57,6 +58,12 @@ data class AgentState(
     val chatting: Boolean = false,
     /** 마지막으로 작업이 끝난 시각 (캐릭터 표정용) */
     val finishedAt: Long = 0L,
+    /** 지금 진행 중인 단계의 표정 (THINKING·FOCUSED·WORKING·SCRUTINIZING·CAUTIOUS…) — AI 가 고른 mood 또는 단계 기준 */
+    val stageMood: Mood? = null,
+    /** 마지막 답변에 어울리는 표정 (AI 가 붙인 [mood:…] / 최종 결과 기준) */
+    val responseMood: Mood? = null,
+    /** responseMood 가 정해진 시각 */
+    val responseMoodAt: Long = 0L,
 )
 
 /**
@@ -217,7 +224,7 @@ class AgentEngine(private val app: NexusApp) {
         lastWasTask = true
         _state.value = AgentState(
             running = true, goal = goal, status = "원격 명령을 ${target.deviceName}에 보내는 중",
-            startedAt = now, requestSummary = goal.take(120),
+            startedAt = now, requestSummary = goal.take(120), stageMood = Mood.WORKING,
         )
         job = app.appScope.launch { runRemoteSend(target, t) }
     }
@@ -239,6 +246,7 @@ class AgentEngine(private val app: NexusApp) {
                     running = true, goal = goal, status = "원격 명령을 ${route.target.deviceName}에 보내는 중",
                     startedAt = System.currentTimeMillis(),
                     requestSummary = "원격 · ${route.target.deviceName}: ${route.prompt}".take(120),
+                    stageMood = Mood.WORKING,
                 )
                 job = app.appScope.launch { runRemoteSend(route.target, route.prompt) }
                 return
@@ -248,7 +256,7 @@ class AgentEngine(private val app: NexusApp) {
                 addChat(ChatItem(Role.SYSTEM, "⚠ " + route.reason))
                 _state.value = AgentState(
                     running = false, goal = goal, status = "원격 제어 안내", lastStatus = "failed",
-                    startedAt = now, finishedAt = now,
+                    startedAt = now, finishedAt = now, responseMood = Mood.APOLOGETIC, responseMoodAt = now,
                 )
                 if (app.settings.voiceFeedback != "off") app.speaker.say(route.reason, flush = true)
                 return
@@ -260,7 +268,7 @@ class AgentEngine(private val app: NexusApp) {
         val pure = isPureChat(goal) && !(lastWasTask && looksLikeContinuation(goal))
         lastWasTask = !pure
         if (pure) {
-            _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true)
+            _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
             job = app.appScope.launch { runChat(goal, conversation) }
             return
         }
@@ -268,7 +276,7 @@ class AgentEngine(private val app: NexusApp) {
         val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
         _state.value = AgentState(
             running = true, goal = goal, maxSteps = maxSteps, status = "명령을 분석하는 중",
-            startedAt = System.currentTimeMillis(), requestSummary = summary,
+            startedAt = System.currentTimeMillis(), requestSummary = summary, stageMood = Mood.THINKING,
         )
         job = app.appScope.launch { run(goal, conversation, maxSteps) }
     }
@@ -278,7 +286,7 @@ class AgentEngine(private val app: NexusApp) {
     /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 설정된 성격·말투를 그대로 반영한다. */
     private fun chatSystem(): String {
         val name = app.settings.agentNameOr()
-        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다."
+        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다.\n\n" + Prompt.chatMoodInstruction()
         val personality = app.settings.personalityInstruction().trim()
         if (personality.isEmpty()) return base
         return base + "\n\n# 말투·성격\n" + personality +
@@ -305,15 +313,16 @@ class AgentEngine(private val app: NexusApp) {
         var finalText = ""
         var status = "failed"
         var model = ""
+        var mood: Mood? = null
         try {
             withTimeout(60_000L) {
                 app.router.prewarm()
                 val reply = app.router.complete(
                     hedgeAfterMs = 8_000L,
                     attemptTimeoutMs = 30_000L,
-                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}") } },
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
-                    set { it.copy(activeModel = item.modelId) }
+                    set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
                         system = chatSystem(),
                         user = buildChatUser(goal, conversation),
@@ -323,36 +332,51 @@ class AgentEngine(private val app: NexusApp) {
                     )
                 }
                 model = app.catalog.labelFor(reply.item)
-                finalText = reply.text.trim()
+                // AI 가 답변 끝에 붙인 [mood:NAME] 태그를 떼어 내고 표정으로 반영한다 (1.0.19)
+                val (clean, tagMood) = Prompt.extractMoodTag(reply.text)
+                finalText = clean
+                mood = tagMood
                 status = "done"
             }
         } catch (e: TimeoutCancellationException) {
             finalText = "대화 응답이 너무 늦어요. 잠시 뒤에 다시 말해 줘."
+            mood = Mood.APOLOGETIC
         } catch (e: CancellationException) {
             status = "stopped"
             finalText = "대화를 멈췄어요."
+            mood = Mood.PAUSED
         } catch (e: LlmException) {
             finalText = e.message ?: "AI 모델 호출 실패"
+            mood = Mood.APOLOGETIC
         } catch (e: Exception) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+            mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt)
+            finishChat(finalText, status, model, startedAt, mood)
         }
     }
 
-    private fun finishChat(text: String, status: String, model: String, startedAt: Long) {
-        val answer = text.ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
-        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = model))
-        completeRemote(RemoteOutcome(status == "done", answer))
+    private fun finishChat(text: String, status: String, model: String, startedAt: Long, mood: Mood? = null) {
+        val clean = Prompt.extractMoodTag(text).first
+            .ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
+        val endMood = mood ?: when (status) {
+            "failed" -> Mood.APOLOGETIC
+            "stopped" -> Mood.PAUSED
+            else -> null
+        }
+        val now = System.currentTimeMillis()
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, clean, model = model))
+        completeRemote(RemoteOutcome(status == "done", clean))
         set {
             it.copy(
                 running = false, chatting = false, activeModel = "",
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
-                lastStatus = status, finishedAt = System.currentTimeMillis(),
+                lastStatus = status, finishedAt = now,
+                stageMood = null, responseMood = endMood, responseMoodAt = now,
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            app.speaker.say(answer.take(600), flush = true, onDone = {
+            app.speaker.say(clean.take(600), flush = true, onDone = {
                 if (app.settings.continuousVoice) app.speaker.requestListen()
             })
         }
@@ -379,6 +403,7 @@ class AgentEngine(private val app: NexusApp) {
         _state.value = AgentState(
             running = true, goal = goal, maxSteps = maxSteps, status = "원격 명령을 분석하는 중",
             startedAt = System.currentTimeMillis(), requestSummary = goal.lineSequence().firstOrNull().orEmpty().take(120),
+            stageMood = Mood.THINKING,
         )
         job = app.appScope.launch { run(goal, conversation, maxSteps) }
         return withTimeoutOrNull(20 * 60_000L) { d.await() }
@@ -439,6 +464,8 @@ class AgentEngine(private val app: NexusApp) {
                 it.copy(
                     running = false, status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                     lastStatus = status, finishedAt = end, progress = "",
+                    stageMood = null,
+                    responseMood = if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC, responseMoodAt = end,
                 )
             }
             if (status != "stopped" && app.settings.voiceFeedback != "off") {
@@ -610,6 +637,7 @@ class AgentEngine(private val app: NexusApp) {
         // 한 작업 안에서는 마지막으로 잘 답한 모델을 계속 쓴다 (모델이 자꾸 바뀌며 했던 일을 반복하는 문제 방지)
         var sticky: String? = null
         var progress = ""
+        var finalMood: Mood? = null
         var requestSummary = _state.value.requestSummary.ifBlank {
             goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
         }
@@ -638,7 +666,13 @@ class AgentEngine(private val app: NexusApp) {
                 var n = 0
                 while (n < maxSteps) {
                     n++
-                    set { it.copy(stepNo = n, status = if (n == 1) "명령을 분석하고 계획하는 중" else "다음 행동을 판단하는 중") }
+                    set {
+                        it.copy(
+                            stepNo = n,
+                            status = if (n == 1) "명령을 분석하고 계획하는 중" else "다음 행동을 판단하는 중",
+                            stageMood = if (n == 1) Mood.THINKING else Mood.FOCUSED,
+                        )
+                    }
 
                     // 1) 현재 화면 읽기
                     val svc = NexusAccessibilityService.instance
@@ -671,8 +705,9 @@ class AgentEngine(private val app: NexusApp) {
                         prefer = sticky,
                         hedgeAfterMs = 12_000L,
                         attemptTimeoutMs = 75_000L,
-                        onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}") } },
+                        onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                     ) { item ->
+                        set { it.copy(stageMood = Mood.THINKING) }
                         val img = if (item.vision && wantShot) shotLock.withLock {
                             if (!shotTried) {
                                 shotTried = true
@@ -697,7 +732,8 @@ class AgentEngine(private val app: NexusApp) {
                     // 3) 응답 해석 — 단일 형식 {"action":...} 과 묶음 형식 {"actions":[...]} 모두
                     val actions = Prompt.parseBatch(reply.text)
                     if (actions.isEmpty()) {
-                        val plain = reply.text.trim()
+                        val (cleanReply, tagMood) = Prompt.extractMoodTag(reply.text)
+                        val plain = cleanReply
                         val hadWork = steps.any { it.action !in setOf("형식오류", "거절") }
                         val noBraces = !plain.contains('{') && !plain.contains('}')
                         val refusal = Prompt.looksLikeRefusal(plain)
@@ -710,17 +746,19 @@ class AgentEngine(private val app: NexusApp) {
                             steps += StepLog(n, "", "답변", "", plain.take(200), modelLabel, reply.ms, true)
                             publishSteps(steps)
                             finalText = plain
+                            finalMood = tagMood ?: Mood.COMPLETE
                             status = "done"
                             return@withTimeout
                         }
                         if (refusal) {
                             // 'AI라서 화면을 조작할 수 없다'는 거절은 어떤 경우에도 완료로 받지 않고 경고를 넣어 재시도
                             refusalCount++
-                            steps += StepLog(n, "", "거절", "", "거절·변명 응답(실행 안 함): " + reply.text.take(200), modelLabel, reply.ms, false)
+                            set { it.copy(stageMood = Mood.CAUTIOUS) }
+                            steps += StepLog(n, "", "거절", "", "거절·변명 응답(실행 안 함): " + plain.take(200), modelLabel, reply.ms, false)
                             publishSteps(steps)
                             warnings.clear()
                             warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
-                            if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; return@withTimeout }
+                            if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@withTimeout }
                             continue
                         }
                         // 모델이 승인·대안을 묻는 질문으로 멈추려 하면, 단계를 태우지 않고 그대로 답으로 마무리한다.
@@ -728,6 +766,7 @@ class AgentEngine(private val app: NexusApp) {
                             steps += StepLog(n, "", "답변", "", plain.take(200), modelLabel, reply.ms, true)
                             publishSteps(steps)
                             finalText = plain
+                            finalMood = tagMood ?: Mood.INTERESTED
                             status = "done"
                             return@withTimeout
                         }
@@ -738,8 +777,9 @@ class AgentEngine(private val app: NexusApp) {
                         warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"summary\":...,\"thought\":...,\"action\":...,\"args\":{...}} JSON 하나만 출력하라."
                         if (parseFails >= 3) {
                             // 대화형 답을 JSON 없이 준 경우라면 그대로 답으로 쓴다
-                            if (steps.size <= 3 && reply.text.length > 2) { finalText = reply.text; status = "done"; return@withTimeout }
+                            if (steps.size <= 3 && plain.length > 2) { finalText = plain; finalMood = tagMood ?: Mood.PONDERING; status = "done"; return@withTimeout }
                             finalText = "모델 응답을 해석하지 못해 작업을 멈췄습니다."
+                            finalMood = Mood.APOLOGETIC
                             return@withTimeout
                         }
                         continue
@@ -749,10 +789,12 @@ class AgentEngine(private val app: NexusApp) {
                     val head = actions.first()
                     if (head.progress.isNotBlank()) progress = head.progress
                     if (head.summary.isNotBlank()) requestSummary = head.summary.take(160)
+                    val headMood = Prompt.moodOf(head.mood)
                     set {
                         it.copy(
                             status = head.thought.ifBlank { head.name }.take(160), progress = progress,
                             thought = head.thought.take(240), requestSummary = requestSummary,
+                            stageMood = headMood ?: Mood.FOCUSED,
                         )
                     }
                     if (app.settings.voiceFeedback == "progress" && head.thought.isNotBlank() && head.name !in setOf("done", "fail")) {
@@ -766,6 +808,15 @@ class AgentEngine(private val app: NexusApp) {
                         val logN = n + i
                         if (logN > maxSteps) break
                         executed++
+
+                        // 단계 표정 (1.0.19): AI 가 적은 mood 가 있으면 그것, 없으면 행동 종류에 맞게
+                        val actionMood = Prompt.moodOf(action.mood) ?: when (action.name) {
+                            "search_web", "fetch_page", "read_file", "list_files", "read_calendar" -> Mood.SCRUTINIZING
+                            "done" -> Mood.COMPLETE
+                            "fail" -> Mood.APOLOGETIC
+                            else -> Mood.WORKING
+                        }
+                        set { it.copy(stageMood = actionMood) }
 
                         // 이미 끝낸 요청이면 다시 하지 않는다
                         val dKey = dedupeKey(action)
@@ -810,6 +861,7 @@ class AgentEngine(private val app: NexusApp) {
                         val log = StepLog(logN, action.thought, action.name, action.args.toString(), obs, modelLabel, if (i == 0) reply.ms else 0L, result.ok)
                         steps += log
                         publishSteps(steps)
+                        if (!result.ok && !result.terminal) set { it.copy(stageMood = Mood.CAUTIOUS) }
 
                         // 같은 행동 반복 감지
                         if (steps.size >= 3) {
@@ -820,10 +872,12 @@ class AgentEngine(private val app: NexusApp) {
                         }
 
                         if (result.terminal) {
-                            val ans = result.answer.orEmpty()
+                            // done.answer 에 [mood:…] 태그가 붙어 있으면 떼어 내고 표정으로 반영한다
+                            val (ans, tagMood) = Prompt.extractMoodTag(result.answer.orEmpty())
                             // JSON 'done' 에 '화면을 조작할 수 없다'는 거절을 담아 끝내려 해도 완료로 받지 않는다
                             if (action.name == "done" && Prompt.looksLikeRefusal(ans)) {
                                 refusalCount++
+                                set { it.copy(stageMood = Mood.CAUTIOUS) }
                                 steps[steps.lastIndex] = log.copy(
                                     action = "거절", ok = false,
                                     observation = "거절·변명 응답(실행 안 함): " + ans.take(200),
@@ -831,11 +885,13 @@ class AgentEngine(private val app: NexusApp) {
                                 publishSteps(steps)
                                 warnings.clear()
                                 warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
-                                if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; return@withTimeout }
+                                if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@withTimeout }
                                 break
                             }
                             finalText = ans
                             status = if (action.name == "done") "done" else "failed"
+                            finalMood = tagMood ?: Prompt.moodOf(action.mood)
+                                ?: if (action.name == "done") Mood.COMPLETE else Mood.APOLOGETIC
                             leftApp = steps.dropLast(1).lastOrNull()?.action in setOf("open_app", "open_url")
                             return@withTimeout
                         }
@@ -876,25 +932,33 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 finalText = "최대 단계(${maxSteps})에 도달해 멈췄습니다. 지금까지: " +
                     (progress.ifBlank { steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" } })
+                finalMood = Mood.TIRED
             }
         } catch (e: TimeoutCancellationException) {
             finalText = "작업 시간(15분)을 넘겨 멈췄습니다."
+            finalMood = Mood.APOLOGETIC
         } catch (e: CancellationException) {
             status = "stopped"
             finalText = "작업을 중지했습니다."
+            finalMood = Mood.PAUSED
         } catch (e: LlmException) {
             finalText = e.message ?: "AI 모델 호출 실패"
+            finalMood = Mood.APOLOGETIC
         } catch (e: Exception) {
             finalText = "오류로 멈췄습니다: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+            finalMood = Mood.APOLOGETIC
         } finally {
-            finish(goal, finalText, status, steps, startedAt, leftApp)
+            finish(goal, finalText, status, steps, startedAt, leftApp, finalMood)
         }
     }
 
     private fun publishSteps(steps: List<StepLog>) = set { it.copy(steps = steps.toList()) }
 
-    private fun finish(goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long, leftApp: Boolean = false) {
-        val answer = text.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+    private fun finish(
+        goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long,
+        leftApp: Boolean = false, mood: Mood? = null,
+    ) {
+        val answer = Prompt.extractMoodTag(text).first.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다
         summarizeActions(steps).takeIf { it.isNotBlank() }?.let { recentActions = it }
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty()))
@@ -903,12 +967,19 @@ class AgentEngine(private val app: NexusApp) {
         val svc = NexusAccessibilityService.instance
         val ownFront = svc?.let { runCatching { it.snapshot().ownAppInFront }.getOrNull() } ?: true
         completeRemote(RemoteOutcome(status == "done", answer))
+        val end = System.currentTimeMillis()
+        val endMood = mood ?: when (status) {
+            "done" -> Mood.COMPLETE
+            "stopped" -> Mood.PAUSED
+            else -> Mood.APOLOGETIC
+        }
         set {
             it.copy(
                 running = false, pendingQuestion = null, activeModel = "",
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                 lastStatus = status,
-                finishedAt = System.currentTimeMillis(),
+                finishedAt = end,
+                stageMood = null, responseMood = endMood, responseMoodAt = end,
                 overlayResult = if (!ownFront && status != "stopped" && !leftApp) answer else null,
             )
         }

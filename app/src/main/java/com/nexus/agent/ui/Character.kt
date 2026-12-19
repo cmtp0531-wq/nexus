@@ -20,7 +20,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sin
@@ -30,20 +29,81 @@ import kotlin.random.Random
 private val EYE_COLOR = Color(0xFFDCE3EE)
 
 /**
- * NOX(기본 이름 NOX) 눈 캐릭터의 상태.
+ * NOX(기본 이름 NOX) 눈 캐릭터의 상태·표정.
  * 1.0.17부터 포인트 색은 모든 상태에서 똑같은 **일정한 옅은 남회색**(#DCE3EE) 하나만 쓴다.
+ * 1.0.19부터 시트 60종에서 단정하고 기분에 맞는 표정 44종을 모두 구현한다.
  * 상태 차이는 색이 아니라 눈 모양·눈꺼풀·표정·움직임으로만 표현한다.
  */
 enum class Mood(val color: Color, val label: String) {
+    // 기본 / 시선 / 상태 (9)
     IDLE(EYE_COLOR, "대기"),
+    LOOKING_LEFT(EYE_COLOR, "좌측 응시"),
+    LOOKING_RIGHT(EYE_COLOR, "우측 응시"),
+    LOOKING_UP(EYE_COLOR, "위쪽 응시"),
+    LOOKING_DOWN(EYE_COLOR, "아래쪽 응시"),
+    STANDBY(EYE_COLOR, "가만히 대기"),
+    PAUSED(EYE_COLOR, "일시정지"),
+    NIGHT_MODE(EYE_COLOR, "야간 모드"),
+    SPACED_OUT(EYE_COLOR, "멍함"),
+
+    // 듣기 / 집중 / 작업 (8)
     LISTENING(EYE_COLOR, "듣는 중"),
-    THINKING(EYE_COLOR, "생각 중"),
+    FOCUSED(EYE_COLOR, "집중"),
     WORKING(EYE_COLOR, "작업 중"),
+    THINKING(EYE_COLOR, "생각 중"),
+    PONDERING(EYE_COLOR, "고민"),
+    CAUTIOUS(EYE_COLOR, "조심"),
+    SERIOUS(EYE_COLOR, "심각"),
+    SCRUTINIZING(EYE_COLOR, "유심히 봄"),
+
+    // 긍정 / 대화 / 완료 (12)
     SPEAKING(EYE_COLOR, "말하는 중"),
-    HAPPY(EYE_COLOR, "완료"),
-    SAD(EYE_COLOR, "실패"),
-    ALERT(EYE_COLOR, "알림"),
-    SLEEPY(EYE_COLOR, "쉬는 중"),
+    HAPPY(EYE_COLOR, "기쁨"),
+    RELIEVED(EYE_COLOR, "안도"),
+    EXCITED(EYE_COLOR, "신남"),
+    TOUCHED(EYE_COLOR, "감동"),
+    SHY(EYE_COLOR, "수줍음"),
+    WELCOMING(EYE_COLOR, "반가움"),
+    GRATEFUL(EYE_COLOR, "고마움"),
+    COMPOSED(EYE_COLOR, "침착"),
+    SERENE(EYE_COLOR, "평온"),
+    COMPLETE(EYE_COLOR, "완료"),
+    HARMONIOUS(EYE_COLOR, "조화"),
+
+    // 감탄 / 자신감 / 의지 (8)
+    SURPRISED(EYE_COLOR, "놀람"),
+    INTERESTED(EYE_COLOR, "흥미"),
+    AMAZED(EYE_COLOR, "감탄"),
+    AWE(EYE_COLOR, "경이"),
+    DETERMINED(EYE_COLOR, "결의"),
+    CONFIDENT(EYE_COLOR, "자신감"),
+    PROUD(EYE_COLOR, "당당"),
+    ALERT(EYE_COLOR, "경계"),
+
+    // 부정 / 피곤 / 사과 (6)
+    SAD(EYE_COLOR, "슬픔"),
+    TIRED(EYE_COLOR, "피곤"),
+    APOLOGETIC(EYE_COLOR, "사과"),
+    BORED(EYE_COLOR, "심심"),
+    CRITICAL(EYE_COLOR, "비판"),
+    SCARED(EYE_COLOR, "깜짝"),
+
+    // 쉬는 중 (1)
+    SLEEPY(EYE_COLOR, "쉬는 중");
+
+    companion object {
+        /** AI 가 붙인 표정 태그(`[mood:HAPPY]`, `"mood":"HAPPY"`)나 한글 이름을 Mood 로 바꾼다. */
+        fun fromName(raw: String?): Mood? {
+            val t = raw?.trim()?.trim('[', ']', '"', '\'') ?: return null
+            if (t.isEmpty()) return null
+            val key = t.uppercase().replace('-', '_').replace(' ', '_')
+            values().firstOrNull { it.name == key }?.let { return it }
+            return values().firstOrNull { it.label == t }
+        }
+
+        /** AI 프롬프트에 넣는 표정 이름 목록 (쉼표로 나열) */
+        val NAMES: String get() = values().joinToString(", ") { it.name }
+    }
 }
 
 /** 1차원 감쇠 스프링 */
@@ -65,25 +125,20 @@ private class Physics {
     val mouth = Spring1()
     /** 표정 모핑 — Mood 가 바뀔 때 눈 모양이 부드럽게 늘며 변한다 (1.0.18) */
     val morph = FaceMorph()
+    /** 깜빡임 시계 — 불규칙 간격 + 가끔 더블 블링크 (1.0.19) */
+    val blinkClock = BlinkClock()
+    /** 지금 눈 뜬 정도 0~1 (BlinkClock 이 계산) */
+    var open: Float = 1f
     /** 마지막 프레임 간격(초) — 모핑 스프링에 넘긴다 */
     var dt = 1f / 60f
-    var blinkAt = 2.6f
-    var blinkT = -1f
     var wanderAt = 0f
     var wx = 0f
     var wy = 0f
-    var happyUntil = -1f
     var t = 0f
-
-    /** 눈 뜬 정도 0~1 */
-    val open: Float get() = if (blinkT < 0f) 1f else (1f - sin((blinkT / BLINK) * PI.toFloat())).coerceIn(0.07f, 1f)
 
     fun poke() {
         squash.v -= 3.2f
-        happyUntil = t + 1.1f
     }
-
-    companion object { const val BLINK = 0.17f }
 }
 
 @Composable
@@ -174,17 +229,10 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
     ph.t += dt
     ph.dt = dt
     val t = ph.t
-    // 눈 깜빡임
-    if (mood != Mood.SLEEPY) {
-        if (ph.blinkT < 0f && t > ph.blinkAt) ph.blinkT = 0f
-        if (ph.blinkT >= 0f) {
-            ph.blinkT += dt
-            if (ph.blinkT > Physics.BLINK) {
-                ph.blinkT = -1f
-                ph.blinkAt = t + if (Random.nextFloat() < 0.18f) 0.22f else 1.8f + Random.nextFloat() * 3.6f
-            }
-        }
-    }
+    // 깜빡임 (1.0.19): 불규칙 간격 2.4~5.8초 + 가끔 더블 블링크.
+    // 감겨 있는 표정(쉬는 중·일시정지·기쁨 아치 등 blink 가중 0)은 아예 깜빡이지 않는다.
+    ph.open = ph.blinkClock.open(t, enabled = EmoRobotRenderer.blinkable(mood))
+
     // 시선 이동 (IDLE에서 두리번)
     if (t > ph.wanderAt) {
         ph.wx = (Random.nextFloat() * 2f - 1f) * 0.55f
@@ -195,11 +243,16 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
     val ty: Float
     when {
         touch != null -> { tx = touch.x; ty = touch.y }
-        mood == Mood.THINKING -> { tx = 0.55f + 0.12f * sin(t * 1.3f); ty = -0.55f }
+        mood == Mood.THINKING || mood == Mood.PONDERING -> { tx = 0.55f + 0.12f * sin(t * 1.3f); ty = -0.55f }
         mood == Mood.WORKING -> { tx = 0.65f * sin(t * 1.7f); ty = 0.18f }
-        mood == Mood.LISTENING || mood == Mood.ALERT -> { tx = 0f; ty = 0f }
+        mood == Mood.SCRUTINIZING || mood == Mood.FOCUSED -> { tx = 0.50f * sin(t * 1.3f); ty = 0.10f }
+        mood == Mood.LISTENING || mood == Mood.ALERT || mood == Mood.INTERESTED || mood == Mood.SERIOUS -> { tx = 0f; ty = 0f }
         lookDown -> { tx = 0f; ty = 0.85f }
-        mood == Mood.SLEEPY -> { tx = 0f; ty = 0.25f }
+        mood == Mood.LOOKING_LEFT -> { tx = -0.65f; ty = 0f }
+        mood == Mood.LOOKING_RIGHT -> { tx = 0.65f; ty = 0f }
+        mood == Mood.LOOKING_UP -> { tx = 0f; ty = -0.65f }
+        mood == Mood.LOOKING_DOWN -> { tx = 0f; ty = 0.65f }
+        mood == Mood.SLEEPY || mood == Mood.SERENE || mood == Mood.PAUSED -> { tx = 0f; ty = 0.25f }
         else -> { tx = ph.wx; ty = ph.wy }
     }
     ph.gx.step(tx, dt, 70f, 13f)
@@ -211,7 +264,8 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
         talking -> 0.35f + 0.65f * abs(sin(t * 11f) * sin(t * 7.3f + 1f))
         mood == Mood.SPEAKING -> 0.30f + 0.30f * abs(sin(t * 8f))
         mood == Mood.LISTENING -> 0.16f + level * 0.22f
-        mood == Mood.ALERT -> 0.26f
+        mood == Mood.ALERT || mood == Mood.SURPRISED || mood == Mood.SCARED -> 0.22f
+        mood == Mood.EXCITED || mood == Mood.HAPPY || mood == Mood.WELCOMING -> 0.12f
         else -> 0f
     }
     ph.mouth.step(mouthTarget, dt, 420f, 24f)
