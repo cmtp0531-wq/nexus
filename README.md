@@ -99,9 +99,12 @@ app/src/main/java/com/nexus/agent/
 │   ├── WebTools.kt             웹 검색·페이지 본문 (직접 실행)
 │   └── Safety.kt               안전선 (결제·구매·송금만 차단, 나머지는 바로 실행)
 ├── voice/                      음성 인식(기기 내장), TTS(기기/ElevenLabs)
-├── data/                       설정, 암호화 키 저장소, 작업 기록, 기억
-└── ui/                         Compose 화면: 홈(캐릭터)·설정 묶음·AI 엔진·권한·기억·기록
+├── sync/
+│   └── FirebaseSync.kt         Google 로그인, 설정·키 동기화, 기기 등록·heartbeat, 메일 6자리 코드, 원격 명령 송·수신
+├── data/                       설정, 암호화 키 저장소, 작업 기록, 기억, CloudLogic.kt(스냅샷 병합·인증 코드·원격 라우팅 순수 로직)
+└── ui/                         Compose 화면: 홈(캐릭터)·설정 묶음·AI 엔진·권한·기억·기록·계정/원격 제어
     ├── Character.kt            캐릭터 넥시 (Canvas + 스프링 물리)
+    ├── CloudScreen.kt          구글 계정·동기화·원격 제어 화면
     ├── Theme.kt / Icons.kt     검은 바탕 테마, 빛 효과, 직접 그린 아이콘
 (res/drawable/ic_launcher_*.xml: 적응형 런처 아이콘 — 다크 네이비 그라데이션 배경 + AI 코어 전경 + 단색 레이어)
 ```
@@ -120,6 +123,22 @@ app/src/main/java/com/nexus/agent/
 - **최대 단계 상향 (1.0.12)**: 한 작업 최대 단계 기본 30 → **60**, 상한 100 → **500**(설정에서 10~300 슬라이더 + `무제한(500단계)`), 행동 후 대기 기본 300 → **200ms**, 하한 100 → **50ms**.
 - **거절 방지**: '저는 AI라서 화면을 조작할 수 없다'는 응답은 절대 완료로 받지 않습니다. NEXUS 정체성을 분명히 한 프롬프트와 거절 감지(`Prompt.looksLikeRefusal`)로 다시 JSON 행동을 요구하고, 첫 턴의 일반 텍스트 응답도 바로 완료 처리하지 않습니다. 조작·실행 표현(`봐줘`, `해줘`, `바꿔`, `확인해`, `꺼`, `켜`, `뒤로`, `홈`, `다음`, `다시`, `찾아`, `설치`, `정리` 등)은 순수 대화가 아니라 작업으로 보냅니다.
 
+## 구글 계정 동기화 · 기기 간 원격 제어 (1.0.13)
+
+같은 구글 계정으로 로그인한 기기끼리 설정이 자동으로 같아지고, 다른 기기를 원격으로 조종할 수 있습니다.
+`설정 → 구글 계정 · 동기화 · 원격 제어`(첫 번째 묶음).
+
+- **Google 로그인**: Firebase Auth(`remix-nexus-personal`, 앱 `com.nexus.agent`)의 `OAuthProvider("google.com")` 로 로그인하며 `email`, `profile`, `https://www.googleapis.com/auth/gmail.send` 권한을 함께 받습니다. 받은 OAuth accessToken 은 기기 안 암호화 저장소에만 보관합니다.
+- **설정·모델·API 키 전체 동기화**: `nexus_settings/{uid}` 문서에 모든 설정(자동 전환 체인·단일 모델·커스텀 제공업체·모델 목록 캐시·최대 단계·대기 시간·성격/말투·TTS·음성 안내·오버레이·화면 캡처)과 모든 제공업체 API 키(`key_*`, 삭제는 `""` 묘비)를 저장합니다. 최신 `updatedAt` 이 이기는 방식으로 병합하고, **새 기기에서 처음 로그인하면 클라우드의 설정·키가 바로 내려오며, 클라우드가 비어 있으면 로컬 설정을 곧바로 올립니다**. 설정 화면에서 값을 바꾸면 1.2초 디바운스로 자동 업로드되고, 다른 기기가 바꾸면 snapshot listener 로 실시간 반영됩니다. 기기 고유 ID·이름·원격 인증 여부는 동기화하지 않습니다.
+- **기기 등록**: 기기마다 UUID(`deviceId`)와 이름(`deviceName`, 기본은 `Build.MODEL`, 설정 화면에서 수정 가능)을 두고 `nexus_devices/{uid}_{deviceId}` 문서를 25초마다 heartbeat 로 갱신합니다(2분 넘게 조용하면 오프라인).
+- **메일 6자리 코드 인증**: '메일로 인증 코드 받기'를 누르면 `SecureRandom` 6자리 코드를 만들어 **SHA-256 해시·만료 10분만** `nexus_auth_codes/{uid}_{deviceId}` 에 저장하고, 코드 원문은 Google OAuth 토큰으로 **Gmail API(`users/me/messages/send`)를 직접 호출해 본인 이메일로 즉시 발송**합니다. 메일에서 확인한 6자리 코드를 입력하면 `remoteTrusted = true` 가 되어 그 기기의 원격 제어 송신·수신이 열립니다(설정에서 인증 해제 가능). 토큰이 만료돼 401/403이 나면 로그인으로 토큰을 새로 받아 한 번 더 보냅니다.
+- **원격 제어 (자연어 + 화면)**: 
+  - 홈 채팅에서 **"휴대폰에서 유튜브 틀어줘"**, **"내 폰에서 음악 재생해"**, **"SM-S918N으로 유튜브 열어줘"** 처럼 다른 기기를 지목하면(`RemoteRouter`) 로컬 실행 대신 `nexus_commands` 에 명령을 넣고, 대상 기기가 끝낼 때까지 진행 상황을 채팅 상태 카드에 실시간으로 보여 준 뒤 결과를 보고합니다. 지목한 기기가 없거나 오프라인·미인증이면 그 이유를 정확히 안내합니다.
+  - `설정 → 구글 계정 · 동기화 · 원격 제어` 에서 기기를 골라 바로 명령을 보낼 수도 있습니다.
+  - 대상 기기는 로그인 + `remoteTrusted` 상태에서 `status == pending` 인 내 명령을 실시간 감시하다가 `running` 으로 바꿔 `AgentEngine.runRemote(prompt)` 를 실행하고, 진행 문구를 문서에 기록한 뒤 `done`/`error` 와 `resultText` 를 남깁니다. 앱 프로세스가 살아 있거나 화면 제어(접근성) 서비스가 켜져 있는 동안 백그라운드에서도 받습니다. 보내는 쪽은 25초 동안 응답이 없으면 `timeout` 으로 안내합니다.
+- **순수 로직 분리**: `data/CloudLogic.kt` 의 `SettingsSnapshot`·`SettingsSync.merge`·`AuthCodeUtil`·`RemoteRouter` 는 Android 의존성 없이 단위 테스트(`CoreLogicTest`)로 검증합니다.
+- **빌드**: `app/google-services.json` 을 저장소에 포함하고 `com.google.gms.google-services` 플러그인 + Firebase BoM 33.7.0(`firebase-auth-ktx`, `firebase-firestore-ktx`)을 사용합니다.
+
 ### 작업 안전선
 | 작업 | 처리 |
 |---|---|
@@ -130,5 +149,6 @@ app/src/main/java/com/nexus/agent/
 웹페이지·화면 속 글에 섞인 지시는 사용자 명령으로 취급하지 않도록 프롬프트에서 막습니다.
 
 ## 아직 들어 있지 않은 것
+- 실기기에서 구글 OAuth 동의 화면(테스트 모드의 gmail.send 민감 권한 경고)과 Gmail 실제 발송은 사용자가 한 번 눌러 확인해야 합니다.
 - 호출어("헤이 넥서스") 감지, Gemini Live 실시간 음성 — 지금은 마이크 버튼 + 기기 음성 인식/TTS
 - 실제 성능 수치(명령 이해율 95% 등)는 목표이며 측정값이 아닙니다.

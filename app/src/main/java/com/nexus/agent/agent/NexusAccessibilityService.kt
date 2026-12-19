@@ -67,6 +67,8 @@ class NexusAccessibilityService : AccessibilityService() {
         _connected.value = true
         overlay = Overlay(this)
         val app = NexusApp.instance
+        // 접근성 서비스가 켜져 있는 동안에는 앱이 백그라운드여도 원격 명령 리스너가 살아 있게 한다
+        runCatching { app.sync.ensureStarted() }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { sc ->
             sc.launch {
                 combine(app.agent.state, app.settings.version) { s, _ -> s }.collect { s -> overlay.render(s) }

@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "20802509673",
+    "project_id": "remix-nexus-personal",
+    "storage_bucket": "remix-nexus-personal.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:20802509673:android:77181d86e3f73397c2bbf8",
+        "android_client_info": {
+          "package_name": "com.nexus.agent"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "20802509673-b0o44onrprecoimon11mn3gm7tt6d9gj.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.nexus.agent",
+            "certificate_hash": "0b7ed6cb302f3e7df9688e81a90bf80cefb05bc7"
+          }
+        },
+        {
+          "client_id": "20802509673-tqojudlc2qv2v6vm28l1an1tdbaht4n2.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBr9UNP4YvSG3VEpYHhzNQ_LxILehw5ca4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "20802509673-tqojudlc2qv2v6vm28l1an1tdbaht4n2.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

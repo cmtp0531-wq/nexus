@@ -4,6 +4,9 @@ import android.content.Intent
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
+import com.nexus.agent.data.DeviceInfo
+import com.nexus.agent.data.RemoteRoute
+import com.nexus.agent.data.RemoteRouter
 import com.nexus.agent.data.StepLog
 import com.nexus.agent.data.TaskRecord
 import com.nexus.agent.ui.MainActivity
@@ -74,6 +77,11 @@ class AgentEngine(private val app: NexusApp) {
     private var lastWasTask = false
     /** 직전 작업(run)에서 실제로 실행한 핵심 행동 요약 — 모델이 바뀌어도 앞 작업 맥락을 이어받게 */
     private var recentActions = ""
+    /** 다른 기기에서 받은 원격 명령의 결과를 기다리는 곳 (FirebaseSync) */
+    private var remoteWaiter: CompletableDeferred<RemoteOutcome>? = null
+
+    /** 원격 명령 실행 결과 */
+    data class RemoteOutcome(val ok: Boolean, val text: String)
 
     private fun set(f: (AgentState) -> AgentState) { _state.value = f(_state.value) }
 
@@ -110,6 +118,37 @@ class AgentEngine(private val app: NexusApp) {
         question?.cancel()
     }
 
+    /** 설정 화면에서 대상을 골라 바로 원격 명령을 보낼 때 (자연어 라우팅 없이) */
+    fun submitToDevice(target: DeviceInfo, prompt: String) {
+        val t = prompt.trim()
+        if (t.isEmpty()) return
+        if (_state.value.running) {
+            addChat(ChatItem(Role.SYSTEM, "이미 작업 중입니다. 먼저 중지하거나 끝날 때까지 기다려 주세요."))
+            return
+        }
+        val now = System.currentTimeMillis()
+        val reason = when {
+            !app.settings.remoteTrusted -> "이 기기에서 아직 원격 제어 인증을 안 했어. 메일로 받은 6자리 코드를 먼저 확인해줘."
+            target.deviceId == app.sync.deviceId -> "이 기기 말고 다른 기기를 골라줘."
+            !RemoteRouter.isOnline(target, now) -> "${target.deviceName}이(가) 지금 오프라인 상태야. 그 기기에서 NEXUS 앱을 열어 둬야 해."
+            !target.remoteTrusted -> "${target.deviceName}에서 원격 제어 인증을 먼저 마쳐야 해."
+            else -> null
+        }
+        if (reason != null) {
+            addChat(ChatItem(Role.SYSTEM, "⚠ $reason"))
+            return
+        }
+        val goal = "원격 · ${target.deviceName}: $t"
+        addChat(ChatItem(Role.USER, goal))
+        app.speaker.stop()
+        lastWasTask = true
+        _state.value = AgentState(
+            running = true, goal = goal, status = "원격 명령을 ${target.deviceName}에 보내는 중",
+            startedAt = now, requestSummary = goal.take(120),
+        )
+        job = app.appScope.launch { runRemoteSend(target, t) }
+    }
+
     fun dismissOverlayResult() = set { it.copy(overlayResult = null) }
 
     private fun start(goal: String) {
@@ -118,6 +157,32 @@ class AgentEngine(private val app: NexusApp) {
             .map { (if (it.role == Role.USER) "사용자" else "NEXUS") to it.text }
         addChat(ChatItem(Role.USER, goal))
         app.speaker.stop()
+
+        // 다른 기기를 지목한 명령("휴대폰에서 유튜브 틀어줘", "SM-X810에서 …")이면 이 기기에서 실행하지 않고 원격으로 보낸다
+        when (val route = app.sync.routeRemote(goal)) {
+            is RemoteRoute.Send -> {
+                lastWasTask = true
+                _state.value = AgentState(
+                    running = true, goal = goal, status = "원격 명령을 ${route.target.deviceName}에 보내는 중",
+                    startedAt = System.currentTimeMillis(),
+                    requestSummary = "원격 · ${route.target.deviceName}: ${route.prompt}".take(120),
+                )
+                job = app.appScope.launch { runRemoteSend(route.target, route.prompt) }
+                return
+            }
+            is RemoteRoute.Blocked -> {
+                val now = System.currentTimeMillis()
+                addChat(ChatItem(Role.SYSTEM, "⚠ " + route.reason))
+                _state.value = AgentState(
+                    running = false, goal = goal, status = "원격 제어 안내", lastStatus = "failed",
+                    startedAt = now, finishedAt = now,
+                )
+                if (app.settings.voiceFeedback != "off") app.speaker.say(route.reason, flush = true)
+                return
+            }
+            RemoteRoute.Local -> {}
+        }
+
         // 순수 대화(인사·잡담·일반 지식)는 화면 읽기·스크린샷·에이전트 프롬프트를 전혀 타지 않고 바로 대화 경로로
         val pure = isPureChat(goal) && !(lastWasTask && looksLikeContinuation(goal))
         lastWasTask = !pure
@@ -204,6 +269,7 @@ class AgentEngine(private val app: NexusApp) {
     private fun finishChat(text: String, status: String, model: String, startedAt: Long) {
         val answer = text.ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = model))
+        completeRemote(RemoteOutcome(status == "done", answer))
         set {
             it.copy(
                 running = false, chatting = false, activeModel = "",
@@ -215,6 +281,95 @@ class AgentEngine(private val app: NexusApp) {
             app.speaker.say(answer.take(600), flush = true, onDone = {
                 if (app.settings.continuousVoice) app.speaker.requestListen()
             })
+        }
+    }
+
+    // ─────────── 다른 기기에서 받은 원격 명령 ───────────
+
+    /**
+     * 원격 명령을 일반 작업처럼 실행하고, 끝나면 결과 문장을 돌려준다.
+     * 호출한 쪽(FirebaseSync)은 반환값을 nexus_commands 문서에 기록한다.
+     */
+    suspend fun runRemote(prompt: String): RemoteOutcome {
+        val goal = prompt.trim()
+        if (goal.isEmpty()) return RemoteOutcome(false, "빈 명령을 받았습니다.")
+        val conversation = _chat.value.filter { it.role != Role.SYSTEM }.takeLast(16)
+            .map { (if (it.role == Role.USER) "사용자" else "NEXUS") to it.text }
+        val d = CompletableDeferred<RemoteOutcome>()
+        remoteWaiter = d
+        addChat(ChatItem(Role.SYSTEM, "📥 다른 기기에서 받은 원격 명령: $goal"))
+        addChat(ChatItem(Role.USER, goal))
+        app.speaker.stop()
+        lastWasTask = true
+        val maxSteps = app.settings.maxSteps
+        _state.value = AgentState(
+            running = true, goal = goal, maxSteps = maxSteps, status = "원격 명령을 분석하는 중",
+            startedAt = System.currentTimeMillis(), requestSummary = goal.lineSequence().firstOrNull().orEmpty().take(120),
+        )
+        job = app.appScope.launch { run(goal, conversation, maxSteps) }
+        return withTimeoutOrNull(20 * 60_000L) { d.await() }
+            ?: RemoteOutcome(false, "원격 명령이 시간 안에 끝나지 않았습니다.")
+    }
+
+    private fun completeRemote(outcome: RemoteOutcome) {
+        val w = remoteWaiter ?: return
+        remoteWaiter = null
+        if (w.isActive) w.complete(outcome)
+    }
+
+    /** 다른 기기로 원격 명령을 보내고 진행 상황을 상태 카드에 실시간으로 표시한다 */
+    private suspend fun runRemoteSend(target: DeviceInfo, prompt: String) {
+        val startedAt = System.currentTimeMillis()
+        val label = "원격 · ${target.deviceName}"
+        var answer = ""
+        var ok = false
+        var status = "failed"
+        try {
+            val info = app.sync.sendRemoteCommand(target, prompt) { c ->
+                val line = when (c.status) {
+                    "pending" -> "${target.deviceName} 응답을 기다리는 중…"
+                    "running" -> "${target.deviceName} 실행 중: " + c.progress.ifBlank { "명령을 실행하는 중" }
+                    else -> c.status
+                }
+                set { it.copy(status = line.take(160), progress = c.progress.take(120)) }
+            }
+            answer = info.resultText.ifBlank { "대상 기기에서 결과를 받지 못했어." }
+            ok = info.status == "done"
+            status = if (ok) "done" else "failed"
+        } catch (e: CancellationException) {
+            status = "stopped"
+            answer = "원격 명령을 취소했어."
+            throw e
+        } catch (e: Exception) {
+            answer = "원격 명령 전송 실패: ${e.message?.take(200)}"
+        } finally {
+            val text = answer.ifBlank { "원격 명령 결과가 없습니다." }
+            addChat(ChatItem(if (ok) Role.NEXUS else Role.SYSTEM, "📱 ${target.deviceName}: $text", model = label))
+            val end = System.currentTimeMillis()
+            runCatching {
+                app.history.add(
+                    TaskRecord(
+                        end, "원격 · ${target.deviceName}: $prompt", text, status,
+                        listOf(
+                            StepLog(
+                                1, "원격 명령을 보냄", "remote_send",
+                                JSONObject().put("target", target.deviceName).put("prompt", prompt).toString(),
+                                text.take(200), label, end - startedAt, ok,
+                            )
+                        ),
+                        startedAt, end,
+                    )
+                )
+            }
+            set {
+                it.copy(
+                    running = false, status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
+                    lastStatus = status, finishedAt = end, progress = "",
+                )
+            }
+            if (status != "stopped" && app.settings.voiceFeedback != "off") {
+                app.speaker.say(text.take(600), flush = true)
+            }
         }
     }
 
@@ -662,6 +817,7 @@ class AgentEngine(private val app: NexusApp) {
 
         val svc = NexusAccessibilityService.instance
         val ownFront = svc?.let { runCatching { it.snapshot().ownAppInFront }.getOrNull() } ?: true
+        completeRemote(RemoteOutcome(status == "done", answer))
         set {
             it.copy(
                 running = false, pendingQuestion = null, activeModel = "",

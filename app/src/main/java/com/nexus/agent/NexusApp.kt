@@ -8,6 +8,7 @@ import com.nexus.agent.data.HistoryStore
 import com.nexus.agent.data.MemoryStore
 import com.nexus.agent.data.SecureStore
 import com.nexus.agent.data.Settings
+import com.nexus.agent.sync.FirebaseSync
 import com.nexus.agent.voice.Speaker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ class NexusApp : Application() {
     lateinit var router: ModelRouter; private set
     lateinit var speaker: Speaker; private set
     lateinit var agent: AgentEngine; private set
+    lateinit var sync: FirebaseSync; private set
 
     override fun onCreate() {
         super.onCreate()
@@ -50,6 +52,11 @@ class NexusApp : Application() {
         router = ModelRouter(this)
         speaker = Speaker(this)
         agent = AgentEngine(this)
+        sync = FirebaseSync(this)
+        // 설정·API 키가 바뀔 때마다 같은 계정의 다른 기기로 자동 동기화 (로그인 전이면 로컬에만 반영)
+        settings.onChange = { sync.scheduleUpload() }
+        secure.onChange = { sync.scheduleUpload() }
+        sync.start()
     }
 
     companion object {

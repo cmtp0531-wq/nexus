@@ -25,6 +25,14 @@ class SecureStore(context: Context) {
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version
 
+    /** 키가 바뀔 때마다 Firebase 동기화에 알린다 (클라우드에서 받아 적용하는 중에는 FirebaseSync 가 무시) */
+    var onChange: (() -> Unit)? = null
+
+    private val namesKey = "__key_names__"
+
+    /** 한 번이라도 저장된(key_*) 이름들 — 삭제 후에도 남겨 두어 동기화에서 삭제 표시("")를 보낼 수 있게 한다 */
+    fun knownKeyNames(): Set<String> = prefs.getStringSet(namesKey, emptySet()).orEmpty().filter { it.startsWith("key_") }.toSet()
+
     private fun secretKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
@@ -50,7 +58,20 @@ class SecureStore(context: Context) {
             val packed = cipher.iv + enc
             prefs.edit().putString(name, Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
         }
+        if (name.startsWith("key_")) {
+            prefs.edit().putStringSet(namesKey, knownKeyNames() + name).apply()
+        }
         _version.value = _version.value + 1
+        onChange?.invoke()
+    }
+
+    /** 동기화용: 한 번이라도 쓴 key_* 이름과 값 (삭제된 키는 "") */
+    fun keyEntries(): Map<String, String> =
+        knownKeyNames().associateWith { get(it).orEmpty() }
+
+    /** 클라우드에서 받은 키 묶음을 적용한다 ("" 면 삭제) */
+    fun applyKeyEntries(entries: Map<String, String>) {
+        entries.forEach { (name, value) -> if (name.startsWith("key_")) put(name, value.takeIf { it.isNotBlank() }) }
     }
 
     fun get(name: String): String? {

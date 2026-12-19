@@ -1,0 +1,350 @@
+package com.nexus.agent.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Random
+
+/**
+ * 구글 로그인 동기화·메일 인증 코드·원격 제어 라우팅의 순수 로직.
+ * Android 의존성이 없어 단위 테스트에서 그대로 검증한다. (Firebase 입출력은 FirebaseSync 가 맡는다)
+ */
+
+// ─────────────────────────── 1. 설정 스냅샷 & 병합 ───────────────────────────
+
+/**
+ * 같은 계정의 기기끼리 동기화하는 설정 전체. 기기 고유값(ID·이름·신뢰 상태)은 넣지 않는다.
+ * keys 는 SecureStore 의 "key_*" 값들이며, 빈 문자열("")은 삭제 표시(묘비)다.
+ */
+data class SettingsSnapshot(
+    val routingMode: String = "auto",
+    val singleModelKey: String = "",
+    val chainJson: String = "[]",
+    val customProvidersJson: String = "[]",
+    val maxSteps: Int = Settings.MAX_STEPS_DEFAULT,
+    val sendScreenshot: Boolean = true,
+    val settleMs: Int = Settings.SETTLE_MS_DEFAULT,
+    val showOverlay: Boolean = true,
+    val returnToAppWhenDone: Boolean = false,
+    val voiceFeedback: String = "final",
+    val continuousVoice: Boolean = false,
+    val ttsEngine: String = "system",
+    val elevenVoiceId: String = "",
+    val elevenModelId: String = "eleven_multilingual_v2",
+    val speechRate: Float = 1.05f,
+    val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
+    val personalityCustom: String = "",
+    /** 제공업체별 모델 목록 캐시 (providerId -> catalog JSON 문자열) */
+    val catalogs: Map<String, String> = emptyMap(),
+    /** 암호화 키 저장소의 key_* 값들 ("이름" -> 값, "" = 삭제됨) */
+    val keys: Map<String, String> = emptyMap(),
+) {
+    /** 클라우드 문서에 넣을 설정 JSON 문자열 (키는 따로 map 으로 저장) */
+    fun settingsJson(): String {
+        val cat = JSONObject()
+        catalogs.forEach { (id, json) -> cat.put(id, json) }
+        return JSONObject()
+            .put("routingMode", routingMode)
+            .put("singleModelKey", singleModelKey)
+            .put("chain", chainJson)
+            .put("customProviders", customProvidersJson)
+            .put("maxSteps", maxSteps)
+            .put("sendScreenshot", sendScreenshot)
+            .put("settleMs", settleMs)
+            .put("showOverlay", showOverlay)
+            .put("returnToAppWhenDone", returnToAppWhenDone)
+            .put("voiceFeedback", voiceFeedback)
+            .put("continuousVoice", continuousVoice)
+            .put("ttsEngine", ttsEngine)
+            .put("elevenVoiceId", elevenVoiceId)
+            .put("elevenModelId", elevenModelId)
+            .put("speechRate", speechRate.toDouble())
+            .put("personalityPreset", personalityPreset)
+            .put("personalityCustom", personalityCustom)
+            .put("catalogs", cat)
+            .toString()
+    }
+
+    /** 값 범위를 안전하게 다듬는다 (다른 기기에서 올라온 값이 범위를 벗어나지 않게) */
+    fun sanitized(): SettingsSnapshot = copy(
+        maxSteps = Settings.clampMaxSteps(maxSteps),
+        settleMs = Settings.clampSettleMs(settleMs),
+        speechRate = speechRate.coerceIn(0.5f, 2.0f),
+        chainJson = if (isJsonArray(chainJson)) chainJson else "[]",
+        customProvidersJson = if (isJsonArray(customProvidersJson)) customProvidersJson else "[]",
+    )
+
+    companion object {
+        fun isJsonArray(raw: String): Boolean = runCatching { JSONArray(raw); true }.getOrDefault(false)
+
+        fun fromSettingsJson(raw: String?, keys: Map<String, String> = emptyMap()): SettingsSnapshot? {
+            if (raw.isNullOrBlank()) return null
+            val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+            val cats = mutableMapOf<String, String>()
+            o.optJSONObject("catalogs")?.let { c ->
+                c.keys().forEach { k -> c.optString(k).takeIf { it.isNotBlank() }?.let { cats[k] = it } }
+            }
+            return SettingsSnapshot(
+                routingMode = o.optString("routingMode", "auto"),
+                singleModelKey = o.optString("singleModelKey", ""),
+                chainJson = o.optString("chain", "[]"),
+                customProvidersJson = o.optString("customProviders", "[]"),
+                maxSteps = o.optInt("maxSteps", Settings.MAX_STEPS_DEFAULT),
+                sendScreenshot = o.optBoolean("sendScreenshot", true),
+                settleMs = o.optInt("settleMs", Settings.SETTLE_MS_DEFAULT),
+                showOverlay = o.optBoolean("showOverlay", true),
+                returnToAppWhenDone = o.optBoolean("returnToAppWhenDone", false),
+                voiceFeedback = o.optString("voiceFeedback", "final"),
+                continuousVoice = o.optBoolean("continuousVoice", false),
+                ttsEngine = o.optString("ttsEngine", "system"),
+                elevenVoiceId = o.optString("elevenVoiceId", ""),
+                elevenModelId = o.optString("elevenModelId", "eleven_multilingual_v2"),
+                speechRate = o.optDouble("speechRate", 1.05).toFloat(),
+                personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
+                personalityCustom = o.optString("personalityCustom", ""),
+                catalogs = cats,
+                keys = keys,
+            ).sanitized()
+        }
+    }
+}
+
+object SettingsSync {
+    /**
+     * 로컬과 클라우드 스냅샷을 합친다.
+     * - 설정 값: updatedAt 이 더 최신인 쪽이 이긴다 (같으면 클라우드).
+     * - 키: 이름별로 더 최신 쪽 값이 이기고, 한쪽에만 있는 키는 유지한다. ""(삭제 표시)도 값처럼 최신 쪽이 이긴다.
+     */
+    fun merge(local: SettingsSnapshot, localUpdatedAt: Long, cloud: SettingsSnapshot?, cloudUpdatedAt: Long): SettingsSnapshot {
+        if (cloud == null) return local
+        val cloudNewer = cloudUpdatedAt >= localUpdatedAt
+        val newer = if (cloudNewer) cloud else local
+        val older = if (cloudNewer) local else cloud
+        val keys = older.keys.toMutableMap()
+        newer.keys.forEach { (k, v) -> keys[k] = v }
+        val catalogs = older.catalogs.toMutableMap()
+        newer.catalogs.forEach { (k, v) -> catalogs[k] = v }
+        return newer.copy(keys = keys, catalogs = catalogs).sanitized()
+    }
+
+    /** 클라우드 문서의 필드(settings 문자열 + keys map)를 스냅샷으로 되돌린다. */
+    fun parseCloud(settingsJson: String?, keys: Map<String, String>): SettingsSnapshot? =
+        SettingsSnapshot.fromSettingsJson(settingsJson, keys)
+}
+
+// ─────────────────────────── 2. 메일 인증 코드 ───────────────────────────
+
+object AuthCodeUtil {
+    const val CODE_LENGTH = 6
+    const val TTL_MS = 10 * 60_000L
+
+    enum class Verify { OK, WRONG, EXPIRED, INVALID }
+
+    /** 6자리 무작위 숫자 코드 (100000..999999) */
+    fun generateCode(random: Random): String = (100000 + random.nextInt(900000)).toString()
+
+    /** 사용자가 입력한 값을 6자리 숫자만 남기도록 다듬는다 */
+    fun normalize(input: String): String = input.filter { it.isDigit() }.take(CODE_LENGTH)
+
+    /** 코드 원문은 저장하지 않고 기기 ID를 섞은 SHA-256 해시만 남긴다 */
+    fun hashCode(code: String, deviceId: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val bytes = md.digest("nexus-auth:$code:$deviceId".toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun verify(input: String, deviceId: String, storedHash: String?, expiresAt: Long, now: Long): Verify {
+        val code = normalize(input)
+        if (code.length != CODE_LENGTH || storedHash.isNullOrBlank()) return Verify.INVALID
+        if (expiresAt <= 0L || now > expiresAt) return Verify.EXPIRED
+        val expected = hashCode(code, deviceId)
+        val same = MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), storedHash.lowercase().toByteArray(Charsets.UTF_8))
+        return if (same) Verify.OK else Verify.WRONG
+    }
+
+    /** Gmail API messages.send 에 넣을 RFC 822 메일을 base64url 문자열로 만든다. */
+    fun buildGmailRaw(to: String, code: String, deviceName: String, expiresMinutes: Int = 10): String {
+        val subject = "[NEXUS] 원격 제어 인증 코드 $code"
+        val body = listOf(
+            "NEXUS 원격 제어 인증 코드",
+            "",
+            "인증 코드: $code",
+            "",
+            "기기: $deviceName",
+            "이 코드는 ${expiresMinutes}분 동안 한 번만 쓸 수 있습니다.",
+            "본인이 요청하지 않았다면 이 메일을 무시하세요.",
+        ).joinToString("\n")
+        val subjectEnc = Base64.getEncoder().encodeToString(subject.toByteArray(Charsets.UTF_8))
+        val bodyB64 = Base64.getMimeEncoder(76, "\r\n".toByteArray()).encodeToString(body.toByteArray(Charsets.UTF_8))
+        val mime = "To: $to\r\n" +
+            "Subject: =?UTF-8?B?$subjectEnc?=\r\n" +
+            "MIME-Version: 1.0\r\n" +
+            "Content-Type: text/plain; charset=UTF-8\r\n" +
+            "Content-Transfer-Encoding: BASE64\r\n\r\n" +
+            bodyB64
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(mime.toByteArray(Charsets.UTF_8))
+    }
+
+    /** 테스트·디버그용: buildGmailRaw 결과를 원래 RFC 822 문자열로 되돌린다 */
+    fun decodeGmailRaw(raw: String): String =
+        String(Base64.getUrlDecoder().decode(raw), Charsets.UTF_8)
+
+    /** RFC 822 본문(BASE64)을 풀어 사람이 읽는 글로 돌려준다 */
+    fun decodeGmailBody(mime: String): String {
+        val body = mime.substringAfter("\r\n\r\n", "")
+        return String(Base64.getMimeDecoder().decode(body), Charsets.UTF_8)
+    }
+}
+
+// ─────────────────────────── 3. 원격 제어 라우팅 ───────────────────────────
+
+/** 같은 계정으로 등록된 기기 하나 (Firestore nexus_devices 문서) */
+data class DeviceInfo(
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "android",
+    val online: Boolean = false,
+    val remoteTrusted: Boolean = false,
+    val lastSeen: Long = 0L,
+    val model: String = "",
+    val uid: String = "",
+    val isMe: Boolean = false,
+)
+
+/** 원격 명령 하나의 진행 상태 (보내는 쪽 화면·받는 쪽 표시용) */
+data class RemoteCommandInfo(
+    val id: String = "",
+    val targetName: String = "",
+    val prompt: String = "",
+    val status: String = "pending",
+    val progress: String = "",
+    val resultText: String = "",
+)
+
+sealed class RemoteRoute {
+    /** 다른 기기를 지목하지 않았음 — 이 기기에서 평소처럼 실행 */
+    object Local : RemoteRoute()
+
+    /** 다른 기기로 원격 명령을 보낸다 */
+    data class Send(val target: DeviceInfo, val prompt: String) : RemoteRoute()
+
+    /** 보낼 수 없음 — 이유를 사용자에게 그대로 알려 준다 */
+    data class Blocked(val reason: String, val target: DeviceInfo? = null) : RemoteRoute()
+}
+
+object RemoteRouter {
+    /** 이 시간 안에 heartbeat 가 있으면 온라인으로 본다 */
+    const val ONLINE_WINDOW_MS = 2 * 60_000L
+
+    val phoneWords = listOf("휴대폰", "핸드폰", "스마트폰", "폰", "phone")
+    val tabletWords = listOf("태블릿", "tablet")
+
+    fun isOnline(d: DeviceInfo, now: Long): Boolean = d.online && d.lastSeen > 0L && now - d.lastSeen <= ONLINE_WINDOW_MS
+
+    fun looksLikePhone(d: DeviceInfo): Boolean {
+        val t = (d.deviceName + " " + d.model).lowercase()
+        return phoneWords.any { t.contains(it) } ||
+            Regex("(^|\\s)sm-[sgafnm]\\d").containsMatchIn(t) || t.contains("pixel")
+    }
+
+    fun looksLikeTablet(d: DeviceInfo): Boolean {
+        val t = (d.deviceName + " " + d.model).lowercase()
+        return tabletWords.any { t.contains(it) } ||
+            Regex("(^|\\s)sm-[xte]\\d").containsMatchIn(t)
+    }
+
+    /** 이 기기를 부르는 말들: 사용자가 붙인 이름, 모델명, 그리고 종류가 하나뿐이면 '휴대폰'/'태블릿' */
+    fun aliasesFor(d: DeviceInfo, all: List<DeviceInfo>): List<String> {
+        val out = mutableListOf<String>()
+        d.deviceName.trim().takeIf { it.length >= 2 }?.let { out += it }
+        d.model.trim().takeIf { it.length >= 2 }?.let { out += it }
+        if (looksLikePhone(d) && all.count { looksLikePhone(it) } == 1) out += phoneWords
+        if (looksLikeTablet(d) && all.count { looksLikeTablet(it) } == 1) out += tabletWords
+        return out.distinctBy { it.lowercase() }
+    }
+
+    data class Mention(val device: DeviceInfo, val start: Int, val end: Int, val alias: String)
+
+    private fun mentionRegex(alias: String): Regex =
+        Regex("(^|[\\s,.!?])(" + Regex.escape(alias) + ")\\s*(에서|에선|으로|로)(?=\\s|$|[,.!?])", RegexOption.IGNORE_CASE)
+
+    /** 문장에서 기기 이름 + 조사(에서/으로)가 붙은 부분을 찾는다 */
+    fun findMention(prompt: String, devices: List<DeviceInfo>): Mention? {
+        var best: Mention? = null
+        for (d in devices) {
+            for (alias in aliasesFor(d, devices)) {
+                val m = mentionRegex(alias).find(prompt) ?: continue
+                val start = m.groups[2]?.range?.first ?: m.range.first
+                val end = m.range.last + 1
+                val cand = Mention(d, start, end, alias)
+                if (best == null || cand.alias.length > best.alias.length ||
+                    (cand.alias.length == best.alias.length && cand.start < best.start)) {
+                    best = cand
+                }
+            }
+        }
+        return best
+    }
+
+    /** 지목한 기기 부분을 뺀 실제 명령 ("휴대폰에서 유튜브 틀어줘" → "유튜브 틀어줘") */
+    fun cleanPrompt(prompt: String, m: Mention): String {
+        val removed = prompt.substring(0, m.start) + " " + prompt.substring(m.end)
+        val cleaned = removed.replace(Regex("\\s+"), " ").trim().trimStart(',', '.', '!', '?').trim()
+        return cleaned.ifBlank { prompt.trim() }
+    }
+
+    /** 등록된 기기 중에는 없지만 '휴대폰에서'/'태블릿에서'처럼 기기 종류를 지목했는지 */
+    fun unregisteredKindMention(prompt: String, devices: List<DeviceInfo>): String? {
+        val kinds = listOf("휴대폰" to phoneWords, "태블릿" to tabletWords)
+        for ((label, words) in kinds) {
+            val any = words.any { w ->
+                Regex("(^|[\\s,.!?])" + Regex.escape(w) + "\\s*(에서|에선|으로|로)(?=\\s|$|[,.!?])", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
+            }
+            if (!any) continue
+            val hasDevice = devices.any { if (label == "휴대폰") looksLikePhone(it) else looksLikeTablet(it) }
+            if (!hasDevice) return label
+        }
+        return null
+    }
+
+    /**
+     * 자연어 명령을 원격 제어 경로로 보낼지 결정한다.
+     * @param devices nexus_devices 전체 (이 기기 포함)
+     * @param myTrusted 이 기기에서 메일 인증을 마쳤는지
+     */
+    fun resolve(prompt: String, devices: List<DeviceInfo>, myDeviceId: String, myTrusted: Boolean, now: Long): RemoteRoute {
+        val text = prompt.trim()
+        if (text.isEmpty()) return RemoteRoute.Local
+        val list = devices.map { it.copy(isMe = it.deviceId == myDeviceId) }
+        val mention = findMention(text, list)
+        if (mention != null) {
+            val d = mention.device
+            if (d.deviceId == myDeviceId) return RemoteRoute.Local
+            if (!myTrusted) {
+                return RemoteRoute.Blocked(
+                    "이 기기에서 아직 원격 제어 인증을 안 했어. 설정 → 구글 계정·동기화·원격 제어에서 메일로 받은 6자리 코드를 확인해줘.",
+                    d,
+                )
+            }
+            if (!isOnline(d, now)) {
+                return RemoteRoute.Blocked(
+                    "${d.deviceName}이(가) 지금 오프라인 상태야. 그 기기에서 NEXUS 앱을 열어 두고 같은 구글 계정으로 로그인돼 있어야 해.",
+                    d,
+                )
+            }
+            if (!d.remoteTrusted) {
+                return RemoteRoute.Blocked(
+                    "${d.deviceName}에서 원격 제어 인증을 먼저 마쳐야 해. 그 기기에서 메일로 받은 6자리 코드를 확인해줘.",
+                    d,
+                )
+            }
+            return RemoteRoute.Send(d, cleanPrompt(text, mention))
+        }
+        val kind = unregisteredKindMention(text, list)
+        if (kind != null) {
+            return RemoteRoute.Blocked("같은 계정에 연결된 ${kind}이(가) 없어. 두 기기 모두 NEXUS에서 같은 구글 계정으로 로그인해줘.")
+        }
+        return RemoteRoute.Local
+    }
+}

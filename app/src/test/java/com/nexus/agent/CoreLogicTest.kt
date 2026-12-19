@@ -15,6 +15,12 @@ import com.nexus.agent.ai.Providers
 import com.nexus.agent.ai.classifyError
 import com.nexus.agent.ai.cleanModelText
 import com.nexus.agent.data.StepLog
+import com.nexus.agent.data.AuthCodeUtil
+import com.nexus.agent.data.DeviceInfo
+import com.nexus.agent.data.RemoteRoute
+import com.nexus.agent.data.RemoteRouter
+import com.nexus.agent.data.SettingsSnapshot
+import com.nexus.agent.data.SettingsSync
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -536,5 +542,203 @@ class CoreLogicTest {
         assertTrue(Prompt.looksLikeRefusal("저는 AI라서 화면을 조작할 수 없어요. 어떻게 할까요?"))
         assertTrue(Prompt.looksLikeRefusal("죄송합니다만 직접 조작할 수 없습니다."))
         assertTrue(Prompt.looksLikeRefusal("기기에 접근할 수 없어요."))
+    }
+
+    // ── 1.0.13: 구글 동기화 스냅샷·병합 ──
+
+    @Test fun settingsSnapshotRoundTripsThroughJson() {
+        val snap = SettingsSnapshot(
+            routingMode = "single", singleModelKey = "gemini/gemini-flash-latest",
+            chainJson = "[{\"p\":\"gemini\",\"m\":\"gemini-flash-latest\",\"v\":true,\"on\":true}]",
+            customProvidersJson = "[]", maxSteps = 120, sendScreenshot = false, settleMs = 350,
+            showOverlay = false, returnToAppWhenDone = true, voiceFeedback = "progress",
+            continuousVoice = true, ttsEngine = "elevenlabs", elevenVoiceId = "v1",
+            elevenModelId = "eleven_multilingual_v2", speechRate = 1.3f,
+            personalityPreset = "tsundere", personalityCustom = "반말",
+            catalogs = mapOf("gemini" to "{\"at\":1,\"models\":[]}"),
+            keys = mapOf("key_gemini" to "AIza-test", "key_elevenlabs" to ""),
+        )
+        val back = SettingsSnapshot.fromSettingsJson(snap.settingsJson(), snap.keys)!!
+        assertEquals("single", back.routingMode)
+        assertEquals("gemini/gemini-flash-latest", back.singleModelKey)
+        assertEquals(120, back.maxSteps)
+        assertFalse(back.sendScreenshot)
+        assertEquals(350, back.settleMs)
+        assertFalse(back.showOverlay)
+        assertTrue(back.returnToAppWhenDone)
+        assertEquals("progress", back.voiceFeedback)
+        assertTrue(back.continuousVoice)
+        assertEquals("elevenlabs", back.ttsEngine)
+        assertEquals("v1", back.elevenVoiceId)
+        assertEquals(1.3f, back.speechRate, 0.001f)
+        assertEquals("tsundere", back.personalityPreset)
+        assertEquals("반말", back.personalityCustom)
+        assertEquals(snap.catalogs, back.catalogs)
+        assertEquals(snap.keys, back.keys)
+        // API 키는 settings JSON 안에 들어가지 않는다 (클라우드 문서에서 keys map 으로 따로 저장)
+        assertFalse(snap.settingsJson().contains("AIza-test"))
+    }
+
+    @Test fun settingsSnapshotSanitizesOutOfRangeValues() {
+        val bad = SettingsSnapshot(maxSteps = 9999, settleMs = 1, speechRate = 9.0f, chainJson = "not json")
+        val c = bad.sanitized()
+        assertEquals(500, c.maxSteps)
+        assertEquals(50, c.settleMs)
+        assertEquals(2.0f, c.speechRate, 0.001f)
+        assertEquals("[]", c.chainJson)
+    }
+
+    @Test fun mergePrefersNewerSettingsAndUnionsKeysPerKey() {
+        val local = SettingsSnapshot(routingMode = "auto", maxSteps = 60, keys = mapOf("key_gemini" to "local-g", "key_groq" to "local-groq"))
+        val cloud = SettingsSnapshot(routingMode = "single", maxSteps = 120, keys = mapOf("key_gemini" to "cloud-g", "key_nvidia" to "cloud-nv"))
+        // 클라우드가 최신 → 설정·겹치는 키는 클라우드, 로컬에만 있는 키는 유지
+        val cNew = SettingsSync.merge(local, 100L, cloud, 200L)
+        assertEquals("single", cNew.routingMode)
+        assertEquals(120, cNew.maxSteps)
+        assertEquals("cloud-g", cNew.keys["key_gemini"])
+        assertEquals("cloud-nv", cNew.keys["key_nvidia"])
+        assertEquals("local-groq", cNew.keys["key_groq"])
+        // 로컬이 최신 → 설정·겹치는 키는 로컬, 클라우드에만 있는 키는 유지
+        val lNew = SettingsSync.merge(local, 300L, cloud, 200L)
+        assertEquals("auto", lNew.routingMode)
+        assertEquals(60, lNew.maxSteps)
+        assertEquals("local-g", lNew.keys["key_gemini"])
+        assertEquals("cloud-nv", lNew.keys["key_nvidia"])
+        // 클라우드가 없으면 로컬 그대로
+        assertEquals(local, SettingsSync.merge(local, 300L, null, 0L))
+    }
+
+    @Test fun keyDeletionTombstoneWinsOnNewerSide() {
+        val local = SettingsSnapshot(keys = mapOf("key_gemini" to "g", "key_groq" to "")) // groq 삭제됨
+        val cloud = SettingsSnapshot(keys = mapOf("key_gemini" to "g", "key_groq" to "old-groq"))
+        val merged = SettingsSync.merge(local, 500L, cloud, 400L)
+        assertEquals("", merged.keys["key_groq"])
+        val merged2 = SettingsSync.merge(cloud, 400L, local, 500L)
+        assertEquals("", merged2.keys["key_groq"])
+    }
+
+    @Test fun newDeviceFirstLoginTakesCloudSettings() {
+        val fresh = SettingsSnapshot(keys = emptyMap())   // 새 기기: 로컬 타임스탬프 0
+        val cloud = SettingsSnapshot(
+            routingMode = "single", singleModelKey = "groq/openai/gpt-oss-120b",
+            personalityPreset = "friendly", keys = mapOf("key_groq" to "gsk-123"),
+        )
+        val merged = SettingsSync.merge(fresh, 0L, cloud, 12345L)
+        assertEquals("single", merged.routingMode)
+        assertEquals("groq/openai/gpt-oss-120b", merged.singleModelKey)
+        assertEquals("gsk-123", merged.keys["key_groq"])
+    }
+
+    // ── 1.0.13: 메일 6자리 인증 코드 ──
+
+    @Test fun authCodeIsSixDigitsAndRandom() {
+        val r = java.util.Random(42L)
+        val codes = (1..50).map { AuthCodeUtil.generateCode(r) }
+        assertTrue(codes.all { it.length == 6 && it.all { c -> c.isDigit() } })
+        assertTrue(codes.all { it.toInt() in 100000..999999 })
+        assertTrue(codes.toSet().size > 40)
+        assertEquals("123456", AuthCodeUtil.normalize(" 12-34 56 "))
+        assertEquals("123456", AuthCodeUtil.normalize("1234567"))
+    }
+
+    @Test fun authCodeVerifyHandlesOkWrongExpiredInvalid() {
+        val code = "482913"
+        val hash = AuthCodeUtil.hashCode(code, "dev-A")
+        val now = 1_000_000L
+        val exp = now + AuthCodeUtil.TTL_MS
+        assertEquals(AuthCodeUtil.Verify.OK, AuthCodeUtil.verify("482913", "dev-A", hash, exp, now))
+        assertEquals(AuthCodeUtil.Verify.OK, AuthCodeUtil.verify(" 482 913 ", "dev-A", hash, exp, now))
+        assertEquals(AuthCodeUtil.Verify.WRONG, AuthCodeUtil.verify("482914", "dev-A", hash, exp, now))
+        assertEquals(AuthCodeUtil.Verify.EXPIRED, AuthCodeUtil.verify("482913", "dev-A", hash, exp, exp + 1))
+        assertEquals(AuthCodeUtil.Verify.INVALID, AuthCodeUtil.verify("4829", "dev-A", hash, exp, now))
+        assertEquals(AuthCodeUtil.Verify.INVALID, AuthCodeUtil.verify("abcdef", "dev-A", hash, exp, now))
+        // 해시에 기기 ID 가 섞여 다른 기기에서는 같은 코드로 통과하지 못한다
+        assertEquals(AuthCodeUtil.Verify.WRONG, AuthCodeUtil.verify("482913", "dev-B", hash, exp, now))
+        assertTrue(hash != code && hash.length == 64)
+    }
+
+    @Test fun authCodeGmailRawIsValidBase64UrlMimeWithCode() {
+        val raw = AuthCodeUtil.buildGmailRaw("cmtp0531@gmail.com", "482913", "SM-X810", 10)
+        assertFalse(raw.contains('\n'))
+        assertFalse(raw.contains('+') || raw.contains('/') || raw.contains('='))
+        val mime = AuthCodeUtil.decodeGmailRaw(raw)
+        assertTrue(mime.startsWith("To: cmtp0531@gmail.com\r\n"))
+        assertTrue(mime.contains("Subject: =?UTF-8?B?"))
+        assertTrue(mime.contains("Content-Transfer-Encoding: BASE64"))
+        val body = AuthCodeUtil.decodeGmailBody(mime)
+        assertTrue(body.contains("482913"))
+        assertTrue(body.contains("SM-X810"))
+        assertTrue(body.contains("10분"))
+    }
+
+    // ── 1.0.13: 원격 제어 대상 기기 매칭 ──
+
+    private fun dev(id: String, name: String, model: String = "", online: Boolean = true, trusted: Boolean = true, seen: Long = 1_000_000L) =
+        DeviceInfo(deviceId = id, deviceName = name, model = model, online = online, remoteTrusted = trusted, lastSeen = seen)
+
+    @Test fun remoteRouterMatchesPhoneByGenericWordAndCleansPrompt() {
+        val tablet = dev("tab", "SM-X810", "SM-X810")
+        val phone = dev("ph", "SM-S918N", "SM-S918N")
+        val r = RemoteRouter.resolve("휴대폰에서 유튜브 틀어줘", listOf(tablet, phone), "tab", true, 1_000_000L + 10_000L)
+        assertTrue(r is RemoteRoute.Send)
+        r as RemoteRoute.Send
+        assertEquals("ph", r.target.deviceId)
+        assertEquals("유튜브 틀어줘", r.prompt)
+        // "유튜브에서 노래 틀어줘" 는 기기 지목이 아니다
+        assertTrue(RemoteRouter.resolve("유튜브에서 노래 틀어줘", listOf(tablet, phone), "tab", true, 1_000_000L) is RemoteRoute.Local)
+    }
+
+    @Test fun remoteRouterMatchesByDeviceNameModelAndParticle() {
+        val tablet = dev("tab", "내 태블릿", "SM-X810")
+        val phone = dev("ph", "내 폰", "SM-S918N")
+        val devices = listOf(tablet, phone)
+        val byName = RemoteRouter.resolve("내 폰에서 음악 재생해", devices, "tab", true, 1_000_000L) as RemoteRoute.Send
+        assertEquals("ph", byName.target.deviceId)
+        assertEquals("음악 재생해", byName.prompt)
+        val byModel = RemoteRouter.resolve("SM-S918N으로 유튜브 열어줘", devices, "tab", true, 1_000_000L) as RemoteRoute.Send
+        assertEquals("ph", byModel.target.deviceId)
+        assertEquals("유튜브 열어줘", byModel.prompt)
+        val mid = RemoteRouter.resolve("유튜브를 내 폰에서 틀어줘", devices, "tab", true, 1_000_000L) as RemoteRoute.Send
+        assertEquals("유튜브를 틀어줘", mid.prompt)
+    }
+
+    @Test fun remoteRouterOwnDeviceIsLocal() {
+        val tablet = dev("tab", "SM-X810", "SM-X810")
+        val phone = dev("ph", "SM-S918N", "SM-S918N")
+        assertTrue(RemoteRouter.resolve("태블릿에서 유튜브 틀어줘", listOf(tablet, phone), "tab", false, 1_000_000L) is RemoteRoute.Local)
+        assertTrue(RemoteRouter.resolve("휴대폰에서 유튜브 틀어줘", listOf(tablet, phone), "ph", false, 1_000_000L) is RemoteRoute.Local)
+        assertTrue(RemoteRouter.resolve("유튜브 열어줘", listOf(tablet, phone), "tab", true, 1_000_000L) is RemoteRoute.Local)
+    }
+
+    @Test fun remoteRouterBlocksUntrustedOfflineOrUntrustedTarget() {
+        val tablet = dev("tab", "SM-X810", "SM-X810")
+        val phone = dev("ph", "SM-S918N", "SM-S918N", trusted = true)
+        val now = 1_000_000L + 10_000L
+        val b1 = RemoteRouter.resolve("휴대폰에서 유튜브 틀어줘", listOf(tablet, phone), "tab", false, now) as RemoteRoute.Blocked
+        assertTrue(b1.reason.contains("이 기기"))
+        val stale = phone.copy(online = true, lastSeen = now - 3 * 60_000L)
+        val b2 = RemoteRouter.resolve("휴대폰에서 유튜브 틀어줘", listOf(tablet, stale), "tab", true, now) as RemoteRoute.Blocked
+        assertTrue(b2.reason.contains("오프라인"))
+        val off = phone.copy(online = false, lastSeen = now)
+        val b3 = RemoteRouter.resolve("휴대폰에서 유튜브 틀어줘", listOf(tablet, off), "tab", true, now) as RemoteRoute.Blocked
+        assertTrue(b3.reason.contains("오프라인"))
+        val untrusted = phone.copy(remoteTrusted = false)
+        val b4 = RemoteRouter.resolve("휴대폰에서 유튜브 틀어줘", listOf(tablet, untrusted), "tab", true, now) as RemoteRoute.Blocked
+        assertTrue(b4.reason.contains("인증"))
+    }
+
+    @Test fun remoteRouterExplainsWhenNoSuchDeviceRegistered() {
+        val tablet = dev("tab", "SM-X810", "SM-X810")
+        val b = RemoteRouter.resolve("휴대폰에서 유튜브 틀어줘", listOf(tablet), "tab", true, 1_000_000L) as RemoteRoute.Blocked
+        assertTrue(b.reason.contains("휴대폰"))
+        assertTrue(b.reason.contains("없어"))
+        // 휴대폰이 두 대면 '휴대폰'이라는 일반 이름만으로는 어느 쪽인지 고르지 않는다
+        val p1 = dev("p1", "SM-S918N", "SM-S918N")
+        val p2 = dev("p2", "SM-A556N", "SM-A556N")
+        val both = RemoteRouter.resolve("휴대폰에서 유튜브 틀어줘", listOf(tablet, p1, p2), "tab", true, 1_000_000L)
+        assertTrue(both is RemoteRoute.Local || both is RemoteRoute.Blocked)
+        // 모델명으로는 정확히 고른다
+        val named = RemoteRouter.resolve("SM-A556N에서 유튜브 틀어줘", listOf(tablet, p1, p2), "tab", true, 1_000_000L) as RemoteRoute.Send
+        assertEquals("p2", named.target.deviceId)
     }
 }

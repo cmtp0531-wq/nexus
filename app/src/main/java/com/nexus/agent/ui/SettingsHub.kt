@@ -29,6 +29,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     val keyVer by app.secure.version.collectAsState()
     val memory by app.memory.items.collectAsState()
     val history by app.history.items.collectAsState()
+    val account by app.sync.account.collectAsState()
+    val remoteTrusted by app.sync.remoteTrusted.collectAsState()
     val engine = remember(ver, keyVer) {
         val n = app.router.candidates().size
         when {
@@ -41,6 +43,14 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("설정", "")
         GroupBox {
+            GroupRow(
+                Glyph.CLOUD, NexusColors.Cyan, "구글 계정 · 동기화 · 원격 제어",
+                when {
+                    account == null -> "로그인 필요"
+                    remoteTrusted -> account!!.email.substringBefore('@') + " · 인증됨"
+                    else -> account!!.email.substringBefore('@')
+                },
+            ) { go(Screen.CLOUD) }
             GroupRow(Glyph.SPARKLE, NexusColors.Accent, "AI 엔진", engine) { go(Screen.MODELS) }
             GroupRow(
                 Glyph.TOUCH, if (connected) NexusColors.Green else NexusColors.Red,

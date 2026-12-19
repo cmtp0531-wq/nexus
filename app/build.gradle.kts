@@ -2,13 +2,14 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.gms.google-services")
 }
 
 // 서명 키: GitHub Actions 가 환경변수로 넘겨준다.
 // 값이 없으면(로컬 빌드 등) 디버그 키로 서명해서 그대로 설치할 수 있게 한다.
 val releaseStoreFile = System.getenv("NEXUS_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
-// CI 는 run_number 를 넘겨준다 (1.0.12 -> 12). 로컬 빌드 기본값은 12.
-val buildVersionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 12)
+// CI 는 run_number 를 넘겨준다 (1.0.13 -> 13). 로컬 빌드 기본값은 13.
+val buildVersionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 13)
 
 android {
     namespace = "com.nexus.agent"
@@ -88,6 +89,12 @@ dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // 구글 로그인 + 설정·키 동기화 + 기기 간 원격 제어 (Firebase remix-nexus-personal)
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-auth-ktx")
+    implementation("com.google.firebase:firebase-firestore-ktx")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

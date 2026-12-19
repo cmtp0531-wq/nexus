@@ -1,0 +1,773 @@
+package com.nexus.agent.sync
+
+import android.app.Activity
+import android.content.Context
+import android.os.Build
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.OAuthCredential
+import com.google.firebase.auth.OAuthProvider
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.SetOptions
+import com.nexus.agent.NexusApp
+import com.nexus.agent.agent.AgentEngine
+import com.nexus.agent.agent.ChatItem
+import com.nexus.agent.agent.Role
+import com.nexus.agent.data.AuthCodeUtil
+import com.nexus.agent.data.DeviceInfo
+import com.nexus.agent.data.RemoteCommandInfo
+import com.nexus.agent.data.RemoteRoute
+import com.nexus.agent.data.RemoteRouter
+import com.nexus.agent.data.SettingsSnapshot
+import com.nexus.agent.data.SettingsSync
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+
+/** 로그인한 구글 계정 정보 */
+data class AccountInfo(val uid: String, val email: String = "", val displayName: String = "")
+
+/** 메일 인증 코드 화면 상태 */
+data class AuthCodeUi(
+    val busy: Boolean = false,
+    val sentTo: String? = null,
+    val expiresAt: Long = 0L,
+    val message: String = "",
+    val messageOk: Boolean = false,
+)
+
+/**
+ * Google 로그인(Firebase Auth) · 설정/모델/API 키 실시간 동기화(Firestore) ·
+ * 기기 등록·메일 6자리 코드 인증 · 기기 간 원격 명령(nexus_commands)을 담당한다.
+ *
+ * Firestore 최상위 컬렉션(기존 웹 앱과 충돌 없음):
+ *   nexus_settings/{uid}                 설정 JSON + API 키 map + updatedAt + updatedByDevice
+ *   nexus_devices/{uid}_{deviceId}       기기 이름·온라인·마지막 접속·원격 신뢰 여부
+ *   nexus_auth_codes/{uid}_{deviceId}    무작위 6자리 코드의 SHA-256 해시 + 만료(10분)
+ *   nexus_commands/{autoId}              보낸 원격 명령(pending → running → done/error/timeout)
+ */
+class FirebaseSync(private val app: NexusApp) {
+
+    private val prefs = app.getSharedPreferences("nexus_cloud", Context.MODE_PRIVATE)
+    private val ui = app.appScope
+
+    val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    val db: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
+
+    private val _account = MutableStateFlow<AccountInfo?>(null)
+    val account: StateFlow<AccountInfo?> = _account
+
+    private val _syncStatus = MutableStateFlow("")
+    val syncStatus: StateFlow<String> = _syncStatus
+
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing
+
+    private val _lastSyncAt = MutableStateFlow(prefs.getLong("last_sync_at", 0L))
+    val lastSyncAt: StateFlow<Long> = _lastSyncAt
+
+    private val _devices = MutableStateFlow<List<DeviceInfo>>(emptyList())
+    val devices: StateFlow<List<DeviceInfo>> = _devices
+
+    private val _remoteTrusted = MutableStateFlow(app.settings.remoteTrusted)
+    val remoteTrusted: StateFlow<Boolean> = _remoteTrusted
+
+    private val _authCodeUi = MutableStateFlow(AuthCodeUi())
+    val authCodeUi: StateFlow<AuthCodeUi> = _authCodeUi
+
+    private val _activeCommand = MutableStateFlow<RemoteCommandInfo?>(null)
+    val activeCommand: StateFlow<RemoteCommandInfo?> = _activeCommand
+
+    private val _incoming = MutableStateFlow<RemoteCommandInfo?>(null)
+    val incoming: StateFlow<RemoteCommandInfo?> = _incoming
+
+    /** 이 기기의 영구 ID (앱을 지우기 전까지 유지) */
+    val deviceId: String = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
+        prefs.edit().putString("device_id", it).apply()
+    }
+
+    @Volatile private var applyingRemote = false
+    private var uploadJob: Job? = null
+    private var heartbeatJob: Job? = null
+    private var settingsListener: ListenerRegistration? = null
+    private var devicesListener: ListenerRegistration? = null
+    private var commandListener: ListenerRegistration? = null
+    private val handledCommands = ConcurrentHashMap.newKeySet<String>()
+    private val commandMutex = Mutex()
+    private var started = false
+    @Volatile private var lastGmailError = ""
+
+    // ─────────────────────────── 시작 ───────────────────────────
+
+    /** NexusApp.onCreate 에서 한 번 호출. 이미 로그인된 계정이 있으면 이어서 동기화를 시작한다. */
+    fun start() {
+        if (started) return
+        started = true
+        runCatching {
+            auth.addAuthStateListener { fa ->
+                val u = fa.currentUser
+                if (u == null) {
+                    if (_account.value != null) clearUserState()
+                } else {
+                    val acc = AccountInfo(u.uid, u.email.orEmpty(), u.displayName.orEmpty())
+                    if (_account.value?.uid != acc.uid) onSignedIn(acc)
+                }
+            }
+        }.onFailure {
+            _syncStatus.value = "Firebase 초기화 실패: ${it.message?.take(120)}"
+        }
+    }
+
+    /** 접근성 서비스가 켜질 때도 리스너가 살아 있는지 확인한다 (백그라운드 수신) */
+    fun ensureStarted() {
+        if (!started) start()
+        val acc = _account.value ?: return
+        if (commandListener == null) startCommandListener(acc.uid)
+    }
+
+    private fun onSignedIn(acc: AccountInfo) {
+        if (_account.value?.uid == acc.uid) return
+        _account.value = acc
+        _authCodeUi.value = AuthCodeUi()
+        _remoteTrusted.value = app.settings.remoteTrusted
+        ui.launch {
+            runCatching { registerDevice() }.onFailure { _syncStatus.value = "기기 등록 실패: ${it.message?.take(120)}" }
+            startDevicesListener(acc.uid)
+            startSettingsListener(acc.uid)
+            startCommandListener(acc.uid)
+            startHeartbeat()
+            runCatching { pullAndMerge() }.onFailure { _syncStatus.value = "동기화 실패: ${it.message?.take(120)}" }
+        }
+    }
+
+    private fun clearUserState() {
+        _account.value = null
+        settingsListener?.remove(); settingsListener = null
+        devicesListener?.remove(); devicesListener = null
+        commandListener?.remove(); commandListener = null
+        heartbeatJob?.cancel(); heartbeatJob = null
+        uploadJob?.cancel(); uploadJob = null
+        _devices.value = emptyList()
+        _activeCommand.value = null
+        _incoming.value = null
+        _syncing.value = false
+        _remoteTrusted.value = app.settings.remoteTrusted
+        runCatching { app.secure.put("google_oauth_token", null) }
+        prefs.edit().remove("oauth_expiry").apply()
+    }
+
+    // ─────────────────────────── 구글 로그인 ───────────────────────────
+
+    private fun googleProvider(): OAuthProvider = OAuthProvider.newBuilder("google.com")
+        .setScopes(listOf("email", "profile", "https://www.googleapis.com/auth/gmail.send"))
+        .build()
+
+    /** 구글 로그인 (Gmail 발송 권한 포함). 성공하면 계정과 OAuth 토큰을 저장하고 동기화를 시작한다. */
+    suspend fun signIn(activity: Activity): AccountInfo {
+        val result = auth.startActivityForSignInWithProvider(activity, googleProvider()).await()
+        val user = result.user ?: throw IllegalStateException("구글 로그인 결과에 사용자 정보가 없습니다")
+        (result.credential as? OAuthCredential)?.accessToken?.takeIf { it.isNotBlank() }?.let { saveOAuthToken(it) }
+        val acc = AccountInfo(user.uid, user.email.orEmpty(), user.displayName.orEmpty())
+        if (_account.value?.uid != acc.uid) onSignedIn(acc)
+        return acc
+    }
+
+    suspend fun signOut() {
+        val uid = _account.value?.uid
+        if (uid != null) {
+            runCatching {
+                db.collection("nexus_devices").document("${uid}_$deviceId")
+                    .set(mapOf("online" to false, "lastSeen" to System.currentTimeMillis()), SetOptions.merge()).await()
+            }
+        }
+        runCatching { auth.signOut() }
+        clearUserState()
+    }
+
+    private fun saveOAuthToken(token: String) {
+        app.secure.put("google_oauth_token", token)
+        prefs.edit().putLong("oauth_expiry", System.currentTimeMillis() + 3300_000L).apply()
+    }
+
+    private fun validAccessToken(): String? {
+        val exp = prefs.getLong("oauth_expiry", 0L)
+        if (exp <= System.currentTimeMillis() + 60_000L) return null
+        return app.secure.get("google_oauth_token")?.takeIf { it.isNotBlank() }
+    }
+
+    /** 토큰이 없거나 만료됐을 때 다시 로그인 흐름으로 accessToken 만 새로 받는다 */
+    private suspend fun refreshOAuthToken(activity: Activity): String {
+        val result = auth.startActivityForSignInWithProvider(activity, googleProvider()).await()
+        val token = (result.credential as? OAuthCredential)?.accessToken
+        if (token.isNullOrBlank()) throw IllegalStateException("Gmail 권한 토큰을 받지 못했어. 다시 로그인해줘.")
+        saveOAuthToken(token)
+        return token
+    }
+
+    // ─────────────────────────── 설정·모델·키 동기화 ───────────────────────────
+
+    private fun localSnapshot(): SettingsSnapshot = app.settings.snapshot(app.secure.keyEntries())
+
+    /** 설정 화면에서 값이 바뀔 때마다 호출된다 (Settings/SecureStore 의 onChange). 잠깐 모아서 한 번 올린다. */
+    fun scheduleUpload() {
+        if (applyingRemote) return
+        // 로그인 전에는 로컬 타임스탬프를 올리지 않는다 — 새 기기에서 로그인했을 때 클라우드 설정이 이기도록
+        if (_account.value == null) return
+        app.settings.localUpdatedAt = System.currentTimeMillis()
+        uploadJob?.cancel()
+        uploadJob = ui.launch {
+            delay(1200)
+            if (applyingRemote) return@launch
+            runCatching { pushSettings(localSnapshot()) }.onFailure { _syncStatus.value = "동기화 실패: ${it.message?.take(120)}" }
+        }
+    }
+
+    private suspend fun pushSettings(snap: SettingsSnapshot) {
+        val acc = _account.value ?: return
+        val now = System.currentTimeMillis()
+        db.collection("nexus_settings").document(acc.uid).set(
+            mapOf(
+                "uid" to acc.uid,
+                "settings" to snap.settingsJson(),
+                "keys" to snap.keys,
+                "updatedAt" to now,
+                "updatedByDevice" to deviceId,
+                "updatedByDeviceName" to app.settings.deviceName,
+                "schema" to 1,
+            )
+        ).await()
+        app.settings.localUpdatedAt = now
+        markSynced(now)
+    }
+
+    private fun markSynced(at: Long) {
+        if (at <= 0L) return
+        prefs.edit().putLong("last_sync_at", at).apply()
+        _lastSyncAt.value = at
+        _syncStatus.value = "동기화됨 · " + SimpleDateFormat("HH:mm:ss", Locale.KOREAN).format(Date(at))
+    }
+
+    private fun cloudSnapshotOf(doc: DocumentSnapshot): SettingsSnapshot? {
+        if (!doc.exists()) return null
+        val raw = doc.getString("settings") ?: return null
+        @Suppress("UNCHECKED_CAST")
+        val rawKeys = doc.get("keys") as? Map<String, Any?> ?: emptyMap()
+        val keys = rawKeys.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        return SettingsSync.parseCloud(raw, keys)
+    }
+
+    private fun cloudUpdatedAt(doc: DocumentSnapshot): Long = doc.getLong("updatedAt") ?: 0L
+
+    private fun applyMerged(m: SettingsSnapshot, at: Long) {
+        applyingRemote = true
+        try {
+            app.settings.applySnapshot(m)
+            app.secure.applyKeyEntries(m.keys)
+            app.router.resetCooldowns()
+        } finally {
+            applyingRemote = false
+        }
+        app.settings.localUpdatedAt = at
+    }
+
+    /** 로그인 직후: 클라우드가 비어 있으면 로컬 설정을 올리고, 있으면 최신 기준으로 병합한다 */
+    private suspend fun pullAndMerge() {
+        val acc = _account.value ?: return
+        _syncing.value = true
+        try {
+            val doc = db.collection("nexus_settings").document(acc.uid).get().await()
+            val cloud = cloudSnapshotOf(doc)
+            val cloudAt = cloudUpdatedAt(doc)
+            val local = localSnapshot()
+            val localAt = app.settings.localUpdatedAt
+            if (cloud == null) {
+                pushSettings(local)
+                return
+            }
+            val merged = SettingsSync.merge(local, localAt, cloud, cloudAt)
+            if (cloudAt >= localAt) {
+                applyMerged(merged, cloudAt)
+                if (merged.keys != cloud.keys || merged.catalogs != cloud.catalogs) pushSettings(merged) else markSynced(cloudAt)
+            } else {
+                pushSettings(merged)
+            }
+        } finally {
+            _syncing.value = false
+        }
+    }
+
+    /** 설정 화면의 '지금 동기화' 버튼 */
+    suspend fun syncNow() {
+        val acc = _account.value ?: throw IllegalStateException("구글 로그인을 먼저 해줘")
+        _syncing.value = true
+        try {
+            val doc = db.collection("nexus_settings").document(acc.uid).get().await()
+            val cloud = cloudSnapshotOf(doc)
+            val cloudAt = cloudUpdatedAt(doc)
+            val local = localSnapshot()
+            val localAt = app.settings.localUpdatedAt
+            val merged = SettingsSync.merge(local, localAt, cloud, cloudAt)
+            if (cloud != null && cloudAt >= localAt) applyMerged(merged, cloudAt)
+            pushSettings(merged)
+        } finally {
+            _syncing.value = false
+        }
+    }
+
+    /** 앱이 앞으로 나올 때: 마지막 접속 갱신 + 클라우드가 더 최신이면 당겨온다 */
+    fun onForeground() {
+        val uid = _account.value?.uid ?: return
+        ui.launch {
+            runCatching {
+                db.collection("nexus_devices").document("${uid}_$deviceId")
+                    .set(mapOf("online" to true, "lastSeen" to System.currentTimeMillis()), SetOptions.merge()).await()
+            }
+            runCatching {
+                val doc = db.collection("nexus_settings").document(uid).get().await()
+                val cloud = cloudSnapshotOf(doc) ?: return@runCatching
+                val cloudAt = cloudUpdatedAt(doc)
+                if (cloudAt > app.settings.localUpdatedAt) {
+                    val merged = SettingsSync.merge(localSnapshot(), app.settings.localUpdatedAt, cloud, cloudAt)
+                    applyMerged(merged, cloudAt)
+                    markSynced(cloudAt)
+                }
+            }
+        }
+    }
+
+    /** 다른 기기가 설정을 올리면 실시간으로 받아 적용한다 */
+    private fun startSettingsListener(uid: String) {
+        settingsListener?.remove()
+        settingsListener = db.collection("nexus_settings").document(uid)
+            .addSnapshotListener { doc, err ->
+                if (err != null || doc == null || !doc.exists()) return@addSnapshotListener
+                if (doc.metadata.hasPendingWrites()) return@addSnapshotListener
+                if (doc.getString("updatedByDevice") == deviceId) return@addSnapshotListener
+                val cloud = cloudSnapshotOf(doc) ?: return@addSnapshotListener
+                val cloudAt = cloudUpdatedAt(doc)
+                if (cloudAt <= app.settings.localUpdatedAt) return@addSnapshotListener
+                ui.launch {
+                    runCatching {
+                        val merged = SettingsSync.merge(localSnapshot(), app.settings.localUpdatedAt, cloud, cloudAt)
+                        applyMerged(merged, cloudAt)
+                        markSynced(cloudAt)
+                    }.onFailure { _syncStatus.value = "동기화 실패: ${it.message?.take(120)}" }
+                }
+            }
+    }
+
+    // ─────────────────────────── 기기 등록 & heartbeat ───────────────────────────
+
+    private suspend fun registerDevice() {
+        val acc = _account.value ?: return
+        val now = System.currentTimeMillis()
+        db.collection("nexus_devices").document("${acc.uid}_$deviceId").set(
+            mapOf(
+                "uid" to acc.uid,
+                "deviceId" to deviceId,
+                "deviceName" to app.settings.deviceName,
+                "platform" to "android",
+                "model" to Build.MODEL,
+                "online" to true,
+                "lastSeen" to now,
+                "remoteTrusted" to app.settings.remoteTrusted,
+                "updatedAt" to now,
+            ),
+            SetOptions.merge(),
+        ).await()
+    }
+
+    private fun startHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = ui.launch {
+            while (true) {
+                val uid = _account.value?.uid ?: break
+                runCatching {
+                    db.collection("nexus_devices").document("${uid}_$deviceId").set(
+                        mapOf(
+                            "online" to true,
+                            "lastSeen" to System.currentTimeMillis(),
+                            "deviceName" to app.settings.deviceName,
+                        ),
+                        SetOptions.merge(),
+                    ).await()
+                }
+                delay(25_000L)
+            }
+        }
+    }
+
+    /** 기기 이름을 바꾸면 기기 문서에도 반영한다 */
+    suspend fun updateDeviceName(name: String) {
+        app.settings.deviceName = name
+        val acc = _account.value ?: return
+        runCatching {
+            db.collection("nexus_devices").document("${acc.uid}_$deviceId")
+                .set(mapOf("deviceName" to app.settings.deviceName), SetOptions.merge()).await()
+        }
+    }
+
+    private fun deviceFromDoc(d: DocumentSnapshot): DeviceInfo? {
+        val uid = d.getString("uid") ?: return null
+        val id = d.getString("deviceId") ?: return null
+        return DeviceInfo(
+            deviceId = id,
+            deviceName = d.getString("deviceName")?.takeIf { it.isNotBlank() } ?: d.getString("model").orEmpty().ifBlank { "기기" },
+            platform = d.getString("platform") ?: "android",
+            online = d.getBoolean("online") ?: false,
+            remoteTrusted = d.getBoolean("remoteTrusted") ?: false,
+            lastSeen = d.getLong("lastSeen") ?: 0L,
+            model = d.getString("model").orEmpty(),
+            uid = uid,
+            isMe = id == deviceId,
+        )
+    }
+
+    private fun startDevicesListener(uid: String) {
+        devicesListener?.remove()
+        devicesListener = db.collection("nexus_devices").whereEqualTo("uid", uid)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    _syncStatus.value = "기기 목록 오류: ${err.message?.take(100)}"
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents?.mapNotNull { deviceFromDoc(it) }.orEmpty().sortedBy { it.deviceName }
+                _devices.value = list
+                list.firstOrNull { it.deviceId == deviceId }?.let { me ->
+                    if (me.remoteTrusted != app.settings.remoteTrusted) {
+                        app.settings.remoteTrusted = me.remoteTrusted
+                        _remoteTrusted.value = me.remoteTrusted
+                        if (me.remoteTrusted) startCommandListener(uid)
+                    }
+                }
+            }
+    }
+
+    // ─────────────────────────── 메일 6자리 코드 인증 ───────────────────────────
+
+    /** 무작위 6자리 코드를 만들어 사용자 본인 이메일로 보내고, 해시·만료(10분)만 Firestore 에 저장한다 */
+    suspend fun requestAuthCode(activity: Activity) {
+        val acc = _account.value
+        _authCodeUi.value = _authCodeUi.value.copy(busy = true, message = "", messageOk = false)
+        try {
+            if (acc == null) throw IllegalStateException("구글 로그인을 먼저 해줘")
+            val email = acc.email.takeIf { it.isNotBlank() } ?: throw IllegalStateException("계정 이메일에 접근할 수 없어")
+            var token = validAccessToken() ?: refreshOAuthToken(activity)
+            val code = AuthCodeUtil.generateCode(SecureRandom())
+            val now = System.currentTimeMillis()
+            val expiresAt = now + AuthCodeUtil.TTL_MS
+            db.collection("nexus_auth_codes").document("${acc.uid}_$deviceId").set(
+                mapOf(
+                    "uid" to acc.uid,
+                    "deviceId" to deviceId,
+                    "deviceName" to app.settings.deviceName,
+                    "email" to email,
+                    "codeHash" to AuthCodeUtil.hashCode(code, deviceId),
+                    "createdAt" to now,
+                    "expiresAt" to expiresAt,
+                    "used" to false,
+                )
+            ).await()
+            val raw = AuthCodeUtil.buildGmailRaw(email, code, app.settings.deviceName, 10)
+            var status = sendGmail(token, raw)
+            if (status == 401 || status == 403) {
+                // 토큰 만료/권한 문제 → 다시 로그인으로 토큰을 새로 받아 한 번 더
+                token = refreshOAuthToken(activity)
+                prefs.edit().putLong("oauth_expiry", System.currentTimeMillis() + 3300_000L).apply()
+                status = sendGmail(token, raw)
+            }
+            if (status != 200) {
+                throw IllegalStateException("Gmail 발송 실패 ($status) ${lastGmailError.take(160)}")
+            }
+            _authCodeUi.value = AuthCodeUi(
+                busy = false, sentTo = email, expiresAt = expiresAt,
+                message = "인증 코드를 $email 로 보냈어. 메일함에서 6자리 코드를 확인해줘.", messageOk = true,
+            )
+        } catch (e: CancellationException) {
+            _authCodeUi.value = _authCodeUi.value.copy(busy = false, message = "취소됐어.", messageOk = false)
+        } catch (e: Exception) {
+            _authCodeUi.value = _authCodeUi.value.copy(
+                busy = false, message = (e.message ?: e.javaClass.simpleName).take(240), messageOk = false,
+            )
+        }
+    }
+
+    private suspend fun sendGmail(accessToken: String, raw: String): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("raw", raw).toString()
+        val req = Request.Builder()
+            .url("https://gmail.googleapis.com/gmail/v1/users/me/messages/send")
+            .header("Authorization", "Bearer $accessToken")
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        app.http.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) lastGmailError = text.take(300)
+            resp.code
+        }
+    }
+
+    /** 사용자가 메일에서 본 6자리 코드를 확인하면 이 기기의 원격 제어를 켠다 */
+    suspend fun verifyAuthCode(input: String) {
+        val acc = _account.value
+        _authCodeUi.value = _authCodeUi.value.copy(busy = true, message = "", messageOk = false)
+        try {
+            if (acc == null) throw IllegalStateException("구글 로그인을 먼저 해줘")
+            val doc = db.collection("nexus_auth_codes").document("${acc.uid}_$deviceId").get().await()
+            if (!doc.exists()) {
+                _authCodeUi.value = _authCodeUi.value.copy(busy = false, message = "먼저 '메일로 인증 코드 받기'를 눌러줘.", messageOk = false)
+                return
+            }
+            when (AuthCodeUtil.verify(input, deviceId, doc.getString("codeHash"), doc.getLong("expiresAt") ?: 0L, System.currentTimeMillis())) {
+                AuthCodeUtil.Verify.OK -> {
+                    val now = System.currentTimeMillis()
+                    db.collection("nexus_devices").document("${acc.uid}_$deviceId")
+                        .set(mapOf("remoteTrusted" to true, "trustedAt" to now), SetOptions.merge()).await()
+                    runCatching {
+                        db.collection("nexus_auth_codes").document("${acc.uid}_$deviceId")
+                            .set(mapOf("used" to true, "usedAt" to now), SetOptions.merge()).await()
+                    }
+                    app.settings.remoteTrusted = true
+                    _remoteTrusted.value = true
+                    startCommandListener(acc.uid)
+                    _authCodeUi.value = AuthCodeUi(
+                        busy = false, sentTo = _authCodeUi.value.sentTo,
+                        message = "인증 완료! 이제 이 기기로 다른 기기를 조종하거나, 다른 기기의 명령을 받을 수 있어.", messageOk = true,
+                    )
+                }
+                AuthCodeUtil.Verify.EXPIRED -> _authCodeUi.value = _authCodeUi.value.copy(busy = false, message = "코드가 만료됐어. 다시 받아줘.", messageOk = false)
+                AuthCodeUtil.Verify.WRONG -> _authCodeUi.value = _authCodeUi.value.copy(busy = false, message = "코드가 맞지 않아. 메일을 다시 확인해줘.", messageOk = false)
+                AuthCodeUtil.Verify.INVALID -> _authCodeUi.value = _authCodeUi.value.copy(busy = false, message = "6자리 숫자를 입력해줘.", messageOk = false)
+            }
+        } catch (e: CancellationException) {
+            _authCodeUi.value = _authCodeUi.value.copy(busy = false, message = "취소됐어.", messageOk = false)
+        } catch (e: Exception) {
+            _authCodeUi.value = _authCodeUi.value.copy(
+                busy = false, message = ("확인 실패: " + (e.message ?: e.javaClass.simpleName)).take(240), messageOk = false,
+            )
+        }
+    }
+
+    suspend fun revokeTrust() {
+        val acc = _account.value ?: return
+        runCatching {
+            db.collection("nexus_devices").document("${acc.uid}_$deviceId")
+                .set(mapOf("remoteTrusted" to false, "trustedAt" to 0L), SetOptions.merge()).await()
+        }
+        app.settings.remoteTrusted = false
+        _remoteTrusted.value = false
+        commandListener?.remove(); commandListener = null
+        _authCodeUi.value = AuthCodeUi(message = "원격 제어를 꺼 두었어. 다시 쓰려면 코드를 새로 받아야 해.", messageOk = true)
+    }
+
+    // ─────────────────────────── 원격 제어: 보내기 ───────────────────────────
+
+    /** 자연어 명령이 다른 기기를 지목했는지 판단 */
+    fun routeRemote(prompt: String): RemoteRoute {
+        if (_account.value == null) return RemoteRoute.Local
+        return RemoteRouter.resolve(prompt, _devices.value, deviceId, app.settings.remoteTrusted, System.currentTimeMillis())
+    }
+
+    /**
+     * 대상 기기에 원격 명령을 보내고, 그 기기가 끝낼 때까지(또는 응답이 없을 때까지) 결과를 기다린다.
+     * [onUpdate] 로 대기·실행·진행 상황이 실시간으로 전달된다.
+     */
+    suspend fun sendRemoteCommand(
+        target: DeviceInfo,
+        prompt: String,
+        onUpdate: (RemoteCommandInfo) -> Unit = {},
+    ): RemoteCommandInfo {
+        val acc = _account.value ?: throw IllegalStateException("구글 로그인이 필요해")
+        val docRef = db.collection("nexus_commands").document()
+        val now = System.currentTimeMillis()
+        docRef.set(
+            mapOf(
+                "uid" to acc.uid,
+                "fromDeviceId" to deviceId,
+                "fromDeviceName" to app.settings.deviceName,
+                "targetDeviceId" to target.deviceId,
+                "targetDeviceName" to target.deviceName,
+                "prompt" to prompt,
+                "status" to "pending",
+                "progress" to "",
+                "resultText" to "",
+                "createdAt" to now,
+            )
+        ).await()
+
+        val latest = AtomicReference(RemoteCommandInfo(id = docRef.id, targetName = target.deviceName, prompt = prompt, status = "pending"))
+        _activeCommand.value = latest.get()
+        val finished = AtomicBoolean(false)
+
+        suspend fun markTimeout(reason: String) {
+            val cur = latest.get()
+            runCatching {
+                docRef.set(
+                    mapOf("status" to "timeout", "resultText" to reason, "finishedAt" to System.currentTimeMillis()),
+                    SetOptions.merge(),
+                ).await()
+            }
+            latest.set(cur.copy(status = "timeout", resultText = reason))
+        }
+
+        val result = suspendCancellableCoroutine { cont ->
+            var reg: ListenerRegistration? = null
+            var watchdog: Job? = null
+            fun finish(info: RemoteCommandInfo) {
+                if (!finished.compareAndSet(false, true)) return
+                runCatching { reg?.remove() }
+                watchdog?.cancel()
+                _activeCommand.value = info
+                if (cont.isActive) cont.resume(info)
+            }
+            reg = docRef.addSnapshotListener { snap, _ ->
+                if (snap == null || !snap.exists()) return@addSnapshotListener
+                val st = snap.getString("status") ?: "pending"
+                val info = RemoteCommandInfo(
+                    id = docRef.id, targetName = target.deviceName, prompt = prompt, status = st,
+                    progress = snap.getString("progress").orEmpty(),
+                    resultText = snap.getString("resultText").orEmpty(),
+                )
+                latest.set(info)
+                if (st == "done" || st == "error" || st == "timeout" || st == "cancelled") finish(info)
+                else runCatching { onUpdate(info) }
+            }
+            watchdog = ui.launch {
+                delay(25_000L)
+                if (finished.get()) return@launch
+                if (latest.get().status == "pending") {
+                    val fresh = runCatching { docRef.get().await() }.getOrNull()
+                    val st = fresh?.getString("status") ?: latest.get().status
+                    if (st == "pending") {
+                        markTimeout("${target.deviceName}이(가) 응답하지 않아. 그 기기에서 NEXUS 앱이 열려 있는지, 같은 계정으로 로그인돼 있는지, 원격 제어 인증이 켜져 있는지 확인해줘.")
+                        finish(latest.get())
+                        return@launch
+                    }
+                }
+                // 실행 중인데 16분 넘게 끝나지 않으면 실패 처리 (대상 기기의 에이전트 제한 15분)
+                delay(16 * 60_000L)
+                if (!finished.get() && latest.get().status == "running") {
+                    markTimeout("${target.deviceName}에서 작업이 제한 시간 안에 끝나지 않았어.")
+                    finish(latest.get())
+                }
+            }
+            cont.invokeOnCancellation {
+                runCatching { reg?.remove() }
+                watchdog?.cancel()
+            }
+        }
+        _activeCommand.value = result
+        return result
+    }
+
+    // ─────────────────────────── 원격 제어: 받기 ───────────────────────────
+
+    private fun startCommandListener(uid: String) {
+        commandListener?.remove()
+        commandListener = db.collection("nexus_commands")
+            .whereEqualTo("uid", uid)
+            .whereEqualTo("targetDeviceId", deviceId)
+            .whereEqualTo("status", "pending")
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    _syncStatus.value = "원격 명령 수신 오류: ${err.message?.take(100)}"
+                    return@addSnapshotListener
+                }
+                snap?.documents?.forEach { doc ->
+                    val prompt = doc.getString("prompt").orEmpty()
+                    if (handledCommands.add(doc.id)) {
+                        ui.launch { receiveCommand(doc.id, prompt, doc.getString("fromDeviceName").orEmpty()) }
+                    }
+                }
+            }
+    }
+
+    private suspend fun receiveCommand(id: String, prompt: String, fromName: String) {
+        // 메일 코드 인증을 마친 기기만 원격 명령을 받는다
+        if (!app.settings.remoteTrusted) {
+            handledCommands.remove(id)
+            return
+        }
+        if (prompt.isBlank()) {
+            runCatching { db.collection("nexus_commands").document(id).set(mapOf("status" to "error", "resultText" to "빈 명령"), SetOptions.merge()).await() }
+            return
+        }
+        commandMutex.withLock {
+            // 다른 작업 중이면 끝날 때까지 잠깐 기다린다
+            if (app.agent.state.value.running) {
+                withTimeoutOrNull(120_000L) { app.agent.state.first { !it.running } }
+            }
+            val started = System.currentTimeMillis()
+            runCatching {
+                db.collection("nexus_commands").document(id)
+                    .set(mapOf("status" to "running", "startedAt" to started, "progress" to "명령을 분석하는 중"), SetOptions.merge()).await()
+            }
+            _incoming.value = RemoteCommandInfo(id = id, targetName = app.settings.deviceName, prompt = prompt, status = "running")
+            val progressJob = ui.launch {
+                var last = ""
+                app.agent.state.collect { s ->
+                    if (!s.running) return@collect
+                    val line = buildString {
+                        append(s.status.ifBlank { "실행 중" })
+                        if (s.thought.isNotBlank() && s.thought != s.status) append(" · ").append(s.thought)
+                        if (s.progress.isNotBlank()) append(" · ").append(s.progress)
+                    }.replace(Regex("\\s+"), " ").take(180)
+                    if (line.isNotBlank() && line != last) {
+                        last = line
+                        runCatching {
+                            db.collection("nexus_commands").document(id).set(mapOf("progress" to line), SetOptions.merge())
+                        }
+                    }
+                }
+            }
+            val outcome = try {
+                app.agent.runRemote(prompt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AgentEngine.RemoteOutcome(false, "오류: ${e.message?.take(200)}")
+            } finally {
+                progressJob.cancel()
+            }
+            val end = System.currentTimeMillis()
+            runCatching {
+                db.collection("nexus_commands").document(id).set(
+                    mapOf(
+                        "status" to if (outcome.ok) "done" else "error",
+                        "resultText" to outcome.text.take(4000),
+                        "progress" to "",
+                        "finishedAt" to end,
+                    ),
+                    SetOptions.merge(),
+                ).await()
+            }
+            _incoming.value = null
+        }
+    }
+}

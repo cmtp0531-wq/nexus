@@ -63,7 +63,8 @@ enum class Screen(val title: String, val depth: Int) {
     PREFS("음성·동작", 2),
     MEMORY("기억", 2),
     HISTORY("기록", 2),
-    TASKS("작업 단계", 2);
+    TASKS("작업 단계", 2),
+    CLOUD("구글 계정 · 원격 제어", 2);
 
     val parent: Screen get() = when (this) { HOME, SETTINGS -> HOME; else -> SETTINGS }
 }
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumeTick.intValue++
         app.router.prewarm()
+        app.sync.onForeground()
     }
 
     override fun onDestroy() {
@@ -174,6 +176,7 @@ fun NexusRoot(activity: MainActivity) {
                     Screen.MEMORY -> MemoryScreen(activity)
                     Screen.HISTORY -> HistoryScreen(activity) { screen = it }
                     Screen.TASKS -> TasksScreen(activity)
+                    Screen.CLOUD -> CloudScreen(activity)
                     Screen.HOME -> {}
                 }
             }

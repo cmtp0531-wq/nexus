@@ -1,6 +1,7 @@
 package com.nexus.agent.data
 
 import android.content.Context
+import android.os.Build
 import com.nexus.agent.ai.ChainItem
 import com.nexus.agent.ai.CustomProvider
 import com.nexus.agent.ai.Providers
@@ -18,7 +19,27 @@ class Settings(context: Context) {
 
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version
-    private fun bump() { _version.value = _version.value + 1 }
+
+    /** 설정이 바뀔 때마다 Firebase 동기화에 알린다 (클라우드에서 받아 적용하는 중에는 FirebaseSync 가 무시) */
+    var onChange: (() -> Unit)? = null
+    private fun bump() { _version.value = _version.value + 1; onChange?.invoke() }
+
+    // ───────── 기기 (동기화 대상 아님) ─────────
+
+    /** 이 기기를 부를 이름. 기본값은 기기 모델명 (예: SM-X810) */
+    var deviceName: String
+        get() = p.getString("device_name", null)?.takeIf { it.isNotBlank() } ?: defaultDeviceName()
+        set(v) { p.edit().putString("device_name", v.trim().take(40)).apply(); _version.value = _version.value + 1 }
+
+    /** 이 기기에서 메일 인증 코드를 확인해 원격 제어를 켰는지 (기기별 값, 동기화 안 함) */
+    var remoteTrusted: Boolean
+        get() = p.getBoolean("remote_trusted", false)
+        set(v) { p.edit().putBoolean("remote_trusted", v).apply(); _version.value = _version.value + 1 }
+
+    /** 마지막으로 클라우드와 맞춘 시각 (충돌 시 누가 최신인지 판단) */
+    var localUpdatedAt: Long
+        get() = p.getLong("cloud_updated_at", 0L)
+        set(v) { p.edit().putLong("cloud_updated_at", v).apply() }
 
     // ───────── AI 모델 ─────────
 
@@ -139,6 +160,67 @@ class Settings(context: Context) {
      */
     fun personalityInstruction(): String = buildPersonalityInstruction(personalityPreset, personalityCustom)
 
+    // ───────── 클라우드 동기화용 스냅샷 ─────────
+
+    /** 현재 설정 전체를 스냅샷으로 뽑는다 (기기 이름·ID·신뢰 상태는 제외). 키는 SecureStore 가 따로 붙인다. */
+    fun snapshot(keys: Map<String, String> = emptyMap()): SettingsSnapshot {
+        val catalogs = mutableMapOf<String, String>()
+        p.all.forEach { (k, v) ->
+            if (k.startsWith("catalog_") && v is String) catalogs[k.removePrefix("catalog_")] = v
+        }
+        val chainRaw = p.getString("chain", null) ?: JSONArray().also { arr ->
+            Providers.recommendedChain().forEach { arr.put(it.toJson()) }
+        }.toString()
+        return SettingsSnapshot(
+            routingMode = routingMode,
+            singleModelKey = singleModelKey,
+            chainJson = chainRaw,
+            customProvidersJson = p.getString("custom_providers", null) ?: "[]",
+            maxSteps = maxSteps,
+            sendScreenshot = sendScreenshot,
+            settleMs = settleMs,
+            showOverlay = showOverlay,
+            returnToAppWhenDone = returnToAppWhenDone,
+            voiceFeedback = voiceFeedback,
+            continuousVoice = continuousVoice,
+            ttsEngine = ttsEngine,
+            elevenVoiceId = elevenVoiceId,
+            elevenModelId = elevenModelId,
+            speechRate = speechRate,
+            personalityPreset = personalityPreset,
+            personalityCustom = personalityCustom,
+            catalogs = catalogs,
+            keys = keys,
+        )
+    }
+
+    /** 클라우드에서 받은 스냅샷을 한 번에 적용한다 (값 범위는 다시 다듬는다) */
+    fun applySnapshot(s: SettingsSnapshot) {
+        val c = s.sanitized()
+        val e = p.edit()
+        e.putString("routing_mode", c.routingMode)
+        e.putString("single_model", c.singleModelKey)
+        if (SettingsSnapshot.isJsonArray(c.chainJson)) e.putString("chain", c.chainJson)
+        if (SettingsSnapshot.isJsonArray(c.customProvidersJson)) e.putString("custom_providers", c.customProvidersJson)
+        e.putInt("max_steps", c.maxSteps)
+        e.putBoolean("send_screenshot", c.sendScreenshot)
+        e.putInt("settle_ms", c.settleMs)
+        e.putBoolean("show_overlay", c.showOverlay)
+        e.putBoolean("return_to_app", c.returnToAppWhenDone)
+        e.putString("voice_feedback", c.voiceFeedback)
+        e.putBoolean("continuous_voice", c.continuousVoice)
+        e.putString("tts_engine", c.ttsEngine)
+        e.putString("eleven_voice", c.elevenVoiceId)
+        e.putString("eleven_model", c.elevenModelId)
+        e.putFloat("speech_rate", c.speechRate)
+        e.putString("personality_preset", c.personalityPreset)
+        e.putString("personality_custom", c.personalityCustom)
+        p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
+        c.catalogs.forEach { (id, json) -> if (runCatching { JSONObject(json) }.isSuccess) e.putString("catalog_$id", json) }
+        e.apply()
+        bump()
+    }
+
     // ───────── 모델 목록 캐시 ─────────
 
     fun cachedCatalog(providerId: String): JSONObject? =
@@ -184,6 +266,9 @@ class Settings(context: Context) {
         const val SETTLE_MS_MIN = 50
         const val SETTLE_MS_MAX = 5000
         fun clampSettleMs(v: Int): Int = v.coerceIn(SETTLE_MS_MIN, SETTLE_MS_MAX)
+
+        /** 처음 실행했을 때의 기기 이름: 제조사 모델명 (예: SM-X810) */
+        fun defaultDeviceName(): String = runCatching { Build.MODEL }.getOrNull()?.takeIf { it.isNotBlank() } ?: "내 기기"
 
         const val PERSONALITY_DEFAULT = "default"
         const val PERSONALITY_FRIENDLY = "friendly"
