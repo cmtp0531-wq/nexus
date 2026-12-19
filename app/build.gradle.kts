@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -8,8 +10,15 @@ plugins {
 // 서명 키: GitHub Actions 가 환경변수로 넘겨준다.
 // 값이 없으면(로컬 빌드 등) 디버그 키로 서명해서 그대로 설치할 수 있게 한다.
 val releaseStoreFile = System.getenv("NEXUS_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
-// CI 는 run_number 를 넘겨준다 (1.0.14 -> 14). 로컬 빌드 기본값은 14.
-val buildVersionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 14)
+// 버전은 저장소 루트의 version.properties 한 곳에서 정한다 (예: versionCode=14 -> 1.0.14).
+// CI 가 NEXUS_VERSION_CODE 를 넘겨주면 그 값을 우선 쓴다.
+val versionProps = Properties().apply {
+    val f = rootProject.file("version.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val buildVersionCode = System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull()
+    ?: versionProps.getProperty("versionCode")?.trim()?.toIntOrNull()
+    ?: 14
 
 android {
     namespace = "com.nexus.agent"
