@@ -56,7 +56,7 @@ import java.util.Locale
 @Composable
 fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
     val context = LocalContext.current
-    val draft = remember(screen) { StudioHandoff.take() }
+    val draft = remember(screen) { StudioHandoff.peek() }
     var source by remember(screen) { mutableStateOf(draft?.source ?: defaultSource(screen)) }
     var artifactName by remember(screen) { mutableStateOf(draft?.name ?: if (screen == Screen.CODE) "untitled.html" else "") }
     var preview by remember(screen) { mutableStateOf(draft?.preview ?: false) }
@@ -65,7 +65,10 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
     var artifacts by remember { mutableStateOf(emptyList<File>()) }
 
     fun refresh() { artifacts = listArtifacts(context) }
-    LaunchedEffect(screen) { refresh() }
+    LaunchedEffect(screen) {
+        if (draft != null) StudioHandoff.clear()
+        refresh()
+    }
 
     fun save() {
         if (source.isBlank()) { status = "저장할 내용이 없어요"; return }

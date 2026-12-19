@@ -26,11 +26,11 @@ object StudioHandoff {
 
     fun put(value: StudioDraft) { draft = value }
 
-    fun take(): StudioDraft? {
-        val d = draft
-        draft = null
-        return d
-    }
+    /** 화면이 새로 그려질 때 읽기만 한다 (구성이 취소됐다 다시 그려져도 초안을 잃지 않게). */
+    fun peek(): StudioDraft? = draft
+
+    /** 화면이 실제로 초안을 받아 간 뒤 지운다. */
+    fun clear() { draft = null }
 }
 
 /** ```lang ... ``` 코드 블록과 일반 글을 순서대로 나눈다. 닫히지 않은 마지막 블록도 코드로 본다. */
