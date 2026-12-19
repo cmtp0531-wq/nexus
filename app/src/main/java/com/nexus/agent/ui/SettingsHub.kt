@@ -1,26 +1,46 @@
 package com.nexus.agent.ui
 
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
+import com.nexus.agent.agent.AgnesApi
 import com.nexus.agent.agent.NexusAccessibilityService
+import kotlinx.coroutines.delay
 
-/** 설정 첫 화면: Claude 톤 카드로 묶은 깔끔한 목록 (1.0.21) */
+/** 1.0.23 — 설정 첫 화면: 맨 위 Agnes API 키(연결하기 직행 대상) + 계정·작업공간·에이전트 설정 */
 @Composable
 fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     val app = activity.app
@@ -39,35 +59,104 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             else -> "자동 · ${n}개"
         }
     }
+    val scroll = rememberScrollState()
+    val agnesFocus = remember { FocusRequester() }
+    var agnesKey by remember { mutableStateOf("") }
+    var agnesHighlight by remember { mutableStateOf(false) }
+    val hasAgnes = remember(keyVer) { app.secure.has(AgnesApi.KEY_NAME) }
+    val maskedAgnes = remember(keyVer) { app.secure.masked(AgnesApi.KEY_NAME) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ClaudePageHeader("설정", "계정·AI 엔진·권한·대화 설정을 한곳에서 정리해요.")
-        GroupBox {
-            GroupRow(
-                Glyph.CLOUD, NexusColors.Cyan, "구글 계정 · 동기화 · 원격 제어",
-                when {
-                    account == null -> "로그인 필요"
-                    remoteTrusted -> account!!.email.substringBefore('@') + " · 인증됨"
-                    else -> account!!.email.substringBefore('@')
-                },
-            ) { go(Screen.CLOUD) }
-            GroupRow(Glyph.SPARKLE, NexusColors.Accent, "AI 엔진", engine) { go(Screen.MODELS) }
-            GroupRow(
-                Glyph.TOUCH, if (connected) NexusColors.Green else NexusColors.Red,
-                "화면 제어 권한", if (connected) "켜짐" else "꺼짐", divider = false,
-            ) { go(Screen.DEVICE) }
+    // 동영상·이미지 탭의 "API 연결하기" 로 들어오면 Agnes 칸으로 스크롤 + 포커스 + 강조
+    LaunchedEffect(Unit) {
+        if (SettingsFocus.consume("agnes")) {
+            agnesHighlight = true
+            runCatching { scroll.animateScrollTo(0) }
+            delay(200)
+            runCatching { agnesFocus.requestFocus() }
+            delay(2600)
+            agnesHighlight = false
         }
-        GroupBox {
-            GroupRow(Glyph.WAVE, NexusColors.Amber, "에이전트 이름·성격·음성", "${app.settings.agentNameOr()} · ${app.settings.personalityLabel()}") { go(Screen.PREFS) }
-            GroupRow(Glyph.BOOK, NexusColors.Violet, "기억", "${memory.size}개") { go(Screen.MEMORY) }
-            GroupRow(Glyph.CLOCK, NexusColors.Cyan, "작업 기록", "${history.size}개") { go(Screen.HISTORY) }
-            GroupRow(Glyph.LIST, NexusColors.Dim, "최근 작업 단계", divider = false) { go(Screen.TASKS) }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 28.dp)) {
+            ClaudePageHeader("설정", "API 키 · 계정 · 작업공간 · 에이전트 설정을 한곳에서 정리해요.")
+
+            // ── Agnes AI API 키 (동영상·이미지 탭에서 바로 연결하러 오는 곳) ──
+            val cardShape = RoundedCornerShape(14.dp)
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    .border(if (agnesHighlight) 1.dp else 0.6.dp, if (agnesHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
+                    .padding(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MonoIconBox(Glyph.KEY, size = 32.dp, icon = 16.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Agnes AI · API 키", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                            if (hasAgnes) Badge("연결됨 $maskedAgnes", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
+                        }
+                        Text("동영상 agnes-video-2.5-flash · 이미지 agnes-image-2.5-flash (같은 키)", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                Spacer(Modifier.height(7.dp))
+                Text(AgnesApi.FREE_NOTE, color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.5.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = agnesKey, onValueChange = { agnesKey = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(agnesFocus),
+                    singleLine = true,
+                    placeholder = { Text("Agnes API 키 붙여넣기", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ClaudeButton("저장", {
+                        val v = agnesKey.trim()
+                        if (v.isNotBlank()) { app.secure.put(AgnesApi.KEY_NAME, v); agnesKey = ""; activity.toast("Agnes AI 키를 저장했어요") }
+                    }, primary = true, glyph = Glyph.CHECK, enabled = agnesKey.isNotBlank())
+                    if (hasAgnes) ClaudeButton("삭제", { app.secure.put(AgnesApi.KEY_NAME, null); activity.toast("Agnes 키를 삭제했어요") }, compact = true)
+                    ClaudeButton("발급 페이지", {
+                        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AgnesApi.KEY_URL))) }
+                    }, compact = true, glyph = Glyph.LINK)
+                }
+            }
+
+            GroupBox {
+                GroupRow(Glyph.CLOUD, NexusColors.Cyan, "구글 계정 · 동기화 · 원격 제어",
+                    when {
+                        account == null -> "로그인 필요"
+                        remoteTrusted -> account!!.email.substringBefore('@') + " · 인증됨"
+                        else -> account!!.email.substringBefore('@')
+                    },
+                ) { go(Screen.CLOUD) }
+                GroupRow(Glyph.SPARKLE, NexusColors.Accent, "AI 엔진", engine) { go(Screen.MODELS) }
+                GroupRow(
+                    Glyph.TOUCH, if (connected) NexusColors.Green else NexusColors.Red,
+                    "화면 제어 권한", if (connected) "켜짐" else "꺼짐", divider = false,
+                ) { go(Screen.DEVICE) }
+            }
+            GroupBox {
+                GroupRow(Glyph.PROJECT, NexusColors.Dim, "프로젝트", "${app.projects.items.collectAsState().value.size}개") { go(Screen.PROJECTS) }
+                GroupRow(Glyph.LIBRARY, NexusColors.Dim, "라이브러리", "${app.library.items.collectAsState().value.size}개") { go(Screen.LIBRARY) }
+                GroupRow(Glyph.PLUGIN, NexusColors.Dim, "플러그인", "${app.plugins.states.collectAsState().value.count { it.value }}개 켜짐") { go(Screen.PLUGINS) }
+                GroupRow(Glyph.SCHEDULE, NexusColors.Dim, "예약", "${app.schedules.items.collectAsState().value.count { it.enabled }}개 켜짐", divider = false) { go(Screen.SCHEDULES) }
+            }
+            GroupBox {
+                GroupRow(Glyph.WAVE, NexusColors.Amber, "에이전트 이름·성격·음성", "${app.settings.agentNameOr()} · ${app.settings.personalityLabel()}") { go(Screen.PREFS) }
+                GroupRow(Glyph.BOOK, NexusColors.Violet, "기억", "${memory.size}개") { go(Screen.MEMORY) }
+                GroupRow(Glyph.CLOCK, NexusColors.Cyan, "작업 기록", "${history.size}개") { go(Screen.HISTORY) }
+                GroupRow(Glyph.LIST, NexusColors.Dim, "최근 작업 단계", divider = false) { go(Screen.TASKS) }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "NOX ${BuildConfig.VERSION_NAME}",
+                color = NexusColors.Faint, fontSize = 11.5.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
+            )
         }
-        Spacer(Modifier.height(18.dp))
-        Text(
-            "NOX ${BuildConfig.VERSION_NAME}",
-            color = NexusColors.Faint, fontSize = 12.sp, textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-        )
     }
 }

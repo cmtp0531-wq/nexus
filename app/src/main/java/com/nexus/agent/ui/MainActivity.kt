@@ -55,7 +55,7 @@ import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
 import com.nexus.agent.voice.SpeechInput
 
-/** 화면 목록. depth 는 전환 애니메이션 방향을 정하는 데 쓴다. (1.0.21 — 작업공간 4개로 정리) */
+/** 화면 목록. depth 는 전환 애니메이션 방향을 정하는 데 쓴다. (1.0.23 — 12대 메뉴) */
 enum class Screen(val title: String, val depth: Int) {
     HOME("NOX", 0),
     SETTINGS("설정", 1),
@@ -66,12 +66,20 @@ enum class Screen(val title: String, val depth: Int) {
     HISTORY("기록", 2),
     TASKS("작업 단계", 2),
     CLOUD("구글 계정 · 원격 제어", 2),
-    CODE("코딩 작업실", 1),
+    CODE("코딩", 1),
     ARTIFACTS("아티팩트 보관함", 1),
-    CAMERA("라이브 카메라", 1);
+    CAMERA("라이브 카메라", 1),
+    SEARCH("채팅 검색", 1),
+    PROJECTS("프로젝트", 1),
+    LIBRARY("라이브러리", 1),
+    VIDEO("동영상", 1),
+    IMAGE("이미지", 1),
+    AGENT("에이전트", 1),
+    SCHEDULES("예약", 1),
+    PLUGINS("플러그인", 1);
 
     val parent: Screen get() = when (this) {
-        HOME, SETTINGS, CODE, ARTIFACTS, CAMERA -> HOME
+        HOME, SETTINGS, CODE, ARTIFACTS, CAMERA, SEARCH, PROJECTS, LIBRARY, VIDEO, IMAGE, AGENT, SCHEDULES, PLUGINS -> HOME
         else -> SETTINGS
     }
 }
@@ -253,6 +261,14 @@ fun NexusRoot(activity: MainActivity) {
                     Screen.CODE -> StudioScreen(activity, s, go)
                     Screen.ARTIFACTS -> StudioScreen(activity, s, go)
                     Screen.CAMERA -> CameraLiveScreen(activity)
+                    Screen.SEARCH -> SearchScreen(activity, go)
+                    Screen.PROJECTS -> ProjectsScreen(activity, go)
+                    Screen.LIBRARY -> LibraryScreen(activity, go)
+                    Screen.VIDEO -> VideoScreen(activity, go)
+                    Screen.IMAGE -> ImageScreen(activity, go)
+                    Screen.AGENT -> AgentScreen(activity, go)
+                    Screen.SCHEDULES -> SchedulesScreen(activity)
+                    Screen.PLUGINS -> PluginsScreen(activity, go)
                     Screen.HOME -> {}
                 }
             }
@@ -266,18 +282,18 @@ fun SubPage(screen: Screen, parent: Screen, onBack: () -> Unit, content: @Compos
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.clip(RoundedCornerShape(50)).bouncyClick(onClick = onBack).padding(end = 12.dp, top = 2.dp, bottom = 2.dp),
+                Modifier.clip(RoundedCornerShape(50)).bouncyClick(onClick = onBack).padding(end = 10.dp, top = 1.dp, bottom = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(38.dp).clip(CircleShape).background(NexusColors.Panel2)
-                        .border(1.dp, NexusColors.Line, CircleShape),
+                    Modifier.size(34.dp).clip(CircleShape).background(NexusColors.Panel2)
+                        .border(0.6.dp, NexusColors.Hairline, CircleShape),
                     contentAlignment = Alignment.Center,
-                ) { GlyphIcon(Glyph.BACK, NexusColors.Text, size = 18.dp) }
-                Spacer(Modifier.width(10.dp))
+                ) { GlyphIcon(Glyph.BACK, NexusColors.Text, size = 16.dp) }
+                Spacer(Modifier.width(9.dp))
                 Text(
                     if (parent == Screen.HOME) "홈" else parent.title,
-                    color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    color = NexusColors.Text.copy(alpha = 0.85f), fontSize = 13.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp,
                 )
             }
         }

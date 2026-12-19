@@ -440,11 +440,14 @@ object DeviceTools {
         return from to to
     }
 
-    /** 결과 문서를 Download/NEXUS 폴더에 저장한다. */
+    /** 결과 문서를 Download/NEXUS 폴더에 저장한다. 코딩 외 문서는 라이브러리에도 자동으로 모은다. */
     fun saveFile(ctx: Context, name: String, content: String): Pair<Boolean, String> {
         val safe = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "nexus_${System.currentTimeMillis()}.txt" }
             .let { if (it.contains('.')) it else "$it.txt" }
-        return writeBytes(ctx, safe, content.toByteArray(Charsets.UTF_8), ext = safe.substringAfterLast('.', "txt").lowercase())
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val res = writeBytes(ctx, safe, bytes, ext = safe.substringAfterLast('.', "txt").lowercase())
+        if (res.first) runCatching { (ctx.applicationContext as? NexusApp)?.library?.addBytes(bytes, safe, "NOX 문서") }
+        return res
     }
 
     /**
@@ -463,6 +466,8 @@ object DeviceTools {
             return false to "DOCX 생성 실패: ${e.message}"
         }
         val saved = writeBytes(ctx, safe, bytes, ext = "docx")
+        // 1.0.23 — AI가 만든 .docx 는 다운로드와 함께 라이브러리에도 자동 저장
+        if (saved.first) runCatching { (ctx.applicationContext as? NexusApp)?.library?.addBytes(bytes, safe, "NOX 문서") }
         if (!saved.first || !open) return saved
         val path = saved.second.removePrefix("저장 완료:").trim()
         val (ok, msg) = openFile(ctx, path)

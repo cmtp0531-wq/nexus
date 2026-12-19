@@ -158,6 +158,8 @@ data class ChatSession(
     val messages: List<com.nexus.agent.agent.ChatItem>,
     val createdAt: Long,
     val updatedAt: Long,
+    /** 1.0.23 — 프로젝트 안에서 시작한 대화면 그 프로젝트 id (지시사항·참고 자료가 자동 적용된다) */
+    val projectId: Long? = null,
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray()
@@ -177,6 +179,7 @@ data class ChatSession(
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
             .put("createdAt", createdAt).put("updatedAt", updatedAt)
+            .also { o -> projectId?.let { o.put("projectId", it) } }
     }
 
     companion object {
@@ -217,6 +220,7 @@ data class ChatSession(
                 messages = messages,
                 createdAt = o.optLong("createdAt"),
                 updatedAt = o.optLong("updatedAt"),
+                projectId = o.optLong("projectId", 0L).takeIf { it > 0L },
             )
         }
 
@@ -285,11 +289,20 @@ class ChatSessionStore(context: Context) {
     }
 
     @Synchronized
-    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis()): ChatSession {
-        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now)
+    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId)
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }
         save()
         setActive(s.id)
+        return s
+    }
+
+    /** 1.0.23 — 예약 실행 결과처럼 보고 있지 않는 곳에 대화방을 만들 때 (현재 대화방은 그대로 둔다) */
+    @Synchronized
+    fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId)
+        _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }.take(100)
+        save()
         return s
     }
 

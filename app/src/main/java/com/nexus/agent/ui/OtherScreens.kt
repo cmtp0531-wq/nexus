@@ -85,7 +85,11 @@ fun TasksScreen(activity: MainActivity) {
             items(state.steps, key = { it.n }) { StepCard(it) }
         }
         if (state.running) {
-            Button(onClick = { activity.app.agent.stop() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("■ 긴급 중지") }
+            Button(onClick = { activity.app.agent.stop() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                GlyphIcon(Glyph.STOP, NexusColors.Text, size = 13.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("긴급 중지")
+            }
         }
     }
 }
@@ -361,7 +365,11 @@ fun SettingsScreen(activity: MainActivity) {
                 FilterChip(selected = s.ttsEngine == "elevenlabs", onClick = { s.ttsEngine = "elevenlabs" }, label = { Text("ElevenLabs") })
             }
             Spacer(Modifier.height(6.dp))
-            OutlinedButton(onClick = { app.speaker.say("안녕하세요. 저는 ${app.settings.agentNameOr()} 입니다. 무엇을 도와드릴까요?") }) { Text("▶ 미리 듣기") }
+            OutlinedButton(onClick = { app.speaker.say("안녕하세요. 저는 ${app.settings.agentNameOr()} 입니다. 무엇을 도와드릴까요?") }) {
+                GlyphIcon(Glyph.PLAY, NexusColors.Text, size = 12.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("미리 듣기")
+            }
             if (ttsErr.isNotBlank()) Text(ttsErr, color = NexusColors.Amber, fontSize = 12.sp)
         }
 

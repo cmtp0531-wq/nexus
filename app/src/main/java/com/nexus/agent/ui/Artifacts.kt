@@ -142,8 +142,9 @@ fun safeArtifactName(raw: String, fallbackExt: String = "html"): String {
 
 fun artifactsDir(context: Context): File = File(context.filesDir, "nexus_artifacts").apply { mkdirs() }
 
+/** 1.0.23 — 아티팩트 보관함은 오직 코딩 결과물(HTML/CSS/JS/SVG/코드 파일)만 보여 준다 */
 fun listArtifacts(context: Context): List<File> =
-    artifactsDir(context).listFiles()?.filter { it.isFile && !it.name.startsWith(".") }
+    artifactsDir(context).listFiles()?.filter { it.isFile && !it.name.startsWith(".") && com.nexus.agent.data.LibraryCodec.isCodeArtifact(it.name) }
         ?.sortedByDescending { it.lastModified() } ?: emptyList()
 
 /** 아티팩트를 기기 안에 저장하고 실제 저장된 파일 이름을 돌려준다. */

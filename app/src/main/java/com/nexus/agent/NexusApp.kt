@@ -2,13 +2,19 @@ package com.nexus.agent
 
 import android.app.Application
 import com.nexus.agent.agent.AgentEngine
+import com.nexus.agent.agent.AgnesClient
 import com.nexus.agent.ai.ModelCatalog
 import com.nexus.agent.ai.ModelRouter
 import com.nexus.agent.data.ChatSessionStore
 import com.nexus.agent.data.HistoryStore
+import com.nexus.agent.data.LibraryStore
 import com.nexus.agent.data.MemoryStore
+import com.nexus.agent.data.PluginStore
+import com.nexus.agent.data.ProjectStore
+import com.nexus.agent.data.ScheduleStore
 import com.nexus.agent.data.SecureStore
 import com.nexus.agent.data.Settings
+import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.sync.FirebaseSync
 import com.nexus.agent.voice.Speaker
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +52,13 @@ class NexusApp : Application() {
     lateinit var agent: AgentEngine; private set
     lateinit var sync: FirebaseSync; private set
 
+    // ── 1.0.23 새 저장소 ──
+    lateinit var library: LibraryStore; private set
+    lateinit var projects: ProjectStore; private set
+    lateinit var schedules: ScheduleStore; private set
+    lateinit var plugins: PluginStore; private set
+    lateinit var agnes: AgnesClient; private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -57,12 +70,20 @@ class NexusApp : Application() {
         catalog = ModelCatalog(this)
         router = ModelRouter(this)
         speaker = Speaker(this)
+        library = LibraryStore(this)
+        projects = ProjectStore(this)
+        schedules = ScheduleStore(this)
+        plugins = PluginStore(this)
+        agnes = AgnesClient(this)
         agent = AgentEngine(this)
         sync = FirebaseSync(this)
         // 설정·API 키가 바뀔 때마다 같은 계정의 다른 기기로 자동 동기화 (로그인 전이면 로컬에만 반영)
         settings.onChange = { sync.scheduleUpload() }
         secure.onChange = { sync.scheduleUpload() }
         sync.start()
+        // 예약 알림 채널 + 켜진 예약 알람 다시 걸기 (앱 업데이트·강제 종료 후 알람이 사라지는 것 대비)
+        runCatching { ScheduleAlarm.ensureChannel(this) }
+        runCatching { ScheduleAlarm.rescheduleAll(this, schedules) }
     }
 
     companion object {

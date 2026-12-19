@@ -21,7 +21,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** 외부 아이콘 라이브러리 없이 선으로 그리는 둥근 아이콘들 */
-enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH, CODE, ARTIFACT, CAMERA, CAMERA_OFF, REMOTE, PHONE, COPY, REFRESH, ATTACH, SEARCH }
+enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH, CODE, ARTIFACT, CAMERA, CAMERA_OFF, REMOTE, PHONE, COPY, REFRESH, ATTACH, SEARCH,
+    // 1.0.23 — 12대 메뉴·미디어·플러그인용 통일 모노크롬 라인 아이콘
+    PROJECT, LIBRARY, PHOTO, VIDEO, PLAY, SCHEDULE, PLUGIN, AGENT, KEY, SCISSORS, SHARE, DOWNLOAD, GLOBE, MAIL, LINK, CONTACT, CLIPBOARD, GITHUB, DOC, PENCIL, PIN, SUN }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -190,6 +192,136 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
         Glyph.SEARCH -> {
             drawCircle(color, w * 0.28f, Offset(w * 0.44f, h * 0.42f), style = st)
             line(0.64f, 0.64f, 0.84f, 0.84f)
+        }
+        // ── 1.0.23 ──
+        Glyph.PROJECT -> {
+            val p = Path()
+            p.moveTo(w * 0.14f, h * 0.30f); p.lineTo(w * 0.42f, h * 0.30f); p.lineTo(w * 0.50f, h * 0.40f)
+            p.lineTo(w * 0.86f, h * 0.40f); p.lineTo(w * 0.86f, h * 0.80f); p.lineTo(w * 0.14f, h * 0.80f); p.close()
+            drawPath(p, color, style = st)
+        }
+        Glyph.LIBRARY -> {
+            // 겹쳐진 카드 세 장 (보관함)
+            drawRoundRect(color, Offset(w * 0.26f, h * 0.16f), Size(w * 0.58f, h * 0.52f), CornerRadius(w * 0.09f), style = st)
+            line(0.18f, 0.28f, 0.18f, 0.72f); line(0.18f, 0.72f, 0.62f, 0.72f)
+            line(0.26f, 0.82f, 0.74f, 0.82f); line(0.74f, 0.82f, 0.82f, 0.74f)
+        }
+        Glyph.PHOTO -> {
+            drawRoundRect(color, Offset(w * 0.14f, h * 0.22f), Size(w * 0.72f, h * 0.58f), CornerRadius(w * 0.10f), style = st)
+            drawCircle(color, w * 0.055f, Offset(w * 0.34f, h * 0.40f))
+            val p = Path()
+            p.moveTo(w * 0.20f, h * 0.74f); p.lineTo(w * 0.42f, h * 0.52f); p.lineTo(w * 0.56f, h * 0.64f)
+            p.lineTo(w * 0.68f, h * 0.56f); p.lineTo(w * 0.82f, h * 0.72f)
+            drawPath(p, color, style = st)
+        }
+        Glyph.VIDEO -> {
+            drawRoundRect(color, Offset(w * 0.12f, h * 0.24f), Size(w * 0.76f, h * 0.52f), CornerRadius(w * 0.12f), style = st)
+            val p = Path()
+            p.moveTo(w * 0.42f, h * 0.38f); p.lineTo(w * 0.64f, h * 0.50f); p.lineTo(w * 0.42f, h * 0.62f); p.close()
+            drawPath(p, color)
+        }
+        Glyph.PLAY -> {
+            val p = Path()
+            p.moveTo(w * 0.30f, h * 0.20f); p.lineTo(w * 0.80f, h * 0.50f); p.lineTo(w * 0.30f, h * 0.80f); p.close()
+            drawPath(p, color)
+        }
+        Glyph.SCHEDULE -> {
+            drawRoundRect(color, Offset(w * 0.16f, h * 0.26f), Size(w * 0.68f, h * 0.58f), CornerRadius(w * 0.10f), style = st)
+            line(0.16f, 0.44f, 0.84f, 0.44f)
+            line(0.34f, 0.16f, 0.34f, 0.32f); line(0.66f, 0.16f, 0.66f, 0.32f)
+            listOf(0.34f, 0.50f, 0.66f).forEach { x -> drawCircle(color, sw * 0.85f, Offset(w * x, h * 0.60f)) }
+        }
+        Glyph.PLUGIN -> {
+            line(0.36f, 0.14f, 0.36f, 0.34f); line(0.64f, 0.14f, 0.64f, 0.34f)
+            drawRoundRect(color, Offset(w * 0.28f, h * 0.34f), Size(w * 0.44f, h * 0.28f), CornerRadius(w * 0.10f), style = st)
+            line(0.50f, 0.62f, 0.50f, 0.86f)
+        }
+        Glyph.AGENT -> {
+            drawRoundRect(color, Offset(w * 0.14f, h * 0.28f), Size(w * 0.72f, h * 0.46f), CornerRadius(w * 0.14f), style = st)
+            line(0.50f, 0.14f, 0.50f, 0.28f); drawCircle(color, w * 0.035f, Offset(w * 0.50f, h * 0.13f))
+            drawCircle(color, w * 0.035f, Offset(w * 0.36f, h * 0.51f)); drawCircle(color, w * 0.035f, Offset(w * 0.64f, h * 0.51f))
+            line(0.40f, 0.63f, 0.60f, 0.63f)
+        }
+        Glyph.KEY -> {
+            drawCircle(color, w * 0.12f, Offset(w * 0.30f, h * 0.50f), style = st)
+            line(0.42f, 0.50f, 0.86f, 0.50f)
+            line(0.70f, 0.50f, 0.70f, 0.64f); line(0.82f, 0.50f, 0.82f, 0.62f)
+        }
+        Glyph.SCISSORS -> {
+            line(0.30f, 0.18f, 0.60f, 0.62f); line(0.70f, 0.18f, 0.40f, 0.62f)
+            drawCircle(color, w * 0.085f, Offset(w * 0.32f, h * 0.73f), style = st)
+            drawCircle(color, w * 0.085f, Offset(w * 0.68f, h * 0.73f), style = st)
+        }
+        Glyph.SHARE -> {
+            drawCircle(color, w * 0.06f, Offset(w * 0.72f, h * 0.24f), style = st)
+            drawCircle(color, w * 0.06f, Offset(w * 0.28f, h * 0.50f), style = st)
+            drawCircle(color, w * 0.06f, Offset(w * 0.72f, h * 0.76f), style = st)
+            line(0.33f, 0.47f, 0.67f, 0.28f); line(0.33f, 0.53f, 0.67f, 0.72f)
+        }
+        Glyph.DOWNLOAD -> {
+            line(0.50f, 0.16f, 0.50f, 0.62f); line(0.32f, 0.44f, 0.50f, 0.62f); line(0.68f, 0.44f, 0.50f, 0.62f)
+            val p = Path(); p.moveTo(w * 0.18f, h * 0.66f); p.lineTo(w * 0.18f, h * 0.82f); p.lineTo(w * 0.82f, h * 0.82f); p.lineTo(w * 0.82f, h * 0.66f)
+            drawPath(p, color, style = st)
+        }
+        Glyph.GLOBE -> {
+            drawCircle(color, w * 0.37f, Offset(w * 0.50f, h * 0.50f), style = st)
+            drawOval(color, Offset(w * 0.33f, h * 0.13f), Size(w * 0.34f, h * 0.74f), style = st)
+            line(0.14f, 0.50f, 0.86f, 0.50f)
+        }
+        Glyph.MAIL -> {
+            drawRoundRect(color, Offset(w * 0.12f, h * 0.26f), Size(w * 0.76f, h * 0.48f), CornerRadius(w * 0.08f), style = st)
+            val p = Path(); p.moveTo(w * 0.16f, h * 0.32f); p.lineTo(w * 0.50f, h * 0.54f); p.lineTo(w * 0.84f, h * 0.32f)
+            drawPath(p, color, style = st)
+        }
+        Glyph.LINK -> {
+            drawRoundRect(color, Offset(w * 0.14f, h * 0.41f), Size(w * 0.36f, h * 0.20f), CornerRadius(w * 0.10f), style = st)
+            drawRoundRect(color, Offset(w * 0.50f, h * 0.41f), Size(w * 0.36f, h * 0.20f), CornerRadius(w * 0.10f), style = st)
+            line(0.42f, 0.51f, 0.58f, 0.51f)
+        }
+        Glyph.CONTACT -> {
+            drawCircle(color, w * 0.14f, Offset(w * 0.50f, h * 0.32f), style = st)
+            drawArc(color, 200f, 140f, false, Offset(w * 0.18f, h * 0.48f), Size(w * 0.64f, h * 0.56f), style = Stroke(sw, cap = StrokeCap.Round))
+        }
+        Glyph.CLIPBOARD -> {
+            drawRoundRect(color, Offset(w * 0.22f, h * 0.20f), Size(w * 0.56f, h * 0.64f), CornerRadius(w * 0.08f), style = st)
+            drawRoundRect(color, Offset(w * 0.38f, h * 0.12f), Size(w * 0.24f, h * 0.13f), CornerRadius(w * 0.05f), style = st)
+            line(0.34f, 0.48f, 0.66f, 0.48f); line(0.34f, 0.62f, 0.58f, 0.62f)
+        }
+        Glyph.GITHUB -> {
+            drawCircle(color, w * 0.07f, Offset(w * 0.32f, h * 0.24f), style = st)
+            drawCircle(color, w * 0.07f, Offset(w * 0.32f, h * 0.74f), style = st)
+            drawCircle(color, w * 0.07f, Offset(w * 0.68f, h * 0.42f), style = st)
+            line(0.32f, 0.31f, 0.32f, 0.67f)
+            val p = Path(); p.moveTo(w * 0.32f, h * 0.38f); p.quadraticTo(w * 0.32f, h * 0.46f, w * 0.62f, h * 0.44f)
+            drawPath(p, color, style = st)
+        }
+        Glyph.DOC -> {
+            val p = Path()
+            p.moveTo(w * 0.26f, h * 0.12f); p.lineTo(w * 0.60f, h * 0.12f); p.lineTo(w * 0.76f, h * 0.28f)
+            p.lineTo(w * 0.76f, h * 0.88f); p.lineTo(w * 0.26f, h * 0.88f); p.close()
+            drawPath(p, color, style = st)
+            line(0.60f, 0.12f, 0.60f, 0.28f); line(0.60f, 0.28f, 0.76f, 0.28f)
+            line(0.36f, 0.48f, 0.66f, 0.48f); line(0.36f, 0.62f, 0.66f, 0.62f); line(0.36f, 0.76f, 0.56f, 0.76f)
+        }
+        Glyph.PENCIL -> {
+            val p = Path()
+            p.moveTo(w * 0.22f, h * 0.78f); p.lineTo(w * 0.28f, h * 0.60f); p.lineTo(w * 0.66f, h * 0.22f)
+            p.lineTo(w * 0.78f, h * 0.34f); p.lineTo(w * 0.40f, h * 0.72f); p.close()
+            drawPath(p, color, style = st)
+            line(0.60f, 0.28f, 0.72f, 0.40f)
+        }
+        Glyph.PIN -> {
+            drawCircle(color, w * 0.16f, Offset(w * 0.50f, h * 0.38f), style = st)
+            drawCircle(color, w * 0.05f, Offset(w * 0.50f, h * 0.38f))
+            line(0.40f, 0.50f, 0.50f, 0.86f); line(0.60f, 0.50f, 0.50f, 0.86f)
+        }
+        Glyph.SUN -> {
+            drawCircle(color, w * 0.16f, Offset(w * 0.50f, h * 0.50f), style = st)
+            for (i in 0 until 8) {
+                val a = Math.toRadians((i * 45).toDouble())
+                val c = cos(a).toFloat(); val s = sin(a).toFloat()
+                line(0.50f + c * 0.26f, 0.50f + s * 0.26f, 0.50f + c * 0.38f, 0.50f + s * 0.38f)
+            }
         }
     }
 }

@@ -34,6 +34,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 
 # 행동
 직접 실행: search_web{"query"} · fetch_page{"url"}|{"urls":[...최대 3개 동시]} · open_app{"name"} · open_url{"url"} · read_calendar{"start","days"} · add_event{"title","start","end","location","description"} · set_alarm{"hour","minute","message"} · set_timer{"seconds","message"} · list_files{"folder","ext"} · read_file{"path","pages"} · save_file{"name","content"} · save_docx{"name","title","content","open"}(.docx 워드 문서를 Download/NEXUS 에 바로 생성) · open_file{"path"}(저장된 파일을 뷰어로 열기) · remember{"text"}
+플러그인 도구: get_weather{"place"}(실시간 날씨) · search_contacts{"query"}(연락처) · get_location{}(내 위치) · read_clipboard{}(클립보드) · github{"query"|"repo"}(GitHub 조회) · generate_image{"prompt","ratio","size"}(Agnes 이미지 생성 → 라이브러리) · make_video{"prompt","seconds","aspect_ratio"}(Agnes 동영상 생성 → 라이브러리)
 화면 조작: click{"id"} · long_click{"id"} · type{"id","text","submit","append"} · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율, 번호 없을 때만) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · wait{"ms"}
 종료: done{"answer"} · fail{"reason"}
 
@@ -136,6 +137,8 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
         "search_web", "fetch_page", "open_app", "open_url", "read_calendar", "add_event", "set_alarm", "set_timer",
         "list_files", "read_file", "save_file", "save_docx", "open_file", "remember", "click", "long_click", "type", "scroll", "tap", "swipe",
         "back", "home", "recents", "notifications", "wait", "done", "fail",
+        // 1.0.23 — 플러그인 도구
+        "get_weather", "search_contacts", "get_location", "read_clipboard", "github", "generate_image", "make_video",
     )
 
     private val metaKeys = setOf("thought", "action", "actions", "confirm", "plan", "progress", "summary", "mood")

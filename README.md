@@ -7,6 +7,18 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.2.0 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.23 — 12대 메뉴 · Agnes 동영상/이미지 · 플러그인
+
+- **동영상 탭 (Agnes AI 단일 엔진, `agnes-video-2.5-flash`)**: `POST https://apihub.agnes-ai.com/v1/videos` + `GET https://apihub.agnes-ai.com/agnesapi?video_id=…&model_name=agnes-video-2.5-flash`. 4~12초 · 720P · 16:9/9:16/1:1 · `text`/`keyframe`/`reference` 모드. 키가 없으면 안내 카드 + **API 연결하기** → 설정의 Agnes 칸으로 바로 이동·포커스. 생성 후 **구간 자르기(MediaExtractor+MediaMuxer) · 프레임 추출(MediaMetadataRetriever) · 공유 · 저장**, 주요 프레임을 비전 모델에 보내 **AI 피드백 → 개선 프롬프트로 재생성 / 키프레임 이어 생성**, 결과는 라이브러리에 자동 저장.
+- **이미지 탭 (Agnes AI, `agnes-image-2.5-flash`)**: `POST /v1/images/generations`, 비율·화질(1K/2K)·참고 이미지 편집, 결과는 라이브러리에 자동 저장.
+- **라이브러리 vs 아티팩트 보관함 분리**: 아티팩트 보관함(`nexus_artifacts`)은 코딩 결과물(HTML/CSS/JS/SVG/코드)만. 라이브러리(`nexus_library`)는 사용자가 준 자료·첨부 파일 + AI가 만든 코딩 외 결과물(이미지·동영상·`.docx` 문서 등)을 한곳에서 미리보기·공유·재활용.
+- **채팅검색**: 모든 대화방 제목·메시지 본문을 실시간 키워드 검색, 누르면 그 대화방으로 점프.
+- **프로젝트**: Claude Projects처럼 이름·지시사항(시스템 프롬프트)·참고 자료 파일을 가진 폴더. 그 안에서 새 대화를 시작하면 지시사항과 자료 맥락이 자동 적용.
+- **예약**: AlarmManager + BroadcastReceiver + 알림. 한 번/매일/평일/주말 반복, 지정 시각에 백그라운드 실행 후 결과를 `예약 · 제목` 대화방에 저장 (재부팅 후 재등록, 웹훅 플러그인으로 결과 전송).
+- **플러그인 허브**: 기본(웹 검색·실시간 날씨(Open-Meteo 무키)·캘린더·알람/타이머·연락처/위치/클립보드·`.docx` 생성·화면 조작·GitHub) + 확장(Agnes 이미지/동영상·Gmail·웹훅). 켜고 끄기, 키 연결 상태, 설정 바로가기, 채팅·에이전트 자동 도구 호출(`get_weather`·`github`·`search_contacts`·`get_location`·`read_clipboard`·`generate_image`·`make_video`).
+- **에이전트·코딩·원격·설정**: 기존 채팅 코딩(4단계 추론→Artifact 카드), 피클식 전화 음성 통화(650ms 저지연), 화면 조작 에이전트, Firebase 기기 간 원격 제어, Google 로그인 동기화를 그대로 통합. 설정 맨 위에 Agnes API 키 입력 칸.
+- **UI**: 1.0.23 전면 타이포그래피 슬림화(제목 19~20sp SemiBold, 카드 제목 14.5sp Medium, 채팅 본문 14sp/행간 21sp, 라벨 11.5~12sp, 자간 −0.15~−0.4sp). 48dp 헤더, 42~46dp 입력 캡슐, 슬림 칩, 100% 모노크롬 Canvas 벡터 아이콘(이모지 없음).
+
 ## APK 받기 (빌드는 GitHub 이 함)
 
 `main` 브랜치에 커밋이 올라가면 GitHub Actions 가 APK 를 만들어 두 곳에 올립니다.
