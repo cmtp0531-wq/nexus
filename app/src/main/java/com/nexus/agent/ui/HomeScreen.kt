@@ -114,10 +114,18 @@ private val suggestions = listOf(
 @Composable
 fun EmoIcon(mood: Mood, modifier: Modifier = Modifier, live: Boolean = true) {
     val frame = remember { mutableLongStateOf(0L) }
+    // 표정 모핑: Mood 가 바뀌면 눈 모양이 부드럽게 늘며 변한다 (1.0.18)
+    val dtS = remember { mutableFloatStateOf(1f / 60f) }
+    val morph = remember { FaceMorph() }
     if (live) {
         LaunchedEffect(Unit) {
+            var last = 0L
             while (true) {
-                withInfiniteAnimationFrameNanos { frame.longValue = it }
+                withInfiniteAnimationFrameNanos { now ->
+                    if (last > 0L) dtS.floatValue = ((now - last) / 1e9f).coerceIn(0f, 0.05f)
+                    last = now
+                    frame.longValue = now
+                }
             }
         }
     }
@@ -131,6 +139,7 @@ fun EmoIcon(mood: Mood, modifier: Modifier = Modifier, live: Boolean = true) {
                     mood = mood, t = t, eyeOpen = EmoRobotRenderer.autoBlink(t),
                     lookX = sin(t * 1.05f) * 0.30f, lookY = 0.04f,
                     speech = 0.28f + 0.18f * abs(sin(t * 4f)),
+                    dt = dtS.floatValue, morph = morph,
                 ),
             )
         }

@@ -25,6 +25,7 @@ import android.widget.TextView
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ui.EmoFaceState
 import com.nexus.agent.ui.EmoRobotRenderer
+import com.nexus.agent.ui.FaceMorph
 import com.nexus.agent.ui.MainActivity
 import com.nexus.agent.ui.Mood
 import kotlinx.coroutines.Dispatchers
@@ -431,6 +432,9 @@ private class EmoBadgeView(context: Context) : View(context) {
     private val startAt = SystemClock.uptimeMillis()
     var mood: Mood = Mood.WORKING
     private var ticking = false
+    // 표정 모핑 — 배지가 다시 그려질 때마다 지난 프레임 간격만큼 표정이 부드럽게 늘어난다 (1.0.18)
+    private val morph = FaceMorph()
+    private var lastDrawAt = 0L
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tick = object : Runnable {
         override fun run() {
@@ -456,7 +460,10 @@ private class EmoBadgeView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        val t = (SystemClock.uptimeMillis() - startAt) / 1000f
+        val nowAt = SystemClock.uptimeMillis()
+        val t = (nowAt - startAt) / 1000f
+        val dt = if (lastDrawAt > 0L) ((nowAt - lastDrawAt) / 1000f).coerceIn(0f, 0.2f) else 1f / 60f
+        lastDrawAt = nowAt
         val cx = w / 2f
         val cy = h / 2f
         val r = min(w, h) / 2f
@@ -487,6 +494,8 @@ private class EmoBadgeView(context: Context) : View(context) {
             eyeOpen = EmoRobotRenderer.autoBlink(t),
             squash = 0f,
             speech = 0.3f + 0.2f * kotlin.math.abs(sin(t * 4f)),
+            dt = dt,
+            morph = morph,
         )
         EmoRobotRenderer.draw(canvas, w, h, state)
         canvas.restore()

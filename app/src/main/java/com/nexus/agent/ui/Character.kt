@@ -63,6 +63,10 @@ private class Physics {
     val squash = Spring1()
     /** 말하기 입 벌림·리듬 */
     val mouth = Spring1()
+    /** 표정 모핑 — Mood 가 바뀔 때 눈 모양이 부드럽게 늘며 변한다 (1.0.18) */
+    val morph = FaceMorph()
+    /** 마지막 프레임 간격(초) — 모핑 스프링에 넘긴다 */
+    var dt = 1f / 60f
     var blinkAt = 2.6f
     var blinkT = -1f
     var wanderAt = 0f
@@ -158,6 +162,8 @@ fun NexiCharacter(
                 eyeOpen = ph.open,
                 squash = ph.squash.x,
                 speech = ph.mouth.x,
+                dt = ph.dt,
+                morph = ph.morph,
             )
             EmoRobotRenderer.draw(c.nativeCanvas, size.width, size.height, state)
         }
@@ -166,6 +172,7 @@ fun NexiCharacter(
 
 private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: Float, touch: Offset?, lookDown: Boolean) {
     ph.t += dt
+    ph.dt = dt
     val t = ph.t
     // 눈 깜빡임
     if (mood != Mood.SLEEPY) {
