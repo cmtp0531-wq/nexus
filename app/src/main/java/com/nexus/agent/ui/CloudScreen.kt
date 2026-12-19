@@ -12,14 +12,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -80,7 +78,7 @@ fun CloudScreen(activity: MainActivity) {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("구글 계정 · 동기화 · 원격 제어", "같은 구글 계정이면 설정·모델·API 키가 기기끼리 자동으로 같아지고, 다른 기기를 원격으로 조종할 수 있어요.")
+        ClaudePageHeader("구글 계정 · 동기화 · 원격 제어", "같은 구글 계정이면 설정·모델·API 키가 기기끼리 자동으로 같아지고, 다른 기기를 원격으로 조종할 수 있어요.")
 
         // ── 1. 구글 계정 & 동기화 ──
         SectionCard(
@@ -90,7 +88,7 @@ fun CloudScreen(activity: MainActivity) {
             if (account == null) {
                 Text("아직 로그인하지 않았어요. 로그인하면 이 기기의 설정·모델·API 키가 클라우드로 올라가고, 다른 기기에서 로그인만 하면 그대로 들어옵니다.", fontSize = 13.sp, color = NexusColors.Dim)
                 Spacer(Modifier.height(10.dp))
-                PillButton(if (signInBusy) "구글 로그인 중…" else "Google로 로그인", enabled = !signInBusy, onClick = {
+                ClaudeButton(if (signInBusy) "구글 로그인 중…" else "Google로 로그인", onClick = {
                     signInBusy = true
                     signInMsg = ""
                     scope.launch {
@@ -98,7 +96,7 @@ fun CloudScreen(activity: MainActivity) {
                             .onFailure { signInMsg = "로그인이 취소됐거나 실패했어요: ${it.message?.take(160)}" }
                         signInBusy = false
                     }
-                })
+                }, enabled = !signInBusy, primary = true)
                 if (signInMsg.isNotBlank()) {
                     Text(signInMsg, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -116,19 +114,19 @@ fun CloudScreen(activity: MainActivity) {
                 )
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !syncing, onClick = {
+                    ClaudeButton("지금 동기화", onClick = {
                         cmdMsg = ""
                         scope.launch {
                             runCatching { app.sync.syncNow() }
                                 .onFailure { cmdMsg = "동기화 실패: ${it.message?.take(160)}" }
                         }
-                    }) { Text("지금 동기화") }
-                    OutlinedButton(enabled = !syncing, onClick = {
+                    }, enabled = !syncing, primary = true)
+                    ClaudeButton("로그아웃", onClick = {
                         scope.launch {
                             runCatching { app.sync.signOut() }
                             signInMsg = ""
                         }
-                    }) { Text("로그아웃") }
+                    }, enabled = !syncing, primary = false)
                 }
                 if (cmdMsg.isNotBlank()) Text(cmdMsg, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 Text("설정을 바꾸면 1~2초 안에 자동으로 올라가고, 다른 기기가 바꾸면 이 기기에도 바로 반영됩니다.", fontSize = 12.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 8.dp))
@@ -141,15 +139,16 @@ fun CloudScreen(activity: MainActivity) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it.take(40) }, singleLine = true,
                     modifier = Modifier.weight(1f), label = { Text("기기 이름") },
+                    shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(enabled = name.isNotBlank() && name.trim() != s.deviceName, onClick = {
+                ClaudeButton("저장", onClick = {
                     scope.launch {
                         app.sync.updateDeviceName(name.trim())
                         name = s.deviceName
                         activity.toast("기기 이름을 저장했어요")
                     }
-                }) { Text("저장") }
+                }, enabled = name.isNotBlank() && name.trim() != s.deviceName, primary = true)
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -172,10 +171,10 @@ fun CloudScreen(activity: MainActivity) {
                 if (account == null) {
                     Text("구글 로그인을 먼저 해줘야 인증 코드를 보낼 수 있어요.", fontSize = 13.sp, color = NexusColors.Dim)
                 } else {
-                    Button(enabled = !authUi.busy, onClick = {
+                    ClaudeButton(if (authUi.sentTo == null) "메일로 인증 코드 받기" else "코드 다시 받기", onClick = {
                         code = ""
                         scope.launch { app.sync.requestAuthCode(activity) }
-                    }) { Text(if (authUi.sentTo == null) "메일로 인증 코드 받기" else "코드 다시 받기") }
+                    }, enabled = !authUi.busy, primary = true)
                     if (authUi.sentTo != null) {
                         Spacer(Modifier.height(8.dp))
                         Text("${authUi.sentTo} 로 보냈어요. 메일함에서 6자리 코드를 확인해줘.", fontSize = 13.sp, color = NexusColors.Dim)
@@ -187,11 +186,12 @@ fun CloudScreen(activity: MainActivity) {
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                 modifier = Modifier.weight(1f),
                                 label = { Text("6자리 코드") },
+                                shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Button(enabled = code.length == 6 && !authUi.busy, onClick = {
+                            ClaudeButton("확인", onClick = {
                                 scope.launch { app.sync.verifyAuthCode(code) }
-                            }) { Text("확인") }
+                            }, enabled = code.length == 6 && !authUi.busy, primary = true)
                         }
                     }
                 }
@@ -201,7 +201,7 @@ fun CloudScreen(activity: MainActivity) {
                     fontSize = 13.sp, color = NexusColors.Dim,
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(enabled = !authUi.busy, onClick = { scope.launch { app.sync.revokeTrust() } }) { Text("인증 해제") }
+                ClaudeButton("인증 해제", onClick = { scope.launch { app.sync.revokeTrust() } }, enabled = !authUi.busy, primary = false)
             }
             if (authUi.message.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -246,17 +246,20 @@ fun CloudScreen(activity: MainActivity) {
                     placeholder = { Text("예: 유튜브 열고 내가 좋아하는 노래 틀어줘") },
                     minLines = 1,
                     maxLines = 3,
+                    shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),
                 )
                 Spacer(Modifier.height(8.dp))
-                Button(
-                    enabled = target != null && prompt.isNotBlank() && !agentState.running,
+                ClaudeButton(
+                    "원격 명령 보내기",
                     onClick = {
                         if (target != null) {
                             app.agent.submitToDevice(target, prompt)
                             prompt = ""
                         }
                     },
-                ) { Text("원격 명령 보내기") }
+                    enabled = target != null && prompt.isNotBlank() && !agentState.running,
+                    primary = true,
+                )
                 if (target != null && !trusted) {
                     Text("보내려면 이 기기에서도 먼저 원격 제어 인증을 마쳐야 해요.", fontSize = 12.sp, color = NexusColors.Amber, modifier = Modifier.padding(top = 6.dp))
                 }

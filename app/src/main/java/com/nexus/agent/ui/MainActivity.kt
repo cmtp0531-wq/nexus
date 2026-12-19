@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.NexusApp
@@ -53,7 +55,7 @@ import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
 import com.nexus.agent.voice.SpeechInput
 
-/** 화면 목록. depth 는 전환 애니메이션 방향을 정하는 데 쓴다. */
+/** 화면 목록. depth 는 전환 애니메이션 방향을 정하는 데 쓴다. (1.0.21 — 작업공간 4개로 정리) */
 enum class Screen(val title: String, val depth: Int) {
     HOME("NOX", 0),
     SETTINGS("설정", 1),
@@ -64,16 +66,12 @@ enum class Screen(val title: String, val depth: Int) {
     HISTORY("기록", 2),
     TASKS("작업 단계", 2),
     CLOUD("구글 계정 · 원격 제어", 2),
-    CHAT("일반 채팅", 1),
-    ASSISTANT("AI 비서", 1),
     CODE("코딩 작업실", 1),
-    IMAGE("이미지 제작", 1),
     ARTIFACTS("아티팩트 보관함", 1),
-    CAMERA("라이브 카메라", 1),
-    REMOTE("원격 조종 작업공간", 1);
+    CAMERA("라이브 카메라", 1);
 
     val parent: Screen get() = when (this) {
-        HOME, SETTINGS, CHAT, ASSISTANT, CODE, IMAGE, ARTIFACTS, CAMERA, REMOTE -> HOME
+        HOME, SETTINGS, CODE, ARTIFACTS, CAMERA -> HOME
         else -> SETTINGS
     }
 }
@@ -158,7 +156,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun NexusRoot(activity: MainActivity) {
     var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
-    BackHandler(enabled = screen != Screen.HOME) { screen = screen.parent }
+    // 어디서 왔는지 — 사이드바에서 홈 → 원격 조종으로 바로 들어온 경우 뒤로 가면 홈으로 돌아간다 (1.0.21)
+    var prev by rememberSaveable { mutableStateOf(Screen.HOME) }
+    val go: (Screen) -> Unit = { target ->
+        if (target != screen) {
+            prev = screen
+            screen = target
+        }
+    }
+    val back: () -> Unit = {
+        val target = if (prev != screen) prev else screen.parent
+        prev = Screen.HOME
+        screen = target
+    }
+    BackHandler(enabled = screen != Screen.HOME) { back() }
     Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
         AnimatedContent(
             targetState = screen,
@@ -178,24 +189,21 @@ fun NexusRoot(activity: MainActivity) {
             },
             label = "nav",
         ) { s ->
-            if (s == Screen.HOME) HomeScreen(activity) { screen = it }
-            else SubPage(s, onBack = { screen = s.parent }) {
+            val parent = if (prev != s) prev else s.parent
+            if (s == Screen.HOME) HomeScreen(activity, go)
+            else SubPage(s, parent, onBack = back) {
                 when (s) {
-                    Screen.SETTINGS -> SettingsHub(activity) { screen = it }
+                    Screen.SETTINGS -> SettingsHub(activity, go)
                     Screen.MODELS -> ModelsScreen(activity)
                     Screen.DEVICE -> DeviceScreen(activity)
                     Screen.PREFS -> SettingsScreen(activity)
                     Screen.MEMORY -> MemoryScreen(activity)
-                    Screen.HISTORY -> HistoryScreen(activity) { screen = it }
+                    Screen.HISTORY -> HistoryScreen(activity, go)
                     Screen.TASKS -> TasksScreen(activity)
                     Screen.CLOUD -> CloudScreen(activity)
-                    Screen.CHAT -> StudioScreen(activity, s)
-                    Screen.ASSISTANT -> StudioScreen(activity, s)
-                    Screen.CODE -> StudioScreen(activity, s)
-                    Screen.IMAGE -> StudioScreen(activity, s)
-                    Screen.ARTIFACTS -> StudioScreen(activity, s)
+                    Screen.CODE -> StudioScreen(activity, s, go)
+                    Screen.ARTIFACTS -> StudioScreen(activity, s, go)
                     Screen.CAMERA -> CameraLiveScreen(activity)
-                    Screen.REMOTE -> CloudScreen(activity)
                     Screen.HOME -> {}
                 }
             }
@@ -205,18 +213,23 @@ fun NexusRoot(activity: MainActivity) {
 
 /** 하위 화면 틀: 왼쪽 위 둥근 뒤로 가기 + 가운데 정렬된 본문 */
 @Composable
-fun SubPage(screen: Screen, onBack: () -> Unit, content: @Composable () -> Unit) {
+fun SubPage(screen: Screen, parent: Screen, onBack: () -> Unit, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.clip(RoundedCornerShape(50)).bouncyClick(onClick = onBack).padding(end = 12.dp),
+                Modifier.clip(RoundedCornerShape(50)).bouncyClick(onClick = onBack).padding(end = 12.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(NexusColors.Panel2), contentAlignment = Alignment.Center) {
-                    GlyphIcon(Glyph.BACK, NexusColors.Text, size = 18.dp)
-                }
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(NexusColors.Panel2)
+                        .border(1.dp, NexusColors.Line, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { GlyphIcon(Glyph.BACK, NexusColors.Text, size = 18.dp) }
                 Spacer(Modifier.width(10.dp))
-                Text(screen.parent.title.let { if (screen.parent == Screen.HOME) "홈" else it }, color = NexusColors.Accent, fontSize = 16.sp)
+                Text(
+                    if (parent == Screen.HOME) "홈" else parent.title,
+                    color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                )
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {

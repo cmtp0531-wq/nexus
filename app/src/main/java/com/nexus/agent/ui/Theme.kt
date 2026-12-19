@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -176,15 +177,94 @@ fun PillButton(
     ) { Text(text, color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
 }
 
+/** Claude 앱처럼 정돈된 공통 카드: 얇은 1dp 보더 · 16dp 라운드 · 같은 여백 (1.0.21) */
+@Composable
+fun ClaudeCard(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(NexusColors.Panel)
+            .border(1.dp, NexusColors.Line, RoundedCornerShape(16.dp))
+            .padding(padding),
+        content = content,
+    )
+}
+
+/** 하위 화면 공통 상단 제목 (Claude 다크 톤) */
+@Composable
+fun ClaudePageHeader(
+    title: String,
+    subtitle: String = "",
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp), verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = NexusColors.Text, letterSpacing = (-0.3).sp)
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(subtitle, fontSize = 13.sp, color = NexusColors.Dim, lineHeight = 19.sp)
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(10.dp))
+            trailing()
+        }
+    }
+}
+
+/** Claude 톤 버튼: primary = 밝은 페일 미스트 채움, 아니면 얇은 1dp 보더 */
+@Composable
+fun ClaudeButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+    glyph: Glyph? = null,
+    compact: Boolean = false,
+) {
+    val shape = RoundedCornerShape(if (compact) 10.dp else 12.dp)
+    val alpha = if (enabled) 1f else 0.38f
+    val bg = if (primary) NexusColors.Mist else NexusColors.Panel2
+    val fg = if (primary) Color(0xFF0B101A) else NexusColors.Text
+    Row(
+        modifier.clip(shape).background(bg.copy(alpha = bg.alpha * alpha))
+            .border(1.dp, if (primary) Color.Transparent else NexusColors.Line.copy(alpha = alpha), shape)
+            .bouncyClick(enabled, onClick)
+            .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 7.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (glyph != null) {
+            GlyphIcon(glyph, fg.copy(alpha = alpha), size = if (compact) 13.dp else 15.dp)
+            Spacer(Modifier.width(if (compact) 5.dp else 7.dp))
+        }
+        Text(
+            text, color = fg.copy(alpha = alpha), fontSize = if (compact) 12.sp else 14.sp,
+            fontWeight = FontWeight.SemiBold, maxLines = 1,
+        )
+    }
+}
+
+/** Claude 톤 입력칸 색 */
+@Composable
+fun claudeFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = NexusColors.Text, unfocusedTextColor = NexusColors.Text,
+    focusedBorderColor = NexusColors.Accent, unfocusedBorderColor = NexusColors.Line,
+    focusedLabelColor = NexusColors.Accent, unfocusedLabelColor = NexusColors.Dim,
+    cursorColor = NexusColors.Mist,
+    focusedContainerColor = NexusColors.Panel2, unfocusedContainerColor = NexusColors.Panel2,
+    focusedPlaceholderColor = NexusColors.Faint, unfocusedPlaceholderColor = NexusColors.Faint,
+)
+
 @Composable
 fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
         modifier.fillMaxWidth().padding(vertical = 7.dp)
-            .clip(RoundedCornerShape(26.dp)).background(NexusColors.Panel)
-            .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(26.dp))
-            .padding(18.dp)
+            .clip(RoundedCornerShape(16.dp)).background(NexusColors.Panel)
+            .border(1.dp, NexusColors.Line, RoundedCornerShape(16.dp))
+            .padding(16.dp)
     ) {
-        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = NexusColors.Text)
+        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = NexusColors.Text)
         if (subtitle != null) {
             Spacer(Modifier.height(3.dp))
             Text(subtitle, fontSize = 13.sp, color = NexusColors.Dim, lineHeight = 18.sp)
@@ -194,13 +274,13 @@ fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Mo
     }
 }
 
-/** 애플 설정 앱처럼 묶인 목록 */
+/** 애플 설정 앱처럼 묶인 목록 (Claude 톤 1dp 보더 · 16dp 라운드) */
 @Composable
 fun GroupBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().padding(vertical = 8.dp)
-            .clip(RoundedCornerShape(24.dp)).background(NexusColors.Panel)
-            .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(24.dp)),
+        modifier.fillMaxWidth().padding(vertical = 6.dp)
+            .clip(RoundedCornerShape(16.dp)).background(NexusColors.Panel)
+            .border(1.dp, NexusColors.Line, RoundedCornerShape(16.dp)),
         content = content,
     )
 }
@@ -253,14 +333,14 @@ fun StatusDot(on: Boolean, label: String) {
     }
 }
 
-/** 애플식 큰 제목 */
+/** 화면 큰 제목 (Claude 다크 톤에 맞춰 28sp 로 정돈) */
 @Composable
 fun ScreenTitle(title: String, subtitle: String) {
-    Column(Modifier.padding(top = 4.dp, bottom = 12.dp)) {
-        Text(title, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = NexusColors.Text, letterSpacing = (-0.5).sp)
+    Column(Modifier.padding(top = 2.dp, bottom = 10.dp)) {
+        Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = NexusColors.Text, letterSpacing = (-0.4).sp)
         if (subtitle.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
-            Text(subtitle, fontSize = 14.sp, color = NexusColors.Dim, lineHeight = 20.sp)
+            Text(subtitle, fontSize = 13.sp, color = NexusColors.Dim, lineHeight = 19.sp)
         }
     }
 }

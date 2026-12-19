@@ -21,7 +21,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** 외부 아이콘 라이브러리 없이 선으로 그리는 둥근 아이콘들 */
-enum class Glyph { MIC, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH }
+enum class Glyph { MIC, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH, CODE, ARTIFACT, CAMERA, REMOTE }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -128,6 +128,26 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             drawCircle(color, w * 0.25f, Offset(w * 0.50f, h * 0.42f))
             drawCircle(color, w * 0.19f, Offset(w * 0.70f, h * 0.60f))
             drawRoundRect(color, Offset(w * 0.20f, h * 0.56f), Size(w * 0.62f, h * 0.23f), CornerRadius(h * 0.115f))
+        }
+        Glyph.CODE -> {
+            line(0.40f, 0.28f, 0.17f, 0.50f); line(0.17f, 0.50f, 0.40f, 0.72f)
+            line(0.60f, 0.28f, 0.83f, 0.50f); line(0.83f, 0.50f, 0.60f, 0.72f)
+            line(0.56f, 0.16f, 0.44f, 0.84f)
+        }
+        Glyph.ARTIFACT -> {
+            // 겹쳐진 카드 두 장
+            drawRoundRect(color, Offset(w * 0.32f, h * 0.32f), Size(w * 0.52f, h * 0.52f), CornerRadius(w * 0.12f), style = st)
+            line(0.18f, 0.18f, 0.66f, 0.18f); line(0.18f, 0.18f, 0.18f, 0.66f)
+        }
+        Glyph.CAMERA -> {
+            drawRoundRect(color, Offset(w * 0.13f, h * 0.30f), Size(w * 0.74f, h * 0.50f), CornerRadius(w * 0.12f), style = st)
+            drawCircle(color, w * 0.15f, Offset(w * 0.50f, h * 0.56f), style = st)
+            line(0.33f, 0.30f, 0.40f, 0.20f); line(0.40f, 0.20f, 0.60f, 0.20f); line(0.60f, 0.20f, 0.67f, 0.30f)
+        }
+        Glyph.REMOTE -> {
+            drawRoundRect(color, Offset(w * 0.12f, h * 0.17f), Size(w * 0.76f, h * 0.52f), CornerRadius(w * 0.10f), style = st)
+            line(0.50f, 0.69f, 0.50f, 0.84f)
+            line(0.33f, 0.84f, 0.67f, 0.84f)
         }
     }
 }

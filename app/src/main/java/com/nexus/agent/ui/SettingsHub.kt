@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.NexusAccessibilityService
 
-/** 설정 첫 화면: 애플 설정 앱처럼 두 묶음으로만 정리 */
+/** 설정 첫 화면: Claude 톤 카드로 묶은 깔끔한 목록 (1.0.21) */
 @Composable
 fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     val app = activity.app
@@ -41,7 +41,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("설정", "")
+        ClaudePageHeader("설정", "계정·AI 엔진·권한·대화 설정을 한곳에서 정리해요.")
         GroupBox {
             GroupRow(
                 Glyph.CLOUD, NexusColors.Cyan, "구글 계정 · 동기화 · 원격 제어",

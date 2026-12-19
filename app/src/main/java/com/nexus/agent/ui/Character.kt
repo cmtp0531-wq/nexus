@@ -222,7 +222,7 @@ fun NexiCharacter(
                 dt = ph.dt,
                 morph = ph.morph,
             )
-            EmoRobotRenderer.draw(c.nativeCanvas, size.width, size.height, state, drawBody = true)
+            EmoRobotRenderer.draw(c.nativeCanvas, size.width, size.height, state)
         }
     }
 }

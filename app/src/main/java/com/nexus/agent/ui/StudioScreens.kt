@@ -1,6 +1,5 @@
 package com.nexus.agent.ui
 
-import android.content.Context
 import android.net.Uri
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -8,47 +7,99 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.text.style.TextOverflow
-import com.nexus.agent.agent.NexusAccessibilityService
-import com.nexus.agent.agent.Role
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private fun studioCard(): Modifier = Modifier
-    .fillMaxWidth()
-    .background(NexusColors.Panel, RoundedCornerShape(22.dp))
-    .border(1.dp, NexusColors.Line, RoundedCornerShape(22.dp))
-    .padding(16.dp)
-
+/**
+ * 1.0.21 — Claude 앱처럼 정돈한 작업공간 (코딩 작업실 · 아티팩트 보관함).
+ * 얇은 1dp 보더 · 16dp 라운드 카드 · 같은 색 토큰(NexusColors) · 같은 헤더를 쓴다.
+ */
 @Composable
-fun StudioScreen(activity: MainActivity, screen: Screen) {
+fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
     val context = LocalContext.current
-    val app = activity.app
-    val chat by app.agent.chat.collectAsState()
-    val sessionsDir = remember { File(context.filesDir, "nexus_artifacts").apply { mkdirs() } }
-    var source by remember(screen) { mutableStateOf(defaultSource(screen)) }
-    var artifactName by remember { mutableStateOf("untitled.html") }
-    var preview by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("준비됨") }
-    var prompt by remember { mutableStateOf("") }
+    val draft = remember(screen) { StudioHandoff.take() }
+    var source by remember(screen) { mutableStateOf(draft?.source ?: defaultSource(screen)) }
+    var artifactName by remember(screen) { mutableStateOf(draft?.name ?: if (screen == Screen.CODE) "untitled.html" else "") }
+    var preview by remember(screen) { mutableStateOf(draft?.preview ?: false) }
+    var status by remember { mutableStateOf(if (draft != null) "${draft.name} 불러옴" else "") }
     var attached by remember { mutableStateOf<List<Pair<String, Uri>>>(emptyList()) }
-    var artifacts by remember { mutableStateOf(sessionsDir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()) }
+    var artifacts by remember { mutableStateOf(emptyList<File>()) }
+
+    fun refresh() { artifacts = listArtifacts(context) }
+    LaunchedEffect(screen) { refresh() }
+
+    fun save() {
+        if (source.isBlank()) { status = "저장할 내용이 없어요"; return }
+        artifactName = saveArtifact(context, artifactName, source)
+        refresh()
+        status = "저장됨"
+    }
+
+    fun openFileInEditor(f: File) {
+        val text = runCatching { f.readText() }.getOrNull() ?: return
+        StudioHandoff.put(StudioDraft(f.name, text, preview = isPreviewableExt(f.extension.lowercase())))
+        go(Screen.CODE)
+    }
+
+    fun openDraftInEditor() {
+        StudioHandoff.put(StudioDraft(artifactName, source, preview = true))
+        go(Screen.CODE)
+    }
+
+    fun openPreview(f: File) {
+        val text = runCatching { f.readText() }.getOrNull() ?: return
+        artifactName = f.name
+        source = text
+        preview = true
+        status = "${f.name} 미리보기"
+    }
+
+    fun deleteArtifact(f: File) {
+        runCatching { f.delete() }
+        if (artifactName == f.name) { preview = false; artifactName = ""; source = "" }
+        refresh()
+        status = "삭제됨"
+    }
+
     val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -56,214 +107,244 @@ fun StudioScreen(activity: MainActivity, screen: Screen) {
             attached = attached + (name to uri)
             if (screen == Screen.CODE) {
                 val text = runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
-                if (!text.isNullOrBlank() && (name.endsWith(".html", true) || name.endsWith(".js", true) || name.endsWith(".css", true) || name.endsWith(".txt", true))) {
+                if (!text.isNullOrBlank()) {
                     source = text
                     artifactName = name
+                    preview = false
                     status = "$name 불러옴"
                 }
             }
         }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(screen.title, color = NexusColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Text(screenSubtitle(screen), color = NexusColors.Dim, fontSize = 12.sp)
-            }
-            Text(status, color = NexusColors.Green, fontSize = 11.sp)
-        }
-
-        when (screen) {
-            Screen.CODE -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { openFile.launch(arrayOf("text/*", "application/javascript", "application/json")) }) { Text("파일 열기") }
-                    OutlinedButton(onClick = {
-                        val safeName = File(artifactName.ifBlank { "untitled.html" }).name
-                            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                        artifactName = safeName
-                        val f = File(sessionsDir, safeName)
-                        f.writeText(source)
-                        artifacts = sessionsDir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
-                        status = "로컬에 저장됨"
-                    }) { Text("저장") }
-                    Button(onClick = { preview = true; status = "미리보기 실행" }) { Text("실행") }
-                }
-                TextField(
+    when (screen) {
+        Screen.CODE -> Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ClaudePageHeader(
+                "코딩 작업실",
+                "HTML · CSS · JavaScript 를 편집하고 앱 안에서 바로 실행해요.",
+                trailing = { if (status.isNotBlank()) Badge(status, NexusColors.Green) },
+            )
+            ClaudeCard {
+                OutlinedTextField(
                     value = artifactName, onValueChange = { artifactName = it },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("파일 이름 (.html / .js)") },
-                    colors = studioFieldColors()
+                    label = { Text("파일 이름") },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = claudeFieldColors(),
                 )
-                Box(Modifier.fillMaxWidth().height(330.dp).background(Color(0xFF080B12), RoundedCornerShape(18.dp)).border(1.dp, NexusColors.Line, RoundedCornerShape(18.dp)).padding(12.dp)) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ClaudeButton("파일 열기", { openFile.launch(arrayOf("text/*", "application/javascript", "application/json")) }, primary = false, glyph = Glyph.ARTIFACT)
+                    ClaudeButton("저장", { save() }, primary = false)
+                    ClaudeButton("실행", { preview = true; status = "실행 결과" }, primary = true, glyph = Glyph.SPARKLE)
+                }
+            }
+
+            // 편집기 카드
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(NexusColors.Panel)
+                    .border(1.dp, NexusColors.Line, RoundedCornerShape(16.dp))
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.CODE, NexusColors.Accent, size = 16.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        artifactName.ifBlank { "untitled.html" }, color = NexusColors.Text, fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    Text("${source.count { it == '\n' } + 1}줄", color = NexusColors.Faint, fontSize = 11.sp)
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(NexusColors.Line))
+                Box(Modifier.fillMaxWidth().height(320.dp).background(Color(0xFF0A0D16)).padding(14.dp)) {
                     BasicTextField(
                         value = source, onValueChange = { source = it },
                         modifier = Modifier.fillMaxSize(),
-                        textStyle = androidx.compose.ui.text.TextStyle(color = Color(0xFFE1E7F2), fontSize = 13.sp, lineHeight = 19.sp),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(NexusColors.Cyan)
-                    )
-                }
-                if (preview) {
-                    Text("실행 결과", color = NexusColors.Text, fontWeight = FontWeight.SemiBold)
-                    AndroidView(
-                        modifier = Modifier.fillMaxWidth().height(420.dp).background(Color.White, RoundedCornerShape(16.dp)),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                webViewClient = WebViewClient()
-                                loadDataWithBaseURL("https://nexus.local/", previewHtml(source, artifactName), "text/html", "UTF-8", null)
-                            }
-                        },
-                        update = { it.loadDataWithBaseURL("https://nexus.local/", previewHtml(source, artifactName), "text/html", "UTF-8", null) }
+                        textStyle = TextStyle(color = Color(0xFFE1E7F2), fontSize = 13.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace),
+                        cursorBrush = SolidColor(NexusColors.Mist),
                     )
                 }
             }
-            Screen.ARTIFACTS -> {
-                Text("내 기기에 저장된 실행 가능한 결과물", color = NexusColors.Dim, fontSize = 13.sp)
-                if (artifacts.isEmpty()) Text("아직 저장된 아티팩트가 없습니다.", color = NexusColors.Dim)
-                artifacts.forEach { f ->
-                    Row(studioCard(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(f.name, color = NexusColors.Text, fontWeight = FontWeight.SemiBold)
-                            Text("${f.length()} bytes · ${f.extension.uppercase()}", color = NexusColors.Dim, fontSize = 11.sp)
-                        }
-                        TextButton(onClick = {
-                            artifactName = f.name
-                            source = f.readText()
-                            preview = true
-                            status = "아티팩트 불러옴"
-                        }) { Text("실행") }
-                        TextButton(onClick = { f.delete(); artifacts = sessionsDir.listFiles()?.filter { it.isFile } ?: emptyList() }) { Text("삭제") }
+
+            if (preview) {
+                ClaudeCard(padding = 12.dp) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 15.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("실행 결과", color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        ClaudeButton("닫기", { preview = false }, primary = false, compact = true)
+                    }
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, NexusColors.Line, RoundedCornerShape(12.dp))) {
+                        WebPreview(previewHtml(source, artifactName), Modifier.fillMaxWidth().height(420.dp))
                     }
                 }
-                if (preview) {
-                    Text("아티팩트 실행 결과 · $artifactName", color = NexusColors.Text, fontWeight = FontWeight.SemiBold)
-                    AndroidView(
-                        modifier = Modifier.fillMaxWidth().height(440.dp).background(Color.White, RoundedCornerShape(16.dp)),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                webViewClient = WebViewClient()
-                                loadDataWithBaseURL("https://nexus.local/", previewHtml(source, artifactName), "text/html", "UTF-8", null)
-                            }
-                        },
-                        update = { it.loadDataWithBaseURL("https://nexus.local/", previewHtml(source, artifactName), "text/html", "UTF-8", null) }
-                    )
-                }
             }
-            Screen.IMAGE -> {
-                Text("이미지 제작 프롬프트", color = NexusColors.Text, fontWeight = FontWeight.SemiBold)
-                Text("이미지 생성 엔진 연결 전까지 프롬프트와 참고 파일을 정리하는 작업공간으로 제공됩니다.", color = NexusColors.Dim, fontSize = 12.sp)
-                TextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp), label = { Text("만들 이미지 설명") }, colors = studioFieldColors())
-                Button(onClick = { status = if (prompt.isBlank()) "프롬프트를 입력하세요" else "프롬프트 작성 완료" }, enabled = prompt.isNotBlank()) { Text("프롬프트 정리") }
-            }
-            Screen.ASSISTANT, Screen.CHAT -> {
-                Text(if (screen == Screen.ASSISTANT) "기기 작업과 일정·정보를 처리하는 NEXUS 비서" else "일반 대화 공간", color = NexusColors.Dim, fontSize = 13.sp)
-                Column(
-                    Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 440.dp)
-                        .background(NexusColors.Panel, RoundedCornerShape(18.dp)).padding(12.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (chat.isEmpty()) Text("대화를 시작해 보세요.", color = NexusColors.Dim, fontSize = 13.sp)
-                    chat.takeLast(24).forEach { item ->
-                        val mine = item.role == Role.USER
-                        Column(
-                            Modifier.fillMaxWidth().background(
-                                if (mine) NexusColors.Panel3 else NexusColors.Panel2,
-                                RoundedCornerShape(14.dp)
-                            ).padding(11.dp)
-                        ) {
-                            Text(if (mine) "나" else if (item.role == Role.SYSTEM) "시스템" else "NEXUS", color = NexusColors.Accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            Text(item.text, color = NexusColors.Text, fontSize = 13.sp)
-                        }
-                    }
-                }
-                TextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp), label = { Text("메시지") }, colors = studioFieldColors())
-                Button(onClick = {
-                    if (prompt.isNotBlank()) {
-                        val textAttachments = attached.mapNotNull { (name, uri) ->
-                            if (name.endsWith(".txt", true) || name.endsWith(".md", true) || name.endsWith(".json", true) || name.endsWith(".kt", true) || name.endsWith(".js", true) || name.endsWith(".html", true)) {
-                                runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(12000) } }.getOrNull()?.let { "첨부 파일 $name 내용:\n$it" }
-                            } else null
-                        }
-                        app.agent.submit((prompt + if (textAttachments.isNotEmpty()) "\n\n" + textAttachments.joinToString("\n\n") else "").take(30000))
-                        prompt = ""
-                        status = "NEXUS 대화에 전송됨"
-                    }
-                }, enabled = prompt.isNotBlank()) { Text("전송") }
-            }
-            Screen.REMOTE -> {
-                val connected by NexusAccessibilityService.connected.collectAsState()
-                Text("현재 태블릿의 접근성 서비스 기반 조작 작업공간", color = NexusColors.Dim, fontSize = 13.sp)
-                Row(studioCard(), verticalAlignment = Alignment.CenterVertically) {
+
+            ClaudeCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("접근성 서비스", color = NexusColors.Text, fontWeight = FontWeight.SemiBold)
-                        Text(if (connected) "연결됨" else "연결되지 않음", color = if (connected) NexusColors.Green else NexusColors.Amber, fontSize = 12.sp)
+                        Text("첨부 파일", color = NexusColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text(
+                            if (attached.isEmpty()) "문서·코드 파일을 열어 내용을 불러올 수 있어요" else "${attached.size}개 첨부됨",
+                            color = NexusColors.Dim, fontSize = 12.sp,
+                        )
                     }
-                    TextButton(onClick = { activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("설정 열기") }
+                    ClaudeButton("파일 첨부", { openFile.launch(arrayOf("*/*")) }, primary = false)
                 }
-                Text("조작할 내용을 자연어로 입력하면 NEXUS 에이전트가 기존 권한·확인 절차에 따라 실행합니다.", color = NexusColors.Dim, fontSize = 12.sp)
-                TextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp), label = { Text("이 기기에서 수행할 작업") }, colors = studioFieldColors())
-                Button(onClick = {
-                    if (prompt.isNotBlank()) {
-                        app.agent.submit("현재 기기에서 다음 작업을 수행해 줘: $prompt")
-                        prompt = ""
-                        status = "작업 요청 전송됨"
-                    }
-                }, enabled = prompt.isNotBlank()) { Text("작업 요청") }
-                Text("원격 네트워크를 통한 다른 기기 제어는 별도 페어링·인증 서버가 필요하며, 이 화면은 현재 기기 제어용입니다.", color = NexusColors.Amber, fontSize = 12.sp)
+                attached.forEach { (name, _) ->
+                    Text(
+                        "• $name", color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
             }
-            else -> Unit
         }
 
-        Row(studioCard(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("첨부 파일", color = NexusColors.Text, fontWeight = FontWeight.SemiBold)
-                Text(if (attached.isEmpty()) "문서·코드·이미지를 추가할 수 있습니다." else "${attached.size}개 첨부됨", color = NexusColors.Dim, fontSize = 11.sp)
+        Screen.ARTIFACTS -> Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ClaudePageHeader(
+                "아티팩트 보관함",
+                "저장한 코드와 실행 결과물을 다시 열어 실행하거나 편집할 수 있어요.",
+                trailing = { if (artifacts.isNotEmpty()) Badge("${artifacts.size}개", NexusColors.Accent) },
+            )
+
+            if (preview && artifactName.isNotBlank() && source.isNotBlank()) {
+                ClaudeCard(padding = 12.dp) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlyphIcon(Glyph.ARTIFACT, NexusColors.Cyan, size = 15.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            artifactName, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                        ClaudeButton("편집", { openDraftInEditor() }, primary = false, compact = true, glyph = Glyph.CODE)
+                        Spacer(Modifier.width(6.dp))
+                        ClaudeButton("닫기", { preview = false }, primary = false, compact = true)
+                    }
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, NexusColors.Line, RoundedCornerShape(12.dp))) {
+                        WebPreview(previewHtml(source, artifactName), Modifier.fillMaxWidth().height(420.dp))
+                    }
+                }
             }
-            OutlinedButton(onClick = { openFile.launch(arrayOf("*/*")) }) { Text("파일 첨부") }
+
+            if (artifacts.isEmpty()) {
+                ClaudeCard {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel2)
+                                .border(1.dp, NexusColors.Line, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) { GlyphIcon(Glyph.ARTIFACT, NexusColors.Dim, size = 24.dp) }
+                        Spacer(Modifier.height(12.dp))
+                        Text("아직 저장된 아티팩트가 없어요", color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "채팅에서 코드가 담긴 아티팩트 카드를 열거나\n코딩 작업실에서 저장하면 여기에 모여요.",
+                            color = NexusColors.Dim, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 18.sp,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        ClaudeButton("코딩 작업실 열기", { go(Screen.CODE) }, primary = false, glyph = Glyph.CODE)
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    artifacts.forEach { f ->
+                        val ext = f.extension.lowercase()
+                        val canPreview = isPreviewableExt(ext)
+                        ClaudeCard(padding = 14.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).background(NexusColors.Cyan.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) { GlyphIcon(if (canPreview) Glyph.ARTIFACT else Glyph.CODE, NexusColors.Cyan, size = 20.dp) }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        f.name, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${artifactKind(ext, "")} · ${formatBytes(f.length())} · ${dateLabel(f.lastModified())}",
+                                        color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
+                                    )
+                                }
+                                if (canPreview) {
+                                    ClaudeButton("미리보기", { openPreview(f) }, primary = true, compact = true)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                ClaudeButton("편집", { openFileInEditor(f) }, primary = false, compact = true)
+                                Spacer(Modifier.width(4.dp))
+                                CircleButton(Glyph.TRASH, { deleteArtifact(f) }, size = 34.dp, bg = NexusColors.Panel2, fg = NexusColors.Dim, iconSize = 15.dp)
+                            }
+                        }
+                    }
+                }
+            }
         }
-        attached.forEach { (name, _) ->
-            Text("• $name", color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+
+        else -> Unit
     }
 }
+
+@Composable
+private fun WebPreview(html: String, modifier: Modifier = Modifier) {
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.useWideViewPort = true
+                webViewClient = WebViewClient()
+            }
+        },
+        update = { view ->
+            // 같은 HTML 이면 다시 그리지 않는다 (입력할 때마다 새로고침하던 문제 방지)
+            if (view.tag != html) {
+                view.tag = html
+                view.loadDataWithBaseURL("https://nexus.local/", html, "text/html", "UTF-8", null)
+            }
+        },
+    )
+}
+
+private fun dateLabel(ms: Long): String = SimpleDateFormat("MM-dd HH:mm", Locale.KOREAN).format(Date(ms))
 
 private fun defaultSource(screen: Screen): String = when (screen) {
     Screen.CODE -> """<!doctype html>
 <html lang="ko">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NEXUS Artifact</title>
-<style>body{font-family:system-ui;background:#10131c;color:#f5f5f7;padding:24px}button{padding:10px 16px;border:0;border-radius:12px;background:#8c9eff}</style></head>
-<body><h1>Hello, NEXUS</h1><p>HTML과 JavaScript 결과물을 이곳에서 실행할 수 있습니다.</p><button onclick="document.querySelector('p').textContent='JavaScript 실행 성공!'">테스트</button></body></html>""".trimIndent()
+<title>NOX Artifact</title>
+<style>body{font-family:system-ui;background:#10131c;color:#f5f5f7;padding:24px}button{padding:10px 16px;border:0;border-radius:12px;background:#8c9eff;font-weight:600}</style></head>
+<body><h1>Hello, NOX</h1><p>HTML과 JavaScript 결과물을 이곳에서 실행할 수 있습니다.</p><button onclick="document.querySelector('p').textContent='JavaScript 실행 성공!'">테스트</button></body></html>""".trimIndent()
     else -> ""
 }
 
 private fun previewHtml(src: String, name: String): String {
-    return if (name.endsWith(".html", true) || src.trimStart().startsWith("<!doctype", true) || src.trimStart().startsWith("<html", true)) src
-    else """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:monospace;padding:16px"><pre id="out"></pre><script>
+    val lower = src.trimStart().lowercase()
+    return when {
+        name.endsWith(".html", true) || name.endsWith(".htm", true) ||
+            lower.startsWith("<!doctype", true) || lower.startsWith("<html", true) -> src
+        name.endsWith(".svg", true) || lower.startsWith("<svg", true) ->
+            """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#0b0e17}svg{max-width:96vw;max-height:92vh}</style></head><body>$src</body></html>"""
+        name.endsWith(".css", true) ->
+            """<!doctype html><html><head><meta charset="utf-8"><style>$src</style></head><body style="font-family:system-ui;background:#10131c;color:#f5f5f7;padding:24px"><h1>CSS 미리보기</h1><p>스타일시트가 적용되었습니다.</p><button>버튼</button></body></html>"""
+        else -> """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:monospace;padding:16px;background:#0b0e17;color:#f5f5f7"><pre id="out"></pre><script>
 try { ${src} ; document.getElementById('out').textContent += '\n\n[JavaScript 실행 완료]'; }
 catch(e) { document.getElementById('out').textContent = e.stack || String(e); }
 </script></body></html>"""
-}
-
-@Composable
-private fun studioFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = NexusColors.Text, unfocusedTextColor = NexusColors.Text,
-    focusedBorderColor = NexusColors.Accent, unfocusedBorderColor = NexusColors.Line,
-    focusedLabelColor = NexusColors.Accent, unfocusedLabelColor = NexusColors.Dim,
-    cursorColor = NexusColors.Cyan
-)
-
-private fun screenSubtitle(screen: Screen) = when (screen) {
-    Screen.CODE -> "HTML · CSS · JavaScript 편집 및 미리보기"
-    Screen.IMAGE -> "이미지 생성 프롬프트와 참고 자료"
-    Screen.ASSISTANT -> "NEXUS 에이전트 작업 인터페이스"
-    Screen.CHAT -> "일반적인 질문과 대화"
-    Screen.ARTIFACTS -> "저장한 코드와 실행 결과물"
-    Screen.REMOTE -> "기기 화면·앱 조작 및 작업 요청"
-    else -> "NEXUS 작업공간"
+    }
 }
