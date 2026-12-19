@@ -26,21 +26,24 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
+/** 모든 상태 공통 — 일정한 옅은 남회색 (1.0.17) */
+private val EYE_COLOR = Color(0xFFDCE3EE)
+
 /**
  * NOX(기본 이름 NOX) 눈 캐릭터의 상태.
- * 포인트 색은 남색과 회색이 섞인 엄청나게 연한 페일 미스트 블루그레이(#E7ECF5 / #DCE3EE / #C6D0E1)에서
- * 상태별로 은은하게만 달라진다.
+ * 1.0.17부터 포인트 색은 모든 상태에서 똑같은 **일정한 옅은 남회색**(#DCE3EE) 하나만 쓴다.
+ * 상태 차이는 색이 아니라 눈 모양·눈꺼풀·표정·움직임으로만 표현한다.
  */
 enum class Mood(val color: Color, val label: String) {
-    IDLE(Color(0xFFE7ECF5), "대기"),
-    LISTENING(Color(0xFFD8E9FA), "듣는 중"),
-    THINKING(Color(0xFFDFDCF5), "생각 중"),
-    WORKING(Color(0xFFDCE3EE), "작업 중"),
-    SPEAKING(Color(0xFFF0E5D9), "말하는 중"),
-    HAPPY(Color(0xFFE0EFE5), "완료"),
-    SAD(Color(0xFFE8DDE4), "실패"),
-    ALERT(Color(0xFFF0EAD6), "알림"),
-    SLEEPY(Color(0xFFC6D0E1), "쉬는 중"),
+    IDLE(EYE_COLOR, "대기"),
+    LISTENING(EYE_COLOR, "듣는 중"),
+    THINKING(EYE_COLOR, "생각 중"),
+    WORKING(EYE_COLOR, "작업 중"),
+    SPEAKING(EYE_COLOR, "말하는 중"),
+    HAPPY(EYE_COLOR, "완료"),
+    SAD(EYE_COLOR, "실패"),
+    ALERT(EYE_COLOR, "알림"),
+    SLEEPY(EYE_COLOR, "쉬는 중"),
 }
 
 /** 1차원 감쇠 스프링 */
