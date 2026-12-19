@@ -420,6 +420,11 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
     override suspend fun listModels(p: Provider, key: String?): List<ModelInfo> {
         val rb = Request.Builder().url("${p.baseUrl.trimEnd('/')}/models").get()
         if (!key.isNullOrBlank()) rb.header("Authorization", "Bearer $key")
+        // Anthropic 의 /v1/models 는 x-api-key 헤더와 anthropic-version 이 필요하다
+        if (p.id == "anthropic" && !key.isNullOrBlank()) {
+            rb.header("x-api-key", key.trim())
+            rb.header("anthropic-version", p.extraHeaders["anthropic-version"] ?: "2023-06-01")
+        }
         val resp = try {
             http.newCall(rb.build()).await()
         } catch (e: IOException) {
@@ -449,7 +454,7 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
                 val vision = modalities?.contains("image") ?: Providers.guessVision(p.id, id)
                 out += ModelInfo(
                     id = id,
-                    label = m.optString("name").ifBlank { id },
+                    label = m.optString("display_name").ifBlank { m.optString("name") }.ifBlank { id },
                     vision = vision,
                     free = free,
                     context = m.optInt("context_length", m.optInt("context_window", 0)),

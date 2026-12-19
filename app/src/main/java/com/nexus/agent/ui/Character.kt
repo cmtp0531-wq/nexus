@@ -1,7 +1,5 @@
 package com.nexus.agent.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -29,19 +27,20 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * NEXUS(기본 이름 NOX)의 캐릭터 상태.
- * 색은 상태별 은은한 빛에만 쓰고, 몸체는 항상 남색·회색이 섞인 엄청나게 연한 페일 미스트 블루그레이.
+ * NOX(기본 이름 NOX) 눈 캐릭터의 상태.
+ * 포인트 색은 남색과 회색이 섞인 엄청나게 연한 페일 미스트 블루그레이(#E7ECF5 / #DCE3EE / #C6D0E1)에서
+ * 상태별로 은은하게만 달라진다.
  */
 enum class Mood(val color: Color, val label: String) {
-    IDLE(Color(0xFFDCE3EE), "대기"),
-    LISTENING(Color(0xFF7FE7FF), "듣는 중"),
-    THINKING(Color(0xFFB9A7FF), "생각 중"),
-    WORKING(Color(0xFF8C9EFF), "작업 중"),
-    SPEAKING(Color(0xFFFFD3A8), "말하는 중"),
-    HAPPY(Color(0xFF8FF0C4), "완료"),
-    SAD(Color(0xFFFF9AA8), "실패"),
-    ALERT(Color(0xFFFFE08A), "알림"),
-    SLEEPY(Color(0xFF8B93AD), "쉬는 중"),
+    IDLE(Color(0xFFE7ECF5), "대기"),
+    LISTENING(Color(0xFFD8E9FA), "듣는 중"),
+    THINKING(Color(0xFFDFDCF5), "생각 중"),
+    WORKING(Color(0xFFDCE3EE), "작업 중"),
+    SPEAKING(Color(0xFFF0E5D9), "말하는 중"),
+    HAPPY(Color(0xFFE0EFE5), "완료"),
+    SAD(Color(0xFFE8DDE4), "실패"),
+    ALERT(Color(0xFFF0EAD6), "알림"),
+    SLEEPY(Color(0xFFC6D0E1), "쉬는 중"),
 }
 
 /** 1차원 감쇠 스프링 */
@@ -89,7 +88,6 @@ fun NexiCharacter(
     lookDown: Boolean = false,
     onTap: () -> Unit = {},
 ) {
-    val color by animateColorAsState(mood.color, tween(520, easing = NexusMotion.EaseOut), label = "moodColor")
     // 처음 그릴 때부터 자연스러운 자세가 되도록 물리를 미리 1.5초 돌려 둔다
     val ph = remember { Physics().also { p -> repeat(90) { update(p, 1f / 60f, mood, talking, level, null, lookDown) } } }
     val frame = remember { mutableLongStateOf(0L) }

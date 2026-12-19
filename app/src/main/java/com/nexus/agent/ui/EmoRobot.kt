@@ -7,19 +7,15 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
-import androidx.compose.ui.graphics.toArgb
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * EMO 로봇 표정 상태.
- * Compose 캐릭터(Character.kt)와 실행 중 오버레이 배지(Overlay.kt)가 같은 값을 넘겨
- * 하나의 렌더러로 똑같은 표정을 그린다.
+ * NOX 눈 표정 상태.
+ * Compose 캐릭터(Character.kt)와 실행 중 오버레이 배지(Overlay.kt), 채팅 아바타가 같은 값을 넘겨
+ * 하나의 렌더러로 똑같은 눈 표정을 그린다.
  */
 data class EmoFaceState(
     val mood: Mood,
@@ -34,12 +30,16 @@ data class EmoFaceState(
 )
 
 /**
- * EMO 로봇 스타일 캐릭터 렌더러 (순수 android.graphics.Canvas).
- * - 몸: 남색과 회색이 섞인 엄청나게 연한 페일 미스트 블루그레이(#E7ECF5 ~ #DCE3EE ~ #C6D0E1)
- * - 얼굴: 짙은 남색 바이저 안의 LED 눈·입 표정
- *   IDLE(깜빡임·시선 이동) / LISTENING(큰 눈·반짝임) / THINKING(한쪽 눈 가늘게+로딩 점)
- *   WORKING(집중한 눈) / SPEAKING(리듬 눈+말하는 입) / HAPPY(^ ^) / SAD(처진 눈)
- *   SLEEPY(조용히 눈 감음 — "쿨쿨/깨워주세요" 같은 문구 없음)
+ * NOX 눈 캐릭터 렌더러 (순수 android.graphics.Canvas).
+ *
+ * 로봇 몸통·안테나·귀·바이저·상자·테두리는 아무것도 그리지 않는다.
+ * 배경 위에 **모서리가 둥근 네모 모양의 귀여운 눈 두 개만** 크게 그린다.
+ *  - 색: 남색과 회색이 섞인 엄청나게 연한 페일 미스트 블루그레이
+ *        (#F2F5FA → #E7ECF5 → #DCE3EE → #C6D0E1), 상태별로 은은한 색감 변화
+ *  - 표정: IDLE(깜빡임·시선 이동) / LISTENING(큰 눈·반짝임·맥동)
+ *          THINKING(한쪽 눈 가늘게 + 위쪽 응시) / WORKING(집중한 눈 + 좌우 스캔)
+ *          SPEAKING(말 리듬에 맞춘 눈 높낮이) / HAPPY(^ ^ 웃는 호 눈)
+ *          SAD(처진 눈) / SLEEPY(조용히 감은 호 눈) / ALERT(커진 눈·반짝임)
  */
 object EmoRobotRenderer {
 
@@ -59,31 +59,58 @@ object EmoRobotRenderer {
         return android.graphics.Color.argb(a, r, g, b)
     }
 
-    private fun moodLed(mood: Mood): Int {
-        val base = 0xFFD3EEFF.toInt()
-        val accent = when (mood) {
-            Mood.IDLE -> 0xFFE3ECF8.toInt()
-            Mood.LISTENING -> 0xFF7FE7FF.toInt()
-            Mood.THINKING -> 0xFFB9A7FF.toInt()
-            Mood.WORKING -> 0xFF8C9EFF.toInt()
-            Mood.SPEAKING -> 0xFFFFD3A8.toInt()
-            Mood.HAPPY -> 0xFF8FF0C4.toInt()
-            Mood.SAD -> 0xFFFF9AA8.toInt()
-            Mood.ALERT -> 0xFFFFE08A.toInt()
-            Mood.SLEEPY -> 0xFF8B93AD.toInt()
-        }
-        return mix(base, accent, if (mood == Mood.IDLE) 0.55f else 0.72f)
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
+
+    /** 상태별 은은한 색감 — 모두 남색·회색이 섞인 엄청나게 연한 페일 미스트 블루그레이 계열 */
+    private fun paleTint(mood: Mood): Int = when (mood) {
+        Mood.IDLE -> 0xFFE7ECF5.toInt()
+        Mood.LISTENING -> 0xFFD8E9FA.toInt()
+        Mood.THINKING -> 0xFFDFDCF5.toInt()
+        Mood.WORKING -> 0xFFDCE3EE.toInt()
+        Mood.SPEAKING -> 0xFFF0E5D9.toInt()
+        Mood.HAPPY -> 0xFFE0EFE5.toInt()
+        Mood.SAD -> 0xFFE8DDE4.toInt()
+        Mood.ALERT -> 0xFFF0EAD6.toInt()
+        Mood.SLEEPY -> 0xFFC6D0E1.toInt()
     }
 
-    private fun P(anti: Boolean = true) = Paint(if (anti) Paint.ANTI_ALIAS_FLAG else 0)
+    private fun P(stroke: Boolean = false): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        if (stroke) {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+    }
 
     fun draw(canvas: Canvas, width: Float, height: Float, st: EmoFaceState) {
         if (width <= 0f || height <= 0f) return
-        val minDim = min(width, height)
-        val unit = minDim * 0.5f
+        val m = min(width, height)
         val cx = width * 0.5f
+        val cy = height * 0.5f
         val t = st.t
         val mood = st.mood
+        val gx = st.lookX.coerceIn(-1f, 1f)
+        val gy = st.lookY.coerceIn(-1f, 1f)
+        val sq = st.squash.coerceIn(-0.35f, 0.35f)
+        val open = st.eyeOpen.coerceIn(0.04f, 1.1f)
+
+        // 페일 미스트 블루그레이 팔레트 (위·왼쪽은 밝게, 아래·오른쪽은 살짝 짙게)
+        val tint = paleTint(mood)
+        val light = mix(tint, 0xFFF7F9FD.toInt(), 0.60f)
+        val mid = tint
+        val deep = mix(tint, 0xFF93A3C0.toInt(), 0.30f)
+        val glowColor = mix(tint, 0xFFDCE3EE.toInt(), 0.45f)
+
+        val glow = when (mood) {
+            Mood.SPEAKING -> 0.78f + st.speech * 0.22f
+            Mood.HAPPY -> 0.95f
+            Mood.LISTENING -> 0.88f + st.level * 0.12f
+            Mood.THINKING, Mood.WORKING -> 0.80f
+            Mood.ALERT -> 0.95f
+            Mood.SAD, Mood.SLEEPY -> 0.45f
+            else -> 0.72f
+        }.coerceIn(0f, 1.2f)
 
         val speed = when (mood) {
             Mood.THINKING -> 1.5f
@@ -91,409 +118,239 @@ object EmoRobotRenderer {
             Mood.HAPPY -> 3.2f
             else -> 1.9f
         }
-        var cy = height * 0.52f + sin(t * speed) * minDim * 0.006f
-        if (mood == Mood.HAPPY) cy -= abs(sin(t * 7f)) * minDim * 0.018f
-        val breath = 1f + sin(t * speed) * 0.012f
-        val sq = st.squash.coerceIn(-0.3f, 0.3f)
-        val bw = unit * 0.62f * (1f - sq * 0.45f)
-        val bh = unit * 0.57f * breath * (1f + sq * 0.85f)
+        var bob = sin(t * speed) * m * 0.007f
+        if (mood == Mood.HAPPY) bob -= abs(sin(t * 7f)) * m * 0.020f
+        val breath = 1f + sin(t * speed) * 0.014f
 
-        val led = moodLed(mood)
-        val accentInt = try { mood.color.toArgb() } catch (_: Exception) { led }
-        val glow = when (mood) {
-            Mood.SPEAKING -> 0.75f + st.speech * 0.25f
-            Mood.HAPPY -> 0.9f
-            Mood.LISTENING -> 0.86f + st.level * 0.14f
-            Mood.THINKING, Mood.WORKING -> 0.78f
-            Mood.ALERT -> 0.9f
-            Mood.SAD, Mood.SLEEPY -> 0.42f
-            else -> 0.68f
-        }.coerceIn(0f, 1.2f)
-
-        // ── 0. 뒤쪽 상태 빛 + 바닥 그림자 ──
-        val glowPaint = P()
-        glowPaint.shader = RadialGradient(
-            cx, cy, unit * 1.48f,
-            intArrayOf(
-                mix(accentInt, led, 0.4f) and 0x00FFFFFF or ((0.20f * glow * 255).toInt().coerceIn(0, 255) shl 24),
-                mix(accentInt, led, 0.5f) and 0x00FFFFFF or ((0.07f * glow * 255).toInt().coerceIn(0, 255) shl 24),
-                android.graphics.Color.TRANSPARENT,
-            ),
-            floatArrayOf(0f, 0.52f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawCircle(cx, cy, unit * 1.48f, glowPaint)
-
-        val shadow = P()
-        shadow.color = android.graphics.Color.argb(110, 2, 4, 10)
-        val shRect = RectF(cx - bw * 0.86f, cy + bh * 0.98f, cx + bw * 0.86f, cy + bh * 1.17f)
-        canvas.drawOval(shRect, shadow)
-
-        // 상태별 바깥 맥동 링 (듣기·완료·알림)
-        if (mood == Mood.LISTENING) {
-            for (i in 0..2) {
-                val p = ((t * 0.68f + i / 3f) % 1f + 1f) % 1f
-                val expand = unit * (0.05f + p * (0.30f + st.level * 0.10f))
-                val rp = P()
-                rp.style = Paint.Style.STROKE
-                rp.strokeWidth = minDim * 0.007f
-                rp.color = mix(led, 0xFFFFFFFF.toInt(), 0.25f)
-                rp.alpha = ((1f - p) * (0.42f + st.level * 0.35f) * 255).toInt().coerceIn(0, 255)
-                val rr = bw * 0.42f + expand
-                canvas.drawRoundRect(
-                    RectF(cx - bw - expand, cy - bh - expand, cx + bw + expand, cy + bh + expand),
-                    rr, rr, rp,
-                )
-            }
-        } else if (mood == Mood.HAPPY || mood == Mood.ALERT) {
-            val p = ((t * 1.25f) % 1f + 1f) % 1f
-            val expand = unit * (0.04f + p * 0.23f)
-            val rp = P()
-            rp.style = Paint.Style.STROKE
-            rp.strokeWidth = minDim * 0.009f
-            rp.color = mix(led, 0xFFFFFFFF.toInt(), 0.3f)
-            rp.alpha = ((1f - p) * 0.42f * 255).toInt().coerceIn(0, 255)
-            val rr = bw * 0.42f + expand
-            canvas.drawRoundRect(
-                RectF(cx - bw - expand, cy - bh - expand, cx + bw + expand, cy + bh + expand),
-                rr, rr, rp,
-            )
+        val grow = when (mood) {
+            Mood.LISTENING -> 1.05f + st.level * 0.06f
+            Mood.ALERT -> 1.10f
+            Mood.SPEAKING -> 1.0f + st.speech * 0.05f
+            Mood.HAPPY -> 1.03f
+            Mood.SAD -> 0.96f
+            Mood.SLEEPY -> 0.98f
+            else -> 1f
         }
+        // 눈 한쪽의 크기 (모서리가 둥근 세로 네모). 톡 칠하면 찌그러지는 squash 변형.
+        val hw = m * 0.130f * grow * (1f - sq * 0.30f)
+        val hh = m * 0.190f * grow * breath * (1f + sq * 0.45f)
+        val dx = m * 0.200f * grow * (1f - sq * 0.22f)
+        var eyeXShift = gx * m * 0.030f
+        var eyeYShift = gy * m * 0.026f
+        val eyeYBase = cy + bob
 
-        // 몸 전체를 살짝 찌그러뜨리는 변형 (아래쪽을 축으로)
-        canvas.save()
-        val pivotY = cy + bh * 1.04f
-        canvas.translate(cx, pivotY)
-        canvas.scale(1f - sq * 0.45f, 1f + sq * 0.7f)
-        canvas.translate(-cx, -pivotY)
-
-        // ── 1. 양옆 귀 포드 + 위쪽 센서 ──
-        val earW = bw * 0.15f
-        val earH = bh * 0.36f
-        val earPaint = P()
-        earPaint.shader = LinearGradient(
-            cx - bw, cy - earH / 2, cx - bw, cy + earH / 2,
-            intArrayOf(0xFFCBD5E5.toInt(), 0xFFB7C3D6.toInt(), 0xFF9FAEC5.toInt()),
-            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
-        )
-        val earTop = cy - bh * 0.08f - earH / 2f
-        canvas.drawRoundRect(RectF(cx - bw - earW * 0.72f, earTop, cx - bw + earW * 0.35f, earTop + earH), earW * 0.55f, earW * 0.55f, earPaint)
-        canvas.drawRoundRect(RectF(cx + bw - earW * 0.35f, earTop, cx + bw + earW * 0.72f, earTop + earH), earW * 0.55f, earW * 0.55f, earPaint)
-
-        val sensor = P()
-        sensor.color = 0xFFC3CEDF.toInt()
-        val senW = bw * 0.24f
-        val senH = bh * 0.115f
-        canvas.drawRoundRect(RectF(cx - senW / 2f, cy - bh - senH * 0.48f, cx + senW / 2f, cy - bh + senH * 0.62f), senH * 0.5f, senH * 0.5f, sensor)
-        val dot = P()
-        dot.color = led
-        dot.alpha = (150 + 70 * glow.coerceAtMost(1f)).toInt().coerceIn(0, 255)
-        canvas.drawCircle(cx, cy - bh - senH * 0.10f, senH * 0.24f, dot)
-
-        // ── 2. 페일 미스트 블루그레이 몸체 (부드러운 입체 톤) ──
-        val bodyRect = RectF(cx - bw, cy - bh, cx + bw, cy + bh)
-        val bodyRadius = bw * 0.43f
-        val body = P()
-        val litX = cx - bw * 0.34f
-        val litY = cy - bh * 0.44f
-        body.shader = RadialGradient(
-            litX, litY, bw * 2.15f,
-            intArrayOf(
-                0xFFFAFBFD.toInt(),
-                0xFFF2F5FA.toInt(),
-                0xFFE7ECF5.toInt(),
-                0xFFDCE3EE.toInt(),
-                0xFFC6D0E1.toInt(),
-                0xFFB1BED3.toInt(),
-            ),
-            floatArrayOf(0f, 0.15f, 0.38f, 0.63f, 0.86f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, body)
-
-        // 아래·오른쪽 톤 (남색 기가 도는 그림자)
-        val shade = P()
-        shade.shader = RadialGradient(
-            cx + bw * 0.42f, cy + bh * 0.55f, bw * 1.35f,
-            intArrayOf(
-                android.graphics.Color.argb(0, 70, 86, 118),
-                android.graphics.Color.argb(52, 65, 80, 112),
-                android.graphics.Color.argb(0, 50, 64, 96),
-            ),
-            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, shade)
-
-        // 왼쪽 위 하이라이트와 은은한 반대편 바운스
-        val hi = P()
-        hi.shader = RadialGradient(
-            cx - bw * 0.46f, cy - bh * 0.58f, bw * 0.72f,
-            intArrayOf(android.graphics.Color.argb(150, 255, 255, 255), android.graphics.Color.argb(0, 255, 255, 255)),
-            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, hi)
-        val bounce = P()
-        bounce.shader = RadialGradient(
-            cx + bw * 0.48f, cy + bh * 0.58f, bw * 0.62f,
-            intArrayOf(android.graphics.Color.argb(78, 220, 232, 250), android.graphics.Color.argb(0, 220, 232, 250)),
-            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, bounce)
-
-        // 가장자리 엣지 (연한 블루그레이 테두리)
-        val edge = P()
-        edge.style = Paint.Style.STROKE
-        edge.strokeWidth = bw * 0.018f
-        edge.color = android.graphics.Color.argb(150, 136, 152, 180)
-        canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, edge)
-        val rim = P()
-        rim.style = Paint.Style.STROKE
-        rim.strokeWidth = bw * 0.020f
-        rim.color = android.graphics.Color.argb(140, 255, 255, 255)
-        val rimRect = RectF(cx - bw + bw * 0.08f, cy - bh + bh * 0.08f, cx + bw - bw * 0.08f, cy + bh - bh * 0.08f)
-        canvas.drawRoundRect(rimRect, bodyRadius * 0.86f, bodyRadius * 0.86f, rim)
-
-        // ── 3. 짙은 남색 바이저 (얼굴 스크린) ──
-        val vw = bw * 0.72f
-        val vh = bh * 0.47f
-        val vcx = cx
-        val vcy = cy - bh * 0.035f
-        val vRect = RectF(vcx - vw, vcy - vh, vcx + vw, vcy + vh)
-        val vRad = vh * 0.42f
-        val visor = P()
-        visor.shader = LinearGradient(
-            vcx, vcy - vh, vcx, vcy + vh,
-            intArrayOf(0xFF1E2940.toInt(), 0xFF111A2C.toInt(), 0xFF070C17.toInt(), 0xFF03060E.toInt()),
-            floatArrayOf(0f, 0.36f, 0.78f, 1f), Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(vRect, vRad, vRad, visor)
-        val vEdge = P()
-        vEdge.style = Paint.Style.STROKE
-        vEdge.strokeWidth = vh * 0.045f
-        vEdge.color = android.graphics.Color.argb(92, 148, 168, 204)
-        canvas.drawRoundRect(vRect, vRad, vRad, vEdge)
-
-        // 유리 반사 (위쪽 모서리)
-        val gloss = P()
-        gloss.shader = LinearGradient(
-            vcx, vcy - vh, vcx, vcy + vh * 0.1f,
-            intArrayOf(android.graphics.Color.argb(34, 225, 238, 255), android.graphics.Color.argb(0, 225, 238, 255)),
-            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(RectF(vcx - vw * 0.86f, vcy - vh * 0.88f, vcx + vw * 0.86f, vcy + vh * 0.05f), vRad * 0.65f, vRad * 0.65f, gloss)
-
-        // ── 4. LED 표정 그리기 (바이저 안쪽 클립) ──
-        canvas.save()
-        val clipPath = Path().apply { addRoundRect(vRect, vRad, vRad, Path.Direction.CW) }
-        canvas.clipPath(clipPath)
-        drawLedFace(canvas, vcx, vcy, vw, vh, st, led, glow)
-        canvas.restore()
-
-        // 몸 테두리 위에 아주 옅은 상태 빛 (듣기/말하기/완료)
-        if (glow > 0.55f && mood !in listOf(Mood.SAD, Mood.SLEEPY, Mood.IDLE)) {
-            val glowEdge = P()
-            glowEdge.style = Paint.Style.STROKE
-            glowEdge.strokeWidth = bw * 0.026f
-            glowEdge.color = led
-            glowEdge.alpha = (40f * glow).toInt().coerceIn(0, 255)
-            canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, glowEdge)
-        }
-
-        canvas.restore()
-    }
-
-    private fun drawLedFace(
-        c: Canvas,
-        cx: Float,
-        cy: Float,
-        vw: Float,
-        vh: Float,
-        st: EmoFaceState,
-        led: Int,
-        glow: Float,
-    ) {
-        val t = st.t
-        val mood = st.mood
-        val open = st.eyeOpen.coerceIn(0.03f, 1.1f)
-        val baseHalfW = vw * 0.112f
-        val baseHalfH = vh * 0.345f
-        val eyeY = cy + vh * 0.01f
-        val eyeDX = vw * 0.345f
-        val gx = st.lookX.coerceIn(-1f, 1f)
-        val gy = st.lookY.coerceIn(-1f, 1f)
-
-        val lp = P()
-        lp.style = Paint.Style.FILL
-        val glowP = P()
-        glowP.style = Paint.Style.FILL
-
-        fun bar(x: Float, y: Float, halfW: Float, halfH: Float, rotation: Float = 0f, color: Int = led, alpha: Float = 1f, halo: Boolean = true) {
-            val rr = RectF(x - halfW, y - halfH, x + halfW, y + halfH)
-            val rad = min(halfW, halfH)
-            if (halo) {
-                glowP.color = color
-                glowP.alpha = (0.20f * alpha * 255).toInt().coerceIn(0, 255)
-                c.save()
-                if (rotation != 0f) c.rotate(rotation, x, y)
-                val grow = min(halfW, halfH) * 0.55f + vw * 0.018f
-                c.drawRoundRect(RectF(rr.left - grow, rr.top - grow, rr.right + grow, rr.bottom + grow), rad + grow, rad + grow, glowP)
-                c.restore()
-            }
-            lp.color = color
-            lp.alpha = (alpha.coerceIn(0f, 1f) * 255).toInt().coerceIn(0, 255)
-            c.save()
-            if (rotation != 0f) c.rotate(rotation, x, y)
-            c.drawRoundRect(rr, rad, rad, lp)
-            c.restore()
-        }
-
-        fun strokePath(path: Path, width: Float, color: Int, alpha: Float = 1f, halo: Boolean = true) {
-            if (halo) {
-                val hp = P()
-                hp.style = Paint.Style.STROKE
-                hp.strokeCap = Paint.Cap.ROUND
-                hp.strokeJoin = Paint.Join.ROUND
-                hp.strokeWidth = width * 2.4f
-                hp.color = color
-                hp.alpha = (0.16f * alpha * 255).toInt().coerceIn(0, 255)
-                c.drawPath(path, hp)
-            }
-            val sp = P()
-            sp.style = Paint.Style.STROKE
-            sp.strokeCap = Paint.Cap.ROUND
-            sp.strokeJoin = Paint.Join.ROUND
-            sp.strokeWidth = width
-            sp.color = color
-            sp.alpha = (alpha * 255).toInt().coerceIn(0, 255)
-            c.drawPath(path, sp)
-        }
-
-        fun sparkle(x: Float, y: Float, r: Float, alpha: Float) {
-            val p = P()
-            p.color = 0xFFFFFFFF.toInt()
-            p.alpha = (alpha * 255).toInt().coerceIn(0, 255)
-            c.drawCircle(x, y, r, p)
-            p.alpha = (alpha * 0.35f * 255).toInt().coerceIn(0, 255)
-            c.drawCircle(x, y, r * 2.1f, p)
-        }
-
-        // 잔잔한 LED 빛 번짐 (바이저 전체에 아주 약하게)
+        // 눈 주변에 은은하게 번지는 빛 (상자·테두리 없이 배경 위에 부드럽게)
+        val bloomR = m * (0.66f + 0.06f * glow)
         val bloom = P()
         bloom.shader = RadialGradient(
-            cx, cy, vw * 1.1f,
-            intArrayOf(android.graphics.Color.argb((18 * glow).toInt(), 210, 235, 255), android.graphics.Color.argb(0, 210, 235, 255)),
-            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+            cx + eyeXShift, eyeYBase + eyeYShift, bloomR,
+            intArrayOf(
+                withAlpha(glowColor, (78 * glow).toInt()),
+                withAlpha(glowColor, (26 * glow).toInt()),
+                withAlpha(glowColor, 0),
+            ),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
         )
-        c.drawRect(cx - vw, cy - vh, cx + vw, cy + vh, bloom)
+        canvas.drawCircle(cx + eyeXShift, eyeYBase + eyeYShift, bloomR + 1f, bloom)
+
+        // 상태별 눈 모양 파라미터
+        var lScaleW = 1f
+        var rScaleW = 1f
+        var lScaleH = 1f
+        var rScaleH = 1f
+        var lRot = 0f
+        var rRot = 0f
+        var lOpen = open
+        var rOpen = open
+        var sparkle = 0f
 
         when (mood) {
-            Mood.IDLE -> {
-                val xShift = gx * vw * 0.065f
-                val yShift = gy * vh * 0.035f
-                val h = (baseHalfH * open).coerceAtLeast(vh * 0.07f)
-                bar(cx - eyeDX + xShift, eyeY + yShift, baseHalfW, h)
-                bar(cx + eyeDX + xShift, eyeY + yShift, baseHalfW, h)
-            }
-
-            Mood.LISTENING -> {
-                val h = baseHalfH * 1.18f * max(open, 0.5f)
-                val w = baseHalfW * 1.06f
-                val pulse = 1f + st.level * 0.05f
-                bar(cx - eyeDX, eyeY, w * pulse, h * pulse)
-                bar(cx + eyeDX, eyeY, w * pulse, h * pulse)
-                // 반짝임
-                val tw = 0.72f + 0.28f * sin(t * 5f)
-                sparkle(cx - eyeDX - w * 0.32f, eyeY - h * 0.42f, w * 0.22f, tw)
-                sparkle(cx + eyeDX - w * 0.32f, eyeY - h * 0.42f, w * 0.22f, tw)
-            }
-
+            Mood.IDLE -> {}
+            Mood.LISTENING -> sparkle = 0.72f + 0.28f * sin(t * 5f)
             Mood.THINKING -> {
-                // 왼쪽 눈은 보통, 오른쪽 눈은 가늘게 뜬다 + 아래에 로딩 점 3개
-                val scan = sin(t * 2.2f) * vw * 0.025f
-                bar(cx - eyeDX + scan, eyeY - vh * 0.04f, baseHalfW * 0.96f, baseHalfH * 0.78f * max(open, 0.4f))
-                bar(cx + eyeDX + scan, eyeY - vh * 0.04f, baseHalfW * 0.96f, baseHalfH * 0.28f * max(open, 0.55f))
-                for (i in 0..2) {
-                    val a = 0.34f + 0.66f * max(0f, sin(t * 5.2f - i * 0.85f))
-                    val dx = (i - 1) * vw * 0.095f + scan
-                    val dy = vh * 0.54f + sin(t * 5.2f - i * 0.85f) * vh * 0.025f
-                    lp.color = led
-                    lp.alpha = (a * 255).toInt().coerceIn(0, 255)
-                    c.drawCircle(cx + dx, dy, vw * 0.030f, lp)
-                }
+                // 위쪽을 살짝 응시 + 오른쪽 눈을 가늘게 (궁금한 표정)
+                eyeXShift = m * 0.030f + sin(t * 1.3f) * m * 0.008f
+                eyeYShift = -m * 0.034f
+                lScaleW = 0.96f; rScaleW = 0.96f
+                lScaleH = 0.92f; rScaleH = 0.42f
             }
-
             Mood.WORKING -> {
-                val scan = sin(t * 1.7f) * vw * 0.05f
-                val h = baseHalfH * 0.60f * max(open, 0.35f)
-                bar(cx - eyeDX + scan, eyeY, baseHalfW * 1.02f, h, rotation = 10f)
-                bar(cx + eyeDX + scan, eyeY, baseHalfW * 1.02f, h, rotation = -10f)
+                // 집중해서 좌우로 훑는 눈
+                eyeXShift = sin(t * 1.7f) * m * 0.042f
+                lScaleH = 0.72f; rScaleH = 0.72f
+                lRot = 9f; rRot = -9f
             }
-
             Mood.SPEAKING -> {
-                val bounce = sin(t * 12f) * vh * 0.035f
-                val h = baseHalfH * (0.86f + st.speech * 0.08f) * max(open, 0.3f)
-                bar(cx - eyeDX, eyeY - bounce, baseHalfW, h * 0.84f)
-                bar(cx + eyeDX, eyeY - bounce, baseHalfW, h * 0.84f)
-                val sp = if (st.talking || st.speech > 0f) st.speech.coerceIn(0f, 1f) else 0.35f + 0.25f * sin(t * 8f)
-                val mw = vw * (0.13f + 0.06f * sp)
-                val mh = vh * (0.055f + 0.17f * sp)
-                bar(cx, cy + vh * 0.58f, mw, mh, alpha = 0.95f)
+                // 말 리듬에 맞춰 눈이 살짝 커졌다 작아지고 통통 튄다
+                val hMul = 0.94f + st.speech * 0.12f
+                lScaleH = hMul; rScaleH = hMul
+                eyeYShift = -abs(sin(t * 12f)) * m * 0.012f * (0.4f + st.speech)
             }
-
-            Mood.HAPPY -> {
-                val hw = vw * 0.155f
-                val hh = vh * 0.24f
-                val y = eyeY + vh * 0.02f
-                listOf(-1f, 1f).forEach { side ->
-                    val x = cx + side * eyeDX
-                    val pth = Path().apply {
-                        moveTo(x - hw, y + hh * 0.55f)
-                        quadTo(x, y - hh * 1.15f, x + hw, y + hh * 0.55f)
-                    }
-                    strokePath(pth, vw * 0.064f, led)
-                }
-                // 웃는 입 (작은 호)
-                val mouth = Path().apply {
-                    moveTo(cx - vw * 0.10f, cy + vh * 0.55f)
-                    quadTo(cx, cy + vh * 0.74f, cx + vw * 0.10f, cy + vh * 0.55f)
-                }
-                strokePath(mouth, vw * 0.050f, led, 0.9f)
-            }
-
             Mood.SAD -> {
-                val h = baseHalfH * 0.56f * max(open, 0.45f)
-                bar(cx - eyeDX, eyeY + vh * 0.02f, baseHalfW * 1.02f, h, rotation = -15f)
-                bar(cx + eyeDX, eyeY + vh * 0.02f, baseHalfW * 1.02f, h, rotation = 15f)
-                val sadMouth = Path().apply {
-                    moveTo(cx - vw * 0.12f, cy + vh * 0.64f)
-                    quadTo(cx, cy + vh * 0.44f, cx + vw * 0.12f, cy + vh * 0.64f)
-                }
-                strokePath(sadMouth, vw * 0.048f, led, 0.88f)
+                // 처진 눈 (바깥쪽이 아래로 늘어짐) + 아래를 내려다봄
+                lRot = -14f; rRot = 14f
+                lScaleH = 0.80f; rScaleH = 0.80f
+                eyeYShift = gy * m * 0.020f + m * 0.028f
             }
+            Mood.ALERT -> sparkle = 0.90f
+            Mood.HAPPY, Mood.SLEEPY -> {}
+        }
 
+        val lx = cx - dx + eyeXShift
+        val rx = cx + dx + eyeXShift
+        val ey = eyeYBase + eyeYShift
+
+        when (mood) {
+            Mood.HAPPY -> {
+                // ^ ^ 웃는 호 눈
+                val bounce = abs(sin(t * 7f)) * m * 0.010f
+                drawArcEye(canvas, lx, ey - bounce, hw * 0.82f, hh * 0.95f, light, mid, glowColor, glow, strokeMul = 0.46f, up = true)
+                drawArcEye(canvas, rx, ey - bounce, hw * 0.82f, hh * 0.95f, light, mid, glowColor, glow, strokeMul = 0.46f, up = true)
+                val tw = 0.60f + 0.40f * sin(t * 4f)
+                drawSparkle(canvas, lx - hw * 1.12f, ey - bounce - hh * 0.58f, m * 0.026f, tw)
+                drawSparkle(canvas, rx + hw * 1.12f, ey - bounce - hh * 0.46f, m * 0.020f, tw * 0.9f)
+            }
             Mood.SLEEPY -> {
-                // 조용히 눈을 감은 차분한 상태 (글자·Z 표시 없음)
-                val hw = vw * 0.145f
-                val hh = vh * 0.18f
-                val y = eyeY + vh * 0.02f
-                listOf(-1f, 1f).forEach { side ->
-                    val x = cx + side * eyeDX
-                    val pth = Path().apply {
-                        moveTo(x - hw, y - hh * 0.15f)
-                        quadTo(x, y + hh * 1.25f, x + hw, y - hh * 0.15f)
-                    }
-                    strokePath(pth, vw * 0.060f, led, 0.86f)
-                }
+                // 조용히 눈을 감은 차분한 호 눈 (글자·Z 표시 없음)
+                drawArcEye(canvas, lx, ey, hw * 0.80f, hh * 0.92f, light, mid, glowColor, glow, strokeMul = 0.44f, up = false)
+                drawArcEye(canvas, rx, ey, hw * 0.80f, hh * 0.92f, light, mid, glowColor, glow, strokeMul = 0.44f, up = false)
             }
-
-            Mood.ALERT -> {
-                val h = baseHalfH * 1.26f * max(open, 0.5f)
-                val w = baseHalfW * 1.08f
-                bar(cx - eyeDX, eyeY, w, h)
-                bar(cx + eyeDX, eyeY, w, h)
-                sparkle(cx - eyeDX - w * 0.30f, eyeY - h * 0.45f, w * 0.20f, 0.9f)
-                sparkle(cx + eyeDX - w * 0.30f, eyeY - h * 0.45f, w * 0.20f, 0.9f)
+            else -> {
+                drawEye(canvas, lx, ey, hw * lScaleW, hh * lScaleH, lRot, lOpen, m, light, mid, deep)
+                drawEye(canvas, rx, ey, hw * rScaleW, hh * rScaleH, rRot, rOpen, m, light, mid, deep)
+                if (sparkle > 0f) {
+                    // 눈 옆에서 반짝이는 작은 별빛 (듣기·알림)
+                    drawSparkle(canvas, lx - hw * 1.02f, ey - hh * lScaleH * 0.74f, m * 0.026f, sparkle)
+                    drawSparkle(canvas, rx - hw * 1.02f, ey - hh * rScaleH * 0.74f, m * 0.026f, sparkle)
+                }
             }
         }
+    }
+
+    /**
+     * 모서리가 둥근 네모 눈 한쪽.
+     * 상자·테두리 없이 위·왼쪽은 밝고 아래·오른쪽은 살짝 짙은 페일 미스트 그라데이션 + 유리 같은 광택.
+     */
+    private fun drawEye(
+        c: Canvas,
+        x: Float,
+        y: Float,
+        hw: Float,
+        hh: Float,
+        rotDeg: Float,
+        open: Float,
+        m: Float,
+        light: Int,
+        mid: Int,
+        deep: Int,
+    ) {
+        // 깜빡이면 눈이 납작한 둥근 막대로 줄어든다 (완전히 사라지지 않음)
+        val h = (hh * open).coerceAtLeast(hw * 0.42f)
+        val rr = min(hw * 0.64f, h)
+        val rect = RectF(-hw, -h, hw, h)
+
+        c.save()
+        c.translate(x, y)
+        if (rotDeg != 0f) c.rotate(rotDeg)
+
+        // 1) 눈 본체 — 페일 미스트 블루그레이 그라데이션 (테두리 없음)
+        val fill = P()
+        fill.shader = LinearGradient(
+            -hw, -h, hw, h,
+            intArrayOf(light, mid, deep),
+            floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP,
+        )
+        c.drawRoundRect(rect, rr, rr, fill)
+
+        // 2) 안쪽 입체감 (눈 모양 안쪽만 클립해서 그림)
+        val clip = Path().apply { addRoundRect(rect, rr, rr, Path.Direction.CW) }
+        c.save()
+        c.clipPath(clip)
+        val shade = P()
+        shade.shader = RadialGradient(
+            hw * 0.55f, h * 0.95f, hw * 2.1f,
+            intArrayOf(withAlpha(0xFF7C8CA9.toInt(), 42), withAlpha(0xFF7C8CA9.toInt(), 0)),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+        )
+        c.drawRect(-hw, -h, hw, h, shade)
+        val gloss = P()
+        gloss.shader = RadialGradient(
+            -hw * 0.35f, -h * 0.62f, hw * 1.35f,
+            intArrayOf(withAlpha(0xFFFFFFFF.toInt(), 96), withAlpha(0xFFFFFFFF.toInt(), 0)),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+        )
+        c.drawRect(-hw, -h, hw, h, gloss)
+
+        // 3) 반짝 하이라이트 점 — 눈이 충분히 떠 있을 때만
+        if (open > 0.55f && h > hw * 0.72f) {
+            val spec = P()
+            spec.color = 0xFFFFFFFF.toInt()
+            spec.alpha = 205
+            c.drawCircle(-hw * 0.36f, -h * 0.50f, hw * 0.21f, spec)
+            spec.alpha = 140
+            c.drawCircle(hw * 0.02f, -h * 0.66f, hw * 0.09f, spec)
+        }
+        c.restore()
+        c.restore()
+    }
+
+    /** 웃는 ^ ^ 호 눈(up=true) 또는 잠든 호 눈(up=false) 한쪽 */
+    private fun drawArcEye(
+        c: Canvas,
+        x: Float,
+        y: Float,
+        hw: Float,
+        hh: Float,
+        light: Int,
+        mid: Int,
+        glowColor: Int,
+        glow: Float,
+        strokeMul: Float,
+        up: Boolean,
+    ) {
+        val sw = hw * 2f * strokeMul
+        val path = Path()
+        if (up) {
+            path.moveTo(x - hw, y + hh * 0.34f)
+            path.quadTo(x, y - hh * 0.92f, x + hw, y + hh * 0.34f)
+        } else {
+            path.moveTo(x - hw * 0.96f, y - hh * 0.06f)
+            path.quadTo(x, y + hh * 0.70f, x + hw * 0.96f, y - hh * 0.06f)
+        }
+        // 글로우
+        val hp = P(stroke = true)
+        hp.strokeWidth = sw * 1.9f
+        hp.color = glowColor
+        hp.alpha = (30 * glow).toInt().coerceIn(0, 255)
+        c.drawPath(path, hp)
+        hp.strokeWidth = sw * 1.35f
+        hp.alpha = (52 * glow).toInt().coerceIn(0, 255)
+        c.drawPath(path, hp)
+        // 호 본체 (위는 밝게, 아래는 살짝 짙게)
+        val sp = P(stroke = true)
+        sp.strokeWidth = sw
+        sp.shader = LinearGradient(
+            x - hw, y - hh, x + hw, y + hh,
+            intArrayOf(light, mid),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+        )
+        c.drawPath(path, sp)
+    }
+
+    private fun drawSparkle(c: Canvas, x: Float, y: Float, r: Float, alpha: Float) {
+        val a = alpha.coerceIn(0f, 1f)
+        val halo = P()
+        halo.color = 0xFFFFFFFF.toInt()
+        halo.alpha = (60 * a).toInt().coerceIn(0, 255)
+        c.drawCircle(x, y, r * 1.55f, halo)
+        // 네 갈래 반짝임 (가로·세로 얇은 둥근 막대)
+        val p = P()
+        p.color = 0xFFFFFFFF.toInt()
+        p.alpha = (240 * a).toInt().coerceIn(0, 255)
+        val th = r * 0.40f
+        c.drawRoundRect(RectF(x - th, y - r * 1.25f, x + th, y + r * 1.25f), th, th, p)
+        c.drawRoundRect(RectF(x - r * 1.25f, y - th, x + r * 1.25f, y + th), th, th, p)
+        p.alpha = (200 * a).toInt().coerceIn(0, 255)
+        c.drawCircle(x, y, r * 0.55f, p)
     }
 }

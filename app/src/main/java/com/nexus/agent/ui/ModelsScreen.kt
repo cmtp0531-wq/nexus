@@ -101,6 +101,10 @@ fun ModelsScreen(activity: MainActivity) {
                 Triple("OpenRouter", "무료 모델 자동 선택 · 비전", "분당 20회, 하루 50회 (10달러 충전 계정 1,000회)"),
                 Triple("Mistral", "한국어 무난 · 비전", "Free 모드, 낮은 한도"),
                 Triple("Cerebras", "매우 빠름", "체험 크레딧 방식(30일)으로 바뀐 것으로 보고"),
+                Triple("Z.ai (GLM)", "GLM 시리즈 · 한국어 양호", "Flash 모델 무료, 유료는 크레딧"),
+                Triple("Cloudflare Workers AI", "계정 ID + API 토큰 필요", "하루 무료 뉴런(neuron) 한도"),
+                Triple("OpenAI · Anthropic", "GPT · Claude 유료 모델", "크레딧 충전한 키 필요"),
+                Triple("DeepSeek", "deepseek-chat / reasoner", "아주 저렴한 유료"),
             )
             rows.forEach { (name, good, limit) ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
@@ -112,7 +116,8 @@ fun ModelsScreen(activity: MainActivity) {
             Spacer(Modifier.height(6.dp))
             Text(
                 "추천: Gemini(정확도) + NVIDIA(넉넉한 한도) + Groq(속도) 세 곳의 키를 넣고 '자동'으로 쓰세요. " +
-                    "'화면' 표시는 화면 캡처 이미지를 볼 수 있는 모델입니다.",
+                    "'화면' 표시는 화면 캡처 이미지를 볼 수 있는 모델입니다. " +
+                    "기본 카탈로그만 ${Providers.defaultModelCount}종이고, 키를 넣고 '모델 목록 보기'에서 '새로 불러오기'를 누르면 각 회사 API 의 전체 목록(수백 개)을 받아옵니다.",
                 fontSize = 13.sp, color = NexusColors.Text
             )
         }
@@ -269,11 +274,26 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
             if (p.keyUrl.isNotBlank()) OutlinedButton(onClick = {
                 runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.keyUrl))) }
             }) { Text("키 발급 페이지 열기") }
-            OutlinedButton(onClick = onPick) { Text("모델 목록 불러오기") }
+            OutlinedButton(onClick = onPick) { Text("모델 목록 보기 (기본 ${p.defaultModels.size}개)") }
             if (p.custom) TextButton(onClick = {
                 app.settings.customProviders = app.settings.customProviders.filterNot { it.id == p.id }
                 app.settings.chain = app.settings.chain.filterNot { it.providerId == p.id }
             }) { Text("이 제공업체 삭제", color = NexusColors.Red) }
+        }
+        if (p.id == "cloudflare") {
+            var accountId by remember(keyVer) { mutableStateOf(app.catalog.accountId()) }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = accountId, onValueChange = { accountId = it.trim() },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                    placeholder = { Text("Cloudflare 계정 ID (32자리)") },
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(enabled = accountId.isNotBlank(), onClick = {
+                    app.catalog.setAccountId(accountId); activity.toast("Cloudflare 계정 ID 저장")
+                }) { Text("저장") }
+            }
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {

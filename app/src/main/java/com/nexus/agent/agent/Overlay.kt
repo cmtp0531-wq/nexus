@@ -36,7 +36,7 @@ import kotlin.math.sin
 /**
  * 다른 앱 위에 떠 있는 실행 중 오버레이.
  *  - 접근성 오버레이(TYPE_ACCESSIBILITY_OVERLAY)라 별도 권한이 필요 없다.
- *  - 작업 실행 중: 화면 전체 엣지 글로우 + 상단 가운데 원형 EMO 표정 배지(진행 상태 한 줄 + × 중지)
+ *  - 작업 실행 중: 화면 전체 엣지 글로우 + 상단 가운데 원형 배지(동그란 배지 안에 눈 두 개만 + 진행 상태 한 줄 + × 중지)
  *  - 작업이 끝나면: 결과 패널 (앱 열기 / 닫기)
  *  - hiddenWhile 동안에는 모든 오버레이를 즉시 투명·터치 불가로 숨겨 제스처·화면 캡처를 방해하지 않는다.
  */
@@ -93,7 +93,7 @@ class Overlay(private val svc: AccessibilityService) {
         edgeWin = Win(view, p, alwaysNotTouchable = true)
     }
 
-    // ─────────── 실행 중: 상단 가운데 EMO 원형 배지 ───────────
+    // ─────────── 실행 중: 상단 가운데 원형 배지 (동그란 배지 안에 눈 두 개) ───────────
 
     @SuppressLint("ClickableViewAccessibility")
     private fun ensureBadge() {
@@ -425,7 +425,7 @@ private class EdgeGlowView(context: Context) : View(context) {
     }
 }
 
-/** 상단 배지 안의 동그란 EMO 표정 아이콘 (실시간 깜빡임·시선 이동). */
+/** 상단 배지 안의 동그란 아이콘 — 로봇 몸통 없이 둥근 배지 안에 NOX 눈 두 개만 (실시간 깜빡임·시선 이동). */
 private class EmoBadgeView(context: Context) : View(context) {
     private val density = context.resources.displayMetrics.density
     private val startAt = SystemClock.uptimeMillis()

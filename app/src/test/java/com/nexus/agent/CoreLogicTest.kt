@@ -189,6 +189,49 @@ class CoreLogicTest {
         assertTrue(Providers.guessVision("nvidia", "meta/llama-4-maverick-17b-128e-instruct"))
         assertTrue(Providers.guessVision("openrouter", "qwen/qwen2.5-vl-72b-instruct:free"))
         assertFalse(Providers.guessVision("groq", "openai/gpt-oss-120b"))
+        assertTrue(Providers.guessVision("anthropic", "claude-sonnet-4-5"))
+        assertTrue(Providers.guessVision("openai", "gpt-4o"))
+        assertTrue(Providers.guessVision("openai", "o4-mini"))
+        assertTrue(Providers.guessVision("zai", "glm-4.5v"))
+        assertFalse(Providers.guessVision("deepseek", "deepseek-reasoner"))
+    }
+
+    @Test fun defaultCatalogHasOverHundredModels() {
+        val presets = Providers.presets
+        val total = Providers.defaultModelCount
+        assertTrue("기본 모델 합계가 120개 이상이어야 합니다 (현재 $total)", total >= 120)
+        assertTrue("기본 모델 합계가 200개 이상이어야 합니다 (현재 $total)", total >= 200)
+        // 모든 제공업체에 기본 모델이 있고, 한 제공업체 안에서 ID 가 겹치지 않는다
+        assertTrue(presets.all { it.defaultModels.isNotEmpty() })
+        presets.forEach { p ->
+            assertEquals(p.id, p.defaultModels.size, p.defaultModels.map { it.id }.toSet().size)
+            assertEquals(p.id, p.defaultModels.size, p.defaultModels.map { it.label }.toSet().size)
+        }
+        // 주요 제공업체가 모두 들어 있다
+        val ids = presets.map { it.id }.toSet()
+        listOf("gemini", "openrouter", "nvidia", "groq", "mistral", "cerebras", "zai", "cloudflare", "openai", "anthropic", "deepseek")
+            .forEach { assertTrue("빠진 제공업체: $it", it in ids) }
+        // OpenRouter: 무료 :free 모델들 + openrouter/free 자동 선택
+        val or = presets.first { it.id == "openrouter" }.defaultModels
+        assertTrue(or.any { it.id == "openrouter/free" && it.free == true })
+        assertTrue(or.count { it.id.endsWith(":free") && it.free == true } >= 10)
+        assertTrue(or.any { it.id == "openai/gpt-4o" } && or.any { it.id.startsWith("anthropic/claude") })
+        // Groq: Whisper·Guard 같은 비채팅 모델은 뺀다
+        val groq = presets.first { it.id == "groq" }.defaultModels.map { it.id.lowercase() }
+        assertTrue(groq.none { it.contains("whisper") || it.contains("guard") })
+        assertTrue(groq.size >= 15)
+        // NVIDIA NIM 20종 이상, Z.ai·Claude·GPT 계열 포함
+        assertTrue(presets.first { it.id == "nvidia" }.defaultModels.size >= 20)
+        assertTrue(presets.first { it.id == "zai" }.defaultModels.any { it.id.startsWith("glm-4.7") })
+        assertTrue(presets.first { it.id == "anthropic" }.defaultModels.any { it.id.contains("sonnet") })
+        assertTrue(presets.first { it.id == "openai" }.defaultModels.any { it.id == "gpt-4o" })
+        // Cloudflare 는 계정 ID 자리표시자를 주소에 둔다 (ModelCatalog 가 사용자 값으로 바꿈)
+        assertTrue(presets.first { it.id == "cloudflare" }.baseUrl.contains(Providers.CLOUDFLARE_ACCOUNT_PLACEHOLDER))
+        // 기본 순서(추천 체인)의 모든 모델이 기본 카탈로그에 있다
+        val known = presets.associate { p -> p.id to p.defaultModels.map { it.id }.toSet() }
+        Providers.recommendedChain().forEach { item ->
+            assertTrue("추천 체인 모델이 기본 카탈로그에 없음: ${item.key}", known[item.providerId]?.contains(item.modelId) == true)
+        }
     }
 
     // ── 빠른 처리 (AI 없이) ──
