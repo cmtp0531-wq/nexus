@@ -94,37 +94,26 @@ jobs:
           } >> "$GITHUB_ENV"
 
       # ── 빌드 ──
-      # 버전은 version.properties 의 versionCode 하나로 정한다 (run_number 를 쓰면 커밋할 때마다 버전이 올라간다).
-      - name: 버전 읽기 (version.properties)
-        id: ver
-        run: |
-          V=$(grep -E '^versionCode' version.properties | head -1 | cut -d= -f2 | tr -d ' \r')
-          [ -n "$V" ] || V=14
-          echo "code=$V" >> "$GITHUB_OUTPUT"
-          echo "name=1.0.$V" >> "$GITHUB_OUTPUT"
-
       - name: 릴리스 APK 빌드
         env:
-          NEXUS_VERSION_CODE: ${{ steps.ver.outputs.code }}
+          NEXUS_VERSION_CODE: ${{ github.run_number }}
         run: |
           chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace assembleRelease
 
       - name: APK 이름 정리
-        env:
-          VNAME: ${{ steps.ver.outputs.name }}
         run: |
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/NEXUS.apk"
-          cp app/build/outputs/apk/release/app-release.apk "out/NEXUS-${VNAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "out/NEXUS-1.0.${{ github.run_number }}.apk"
           ls -la out
           "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs out/NEXUS.apk | grep -E "SHA-256|DN" | head -3 || true
 
       - name: APK 업로드 (Actions 아티팩트)
         uses: actions/upload-artifact@v4
         with:
-          name: NEXUS-${{ steps.ver.outputs.name }}-apk
-          path: out/NEXUS-${{ steps.ver.outputs.name }}.apk
+          name: NEXUS-1.0.${{ github.run_number }}-apk
+          path: out/NEXUS-1.0.${{ github.run_number }}.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -133,12 +122,11 @@ jobs:
       - name: 최신 릴리스에 APK 올리기
         env:
           GH_TOKEN: ${{ github.token }}
-          VNAME: ${{ steps.ver.outputs.name }}
         run: |
           gh release delete nexus-latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create nexus-latest out/NEXUS.apk "out/NEXUS-${VNAME}.apk" \
+          gh release create nexus-latest out/NEXUS.apk "out/NEXUS-1.0.${{ github.run_number }}.apk" \
             --target "${{ github.sha }}" \
-            --title "NOX ${VNAME} (최신 빌드)" \
+            --title "NEXUS 1.0.${{ github.run_number }} (최신 빌드)" \
             --notes "자동 빌드 #${{ github.run_number }} · 커밋 ${GITHUB_SHA::7}
 
           태블릿에서 아래 NEXUS.apk 를 받아 설치하세요.

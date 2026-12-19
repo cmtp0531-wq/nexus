@@ -17,6 +17,10 @@
 
 손으로 다시 빌드하려면 Actions 탭 → **NEXUS APK 빌드** → **Run workflow**.
 
+### 버전
+- 앱 버전은 저장소 루트 `version.properties` 의 `versionCode` 하나로 정합니다 (예: `versionCode=14` → versionName `1.0.14`).
+- GitHub Actions 는 이 값을 그대로 써서 빌드합니다. 버전을 올릴 때는 이 파일만 고치면 됩니다.
+
 ### 서명 키
 같은 키로 서명해야 새 버전을 **덮어 설치**할 수 있습니다(설정·API 키 유지).
 - 기본: 첫 빌드 때 키를 하나 만들어 Actions 캐시에 보관하고 계속 같은 키로 서명합니다.
