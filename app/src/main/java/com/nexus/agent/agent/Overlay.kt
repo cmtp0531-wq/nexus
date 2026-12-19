@@ -373,14 +373,14 @@ private class EdgeGlowView(context: Context) : View(context) {
         override fun run() {
             if (!ticking) return
             if (isShown) invalidate()
-            postOnAnimation(this)
+            postDelayed(this, 50L) // 초당 20회 — 느린 맥동에는 충분하고 오버드로를 줄인다
         }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         ticking = true
-        postOnAnimation(tick)
+        postDelayed(tick, 50L)
     }
 
     override fun onDetachedFromWindow() {
@@ -436,14 +436,14 @@ private class EmoBadgeView(context: Context) : View(context) {
         override fun run() {
             if (!ticking) return
             if (isShown) invalidate()
-            postOnAnimation(this)
+            postDelayed(this, 66L) // 초당 15회 — 표정 깜빡임에는 충분
         }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         ticking = true
-        postOnAnimation(tick)
+        postDelayed(tick, 66L)
     }
 
     override fun onDetachedFromWindow() {

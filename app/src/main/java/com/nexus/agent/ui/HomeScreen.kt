@@ -593,7 +593,7 @@ private fun Bubble(item: ChatItem, agentName: String) {
                         .background(NexusColors.Panel2).border(0.7.dp, NexusColors.Mist.copy(alpha = 0.18f), CircleShape)
                         .padding(2.dp),
                     contentAlignment = Alignment.Center,
-                ) { EmoIcon(Mood.IDLE, Modifier.fillMaxSize()) }
+                ) { EmoIcon(Mood.IDLE, Modifier.fillMaxSize(), live = false) }
                 Spacer(Modifier.width(8.dp))
                 val shape = RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp)
                 Column(

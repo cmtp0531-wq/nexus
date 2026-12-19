@@ -723,6 +723,14 @@ class AgentEngine(private val app: NexusApp) {
                             if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; return@withTimeout }
                             continue
                         }
+                        // 모델이 승인·대안을 묻는 질문으로 멈추려 하면, 단계를 태우지 않고 그대로 답으로 마무리한다.
+                        if (Prompt.looksLikeQuestionOrProposal(plain)) {
+                            steps += StepLog(n, "", "답변", "", plain.take(200), modelLabel, reply.ms, true)
+                            publishSteps(steps)
+                            finalText = plain
+                            status = "done"
+                            return@withTimeout
+                        }
                         parseFails++
                         steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${reply.text.take(200)}", modelLabel, reply.ms, false)
                         publishSteps(steps)
