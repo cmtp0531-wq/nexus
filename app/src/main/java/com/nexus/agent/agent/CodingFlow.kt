@@ -1,0 +1,195 @@
+package com.nexus.agent.agent
+
+import org.json.JSONObject
+
+/** 코딩 단계 진행 상태 (1.0.22 — 클로드식 단계별 추론) */
+enum class CodingStageState { PENDING, RUNNING, DONE, FAILED }
+
+/** 코딩 작업 카드에 보여 주는 단계 한 줄 */
+data class CodingStep(
+    val n: Int,
+    val title: String,
+    val thought: String = "",
+    val state: CodingStageState = CodingStageState.PENDING,
+)
+
+/** 계획 단계에서 모델이 정리한 요구사항 분석 · 구조/UI 설계 */
+data class CodingPlan(val analysis: String, val design: String)
+
+/** 모델 응답에서 꺼낸 코드 조각 */
+data class CodePiece(val lang: String, val code: String, val intro: String)
+
+/**
+ * 1.0.22 — 채팅 안 코딩 능력의 순수 로직.
+ *  - 자연어 코딩 요청 감지
+ *  - 4단계 진행 상태 계산 (요구사항 분석 → 구조·UI 설계 → 코드 작성 → 아티팩트 생성)
+ *  - 계획 JSON/텍스트 해석, 코드 펜스 추출, 답변 조립
+ */
+object CodingFlow {
+
+    val TITLES = listOf("요구사항 분석", "구조·UI 설계", "코드 작성", "아티팩트 생성")
+
+    private val strongWords = listOf(
+        "html", "css", "javascript", "자바스크립트", "타입스크립트", "typescript", "웹앱", "웹 앱",
+        "웹페이지", "웹 페이지", "웹사이트", "웹 사이트", "코딩해", "코딩해줘", "코딩 좀", "코딩으로",
+        "코드로", "코드를 짜", "코드 짜", "코드 작성", "프로그램 만들어", "스크립트", "```",
+    )
+
+    private val buildVerbs = listOf(
+        "만들어줘", "만들어 줘", "만들어봐", "만들어 봐", "짜줘", "짜 줘", "짜봐", "구현해", "구현해줘",
+        "작성해줘", "작성해 줘", "코딩", "개발해",
+    )
+
+    private val softwareNouns = listOf(
+        "게임", "계산기", "사이트", "페이지", "앱", "어플", "프로그램", "툴", "도구", "위젯", "애니메이션",
+        "시계", "타이머", "스네이크", "퀴즈", "랜딩", "포트폴리오", "클론", "투두", "할 일", "메모장",
+        "캘린더", "차트", "그래프", "버튼", "화면", "배경", "효과", "함수", "코드", "미니",
+    )
+
+    /**
+     * 자연어가 코딩 요청인가.
+     *  - "HTML/CSS/JS/웹앱 …" 같은 강한 표시가 있으면 바로 true
+     *  - "만들어줘/짜줘/구현해…" + 소프트웨어 산출물 명사(게임·계산기·사이트…)도 true
+     *  - "일정 만들어줘", "노래 만들어줘" 처럼 일반 요청은 false
+     */
+    fun isCodingRequest(text: String): Boolean {
+        val t = text.lowercase().trim()
+        if (t.isEmpty()) return false
+        if (strongWords.any { t.contains(it) }) return true
+        val verb = buildVerbs.any { t.contains(it) }
+        return verb && softwareNouns.any { t.contains(it) }
+    }
+
+    /** 처음 상태: 1단계(요구사항 분석)가 실행 중, 나머지는 대기 */
+    fun initialSteps(): List<CodingStep> = TITLES.mapIndexed { i, title ->
+        CodingStep(i + 1, title, "", if (i == 0) CodingStageState.RUNNING else CodingStageState.PENDING)
+    }
+
+    /**
+     * [n] 단계를 [state] 로 바꾼다.
+     * 앞 단계가 아직 남아 있으면 DONE 으로 마감하고, 실패 단계는 건드리지 않는다.
+     */
+    fun update(steps: List<CodingStep>, n: Int, state: CodingStageState, thought: String? = null): List<CodingStep> =
+        steps.map { s ->
+            when {
+                s.n == n -> s.copy(state = state, thought = thought?.take(400) ?: s.thought)
+                state != CodingStageState.PENDING && s.n < n && s.state != CodingStageState.FAILED -> s.copy(state = CodingStageState.DONE)
+                else -> s
+            }
+        }
+
+    /** 도중에 멈추거나 실패하면 지금 실행 중인 단계를 FAILED 로 표시한다. */
+    fun fail(steps: List<CodingStep>, thought: String? = null): List<CodingStep> =
+        steps.map { s ->
+            if (s.state == CodingStageState.RUNNING) s.copy(state = CodingStageState.FAILED, thought = thought?.take(400) ?: s.thought) else s
+        }
+
+    private fun stripFence(raw: String): String {
+        val t = raw.trim()
+        val m = Regex("```(?:json|JSON)?\\s*\\n([\\s\\S]*?)```").find(t)
+        return (m?.groupValues?.get(1) ?: t).trim()
+    }
+
+    private fun balancedObject(s: String): String? {
+        val start = s.indexOf('{'); if (start < 0) return null
+        var depth = 0; var inStr = false; var esc = false
+        for (i in start until s.length) {
+            val ch = s[i]
+            if (inStr) {
+                if (esc) esc = false else if (ch == '\\') esc = true else if (ch == '"') inStr = false
+            } else when (ch) {
+                '"' -> inStr = true
+                '{' -> depth++
+                '}' -> { depth--; if (depth == 0) return s.substring(start, i + 1) }
+            }
+        }
+        return null
+    }
+
+    private fun tag(text: String, vararg names: String): String {
+        for (n in names) {
+            val m = Regex("<\\s*${Regex.escape(n)}\\s*>([\\s\\S]*?)<\\s*/\\s*${Regex.escape(n)}\\s*>", RegexOption.IGNORE_CASE).find(text)
+            if (m != null) return m.groupValues[1].trim()
+        }
+        return ""
+    }
+
+    /** 계획 응답을 요구사항 분석 · 설계로 나눈다. JSON, 태그, 일반 텍스트 모두 받는다. */
+    fun parsePlan(raw: String): CodingPlan {
+        val cleaned = stripFence(raw)
+        val json = runCatching { JSONObject(balancedObject(cleaned) ?: cleaned) }.getOrNull()
+        if (json != null) {
+            fun first(vararg keys: String): String = keys.firstNotNullOfOrNull { k ->
+                json.optString(k).takeIf { it.isNotBlank() && it != "null" }
+            }.orEmpty().trim()
+            val a = first("analysis", "requirements", "analyze", "요구사항", "분석")
+            val d = first("design", "structure", "ui", "plan", "설계", "구조")
+            if (a.isNotBlank() || d.isNotBlank()) {
+                return CodingPlan(
+                    a.take(400).ifBlank { "요청한 결과물의 목적과 필요한 기능을 정리했어요." },
+                    d.take(400).ifBlank { "한 파일 안에 UI와 동작을 담는 간단한 구조로 설계했어요." },
+                )
+            }
+        }
+        val ta = tag(cleaned, "analysis", "requirements", "분석")
+        val td = tag(cleaned, "design", "structure", "설계")
+        if (ta.isNotBlank() || td.isNotBlank()) {
+            return CodingPlan(
+                ta.take(400).ifBlank { "요청한 결과물의 목적과 필요한 기능을 정리했어요." },
+                td.take(400).ifBlank { "한 파일 안에 UI와 동작을 담는 간단한 구조로 설계했어요." },
+            )
+        }
+        val lines = cleaned.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val a = lines.firstOrNull().orEmpty().take(400)
+        val d = lines.drop(1).joinToString(" ").take(400)
+        return CodingPlan(
+            a.ifBlank { "요청한 결과물의 목적과 필요한 기능을 정리했어요." },
+            d.ifBlank { "한 파일 안에 UI와 동작을 담는 간단한 구조로 설계했어요." },
+        )
+    }
+
+    fun guessLang(code: String): String {
+        val lower = code.trimStart().lowercase()
+        return when {
+            lower.startsWith("<!doctype html") || lower.startsWith("<html") || (lower.contains("<body") && lower.contains("<")) -> "html"
+            lower.startsWith("<svg") -> "svg"
+            lower.startsWith("function ") || lower.contains("document.") || lower.contains("const ") || lower.contains("=>") -> "js"
+            lower.startsWith("body {") || lower.contains("{") && lower.contains(":") && lower.contains(";") -> "css"
+            else -> "txt"
+        }
+    }
+
+    /** 모델 응답에서 첫 코드 블록을 꺼낸다. 펜스가 없으면 통째로 코드로 본다. */
+    fun extractCode(raw: String): CodePiece {
+        val t = raw.trim()
+        val fence = Regex("```([A-Za-z0-9_+.#-]*)[ \\t]*\\r?\\n([\\s\\S]*?)```").find(t)
+        if (fence != null) {
+            val code = fence.groupValues[2].trim()
+            val intro = (t.substring(0, fence.range.first) + "\n" + t.substring(fence.range.last + 1)).trim()
+            return CodePiece(fence.groupValues[1].trim().lowercase().ifBlank { guessLang(code) }, code, intro)
+        }
+        val open = Regex("```([A-Za-z0-9_+.#-]*)[ \\t]*\\r?\\n([\\s\\S]+)$").find(t)
+        if (open != null) {
+            val code = open.groupValues[2].trim()
+            return CodePiece(open.groupValues[1].trim().lowercase().ifBlank { guessLang(code) }, code, t.substring(0, open.range.first).trim())
+        }
+        return CodePiece(guessLang(t), t, "")
+    }
+
+    /** HTML `<title>`/`<h1>` 에서 아티팩트 이름 후보를 뽑는다. */
+    fun htmlTitle(code: String): String {
+        Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE).find(code)
+            ?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+        Regex("<h1[^>]*>([\\s\\S]*?)</h1>", RegexOption.IGNORE_CASE).find(code)
+            ?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+        return ""
+    }
+
+    /** 채팅 말풍선에 보여 줄 최종 답변(짧은 설명 + 코드 블록 하나) */
+    fun assembleAnswer(intro: String, piece: CodePiece): String {
+        val cleanIntro = intro.trim().lines().filter { !it.trim().startsWith("```") }.joinToString("\n").trim()
+            .ifBlank { "완성했어요. 아래 아티팩트 카드에서 바로 미리보기하거나 편집할 수 있어요." }
+        val lang = piece.lang.ifBlank { guessLang(piece.code) }
+        return "$cleanIntro\n\n```$lang\n${piece.code}\n```"
+    }
+}

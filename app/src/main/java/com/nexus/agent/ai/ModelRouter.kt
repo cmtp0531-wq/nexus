@@ -56,8 +56,8 @@ class ModelRouter(private val app: NexusApp) {
         _status.value = _status.value.mapValues { it.value.copy(cooldownUntil = 0L) }
     }
 
-    /** 지금 설정에서 실제로 시도할 모델 순서 */
-    fun candidates(): List<ChainItem> {
+    /** 지금 설정에서 실제로 시도할 모델 순서. [coding] 이면 Claude 우선 → 무료 코딩 특화 → 일반 체인 순. */
+    fun candidates(coding: Boolean = false): List<ChainItem> {
         val s = app.settings
         val chain = s.chain
         val usable = chain.filter { item ->
@@ -70,7 +70,41 @@ class ModelRouter(private val app: NexusApp) {
                 ?: usable.firstOrNull { it.enabled }
             return listOfNotNull(one)
         }
-        return usable.filter { it.enabled }
+        val enabled = usable.filter { it.enabled }
+        if (!coding) return enabled
+        return codingCandidates(enabled)
+    }
+
+    /**
+     * 1.0.22 — 코딩 요청 라우팅.
+     *  - 체인의 사용 가능한 모델 중 Claude 가 있으면 최우선
+     *  - 없거나 Claude 가 실패하면 무료 코딩 특화 모델(OpenRouter :free 코더, Qwen Coder, Devstral, StarCoder 등)
+     *  - 키가 등록된 제공업체의 카탈로그에 무료 코딩 모델이 있으면 체인에 없어도 폴백 후보로 채운다 (체인 항목 다음)
+     *  - 나머지 일반 체인
+     */
+    private fun codingCandidates(enabled: List<ChainItem>): List<ChainItem> {
+        fun freeOf(item: ChainItem): Boolean {
+            if (item.modelId.endsWith(":free") || item.modelId == "openrouter/free") return true
+            val info = app.catalog.models(item.providerId).firstOrNull { it.id == item.modelId }
+            return info?.free == true
+        }
+        val inChain = enabled.map { RouteCandidate(it, freeOf(it)) }
+        val keys = inChain.map { it.item.key }.toSet()
+        val extras = mutableListOf<RouteCandidate>()
+        // 체인에 무료 코딩 모델이 없을 때만 카탈로그에서 키가 있는 무료 코딩 모델을 보충한다
+        if (inChain.none { CodingRouting.isFreeCoding(it) }) {
+            val providers = app.catalog.allProviders()
+            for (p in providers) {
+                if (!app.catalog.hasKey(p)) continue
+                val add = app.catalog.models(p.id)
+                    .filter { it.free == true && CodingRouting.isCodingModel(it.id) }
+                    .take(2)
+                    .map { RouteCandidate(ChainItem(p.id, it.id, vision = it.vision), free = true) }
+                    .filter { it.item.key !in keys }
+                extras += add
+            }
+        }
+        return CodingRouting.order(inChain + extras).map { it.item }
     }
 
     private fun cooldownFor(e: LlmException): Long {
@@ -167,10 +201,11 @@ class ModelRouter(private val app: NexusApp) {
         prefer: String? = null,
         hedgeAfterMs: Long = 0L,
         attemptTimeoutMs: Long = 60_000L,
+        coding: Boolean = false,
         onSwitch: (String) -> Unit = {},
         build: suspend (ChainItem) -> LlmRequest,
     ): RouterReply {
-        var cands = candidates()
+        var cands = candidates(coding)
         if (requireVision) cands = cands.filter { it.vision }
         if (cands.isEmpty()) {
             throw LlmException(

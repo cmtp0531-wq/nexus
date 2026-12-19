@@ -22,6 +22,9 @@ class NexusApp : Application() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** 1.0.22 — 전체 화면 라이브 음성 통화가 열려 있는지 (AgentEngine 이 짧은 구어체 답변·자동 재듣기에 쓴다) */
+    @Volatile var voiceCallActive: Boolean = false
+
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)

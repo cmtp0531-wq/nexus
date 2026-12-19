@@ -8,13 +8,18 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.await
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -24,11 +29,71 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
+
+/**
+ * 1.0.22 — 음성 딜레이 단축 튜닝값 (순수 Kotlin, 단위 테스트 대상).
+ *  - ElevenLabs 저지연 모델 `eleven_flash_v2_5` 를 기본으로 쓰고, 예전 기본값(`eleven_multilingual_v2`)이나
+ *    빈 값이 저장돼 있으면 자동으로 flash 모델로 바꾼다.
+ *  - `optimize_streaming_latency=4` 쿼리로 첫 음성 패킷 대기 시간을 줄인다.
+ *  - 긴 답변은 마침표·줄바꿈 기준 문장 단위로 쪼개 첫 문장부터 바로 발화한다.
+ */
+object VoiceTuning {
+    const val ELEVEN_FLASH = "eleven_flash_v2_5"
+    const val ELEVEN_LEGACY = "eleven_multilingual_v2"
+    const val STREAMING_LATENCY = 4
+    const val MAX_CHUNK_CHARS = 220
+
+    /** 설정 모델이 비어 있거나 구형 `eleven_multilingual_v2` 면 저지연 flash 모델로 */
+    fun effectiveModel(configured: String): String {
+        val m = configured.trim()
+        return if (m.isEmpty() || m == ELEVEN_LEGACY) ELEVEN_FLASH else m
+    }
+
+    /** ElevenLabs TTS 요청 주소 (저지연 스트리밍 옵션 포함) */
+    fun elevenUrl(voiceId: String, outputFormat: String = "mp3_44100_128"): String =
+        "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat&optimize_streaming_latency=$STREAMING_LATENCY"
+
+    /**
+     * 긴 글을 문장 단위로 쪼갠다. 마침표·물음표·느낌표·줄바꿈에서 끊고,
+     * 한 덩어리가 [maxLen] 을 넘으면 공백/경계에서 더 나눈다.
+     */
+    fun splitSentences(text: String, maxLen: Int = MAX_CHUNK_CHARS): List<String> {
+        val t = text.trim()
+        if (t.isEmpty()) return emptyList()
+        val pieces = mutableListOf<String>()
+        val cur = StringBuilder()
+        val terminators = ".!?。！？…\n"
+        for (ch in t) {
+            cur.append(ch)
+            if (ch in terminators) {
+                // 마침표 뒤에 바로 이어지는 닫는 따옴표·괄호도 같은 문장에 넣는다
+                val s = cur.toString().trim()
+                if (s.isNotEmpty()) pieces += s
+                cur.clear()
+            }
+        }
+        if (cur.isNotBlank()) pieces += cur.toString().trim()
+        val out = mutableListOf<String>()
+        for (p in pieces) {
+            var rest = p
+            while (rest.length > maxLen) {
+                val cut = rest.lastIndexOf(' ', maxLen).takeIf { it > maxLen / 3 } ?: maxLen
+                out += rest.substring(0, cut).trim()
+                rest = rest.substring(cut).trim()
+            }
+            if (rest.isNotEmpty()) out += rest
+        }
+        return out.filter { it.isNotBlank() }
+    }
+}
 
 /**
  * 음성 출력.
  *  - 기본: 기기 내장 TTS (무료, 오프라인 가능)
  *  - 선택: ElevenLabs (설정에서 키·Voice ID·모델 ID 입력). 실패하면 자동으로 기기 TTS 로 이어서 읽는다.
+ *  - 1.0.22: 문장 단위로 쪼개 첫 문장부터 즉시 발화 (기기 TTS 는 QUEUE_FLUSH → QUEUE_ADD,
+ *    ElevenLabs 는 문장별 요청을 미리 받아 두고 이어서 재생).
  */
 class Speaker(private val app: NexusApp) {
 
@@ -40,6 +105,8 @@ class Speaker(private val app: NexusApp) {
     private var player: MediaPlayer? = null
     private var elevenJob: Job? = null
     private var seq = 0
+    /** 기기 TTS 에 넣어 둔 문장 수 — 마지막 문장이 끝나야 speaking=false */
+    private var queued = 0
 
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking
@@ -72,83 +139,147 @@ class Speaker(private val app: NexusApp) {
     }
 
     private fun finished(id: String?) {
-        _speaking.value = false
+        queued = (queued - 1).coerceAtLeast(0)
+        if (queued == 0) _speaking.value = false
         id?.let { callbacks.remove(it) }?.let { cb -> main.post { cb() } }
     }
 
+    private fun cleanText(text: String): String =
+        text.replace(Regex("[*#`>_]+"), " ").replace(Regex("https?://\\S+"), "링크").replace(Regex("\\s+"), " ").trim()
+
     fun say(text: String, flush: Boolean = true, onDone: (() -> Unit)? = null) {
-        val t = text.replace(Regex("[*#`>_]+"), " ").replace(Regex("https?://\\S+"), "링크").trim()
+        val t = cleanText(text)
         if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
         if (flush) stop()
         val s = app.settings
         val key = app.secure.get("key_elevenlabs")
+        val chunks = VoiceTuning.splitSentences(t).ifEmpty { listOf(t) }
         if (s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank()) {
-            speakEleven(t, key, s.elevenVoiceId, s.elevenModelId, onDone)
+            speakEleven(chunks, key, s.elevenVoiceId, VoiceTuning.effectiveModel(s.elevenModelId), onDone)
         } else {
-            main.post { speakSystem(t, onDone) }
+            main.post { speakSystemChunks(chunks, onDone) }
         }
     }
 
     private fun speakSystem(text: String, onDone: (() -> Unit)?) {
+        speakSystemChunks(VoiceTuning.splitSentences(text).ifEmpty { listOf(text) }, onDone)
+    }
+
+    /** 문장마다 첫 문장은 QUEUE_FLUSH, 다음 문장은 QUEUE_ADD 로 이어 읽어 첫 소리까지의 대기를 줄인다. */
+    private fun speakSystemChunks(chunks: List<String>, onDone: (() -> Unit)?) {
         ensureTts()
-        if (!ttsReady) { pending += text to onDone; return }
+        if (!ttsReady) { pending += chunks.joinToString(" ") to onDone; return }
         val id = "nexus_${seq++}"
-        onDone?.let { callbacks[id] = it }
+        val lastId = "${id}_${chunks.lastIndex}"
+        onDone?.let { callbacks[lastId] = it }
         tts?.setSpeechRate(app.settings.speechRate)
-        // 긴 글은 TTS 한도(약 4000자)에 맞춰 나눠 읽는다
-        val chunks = text.chunked(3500)
+        queued = chunks.size
         chunks.forEachIndexed { i, c ->
-            val uid = if (i == chunks.lastIndex) id else "${id}_$i"
-            tts?.speak(c, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, uid)
+            // 긴 조각은 TTS 한도(약 4000자)에 맞춰 한 번 더 나눈다
+            val sub = if (c.length > 3500) c.chunked(3500) else listOf(c)
+            sub.forEachIndexed { j, piece ->
+                val isLast = i == chunks.lastIndex && j == sub.lastIndex
+                val uid = if (isLast) lastId else "${id}_${i}_$j"
+                tts?.speak(piece, if (i == 0 && j == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, uid)
+            }
+        }
+        _speaking.value = true
+    }
+
+    private suspend fun fetchEleven(text: String, key: String, voiceId: String, modelId: String): ByteArray {
+        val body = JSONObject().put("text", text.take(2500)).put("model_id", modelId)
+        val req = Request.Builder()
+            .url(VoiceTuning.elevenUrl(voiceId))
+            .header("xi-api-key", key)
+            .header("Accept", "audio/mpeg")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return app.http.newCall(req).await().use { r ->
+            if (!r.isSuccessful) throw IllegalStateException("ElevenLabs HTTP ${r.code}: ${r.body?.string()?.take(200)}")
+            r.body?.bytes() ?: ByteArray(0)
         }
     }
 
-    private fun speakEleven(text: String, key: String, voiceId: String, modelId: String, onDone: (() -> Unit)?) {
-        elevenJob = app.appScope.launch {
+    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장을 미리 내려받는다 (TTFA 최소화). */
+    private fun speakEleven(chunks: List<String>, key: String, voiceId: String, modelId: String, onDone: (() -> Unit)?) {
+        val job = app.appScope.launch {
+            val files = mutableListOf<File>()
             try {
-                val body = JSONObject().put("text", text.take(2500)).put("model_id", modelId.ifBlank { "eleven_multilingual_v2" })
-                val req = Request.Builder()
-                    .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128")
-                    .header("xi-api-key", key)
-                    .header("Accept", "audio/mpeg")
-                    .post(body.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                val bytes = app.http.newCall(req).await().use { r ->
-                    if (!r.isSuccessful) throw IllegalStateException("ElevenLabs HTTP ${r.code}: ${r.body?.string()?.take(200)}")
-                    r.body?.bytes() ?: ByteArray(0)
-                }
-                val f = File(app.cacheDir, "tts_${System.currentTimeMillis()}.mp3")
-                f.writeBytes(bytes)
-                withContext(Dispatchers.Main) {
-                    player?.release()
-                    player = MediaPlayer().apply {
-                        setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                        setDataSource(f.absolutePath)
-                        setOnCompletionListener { _speaking.value = false; f.delete(); onDone?.invoke() }
-                        setOnErrorListener { _, _, _ -> _speaking.value = false; f.delete(); onDone?.invoke(); true }
-                        prepare()
-                        _speaking.value = true
-                        start()
+                coroutineScope {
+                    var prefetched: Deferred<ByteArray>? = async { fetchEleven(chunks[0], key, voiceId, modelId) }
+                    var played = 0
+                    for (i in chunks.indices) {
+                        val bytes = prefetched!!.await()
+                        prefetched = if (i + 1 < chunks.size) async { fetchEleven(chunks[i + 1], key, voiceId, modelId) } else null
+                        if (bytes.isEmpty()) continue
+                        val f = File(app.cacheDir, "tts_${System.currentTimeMillis()}_$i.mp3")
+                        f.writeBytes(bytes)
+                        files += f
+                        playFile(f, isLast = i == chunks.lastIndex)
+                        played++
+                        if (i == chunks.lastIndex) _speaking.value = false
                     }
+                    if (played == 0) throw IllegalStateException("ElevenLabs 빈 응답")
                 }
                 _lastError.value = ""
-            } catch (e: kotlinx.coroutines.CancellationException) {
+                withContext(Dispatchers.Main) { onDone?.invoke() }
+            } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _lastError.value = "ElevenLabs 실패 → 기기 음성으로 대신 읽음: ${e.message}"
-                main.post { speakSystem(text, onDone) }
+                withContext(Dispatchers.Main) { speakSystemChunks(chunks, onDone) }
+            } finally {
+                files.forEach { runCatching { it.delete() } }
+            }
+        }
+        elevenJob = job
+    }
+
+    private suspend fun playFile(f: File, isLast: Boolean) = suspendCancellableCoroutine<Unit> { cont ->
+        main.post {
+            if (!cont.isActive) { cont.resume(Unit); return@post }
+            runCatching {
+                player?.release()
+                player = MediaPlayer().apply {
+                    setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    setDataSource(f.absolutePath)
+                    setOnCompletionListener {
+                        if (isLast) _speaking.value = false
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        if (isLast) _speaking.value = false
+                        if (cont.isActive) cont.resume(Unit)
+                        true
+                    }
+                    prepare()
+                    _speaking.value = true
+                    start()
+                }
+            }.onFailure {
+                _speaking.value = false
+                if (cont.isActive) cont.resume(Unit)
+            }
+        }
+        cont.invokeOnCancellation {
+            main.post {
+                runCatching { player?.stop(); player?.release() }
+                player = null
+                _speaking.value = false
             }
         }
     }
 
     fun stop() {
         elevenJob?.cancel()
+        elevenJob = null
         main.post {
             runCatching { player?.stop() }
             player?.release(); player = null
             tts?.stop()
             callbacks.clear()
             pending.clear()
+            queued = 0
             _speaking.value = false
         }
     }

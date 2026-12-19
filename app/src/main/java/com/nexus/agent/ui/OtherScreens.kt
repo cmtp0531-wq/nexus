@@ -554,7 +554,7 @@ private fun ElevenFields(s: AgentSettings) {
     OutlinedTextField(value = voice, onValueChange = { voice = it }, singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("Voice ID") })
     OutlinedTextField(value = model, onValueChange = { model = it }, singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("모델 ID (기본 eleven_multilingual_v2)") })
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("모델 ID (기본 eleven_flash_v2_5 · 저지연)") })
 }
 
 @Composable

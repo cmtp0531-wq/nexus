@@ -34,7 +34,24 @@ import java.util.Locale
 
 enum class Role { USER, NEXUS, SYSTEM }
 
-data class ChatItem(val role: Role, val text: String, val time: Long = System.currentTimeMillis(), val model: String = "")
+/** 채팅에 첨부된 사진·파일 (1.0.22 — 파일/사진 분석) */
+data class ChatAttachment(
+    val name: String,
+    val mime: String = "",
+    val text: String? = null,
+    val imageJpegB64: String? = null,
+)
+
+data class ChatItem(
+    val role: Role,
+    val text: String,
+    val time: Long = System.currentTimeMillis(),
+    val model: String = "",
+    /** 웹 검색 출처 (1.0.22 — Perplexity식 출처 카드) */
+    val sources: List<WebSource> = emptyList(),
+    /** 첨부한 파일·사진 이름 */
+    val files: List<String> = emptyList(),
+)
 
 data class AgentState(
     val running: Boolean = false,
@@ -64,6 +81,10 @@ data class AgentState(
     val responseMood: Mood? = null,
     /** responseMood 가 정해진 시각 */
     val responseMoodAt: Long = 0L,
+    /** 1.0.22 — 채팅 안 코딩 능력이 동작 중/결과 표시 */
+    val coding: Boolean = false,
+    /** 코딩 4단계 진행 상황 (요구사항 분석 → 구조·UI 설계 → 코드 작성 → 아티팩트 생성) */
+    val codingSteps: List<CodingStep> = emptyList(),
 )
 
 /**
@@ -184,14 +205,39 @@ class AgentEngine(private val app: NexusApp) {
     // ─────────── 외부에서 부르는 함수 ───────────
 
     /** 사용자 입력 처리: 질문을 기다리는 중이면 답으로, 아니면 새 작업으로 */
-    fun submit(text: String) {
-        val t = text.trim()
+    fun submit(text: String) = submit(text, emptyList())
+
+    /** 1.0.22 — 사진·파일 첨부와 함께 보내기 */
+    fun submit(text: String, attachments: List<ChatAttachment>) {
+        val t = text.trim().ifBlank { if (attachments.isNotEmpty()) "첨부한 내용을 확인해 줘" else "" }
         if (t.isEmpty()) return
         if (_state.value.running) {
             addChat(ChatItem(Role.SYSTEM, "이미 작업 중입니다. 먼저 중지하거나 끝날 때까지 기다려 주세요."))
             return
         }
+        start(t, attachments)
+    }
+
+    /** 1.0.22 — 라이브 음성 통화에서 들어온 음성 명령 (짧고 빠른 구어체 답변) */
+    fun submitVoice(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        if (_state.value.running) return
         start(t)
+    }
+
+    /** 1.0.22 — 같은 요청을 다시 생성: 마지막 사용자 메시지 이후 답변을 지우고 다시 보낸다 */
+    fun regenerate() {
+        if (_state.value.running) return
+        val cur = _chat.value
+        val lastUser = cur.indexOfLast { it.role == Role.USER }
+        if (lastUser < 0) return
+        val prompt = cur[lastUser].text
+        val kept = cur.take(lastUser).toMutableList()
+        if (kept.isEmpty()) kept += greeting()
+        _chat.value = kept
+        persistCurrentSession()
+        start(prompt)
     }
 
     fun stop() {
@@ -215,7 +261,7 @@ class AgentEngine(private val app: NexusApp) {
             else -> null
         }
         if (reason != null) {
-            addChat(ChatItem(Role.SYSTEM, "⚠ $reason"))
+            addChat(ChatItem(Role.SYSTEM, "원격 제어 안내: $reason"))
             return
         }
         val goal = "원격 · ${target.deviceName}: $t"
@@ -231,15 +277,20 @@ class AgentEngine(private val app: NexusApp) {
 
     fun dismissOverlayResult() = set { it.copy(overlayResult = null) }
 
-    private fun start(goal: String) {
+    private fun afterSpeech() {
+        if (app.settings.continuousVoice || app.voiceCallActive) app.speaker.requestListen()
+    }
+
+    private fun start(goal: String, attachments: List<ChatAttachment> = emptyList()) {
         // 모델이 바뀌어도 앞 대화 맥락을 잃지 않게 최근 16개까지 그대로 넘긴다 (각 600자 유지)
         val conversation = _chat.value.filter { it.role != Role.SYSTEM }.takeLast(16)
             .map { (if (it.role == Role.USER) "사용자" else app.settings.agentNameOr()) to it.text }
-        addChat(ChatItem(Role.USER, goal))
+        addChat(ChatItem(Role.USER, goal, files = attachments.map { it.name }))
         app.speaker.stop()
 
         // 다른 기기를 지목한 명령("휴대폰에서 유튜브 틀어줘", "SM-X810에서 …")이면 이 기기에서 실행하지 않고 원격으로 보낸다
-        when (val route = app.sync.routeRemote(goal)) {
+        val route = if (attachments.isEmpty()) app.sync.routeRemote(goal) else RemoteRoute.Local
+        when (route) {
             is RemoteRoute.Send -> {
                 lastWasTask = true
                 _state.value = AgentState(
@@ -253,7 +304,7 @@ class AgentEngine(private val app: NexusApp) {
             }
             is RemoteRoute.Blocked -> {
                 val now = System.currentTimeMillis()
-                addChat(ChatItem(Role.SYSTEM, "⚠ " + route.reason))
+                addChat(ChatItem(Role.SYSTEM, "원격 제어 안내: " + route.reason))
                 _state.value = AgentState(
                     running = false, goal = goal, status = "원격 제어 안내", lastStatus = "failed",
                     startedAt = now, finishedAt = now, responseMood = Mood.APOLOGETIC, responseMoodAt = now,
@@ -264,12 +315,41 @@ class AgentEngine(private val app: NexusApp) {
             RemoteRoute.Local -> {}
         }
 
+        // 1.0.22 — 채팅 안 코딩 능력: 코딩 모드 토글 또는 자연어 코딩 요청 자동 감지
+        val coding = attachments.isEmpty() &&
+            (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && !isPureChat(goal)))
+        if (coding) {
+            lastWasTask = true
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "1. 요구사항 분석 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = true, coding = true, codingSteps = CodingFlow.initialSteps(),
+                stageMood = Mood.THINKING,
+            )
+            job = app.appScope.launch { runCoding(goal, conversation) }
+            return
+        }
+
+        // 1.0.22 — 실시간 웹 검색이 필요한 질문은 곧바로 검색 → 출처 번호 답변 → 출처 카드
+        if (attachments.isEmpty() && WebAnswer.needsSearch(goal)) {
+            lastWasTask = true
+            val now = System.currentTimeMillis()
+            _state.value = AgentState(
+                running = true, goal = goal, status = "웹에서 검색하는 중…", startedAt = now,
+                chatting = true, requestSummary = goal.take(120), stageMood = Mood.SCRUTINIZING,
+            )
+            job = app.appScope.launch { runWebAnswer(goal, conversation) }
+            return
+        }
+
         // 순수 대화(인사·잡담·일반 지식)는 화면 읽기·스크린샷·에이전트 프롬프트를 전혀 타지 않고 바로 대화 경로로
-        val pure = isPureChat(goal) && !(lastWasTask && looksLikeContinuation(goal))
+        // 사진·파일 첨부가 있으면 화면 조작이 아닌 대화(분석) 경로로 보낸다
+        val pure = (isPureChat(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
         lastWasTask = !pure
         if (pure) {
             _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
-            job = app.appScope.launch { runChat(goal, conversation) }
+            job = app.appScope.launch { runChat(goal, conversation, attachments) }
             return
         }
         val maxSteps = app.settings.maxSteps
@@ -284,16 +364,17 @@ class AgentEngine(private val app: NexusApp) {
     // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
 
     /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 설정된 성격·말투를 그대로 반영한다. */
-    private fun chatSystem(): String {
+    private fun chatSystem(voiceCall: Boolean = false): String {
         val name = app.settings.agentNameOr()
-        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다.\n\n" + Prompt.chatMoodInstruction() + "\n\n" + Prompt.chatArtifactInstruction()
+        val voice = if (voiceCall) "\n\n" + Prompt.voiceCallInstruction() else ""
+        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다.\n\n" + Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.chatArtifactInstruction()
         val personality = app.settings.personalityInstruction().trim()
         if (personality.isEmpty()) return base
         return base + "\n\n# 말투·성격\n" + personality +
             "\n- 위 말투·성격은 답변 말투에만 적용하고, $name 정체성과 화면을 조작할 수 있다는 규칙은 그대로 지킨다."
     }
 
-    private fun buildChatUser(goal: String, conversation: List<Pair<String, String>>): String {
+    private fun buildChatUser(goal: String, conversation: List<Pair<String, String>>, attachments: List<ChatAttachment> = emptyList()): String {
         val sb = StringBuilder()
         if (recentActions.isNotBlank()) {
             sb.append("# 직전 작업 기록\n").append(recentActions).append("\n\n")
@@ -304,30 +385,44 @@ class AgentEngine(private val app: NexusApp) {
             sb.append('\n')
         }
         sb.append("사용자: ").append(goal)
+        val textFiles = attachments.filter { !it.text.isNullOrBlank() }
+        if (textFiles.isNotEmpty()) {
+            sb.append("\n\n# 첨부 파일 내용\n")
+            textFiles.forEach { a -> sb.append("## ").append(a.name).append('\n').append(a.text!!.take(6000)).append("\n\n") }
+        }
+        val images = attachments.filter { !it.imageJpegB64.isNullOrBlank() }
+        if (images.isNotEmpty()) {
+            sb.append("\n\n# 첨부 사진\n").append(images.joinToString(", ") { it.name })
+                .append("\n(첨부 이미지를 눈으로 보고 사용자 요청에 맞게 분석해 한국어로 답하라)\n")
+        }
         return sb.toString()
     }
 
     /** 화면·도구를 전혀 쓰지 않는 대화: 접근성 트리·스크린샷·에이전트 프롬프트 없이 1회 LLM 호출로 답한다. */
-    private suspend fun runChat(goal: String, conversation: List<Pair<String, String>>) {
+    private suspend fun runChat(goal: String, conversation: List<Pair<String, String>>, attachments: List<ChatAttachment> = emptyList()) {
         val startedAt = System.currentTimeMillis()
         var finalText = ""
         var status = "failed"
         var model = ""
         var mood: Mood? = null
+        val voice = app.voiceCallActive
+        val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
         try {
             withTimeout(60_000L) {
                 app.router.prewarm()
                 val reply = app.router.complete(
+                    requireVision = images.isNotEmpty(),
                     hedgeAfterMs = 8_000L,
                     attemptTimeoutMs = 30_000L,
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = chatSystem(),
-                        user = buildChatUser(goal, conversation),
+                        system = chatSystem(voice),
+                        user = buildChatUser(goal, conversation, attachments),
+                        imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = 0.7,
-                        maxTokens = 1400,
+                        maxTokens = if (voice) 280 else 1400,
                         json = false,
                     )
                 }
@@ -356,7 +451,190 @@ class AgentEngine(private val app: NexusApp) {
         }
     }
 
-    private fun finishChat(text: String, status: String, model: String, startedAt: Long, mood: Mood? = null) {
+    // ─────────── 1.0.22: 실시간 웹 검색 + 출처 카드 (Perplexity식) ───────────
+
+    private suspend fun runWebAnswer(goal: String, conversation: List<Pair<String, String>>) {
+        val startedAt = System.currentTimeMillis()
+        var finalText = ""
+        var status = "failed"
+        var model = ""
+        var mood: Mood? = null
+        var sources: List<WebSource> = emptyList()
+        val voice = app.voiceCallActive
+        try {
+            withTimeout(60_000L) {
+                app.router.prewarm()
+                set { it.copy(status = "웹에서 검색 중…", stageMood = Mood.SCRUTINIZING) }
+                val hits = runCatching { WebTools.searchHits(app.http, goal, 5) }.getOrDefault(emptyList())
+                sources = hits.mapIndexed { i, h -> WebSource(i + 1, h.title, h.url, h.snippet) }
+                val pages: List<Pair<WebSource, String>> = if (sources.isEmpty()) emptyList() else coroutineScope {
+                    sources.take(3).map { s ->
+                        async { s to runCatching { WebTools.fetch(app.http, s.url, 2200) }.getOrElse { "" } }
+                    }.awaitAll()
+                }.filter { it.second.isNotBlank() }
+                set { it.copy(status = "출처를 정리하는 중…", stageMood = Mood.THINKING) }
+                val sys = (if (sources.isEmpty()) chatSystem(voice) else WebAnswer.searchSystem(app.settings.agentNameOr(), app.settings.personalityInstruction()) +
+                    if (voice) "\n\n" + Prompt.voiceCallInstruction() else "").trim()
+                val user = if (sources.isEmpty()) buildChatUser(goal, conversation) else WebAnswer.searchUser(goal, sources, pages)
+                val reply = app.router.complete(
+                    hedgeAfterMs = 8_000L,
+                    attemptTimeoutMs = 30_000L,
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
+                ) { item ->
+                    set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
+                    LlmRequest(
+                        system = sys,
+                        user = user,
+                        temperature = 0.4,
+                        maxTokens = if (voice) 300 else 900,
+                        json = false,
+                    )
+                }
+                model = app.catalog.labelFor(reply.item)
+                val (clean, tagMood) = Prompt.extractMoodTag(reply.text)
+                finalText = clean
+                mood = tagMood ?: Mood.COMPLETE
+                status = "done"
+            }
+        } catch (e: TimeoutCancellationException) {
+            finalText = "검색과 정리가 너무 오래 걸려요. 잠시 뒤에 다시 시도해 줘."
+            mood = Mood.APOLOGETIC
+        } catch (e: CancellationException) {
+            status = "stopped"
+            finalText = "검색을 멈췄어요."
+            mood = Mood.PAUSED
+        } catch (e: LlmException) {
+            finalText = e.message ?: "AI 모델 호출 실패"
+            mood = Mood.APOLOGETIC
+        } catch (e: Exception) {
+            finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+            mood = Mood.APOLOGETIC
+        } finally {
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") sources else emptyList())
+        }
+    }
+
+    // ─────────── 1.0.22: 채팅 안 단계별 추론 코딩 ───────────
+
+    private suspend fun runCoding(goal: String, conversation: List<Pair<String, String>>) {
+        val startedAt = System.currentTimeMillis()
+        var finalText = ""
+        var status = "failed"
+        var model = ""
+        var mood: Mood? = Mood.COMPLETE
+        var steps = _state.value.codingSteps.ifEmpty { CodingFlow.initialSteps() }
+        fun publish(s: List<CodingStep>) { steps = s; set { it.copy(codingSteps = s) } }
+        try {
+            withTimeout(4 * 60_000L) {
+                app.router.prewarm()
+                // 1–2. 요구사항 분석 · 구조/UI 설계 (계획 호출)
+                set { it.copy(status = "1. 요구사항 분석 중…", stageMood = Mood.THINKING) }
+                val planReply = app.router.complete(
+                    coding = true,
+                    hedgeAfterMs = 6_000L,
+                    attemptTimeoutMs = 45_000L,
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
+                ) { item ->
+                    set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
+                    LlmRequest(
+                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()),
+                        user = Prompt.codingPlanUser(goal, conversation),
+                        temperature = 0.4,
+                        maxTokens = 500,
+                        json = true,
+                    )
+                }
+                model = app.catalog.labelFor(planReply.item)
+                set { it.copy(activeModel = planReply.item.modelId) }
+                val plan = CodingFlow.parsePlan(planReply.text)
+                publish(CodingFlow.update(steps, 1, CodingStageState.DONE, plan.analysis))
+                publish(CodingFlow.update(steps, 2, CodingStageState.DONE, plan.design))
+                set { it.copy(thought = plan.design, status = "2. 구조·UI 설계 완료", stageMood = Mood.FOCUSED) }
+
+                // 3. 코드 작성
+                publish(CodingFlow.update(steps, 3, CodingStageState.RUNNING, "요구사항과 설계를 바탕으로 전체 코드를 작성하는 중…"))
+                set { it.copy(status = "3. 코드 작성 중…", stageMood = Mood.WORKING) }
+                val codeReply = app.router.complete(
+                    coding = true,
+                    prefer = planReply.item.key,
+                    hedgeAfterMs = 10_000L,
+                    attemptTimeoutMs = 60_000L,
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
+                ) { item ->
+                    set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
+                    LlmRequest(
+                        system = Prompt.codingCodeSystem(app.settings.agentNameOr()),
+                        user = Prompt.codingCodeUser(goal, plan.analysis + "\n" + plan.design, conversation),
+                        temperature = 0.5,
+                        maxTokens = 3900,
+                        json = false,
+                    )
+                }
+                model = app.catalog.labelFor(codeReply.item)
+                set { it.copy(activeModel = codeReply.item.modelId) }
+                val piece = CodingFlow.extractCode(codeReply.text)
+                val lineCount = piece.code.count { it == '\n' } + 1
+                publish(CodingFlow.update(steps, 3, CodingStageState.DONE, "${piece.lang.uppercase()} 전체 코드 ${lineCount}줄을 작성했어요."))
+
+                // 4. 아티팩트 생성 (보관함에 저장 + 채팅 Artifact 카드)
+                publish(CodingFlow.update(steps, 4, CodingStageState.RUNNING, "코드를 아티팩트로 저장하는 중…"))
+                set { it.copy(status = "4. 아티팩트 생성 중…", stageMood = Mood.COMPLETE) }
+                val ext = com.nexus.agent.ui.codeExtension(piece.lang, piece.code)
+                val base = CodingFlow.htmlTitle(piece.code).ifBlank {
+                    goal.lineSequence().firstOrNull().orEmpty().replace(Regex("[^A-Za-z0-9가-힣 ]"), " ").trim().take(24).ifBlank { "artifact" }
+                }
+                val saved = com.nexus.agent.ui.saveArtifact(app, com.nexus.agent.ui.safeArtifactName(base, ext), piece.code)
+                publish(CodingFlow.update(steps, 4, CodingStageState.DONE, "아티팩트 보관함에 '$saved' 저장 완료"))
+                finalText = CodingFlow.assembleAnswer(piece.intro, piece)
+                mood = Mood.COMPLETE
+                status = "done"
+            }
+        } catch (e: TimeoutCancellationException) {
+            finalText = "코딩이 너무 오래 걸려 멈췄어요. 요청을 조금 나눠서 다시 시도해 줘."
+            mood = Mood.APOLOGETIC
+            publish(CodingFlow.fail(steps, "시간 초과"))
+        } catch (e: CancellationException) {
+            status = "stopped"
+            finalText = "코딩을 멈췄어요."
+            mood = Mood.PAUSED
+            publish(CodingFlow.fail(steps, "사용자가 멈춤"))
+        } catch (e: LlmException) {
+            finalText = e.message ?: "AI 모델 호출 실패"
+            mood = Mood.APOLOGETIC
+            publish(CodingFlow.fail(steps, finalText.take(120)))
+        } catch (e: Exception) {
+            finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+            mood = Mood.APOLOGETIC
+            publish(CodingFlow.fail(steps, finalText.take(120)))
+        } finally {
+            finishCoding(finalText, status, model, startedAt, mood)
+        }
+    }
+
+    private fun finishCoding(text: String, status: String, model: String, startedAt: Long, mood: Mood?) {
+        val clean = Prompt.extractMoodTag(text).first
+            .ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
+        val endMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC
+        val now = System.currentTimeMillis()
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, clean, model = model))
+        set {
+            it.copy(
+                running = false, chatting = false, activeModel = "",
+                status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
+                lastStatus = status, finishedAt = now,
+                stageMood = null, responseMood = endMood, responseMoodAt = now,
+            )
+        }
+        if (status != "stopped" && app.settings.voiceFeedback != "off") {
+            val speech = if (status == "done") "코드 완성했어. 아래 아티팩트 카드에서 바로 열어 봐." else clean.take(240)
+            app.speaker.say(speech, flush = true, onDone = { afterSpeech() })
+        }
+    }
+
+    private fun finishChat(
+        text: String, status: String, model: String, startedAt: Long, mood: Mood? = null,
+        sources: List<WebSource> = emptyList(),
+    ) {
         val clean = Prompt.extractMoodTag(text).first
             .ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
         val endMood = mood ?: when (status) {
@@ -365,7 +643,7 @@ class AgentEngine(private val app: NexusApp) {
             else -> null
         }
         val now = System.currentTimeMillis()
-        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, clean, model = model))
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, clean, model = model, sources = sources))
         completeRemote(RemoteOutcome(status == "done", clean))
         set {
             it.copy(
@@ -376,9 +654,7 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            app.speaker.say(clean.take(600), flush = true, onDone = {
-                if (app.settings.continuousVoice) app.speaker.requestListen()
-            })
+            app.speaker.say(clean.take(if (app.voiceCallActive) 400 else 600), flush = true, onDone = { afterSpeech() })
         }
     }
 
@@ -395,7 +671,7 @@ class AgentEngine(private val app: NexusApp) {
             .map { (if (it.role == Role.USER) "사용자" else app.settings.agentNameOr()) to it.text }
         val d = CompletableDeferred<RemoteOutcome>()
         remoteWaiter = d
-        addChat(ChatItem(Role.SYSTEM, "📥 다른 기기에서 받은 원격 명령: $goal"))
+        addChat(ChatItem(Role.SYSTEM, "다른 기기에서 받은 원격 명령: $goal"))
         addChat(ChatItem(Role.USER, goal))
         app.speaker.stop()
         lastWasTask = true
@@ -443,7 +719,7 @@ class AgentEngine(private val app: NexusApp) {
             answer = "원격 명령 전송 실패: ${e.message?.take(200)}"
         } finally {
             val text = answer.ifBlank { "원격 명령 결과가 없습니다." }
-            addChat(ChatItem(if (ok) Role.NEXUS else Role.SYSTEM, "📱 ${target.deviceName}: $text", model = label))
+            addChat(ChatItem(if (ok) Role.NEXUS else Role.SYSTEM, "원격 · ${target.deviceName}: $text", model = label))
             val end = System.currentTimeMillis()
             runCatching {
                 app.history.add(
@@ -984,9 +1260,7 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            app.speaker.say(answer.take(600), flush = true, onDone = {
-                if (app.settings.continuousVoice) app.speaker.requestListen()
-            })
+            app.speaker.say(answer.take(if (app.voiceCallActive) 400 else 600), flush = true, onDone = { afterSpeech() })
         }
         if (app.settings.returnToAppWhenDone && !ownFront && status != "stopped" && !leftApp) {
             runCatching {

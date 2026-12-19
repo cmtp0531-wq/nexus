@@ -270,6 +270,63 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
             "- 인사·질문에는 INTERESTED·LISTENING·WELCOMING, 고마움엔 GRATEFUL, 사과엔 APOLOGETIC, 기쁨·완료엔 HAPPY·COMPLETE, " +
             "농담·신남엔 EXCITED, 위로·공감엔 TOUCHED·SAD, 생각이 필요하면 THINKING, 확신엔 CONFIDENT 를 고른다."
 
+    /** 1.0.22 — 음성 통화(라이브) 모드에서 짧고 빠른 구어체로 답하게 하는 지침 */
+    fun voiceCallInstruction(): String =
+        "# 음성 통화\n" +
+            "- 지금은 실시간 음성 통화다. 화면에 쓰는 글이 아니라 입으로 말하는 답으로, 구어체 1~3문장(짧고 핵심만)으로 답한다.\n" +
+            "- 목록·마크다운·이모지·긴 URL·코드 블록을 쓰지 않는다. 숫자와 고유명사는 짧게 정확히 말한다.\n" +
+            "- 더 물어볼 게 있으면 한 문장으로 되묻고, 바로 끝낼 수 있으면 짧게 끝낸다."
+
+    // ── 1.0.22: 채팅 안 코딩 능력 프롬프트 ──
+
+    /** 1단계(요구사항 분석) + 2단계(설계) 계획을 JSON 하나로 받는다 */
+    fun codingPlanSystem(agentName: String): String {
+        val name = agentName.trim().ifEmpty { "NOX" }
+        return """
+너는 $name 의 코딩 담당이다. 사용자의 코딩 요청을 곧바로 구현하기 전에 짧게 계획만 세운다.
+반드시 JSON 객체 하나만 출력하라 (다른 글·코드블록 금지):
+{"analysis":"요구사항 분석 — 목적, 꼭 들어갈 기능 3~5개, 화면 구성","design":"구조·UI 설계 — 색/레이아웃/조작 방식과 핵심 로직 한 줄","title":"결과물 제목(짧은 한글)","mood":"THINKING"}
+- analysis 와 design 은 각각 한국어 1~2문장, 120자 안팎으로 짧게.
+- 코드는 아직 쓰지 않는다.
+        """.trimIndent()
+    }
+
+    fun codingPlanUser(goal: String, conversation: List<Pair<String, String>> = emptyList()): String {
+        val sb = StringBuilder()
+        if (conversation.isNotEmpty()) {
+            sb.append("# 최근 대화\n")
+            conversation.takeLast(6).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(300)).append('\n') }
+            sb.append('\n')
+        }
+        sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n계획 JSON 을 출력하라.")
+        return sb.toString()
+    }
+
+    /** 3단계(코드 작성) — 계획을 받아 실행되는 전체 코드를 코드 블록 하나로 받는다 */
+    fun codingCodeSystem(agentName: String): String {
+        val name = agentName.trim().ifEmpty { "NOX" }
+        return """
+너는 $name 의 코딩 담당이다. 계획을 그대로 구현해 브라우저/앱에서 바로 실행되는 전체 코드를 만든다.
+- HTML 요청이면 <!doctype html> 부터 </html> 까지, CSS·JavaScript·SVG 를 한 파일 안에 넣어 완성한다.
+- 외부 라이브러리·CDN 없이도 동작하게 쓰고, 단순하지만 눈에 띄게 완성도 있는 UI/애니메이션을 넣는다.
+- 응답은 짧은 한국어 설명 1~2문장 + 코드 블록 하나만. 코드 블록 밖에 코드를 쓰지 않는다.
+- 코드 블록은 반드시 언어 표시와 함께 열고(```html) 닫는다(```). 중간에 끊지 않는다.
+        """.trimIndent()
+    }
+
+    fun codingCodeUser(goal: String, plan: String, conversation: List<Pair<String, String>> = emptyList()): String {
+        val sb = StringBuilder()
+        if (conversation.isNotEmpty()) {
+            sb.append("# 최근 대화\n")
+            conversation.takeLast(6).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(300)).append('\n') }
+            sb.append('\n')
+        }
+        sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n")
+        if (plan.isNotBlank()) sb.append("# 앞서 세운 계획\n").append(plan.trim()).append("\n\n")
+        sb.append("이제 위 요청을 구현한 완성된 코드를 코드 블록 하나로 출력하라.")
+        return sb.toString()
+    }
+
     /** 대화용 시스템 프롬프트에 넣는 코드·아티팩트 안내 (1.0.21 — 채팅 안 Artifact 카드) */
     fun chatArtifactInstruction(): String =
         "# 코드·아티팩트\n" +

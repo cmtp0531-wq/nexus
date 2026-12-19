@@ -453,7 +453,10 @@ private fun ModelPickerDialog(activity: MainActivity, p: Provider, onDismiss: ()
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
                                     if (m.free == true) Badge("무료", NexusColors.Green)
-                                    if (m.vision) Badge("👁 비전", NexusColors.Violet)
+                                    if (m.vision) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        GlyphIcon(Glyph.CAMERA, NexusColors.Violet, size = 12.dp)
+                                        Badge("비전", NexusColors.Violet)
+                                    }
                                     if (m.context > 0) Badge("${m.context / 1000}K", NexusColors.Dim)
                                 }
                                 Text(m.id, fontSize = 12.sp, color = NexusColors.Dim)

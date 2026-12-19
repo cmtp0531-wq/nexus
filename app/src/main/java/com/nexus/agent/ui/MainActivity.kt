@@ -86,7 +86,12 @@ class MainActivity : ComponentActivity() {
     val partial = mutableStateOf("")
     /** 마이크 소리 크기 0~1 */
     val level = mutableFloatStateOf(0f)
+    /** 1.0.22 — 전체 화면 라이브 음성 통화 상태 */
+    val callActive = mutableStateOf(false)
+    val callMuted = mutableStateOf(false)
+    val callNotice = mutableStateOf("")
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private lateinit var speech: SpeechInput
     private var pendingListen = false
 
@@ -105,9 +110,22 @@ class MainActivity : ComponentActivity() {
         speech = SpeechInput(
             this,
             onPartial = { partial.value = it },
-            onResult = { text -> partial.value = ""; app.agent.submit(text) },
+            onResult = { text ->
+                partial.value = ""; callNotice.value = ""
+                // 1.0.22 — 라이브 통화 중에는 짧은 구어체 답변 경로로 보낸다
+                if (callActive.value) app.agent.submitVoice(text) else app.agent.submit(text)
+            },
             onListening = { listening.value = it },
-            onError = { msg -> partial.value = ""; level.floatValue = 0f; app.agent.addChat(ChatItem(Role.SYSTEM, msg)) },
+            onError = { msg ->
+                partial.value = ""; level.floatValue = 0f
+                if (callActive.value) {
+                    // 통화 중에는 채팅을 어지럽히지 않고 잠시 뒤 다시 듣는다
+                    callNotice.value = msg
+                    if (!callMuted.value && app.settings.continuousVoice) {
+                        mainHandler.postDelayed({ if (callActive.value && !callMuted.value && !listening.value) startListening() }, 900)
+                    }
+                } else app.agent.addChat(ChatItem(Role.SYSTEM, msg))
+            },
             onLevel = { level.floatValue = it },
         )
         enableEdgeToEdge(
@@ -117,7 +135,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             NexusTheme {
                 LaunchedEffect(Unit) {
-                    app.speaker.listenRequests.collect { startListening() }
+                    app.speaker.listenRequests.collect { if (!callMuted.value) startListening() }
                 }
                 NexusRoot(this)
             }
@@ -151,6 +169,37 @@ class MainActivity : ComponentActivity() {
     }
 
     fun stopListening() = speech.stop()
+
+    /** 1.0.22 — 라이브 음성 통화 열기: 전체 화면 전화 UI + 바로 듣기 시작 */
+    fun startVoiceCall() {
+        if (listening.value) speech.stop()
+        callActive.value = true
+        callMuted.value = false
+        callNotice.value = ""
+        app.voiceCallActive = true
+        startListening()
+    }
+
+    /** 통화 종료: 마이크·음성 출력 모두 정리 */
+    fun endVoiceCall() {
+        callActive.value = false
+        callMuted.value = false
+        app.voiceCallActive = false
+        callNotice.value = ""
+        runCatching { speech.stop() }
+        app.speaker.stop()
+    }
+
+    /** 음소거 토글: 끄면 마이크를 멈추고, 켜면 다시 듣기 시작 */
+    fun toggleCallMute() {
+        callMuted.value = !callMuted.value
+        if (callMuted.value) {
+            speech.stop()
+        } else {
+            callNotice.value = ""
+            startListening()
+        }
+    }
 }
 
 @Composable

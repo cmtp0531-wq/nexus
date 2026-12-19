@@ -162,10 +162,18 @@ data class ChatSession(
     fun toJson(): JSONObject {
         val arr = JSONArray()
         messages.forEach { m ->
-            arr.put(
-                JSONObject().put("role", m.role.name).put("text", m.text)
-                    .put("time", m.time).put("model", m.model)
-            )
+            val o = JSONObject().put("role", m.role.name).put("text", m.text)
+                .put("time", m.time).put("model", m.model)
+            if (m.sources.isNotEmpty()) {
+                val src = JSONArray()
+                m.sources.forEach { s -> src.put(JSONObject().put("n", s.n).put("title", s.title).put("url", s.url).put("snippet", s.snippet)) }
+                o.put("sources", src)
+            }
+            if (m.files.isNotEmpty()) {
+                val f = JSONArray(); m.files.forEach { f.put(it) }
+                o.put("files", f)
+            }
+            arr.put(o)
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
             .put("createdAt", createdAt).put("updatedAt", updatedAt)
@@ -194,6 +202,13 @@ data class ChatSession(
                     text = m.optString("text"),
                     time = m.optLong("time"),
                     model = m.optString("model"),
+                    sources = m.optJSONArray("sources")?.let { a ->
+                        (0 until a.length()).mapNotNull { i ->
+                            val s = a.optJSONObject(i) ?: return@mapNotNull null
+                            com.nexus.agent.agent.WebSource(s.optInt("n", i + 1), s.optString("title"), s.optString("url"), s.optString("snippet"))
+                        }
+                    }.orEmpty(),
+                    files = m.optJSONArray("files")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optString(i).takeIf { it.isNotBlank() } } }.orEmpty(),
                 )
             }
             return ChatSession(

@@ -48,13 +48,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 깊은 남색 기가 도는 어두운 바탕 + 남색·회색이 섞인 엄청나게 연한 페일 미스트 포인트 */
+/** 1.0.22 — Claude 모바일 앱처럼 중성적인 순수 다크(#131316) 바탕 + 옅은 남회색 포인트 */
 object NexusColors {
-    val Bg = Color(0xFF07080D)
-    val Panel = Color(0xFF10131C)
-    val Panel2 = Color(0xFF181C28)
-    val Panel3 = Color(0xFF272D3E)
-    val Line = Color(0xFF232838)
+    val Bg = Color(0xFF131316)
+    val Panel = Color(0xFF1B1B1F)
+    val Panel2 = Color(0xFF242429)
+    val Panel3 = Color(0xFF2E2E34)
+    val Line = Color(0xFF2A2A2F)
     val Accent = Color(0xFF8C9EFF)
     /** EMO 캐릭터·핵심 포인트에 쓰는 연한 남회색 */
     val Mist = Color(0xFFDCE3EE)
@@ -67,8 +67,8 @@ object NexusColors {
     val Amber = Color(0xFFFFD60A)
     val Red = Color(0xFFFF453A)
     val Text = Color(0xFFF5F5F7)
-    val Dim = Color(0xFF8E94A6)
-    val Faint = Color(0xFF5C6276)
+    val Dim = Color(0xFFA0A0A8)
+    val Faint = Color(0xFF6B6B74)
 }
 
 /** 모든 모션 공통: 빠르게 시작해 끝에서 매끄럽게 감속하는 Ease-Out 곡선 */
@@ -179,10 +179,10 @@ fun PillButton(
 
 /** Claude 앱처럼 정돈된 공통 카드: 얇은 1dp 보더 · 16dp 라운드 · 같은 여백 (1.0.21) */
 @Composable
-fun ClaudeCard(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
+fun ClaudeCard(modifier: Modifier = Modifier, padding: Dp = 18.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(NexusColors.Panel)
-            .border(1.dp, NexusColors.Line, RoundedCornerShape(16.dp))
+            .border(0.6.dp, NexusColors.Line.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
             .padding(padding),
         content = content,
     )
@@ -280,7 +280,7 @@ fun GroupBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() 
     Column(
         modifier.fillMaxWidth().padding(vertical = 6.dp)
             .clip(RoundedCornerShape(16.dp)).background(NexusColors.Panel)
-            .border(1.dp, NexusColors.Line, RoundedCornerShape(16.dp)),
+            .border(0.6.dp, NexusColors.Line.copy(alpha = 0.55f), RoundedCornerShape(16.dp)),
         content = content,
     )
 }

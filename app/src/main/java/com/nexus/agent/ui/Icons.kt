@@ -21,7 +21,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** 외부 아이콘 라이브러리 없이 선으로 그리는 둥근 아이콘들 */
-enum class Glyph { MIC, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH, CODE, ARTIFACT, CAMERA, REMOTE }
+enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH, CODE, ARTIFACT, CAMERA, CAMERA_OFF, REMOTE, PHONE, COPY, REFRESH, ATTACH, SEARCH }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -148,6 +148,48 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             drawRoundRect(color, Offset(w * 0.12f, h * 0.17f), Size(w * 0.76f, h * 0.52f), CornerRadius(w * 0.10f), style = st)
             line(0.50f, 0.69f, 0.50f, 0.84f)
             line(0.33f, 0.84f, 0.67f, 0.84f)
+        }
+        // 1.0.22 — 통일된 모노크롬 라인 아이콘 (이모지 대신 전부 이 Canvas 로 그린다)
+        Glyph.PHONE -> {
+            val p = Path()
+            p.moveTo(w * 0.26f, h * 0.12f)
+            p.lineTo(w * 0.42f, h * 0.28f)
+            p.lineTo(w * 0.33f, h * 0.39f)
+            p.quadraticTo(w * 0.42f, h * 0.60f, w * 0.61f, h * 0.67f)
+            p.lineTo(w * 0.72f, h * 0.58f)
+            p.lineTo(w * 0.88f, h * 0.74f)
+            p.lineTo(w * 0.76f, h * 0.88f)
+            p.quadraticTo(w * 0.22f, h * 0.72f, w * 0.12f, h * 0.24f)
+            p.close()
+            drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        Glyph.MIC_OFF -> {
+            drawRoundRect(color, Offset(w * 0.36f, h * 0.10f), Size(w * 0.28f, h * 0.50f), CornerRadius(w * 0.14f), style = st)
+            drawArc(color, 0f, 180f, false, Offset(w * 0.24f, h * 0.26f), Size(w * 0.52f, h * 0.46f), style = st)
+            line(0.5f, 0.72f, 0.5f, 0.88f)
+            line(0.18f, 0.14f, 0.82f, 0.86f)
+        }
+        Glyph.CAMERA_OFF -> {
+            drawRoundRect(color, Offset(w * 0.13f, h * 0.30f), Size(w * 0.74f, h * 0.50f), CornerRadius(w * 0.12f), style = st)
+            drawCircle(color, w * 0.15f, Offset(w * 0.50f, h * 0.56f), style = st)
+            line(0.16f, 0.16f, 0.84f, 0.84f)
+        }
+        Glyph.COPY -> {
+            drawRoundRect(color, Offset(w * 0.32f, h * 0.32f), Size(w * 0.50f, h * 0.54f), CornerRadius(w * 0.10f), style = st)
+            drawRoundRect(color, Offset(w * 0.18f, h * 0.14f), Size(w * 0.46f, h * 0.18f), CornerRadius(w * 0.08f), style = st)
+        }
+        Glyph.REFRESH -> {
+            drawArc(color, -60f, 300f, false, Offset(w * 0.20f, h * 0.20f), Size(w * 0.60f, h * 0.60f), style = Stroke(sw, cap = StrokeCap.Round))
+            line(0.66f, 0.14f, 0.74f, 0.30f); line(0.74f, 0.30f, 0.57f, 0.33f)
+        }
+        Glyph.ATTACH -> {
+            drawArc(color, 110f, 300f, false, Offset(w * 0.28f, h * 0.10f), Size(w * 0.42f, h * 0.76f), style = Stroke(sw, cap = StrokeCap.Round))
+            line(0.36f, 0.40f, 0.36f, 0.72f)
+            drawArc(color, 110f, 260f, false, Offset(w * 0.40f, h * 0.34f), Size(w * 0.28f, h * 0.42f), style = Stroke(sw * 0.85f, cap = StrokeCap.Round))
+        }
+        Glyph.SEARCH -> {
+            drawCircle(color, w * 0.28f, Offset(w * 0.44f, h * 0.42f), style = st)
+            line(0.64f, 0.64f, 0.84f, 0.84f)
         }
     }
 }

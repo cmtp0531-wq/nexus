@@ -7,6 +7,16 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
+/**
+ * 1.0.22 — 음성 인식 딜레이 단축 설정값.
+ * 말이 끝난 뒤 인식을 확정하기까지 기다리는 침묵 시간을 1500ms → 650ms 로 줄이고,
+ * '곧 끝날 것 같다'고 판단하는 시간도 550ms 로 짧게 잡아 말 끝나자마자 결과를 확정한다.
+ */
+object SpeechTuning {
+    const val COMPLETE_SILENCE_MS = 650L
+    const val POSSIBLY_COMPLETE_SILENCE_MS = 550L
+}
+
 /** 한국어 음성 인식 (기기 내장 음성 인식 엔진 사용, 무료). 메인 스레드에서만 호출한다. */
 class SpeechInput(
     private val ctx: Context,
@@ -59,7 +69,9 @@ class SpeechInput(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            // 1.0.22 — 말 끝나자마자 바로 확정 (1500ms → 650ms / 550ms)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.COMPLETE_SILENCE_MS)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)
         }
         sr?.startListening(intent)
     }

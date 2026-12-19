@@ -18,12 +18,19 @@ object WebTools {
     data class Hit(val title: String, val url: String, val snippet: String)
 
     suspend fun search(http: OkHttpClient, query: String, limit: Int = 8): String {
-        val hits = runCatching { duckDuckGo(http, query) }.getOrDefault(emptyList())
-            .ifEmpty { runCatching { bing(http, query) }.getOrDefault(emptyList()) }
+        val hits = runCatching { searchHits(http, query, limit) }.getOrDefault(emptyList())
         if (hits.isEmpty()) return "검색 결과를 가져오지 못했습니다. open_url 로 브라우저에서 직접 검색해 보세요."
         return hits.take(limit).mapIndexed { i, h ->
             "${i + 1}. ${h.title}\n   ${h.url}\n   ${h.snippet}"
         }.joinToString("\n")
+    }
+
+    /** 1.0.22 — 출처 카드·Perplexity식 답변에 쓰려고 검색 결과를 구조화된 목록으로 돌려준다. */
+    suspend fun searchHits(http: OkHttpClient, query: String, limit: Int = 8): List<Hit> {
+        val hits = runCatching { duckDuckGo(http, query) }.getOrDefault(emptyList())
+            .ifEmpty { runCatching { bing(http, query) }.getOrDefault(emptyList()) }
+        return hits.filter { it.url.startsWith("http") && it.title.isNotBlank() }
+            .distinctBy { it.url }.take(limit)
     }
 
     private suspend fun get(http: OkHttpClient, url: String): Pair<String, String> {

@@ -153,8 +153,14 @@ class Settings(context: Context) {
         set(v) { p.edit().putString("eleven_voice", v.trim()).apply(); bump() }
 
     var elevenModelId: String
-        get() = p.getString("eleven_model", "eleven_multilingual_v2") ?: "eleven_multilingual_v2"
+        // 1.0.22 — 기본 모델을 저지연 eleven_flash_v2_5 로. 예전 기본값(eleven_multilingual_v2)도 flash 로 바꿔 읽는다
+        get() = com.nexus.agent.voice.VoiceTuning.effectiveModel(p.getString("eleven_model", com.nexus.agent.voice.VoiceTuning.ELEVEN_FLASH) ?: "")
         set(v) { p.edit().putString("eleven_model", v.trim()).apply(); bump() }
+
+    /** 1.0.22 — 코딩 능력 모드: 켜 두면 다음 요청을 코딩 작업으로 라우팅한다 (자연어 코딩 요청은 자동 감지) */
+    var codingMode: Boolean
+        get() = p.getBoolean("coding_mode", false)
+        set(v) { p.edit().putBoolean("coding_mode", v).apply(); bump() }
 
     var speechRate: Float
         get() = p.getFloat("speech_rate", 1.05f)

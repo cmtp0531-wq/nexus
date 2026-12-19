@@ -274,7 +274,7 @@ class Overlay(private val svc: AccessibilityService) {
             ensurePanel()
             val result = s.overlayResult.orEmpty()
             val key = "result:$result"
-            panelTitle?.text = if (s.lastStatus == "done") "✓ ${agentNameNow()} 완료" else "✕ ${agentNameNow()} 종료"
+            panelTitle?.text = if (s.lastStatus == "done") "${agentNameNow()} 완료" else "${agentNameNow()} 종료"
             panelBody?.text = result
             if (key != panelKey) {
                 panelKey = key

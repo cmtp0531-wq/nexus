@@ -1,6 +1,12 @@
 package com.nexus.agent.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -13,7 +19,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,19 +33,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -50,12 +55,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,7 +74,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,17 +81,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -98,72 +98,34 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.agent.AgentState
+import com.nexus.agent.agent.ChatAttachment
 import com.nexus.agent.agent.ChatItem
+import com.nexus.agent.agent.CodingStageState
+import com.nexus.agent.agent.CodingStep
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Role
+import com.nexus.agent.agent.WebAnswer
+import com.nexus.agent.agent.WebSource
 import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.StepLog
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.sin
 
-private val suggestions = listOf(
-    "오늘 일정 알려줘",
-    "AI 최신 뉴스 조사해서 정리해 줘",
-    "유튜브 열어줘",
-    "내일 아침 7시 알람",
-)
-
-/** 왼쪽 사이드바 · `+` 도구 시트에 나오는 작업공간 (1.0.21 — 4개로 정리) */
-private data class WorkspaceItem(val screen: Screen, val title: String, val subtitle: String, val glyph: Glyph, val tint: Color)
+/** 왼쪽 사이드바 · `＋` 도구 시트에 나오는 작업공간 (1.0.22 — 아티팩트 보관함 · 라이브 카메라 · 원격 조종 중심) */
+private data class WorkspaceItem(val screen: Screen, val title: String, val subtitle: String, val glyph: Glyph)
 
 private val workspaceItems = listOf(
-    WorkspaceItem(Screen.CODE, "코딩 작업실", "HTML · JS 편집과 실행", Glyph.CODE, NexusColors.Accent),
-    WorkspaceItem(Screen.ARTIFACTS, "아티팩트 보관함", "저장한 결과물 다시 열기", Glyph.ARTIFACT, NexusColors.Cyan),
-    WorkspaceItem(Screen.CAMERA, "라이브 카메라", "실시간 인식과 촬영", Glyph.CAMERA, NexusColors.Green),
-    WorkspaceItem(Screen.CLOUD, "원격 조종", "다른 기기 연결과 제어", Glyph.REMOTE, NexusColors.Violet),
+    WorkspaceItem(Screen.ARTIFACTS, "아티팩트 보관함", "저장한 결과물 다시 열기", Glyph.ARTIFACT),
+    WorkspaceItem(Screen.CAMERA, "라이브 카메라", "실시간 인식과 촬영", Glyph.CAMERA),
+    WorkspaceItem(Screen.CLOUD, "원격 조종", "다른 기기 연결과 제어", Glyph.REMOTE),
 )
 
-/** 작은 EMO 표정 아이콘 (헤더·사이드바·채팅 아바타) */
-@Composable
-fun EmoIcon(mood: Mood, modifier: Modifier = Modifier, live: Boolean = true) {
-    val frame = remember { mutableLongStateOf(0L) }
-    // 표정 모핑: Mood 가 바뀌면 눈 모양이 부드럽게 늘며 변한다 (1.0.18)
-    val dtS = remember { mutableFloatStateOf(1f / 60f) }
-    val morph = remember { FaceMorph() }
-    if (live) {
-        LaunchedEffect(Unit) {
-            var last = 0L
-            while (true) {
-                withInfiniteAnimationFrameNanos { now ->
-                    if (last > 0L) dtS.floatValue = ((now - last) / 1e9f).coerceIn(0f, 0.05f)
-                    last = now
-                    frame.longValue = now
-                }
-            }
-        }
-    }
-    Canvas(modifier) {
-        frame.longValue
-        val t = if (live) frame.longValue / 1_000_000_000f else 0.45f
-        drawIntoCanvas { c ->
-            EmoRobotRenderer.draw(
-                c.nativeCanvas, size.width, size.height,
-                EmoFaceState(
-                    mood = mood, t = t, eyeOpen = EmoRobotRenderer.autoBlink(t),
-                    lookX = sin(t * 1.05f) * 0.30f, lookY = 0.04f,
-                    speech = 0.28f + 0.18f * abs(sin(t * 4f)),
-                    dt = dtS.floatValue, morph = morph,
-                ),
-            )
-        }
-    }
-}
-
+/** 1.0.22 — Claude 모바일 앱처럼 초미니멀한 Composer-first 홈 채팅 */
 @Composable
 fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
-    val cameraGaze = rememberFaceGazeTarget()
     val app = activity.app
+    val context = LocalContext.current
     val state by app.agent.state.collectAsState()
     val chat by app.agent.chat.collectAsState()
     val sessions by app.sessionStore.sessions.collectAsState()
@@ -171,74 +133,49 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val connected by NexusAccessibilityService.connected.collectAsState()
     val activeModel by app.router.active.collectAsState()
     val listening by activity.listening
-    val partial by activity.partial
-    val level by activity.level
-    val speaking by app.speaker.speaking.collectAsState()
+    val callActive by activity.callActive
     val settingsVer by app.settings.version.collectAsState()
     val keysVer by app.secure.version.collectAsState()
     val usableCount = remember(settingsVer, keysVer) { app.router.candidates().size }
     val agentName = remember(settingsVer) { app.settings.agentNameOr() }
+    val codingMode = remember(settingsVer) { app.settings.codingMode }
     var input by rememberSaveable { mutableStateOf("") }
-    var focused by remember { mutableStateOf(false) }
-    var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
+    var attachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
 
-    // 끝난 직후 잠깐 보여 주는 표정 — AI 가 고른 답변 표정(responseMood)을 우선 보여 준다 (1.0.19)
-    var flash by remember { mutableStateOf<Mood?>(null) }
+    // `＋` 도구 시트: 사진·파일 첨부
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val att = AttachmentReader.read(context, uri)
+            if (att != null) attachments = attachments + att else activity.toast("파일을 읽지 못했어요")
+        }
+    }
+
+    val started = chat.any { it.role == Role.USER } || state.running
+    val lastUserText = chat.lastOrNull { it.role == Role.USER }?.text.orEmpty()
+
+    // 에러가 나도 방금 적은 입력을 지우지 않는다 (다시 시도 버튼과 함께)
     LaunchedEffect(state.finishedAt) {
-        if (state.finishedAt > 0 && System.currentTimeMillis() - state.finishedAt < 3000) {
-            flash = when (state.lastStatus) {
-                "done" -> state.responseMood ?: Mood.COMPLETE
-                "failed" -> state.responseMood ?: Mood.APOLOGETIC
-                else -> null
-            }
-            if (flash != null) { delay(5200); flash = null }
+        if (state.finishedAt > 0 && state.lastStatus == "failed" && System.currentTimeMillis() - state.finishedAt < 3000) {
+            if (input.isBlank() && lastUserText.isNotBlank() && lastUserText.length < 300) input = lastUserText
         }
     }
-    // 한참 아무 일 없으면 조용히 쉬는 표정
-    var sleepy by remember { mutableStateOf(false) }
-    LaunchedEffect(lastTouch, state.running, listening, speaking, chat.size, input.isEmpty()) {
-        sleepy = false
-        if (!state.running && !listening && !speaking) {
-            delay(90_000)
-            sleepy = true
-        }
-    }
+    // 첫 요청 직전에 AI 서버 연결을 미리 맺어 딜레이를 줄인다
     LaunchedEffect(input.isNotEmpty()) { if (input.isNotEmpty()) app.router.prewarm() }
-
-    val mood = when {
-        listening -> Mood.LISTENING
-        // 실행 중에는 AI 가 고른 단계 표정(stageMood)을 쓰고, 없으면 모델 추론 중 → 생각 중, 아니면 작업 중 (1.0.19)
-        state.running -> state.stageMood ?: if (activeModel.isNotBlank()) Mood.THINKING else Mood.WORKING
-        speaking && flash != null -> flash!!        // 답을 읽어 주는 동안에도 AI 가 고른 표정 유지
-        speaking -> Mood.SPEAKING
-        flash != null -> flash!!
-        sleepy -> Mood.SLEEPY
-        else -> Mood.IDLE
-    }
-    val glowColor by animateColorAsState(mood.color, tween(620, easing = NexusMotion.EaseOut), label = "glow")
-    val started = chat.size > 1 || state.running || chat.any { it.role == Role.USER }
-
-    val status = when {
-        listening -> partial.ifBlank { "듣고 있어요…" }
-        state.running -> state.status
-        flash != null -> when (state.lastStatus) {
-            "done" -> "끝났어요!"
-            "failed" -> "이번엔 잘 안 됐어요"
-            else -> ""
-        }
-        mood == Mood.SLEEPY -> "조용히 쉬는 중"
-        !started -> "무엇을 도와드릴까요?"
-        else -> ""
-    }
 
     fun send() {
         val t = input.trim()
-        if (t.isEmpty()) return
-        app.agent.submit(t)
+        if (t.isEmpty() && attachments.isEmpty()) return
+        app.agent.submit(t, attachments)
         input = ""
-        lastTouch = System.currentTimeMillis()
+        attachments = emptyList()
+    }
+
+    fun openCall() {
+        drawerOpen = false
+        toolsOpen = false
+        activity.startVoiceCall()
     }
 
     // 새 대화: 이미 빈 새 대화 화면이면 대화방을 또 만들지 않고 닫기만 한다
@@ -249,31 +186,10 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
         app.agent.newSession()
     }
 
-    val onCharacterTap = {
-        lastTouch = System.currentTimeMillis()
-        when {
-            listening -> activity.stopListening()
-            !state.running && !sleepy -> activity.startListening()
-        }
-    }
-
     BackHandler(enabled = drawerOpen) { drawerOpen = false }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(NexusColors.Bg)) {
-        val wide = maxWidth > 840.dp && maxWidth > maxHeight
-        val drawerWidth = minOf(340.dp, maxWidth * 0.86f)
-        // 화면 위쪽에 번지는 상태 색 빛 (페일 미스트 + 상태 포인트)
-        Box(
-            Modifier.fillMaxSize().drawBehind {
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(NexusColors.Mist.copy(alpha = 0.075f), glowColor.copy(alpha = 0.10f), Color.Transparent),
-                        center = Offset(size.width * (if (wide) 0.22f else 0.5f), size.height * (if (wide) 0.4f else 0.2f)),
-                        radius = size.maxDimension * 0.58f,
-                    )
-                )
-            }
-        )
+        val drawerWidth = minOf(320.dp, maxWidth * 0.86f)
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             TopBar(
                 activity,
@@ -281,47 +197,44 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 onMenu = { drawerOpen = true },
                 onNew = { startNewChat() },
             )
-            if (wide) {
-                Row(Modifier.fillMaxWidth().weight(1f)) {
-                    Column(
-                        Modifier.weight(0.42f).fillMaxHeight().padding(bottom = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        NexiCharacter(
-                            mood, speaking, Modifier.fillMaxWidth(0.92f).weight(1f, fill = false).aspectRatio(1.05f),
-                            level = level, lookDown = focused && input.isNotEmpty(), cameraLook = cameraGaze, onTap = onCharacterTap,
-                        )
-                        StatusBlock(status, state, !started, usableCount, connected, go)
-                    }
-                    Box(Modifier.weight(0.58f).fillMaxHeight().padding(end = 12.dp)) {
-                        ChatColumn(activity, chat, state, activeModel, glowColor, started, input, { input = it }, { focused = it }, listening, agentName, ::send, go, { toolsOpen = true })
-                    }
-                }
-            } else {
-                val charH by animateDpAsState(if (started) 230.dp else 360.dp, NexusMotion.easeOut(460), label = "charH")
-                Column(Modifier.fillMaxWidth().weight(1f)) {
-                    NexiCharacter(
-                        mood, speaking, Modifier.fillMaxWidth().height(charH),
-                        level = level, lookDown = focused && input.isNotEmpty(), cameraLook = cameraGaze, onTap = onCharacterTap,
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+                    ChatColumn(
+                        activity = activity,
+                        chat = chat,
+                        state = state,
+                        activeModel = activeModel,
+                        started = started,
+                        input = input,
+                        onInput = { input = it },
+                        attachments = attachments,
+                        onRemoveAttachment = { a -> attachments = attachments - a },
+                        onPickAttachment = {
+                            toolsOpen = false
+                            runCatching { filePicker.launch(arrayOf("image/*", "text/*", "application/json", "application/javascript", "text/html", "text/css")) }
+                        },
+                        listening = listening,
+                        agentName = agentName,
+                        codingMode = codingMode,
+                        onCodingModeOff = { app.settings.codingMode = false },
+                        usableCount = usableCount,
+                        connected = connected,
+                        send = ::send,
+                        onCall = { openCall() },
+                        onTools = { toolsOpen = true },
+                        go = go,
                     )
-                    StatusBlock(status, state, !started, usableCount, connected, go)
-                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
-                        Box(Modifier.widthIn(max = 860.dp).fillMaxSize()) {
-                            ChatColumn(activity, chat, state, activeModel, glowColor, started, input, { input = it }, { focused = it }, listening, agentName, ::send, go, { toolsOpen = true })
-                        }
-                    }
                 }
             }
         }
 
-        // ── ChatGPT식 왼쪽 대화 목록 사이드바 ──
-        val scrim by animateFloatAsState(if (drawerOpen) 1f else 0f, NexusMotion.easeOut(260), label = "scrim")
-        val drawerOffset by animateDpAsState(if (drawerOpen) 0.dp else -drawerWidth, NexusMotion.easeOut(340), label = "drawer")
+        // ── 왼쪽 대화 목록 사이드바 ──
+        val scrim by animateFloatAsState(if (drawerOpen) 1f else 0f, NexusMotion.easeOut(240), label = "scrim")
+        val drawerOffset by animateDpAsState(if (drawerOpen) 0.dp else -drawerWidth, NexusMotion.easeOut(320), label = "drawer")
         if (drawerOpen || scrim > 0.01f) {
             Box(
                 Modifier.fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.52f * scrim))
+                    .background(Color.Black.copy(alpha = 0.5f * scrim))
                     .clickable(enabled = drawerOpen) { drawerOpen = false }
             )
         }
@@ -335,6 +248,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
             onSelect = { id -> if (app.agent.switchSession(id)) drawerOpen = false },
             onDelete = { id -> app.agent.deleteSession(id) },
             onOpen = { target -> drawerOpen = false; go(target) },
+            onCall = { openCall() },
             modifier = Modifier.align(Alignment.CenterStart).fillMaxHeight().width(drawerWidth)
                 .offset { IntOffset(drawerOffset.roundToPx(), 0) },
         )
@@ -342,16 +256,13 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
         if (!drawerOpen) {
             var dragAcc by remember { mutableFloatStateOf(0f) }
             Box(
-                Modifier.align(Alignment.CenterStart).fillMaxHeight().width(24.dp)
+                Modifier.align(Alignment.CenterStart).fillMaxHeight().width(22.dp)
                     .pointerInput(Unit) {
                         detectHorizontalDragGestures(
                             onDragStart = { dragAcc = 0f },
                             onHorizontalDrag = { _, dragAmount ->
                                 dragAcc += dragAmount
-                                if (dragAcc > 54f) {
-                                    drawerOpen = true
-                                    dragAcc = 0f
-                                }
+                                if (dragAcc > 54f) { drawerOpen = true; dragAcc = 0f }
                             },
                             onDragEnd = { dragAcc = 0f },
                             onDragCancel = { dragAcc = 0f },
@@ -360,231 +271,86 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
             )
         }
 
-        // 입력창 왼쪽 `+` 도구 시트 (1.0.21 — 작업공간 4개)
+        // ── 입력창 `＋` 도구 시트 ──
         if (toolsOpen) {
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
                 onDismissRequest = { toolsOpen = false },
                 sheetState = sheetState,
-                containerColor = NexusColors.Panel,
+                containerColor = Color(0xFF1B1B1F),
                 contentColor = NexusColors.Text,
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 dragHandle = { BottomSheetDefaults.DragHandle(color = NexusColors.Line) },
             ) {
-                Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 28.dp)) {
-                    Text("도구", color = NexusColors.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    Text("작업공간으로 바로 이동해요", color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                    Spacer(Modifier.height(14.dp))
-                    workspaceItems.chunked(2).forEach { row ->
-                        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            row.forEach { item ->
-                                ToolTile(item, Modifier.weight(1f)) {
-                                    toolsOpen = false
-                                    go(item.screen)
-                                }
-                            }
-                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp)) {
+                    Text("도구", color = NexusColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 2.dp))
+                    Spacer(Modifier.height(8.dp))
+                    ToolRow(Glyph.ATTACH, "사진·파일 첨부", "사진은 눈으로 보고, 글 파일은 내용을 읽어요") {
+                        toolsOpen = false
+                        runCatching { filePicker.launch(arrayOf("image/*", "text/*", "application/json", "application/javascript", "text/html", "text/css")) }
+                    }
+                    ToolRow(Glyph.SEARCH, "웹 검색", "최신 정보는 자동으로 검색해 출처와 함께 답해요") {
+                        toolsOpen = false
+                        if (input.isBlank()) input = "웹에서 "
+                    }
+                    ToolRow(Glyph.PHONE, "음성 통화", "전체 화면 라이브 통화로 바로 말해요") { openCall() }
+                    workspaceItems.forEach { item ->
+                        ToolRow(item.glyph, item.title, item.subtitle) { toolsOpen = false; go(item.screen) }
+                    }
+                    ToolRow(Glyph.WAVE, "말투", "성격·말투와 음성·음성 안내를 바꿔요") { toolsOpen = false; go(Screen.PREFS) }
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "능력", color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .bouncyClick { app.settings.codingMode = !codingMode }
+                            .padding(horizontal = 2.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlyphIcon(Glyph.CODE, if (codingMode) NexusColors.Mist else NexusColors.Dim, size = 20.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("코딩", color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "요구사항 분석 → 설계 → 코드 → 아티팩트 단계로 만들어요",
+                                color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 1.dp),
+                            )
                         }
+                        Spacer(Modifier.width(10.dp))
+                        MiniSwitch(codingMode)
                     }
                 }
             }
         }
-    }
-}
 
-/** Claude식 왼쪽 사이드바: 새 대화 · 작업공간 섹션 · 대화 목록 · 설정 (1.0.21) */
-@Composable
-private fun ChatSidebar(
-    sessions: List<ChatSession>,
-    activeId: Long?,
-    agentName: String,
-    running: Boolean,
-    onClose: () -> Unit,
-    onNew: () -> Unit,
-    onSelect: (Long) -> Unit,
-    onDelete: (Long) -> Unit,
-    onOpen: (Screen) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier
-            .background(Brush.horizontalGradient(listOf(Color(0xFF0B0E17), Color(0xFF090B12))))
-            .drawBehind {
-                drawRect(
-                    Color.White.copy(alpha = 0.08f),
-                    topLeft = Offset(size.width - 1.dp.toPx(), 0f),
-                    size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height),
-                )
-            }
-    ) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 12.dp)) {
-            Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                EmoIcon(Mood.IDLE, Modifier.size(32.dp))
-                Spacer(Modifier.width(9.dp))
-                Text(
-                    agentName, color = NexusColors.MistSoft, fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                )
-                CircleButton(Glyph.CLOSE, onClose, size = 34.dp, bg = NexusColors.Panel2, fg = NexusColors.Dim, iconSize = 15.dp)
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                    .background(NexusColors.Mist.copy(alpha = if (running) 0.04f else 0.10f))
-                    .border(1.dp, NexusColors.Mist.copy(alpha = if (running) 0.10f else 0.24f), RoundedCornerShape(12.dp))
-                    .clickable(enabled = !running, onClick = onNew)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlyphIcon(Glyph.PLUS, if (running) NexusColors.Faint else NexusColors.Mist, size = 16.dp)
-                Spacer(Modifier.width(9.dp))
-                Text("새 대화", color = if (running) NexusColors.Faint else NexusColors.MistSoft, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(18.dp))
-            Text(
-                "작업공간", color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
-            )
-            workspaceItems.forEach { item ->
-                SidebarWorkspaceRow(item.glyph, item.title, item.tint) { onOpen(item.screen) }
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                "대화 목록 · ${sessions.size}", color = NexusColors.Faint, fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
-            )
-            if (sessions.isEmpty()) {
-                Text("아직 대화가 없어요", color = NexusColors.Dim, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 10.dp))
-                Spacer(Modifier.weight(1f))
-            } else {
-                LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                ) {
-                    items(sessions, key = { it.id }) { s ->
-                        val active = s.id == activeId
-                        val rowShape = RoundedCornerShape(12.dp)
-                        Row(
-                            Modifier.fillMaxWidth().clip(rowShape)
-                                .background(if (active) NexusColors.Mist.copy(alpha = 0.13f) else Color.Transparent)
-                                .then(if (active) Modifier.border(1.dp, NexusColors.Mist.copy(alpha = 0.24f), rowShape) else Modifier)
-                                .clickable(enabled = !running) { onSelect(s.id) }
-                                .padding(start = 12.dp, end = 5.dp, top = 9.dp, bottom = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    s.title.ifBlank { ChatSession.DEFAULT_TITLE },
-                                    color = if (active) NexusColors.MistSoft else NexusColors.Text.copy(alpha = 0.84f),
-                                    fontSize = 14.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    ChatSession.timeLabel(s.updatedAt), color = NexusColors.Faint, fontSize = 11.sp,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                            Box(
-                                Modifier.size(30.dp).clip(CircleShape)
-                                    .clickable(enabled = !running) { onDelete(s.id) },
-                                contentAlignment = Alignment.Center,
-                            ) { GlyphIcon(Glyph.TRASH, if (active) NexusColors.Dim else NexusColors.Faint, size = 14.dp) }
-                        }
-                    }
-                }
-            }
-            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(1.dp).background(NexusColors.Line.copy(alpha = 0.7f)))
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen(Screen.SETTINGS) }
-                    .padding(horizontal = 10.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlyphIcon(Glyph.GEAR, NexusColors.Dim, size = 17.dp)
-                Spacer(Modifier.width(10.dp))
-                Text("설정", color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                GlyphIcon(Glyph.CHEVRON, NexusColors.Faint, size = 14.dp)
-            }
-            Text(
-                "대화는 이 기기에 저장됩니다", color = NexusColors.Faint, fontSize = 11.sp,
-                modifier = Modifier.padding(start = 10.dp, bottom = 2.dp),
-            )
+        // ── 전체 화면 라이브 음성 통화 (음성 통화 중에만 얼굴 캐릭터가 보인다) ──
+        AnimatedVisibility(
+            visible = callActive,
+            enter = fadeIn(tween(220, easing = NexusMotion.EaseOut)) + slideInVertically(NexusMotion.easeOut(320)) { it / 6 },
+            exit = fadeOut(tween(180, easing = NexusMotion.EaseOut)) + slideOutVertically(NexusMotion.easeOut(260)) { it / 6 },
+        ) {
+            LiveCallScreen(activity, onClose = { activity.endVoiceCall() })
         }
     }
 }
 
-@Composable
-private fun SidebarWorkspaceRow(glyph: Glyph, title: String, tint: Color, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(tint.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) { GlyphIcon(glyph, tint, size = 16.dp) }
-        Spacer(Modifier.width(11.dp))
-        Text(title, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        GlyphIcon(Glyph.CHEVRON, NexusColors.Faint, size = 14.dp)
-    }
-}
-
-/** 홈 상단 최소 헤더: 메뉴 · 모델 선택 · 새 대화 (1.0.21) */
+/** 상단 최소 헤더: ☰ · 모델명 ▾ · ＋ 새 대화 — 딱 3개만 */
 @Composable
 private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Unit, onNew: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        CircleButton(Glyph.MENU, onMenu, size = 40.dp, bg = NexusColors.Panel2, fg = NexusColors.Mist, iconSize = 19.dp)
-        Spacer(Modifier.width(10.dp))
-        Box(Modifier.weight(1f)) { ModelChip(activity) }
-        Spacer(Modifier.width(8.dp))
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircleButton(Glyph.MENU, onMenu, size = 40.dp, bg = Color.Transparent, fg = NexusColors.Text, iconSize = 20.dp)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { ModelChip(activity) }
         CircleButton(
-            Glyph.PLUS, onNew, size = 40.dp, bg = NexusColors.Panel2,
-            fg = if (newEnabled) NexusColors.Mist else NexusColors.Faint, iconSize = 18.dp, enabled = newEnabled,
+            Glyph.PLUS, onNew, size = 40.dp, bg = Color.Transparent,
+            fg = if (newEnabled) NexusColors.Text else NexusColors.Faint, iconSize = 20.dp, enabled = newEnabled,
         )
-    }
-}
-
-/** 캐릭터 아래: 지금 상태 한 줄 + 꼭 필요한 안내 하나 */
-@Composable
-private fun StatusBlock(status: String, state: AgentState, fresh: Boolean, usableCount: Int, connected: Boolean, go: (Screen) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        AnimatedContent(
-            targetState = status,
-            transitionSpec = {
-                (fadeIn(NexusMotion.easeOut(300)) + slideInVertically(NexusMotion.easeOut(300)) { it / 3 }) togetherWith
-                    (fadeOut(NexusMotion.easeOut(180)) + slideOutVertically(NexusMotion.easeOut(180)) { -it / 3 })
-            },
-            label = "status",
-        ) { s ->
-            if (s.isNotEmpty()) Text(
-                s, color = NexusColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center, maxLines = 2, lineHeight = 24.sp, modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (state.running && !state.chatting && state.progress.isNotBlank()) {
-            Text(state.progress, color = NexusColors.Dim, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
-        } else if (fresh && usableCount > 0 && connected) {
-            Text("캐릭터를 누르면 말로 명령할 수 있어요", color = NexusColors.Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
-        }
-        val notice = when {
-            usableCount == 0 -> "AI 키를 넣어 주세요" to Screen.MODELS
-            !connected -> "화면 제어 권한을 켜 주세요" to Screen.DEVICE
-            else -> null
-        }
-        AnimatedVisibility(notice != null && !state.running) {
-            if (notice != null) {
-                Row(
-                    Modifier.padding(top = 12.dp).clip(RoundedCornerShape(50)).background(NexusColors.Amber.copy(alpha = 0.10f))
-                        .border(0.5.dp, NexusColors.Amber.copy(alpha = 0.35f), RoundedCornerShape(50))
-                        .bouncyClick { go(notice.second) }.padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(notice.first, color = NexusColors.Amber, fontSize = 14.sp)
-                    GlyphIcon(Glyph.CHEVRON, NexusColors.Amber, size = 16.dp)
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -594,152 +360,334 @@ private fun ChatColumn(
     chat: List<ChatItem>,
     state: AgentState,
     activeModel: String,
-    glowColor: Color,
     started: Boolean,
     input: String,
     onInput: (String) -> Unit,
-    onFocus: (Boolean) -> Unit,
+    attachments: List<ChatAttachment>,
+    onRemoveAttachment: (ChatAttachment) -> Unit,
+    onPickAttachment: () -> Unit,
     listening: Boolean,
     agentName: String,
+    codingMode: Boolean,
+    onCodingModeOff: () -> Unit,
+    usableCount: Int,
+    connected: Boolean,
     send: () -> Unit,
-    go: (Screen) -> Unit,
+    onCall: () -> Unit,
     onTools: () -> Unit,
+    go: (Screen) -> Unit,
 ) {
     val app = activity.app
     val listState = rememberLazyListState()
     LaunchedEffect(chat.size) { if (chat.isNotEmpty()) listState.animateScrollToItem(chat.lastIndex) }
 
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            itemsIndexed(chat, key = { i, it -> "$i-${it.time}" }) { _, item ->
-                Box(Modifier.animateItem()) { Bubble(item, agentName, go) }
-            }
-            if (!started) {
-                item(key = "suggest") {
-                    FlowRow(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        suggestions.forEach { s ->
-                            Text(
-                                s, color = NexusColors.Mist.copy(alpha = 0.88f), fontSize = 14.sp,
-                                modifier = Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel)
-                                    .border(0.7.dp, NexusColors.Mist.copy(alpha = 0.12f), RoundedCornerShape(50))
-                                    .bouncyClick { app.agent.submit(s) }.padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
-                        }
+        if (!started) {
+            WelcomeView(Modifier.weight(1f).fillMaxWidth()) { prompt -> app.agent.submit(prompt) }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                itemsIndexed(chat, key = { i, it -> "$i-${it.time}" }) { idx, item ->
+                    Box(Modifier.animateItem()) {
+                        Bubble(
+                            item = item,
+                            agentName = agentName,
+                            go = go,
+                            canRegenerate = !state.running && idx == chat.lastIndex && item.role == Role.NEXUS,
+                            onRegenerate = { app.agent.regenerate() },
+                        )
                     }
                 }
             }
         }
 
+        // 연결·키 안내는 입력창 바로 위 한 줄로만 조용히
+        val notice = when {
+            usableCount == 0 -> "AI 키를 넣어 주세요" to Screen.MODELS
+            !connected -> "화면 제어 권한을 켜 주세요" to Screen.DEVICE
+            else -> null
+        }
+        if (notice != null && !state.running) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(50)).bouncyClick { go(notice.second) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(Glyph.SPARKLE, NexusColors.Amber, size = 13.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(notice.first, color = NexusColors.Amber.copy(alpha = 0.9f), fontSize = 12.sp)
+                GlyphIcon(Glyph.CHEVRON, NexusColors.Amber.copy(alpha = 0.9f), size = 12.dp)
+            }
+        }
+
         // 작업 카드: 실행 중엔 펼쳐지고, 끝나면 접혀서 남는다 (누르면 다시 펼침)
-        val showTaskCard = !state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank())
+        val showCoding = state.coding && state.codingSteps.isNotEmpty()
+        val showTaskCard = showCoding || (!state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank()))
         AnimatedVisibility(
             visible = showTaskCard,
-            enter = fadeIn(NexusMotion.easeOut(260)) + expandVertically(NexusMotion.easeOut(360)),
-            exit = fadeOut(NexusMotion.easeOut(180)) + shrinkVertically(NexusMotion.easeOut(300)),
+            enter = fadeIn(NexusMotion.easeOut(240)) + expandVertically(NexusMotion.easeOut(320)),
+            exit = fadeOut(NexusMotion.easeOut(160)) + shrinkVertically(NexusMotion.easeOut(260)),
         ) {
-            TaskProgressCard(state, activeModel, glowColor) { app.agent.stop() }
+            TaskProgressCard(state, activeModel) { app.agent.stop() }
         }
+
+        // 실패했을 때: 다시 시도 (입력은 지우지 않는다)
+        if (!state.running && state.lastStatus == "failed" && state.finishedAt > 0) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("응답을 받지 못했어요", color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                        .bouncyClick { app.agent.regenerate() }.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.REFRESH, NexusColors.Mist, size = 12.dp)
+                    Spacer(Modifier.width(5.dp))
+                    Text("다시 시도", color = NexusColors.Mist, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (codingMode) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                        .padding(start = 11.dp, end = 5.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.CODE, NexusColors.Mist, size = 13.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("코딩 모드", color = NexusColors.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(3.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onCodingModeOff() },
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 11.dp) }
+                }
+            }
+        }
+
+        if (attachments.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                attachments.forEach { a ->
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                            .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlyphIcon(if (a.imageJpegB64 != null) Glyph.CAMERA else Glyph.ATTACH, NexusColors.Dim, size = 13.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(a.name.take(24), color = NexusColors.Text, fontSize = 12.sp, maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            Modifier.size(22.dp).clip(CircleShape).bouncyClick { onRemoveAttachment(a) },
+                            contentAlignment = Alignment.Center,
+                        ) { GlyphIcon(Glyph.CLOSE, NexusColors.Faint, size = 11.dp) }
+                    }
+                }
+            }
+        }
+
         InputBar(
-            input, onInput, onFocus,
+            input = input,
+            onInput = onInput,
             placeholder = when {
                 state.running -> if (state.chatting) "답하는 중…" else "작업 중이에요…"
-                else -> "무엇이든 말하거나 입력하세요"
+                else -> "무엇이든 물어보세요"
             },
-            color = when {
-                listening -> Mood.LISTENING.color
-                else -> glowColor
-            },
+            running = state.running,
             listening = listening,
             onSend = send,
-            onMic = { if (listening) activity.stopListening() else activity.startListening() },
+            onStop = { app.agent.stop() },
+            onStopListening = { activity.stopListening() },
+            onCall = onCall,
             onTools = onTools,
         )
     }
 }
 
+/** 빈 화면: 시간대별 인사 + 바로 눌러 볼 실전 제안 (캐릭터 얼굴 없음) */
 @Composable
-private fun Bubble(item: ChatItem, agentName: String, go: (Screen) -> Unit) {
+private fun WelcomeView(modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+    val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+    Column(
+        modifier.padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            greetingForHour(hour),
+            color = NexusColors.Text,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            letterSpacing = (-0.3).sp,
+        )
+        Spacer(Modifier.height(28.dp))
+        Column(Modifier.widthIn(max = 440.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            chatSuggestions.forEach { s ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF1B1B1F)).bouncyClick { onPick(s.text) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(s.glyph, NexusColors.Dim, size = 17.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(s.text, color = NexusColors.Text.copy(alpha = 0.92f), fontSize = 15.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Bubble(
+    item: ChatItem,
+    agentName: String,
+    go: (Screen) -> Unit,
+    canRegenerate: Boolean,
+    onRegenerate: () -> Unit,
+) {
     val fresh = remember { System.currentTimeMillis() - item.time < 2500 }
     val vis = remember { MutableTransitionState(!fresh).apply { targetState = true } }
-    val mine = item.role == Role.USER
+    val context = LocalContext.current
     AnimatedVisibility(
         visibleState = vis,
-        enter = fadeIn(NexusMotion.easeOut(360)) +
-            slideInVertically(NexusMotion.easeOut(400)) { it / 3 } +
-            scaleIn(NexusMotion.easeOut(360), initialScale = 0.92f, transformOrigin = TransformOrigin(if (mine) 1f else 0f, 1f)),
+        enter = fadeIn(NexusMotion.easeOut(320)) +
+            slideInVertically(NexusMotion.easeOut(360)) { it / 4 } +
+            scaleIn(NexusMotion.easeOut(320), initialScale = 0.96f, transformOrigin = TransformOrigin(if (item.role == Role.USER) 1f else 0f, 1f)),
     ) {
         when (item.role) {
             Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                val shape = RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp)
-                Box(
-                    Modifier.widthIn(max = 560.dp).clip(shape)
-                        .background(Brush.linearGradient(listOf(Color(0xFF283149), Color(0xFF1C2237))))
-                        .border(0.7.dp, NexusColors.Mist.copy(alpha = 0.14f), shape)
-                        .padding(horizontal = 16.dp, vertical = 11.dp)
+                Column(
+                    Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF242429))
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
                 ) {
-                    SelectionContainer { Text(item.text, color = NexusColors.Text, fontSize = 16.sp, lineHeight = 22.sp) }
+                    if (item.files.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+                            GlyphIcon(Glyph.ATTACH, NexusColors.Dim, size = 12.dp)
+                            Spacer(Modifier.width(5.dp))
+                            Text(item.files.joinToString(", ").take(60), color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    SelectionContainer { Text(item.text, color = NexusColors.Text, fontSize = 16.sp, lineHeight = 24.sp) }
                 }
             }
-            Role.NEXUS -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
-                Box(
-                    Modifier.padding(top = 2.dp).size(30.dp).clip(CircleShape)
-                        .background(NexusColors.Panel2).border(0.7.dp, NexusColors.Mist.copy(alpha = 0.18f), CircleShape)
-                        .padding(2.dp),
-                    contentAlignment = Alignment.Center,
-                ) { EmoIcon(Mood.IDLE, Modifier.fillMaxSize(), live = false) }
-                Spacer(Modifier.width(8.dp))
-                val shape = RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp)
-                Column(
-                    Modifier.widthIn(max = 680.dp).clip(shape)
-                        .background(NexusColors.Panel)
-                        .border(0.7.dp, NexusColors.Mist.copy(alpha = 0.09f), shape)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(agentName, color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        if (item.model.isNotBlank()) {
-                            Text("  ${item.model}", color = NexusColors.Faint, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+            Role.NEXUS -> Column(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(agentName, color = NexusColors.Faint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    if (item.model.isNotBlank()) {
+                        Text("  ${item.model}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.height(5.dp))
-                    val parts = remember(item.text) { splitMessage(item.text) }
-                    var codeNo = 0
-                    parts.forEachIndexed { idx, part ->
-                        when (part) {
-                            is MessagePart.Text -> {
-                                val t = part.text.trim()
-                                if (t.isNotEmpty()) {
-                                    if (idx > 0) Spacer(Modifier.height(8.dp))
-                                    SelectionContainer { Text(t, color = NexusColors.Text, fontSize = 16.sp, lineHeight = 23.sp) }
-                                }
-                            }
-                            is MessagePart.Code -> {
-                                if (part.block.code.isNotBlank()) {
-                                    if (idx > 0) Spacer(Modifier.height(8.dp))
-                                    ChatCodeCard(part.block, codeNo, go)
-                                    codeNo++
+                }
+                Spacer(Modifier.height(7.dp))
+                val parts = remember(item.text) { splitMessage(item.text) }
+                var codeNo = 0
+                parts.forEachIndexed { idx, part ->
+                    when (part) {
+                        is MessagePart.Text -> {
+                            val t = part.text.trim()
+                            if (t.isNotEmpty()) {
+                                if (idx > 0) Spacer(Modifier.height(10.dp))
+                                SelectionContainer {
+                                    Text(t, color = NexusColors.Text.copy(alpha = 0.95f), fontSize = 16.sp, lineHeight = 25.sp)
                                 }
                             }
                         }
+                        is MessagePart.Code -> {
+                            if (part.block.code.isNotBlank()) {
+                                if (idx > 0) Spacer(Modifier.height(10.dp))
+                                ChatCodeCard(part.block, codeNo, go)
+                                codeNo++
+                            }
+                        }
                     }
+                }
+                if (item.sources.isNotEmpty()) SourceCard(item.sources)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    MiniAction(Glyph.COPY, "복사") {
+                        runCatching {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("NOX", item.text))
+                        }
+                    }
+                    if (canRegenerate) MiniAction(Glyph.REFRESH, "다시 생성") { onRegenerate() }
                 }
             }
             Role.SYSTEM -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     item.text, color = NexusColors.Dim, fontSize = 13.sp, textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 600.dp).clip(RoundedCornerShape(16.dp)).background(NexusColors.Panel)
-                        .border(0.5.dp, NexusColors.Mist.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    lineHeight = 19.sp, modifier = Modifier.widthIn(max = 560.dp).padding(vertical = 2.dp),
                 )
+            }
+        }
+    }
+}
+
+/** AI 답변 아래 작고 흐린 미니 액션 (복사 · 다시 생성) */
+@Composable
+private fun MiniAction(glyph: Glyph, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).bouncyClick(onClick = onClick).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(glyph, NexusColors.Faint, size = 13.dp)
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = NexusColors.Faint, fontSize = 12.sp)
+    }
+}
+
+/** 웹 검색 출처: 접히는 카드 (Perplexity식) */
+@Composable
+private fun SourceCard(sources: List<WebSource>) {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.padding(top = 10.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).bouncyClick { open = !open }.padding(vertical = 5.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlyphIcon(Glyph.SEARCH, NexusColors.Dim, size = 13.dp)
+            Spacer(Modifier.width(6.dp))
+            Text("출처 ${sources.size}개", color = NexusColors.Dim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(3.dp))
+            GlyphIcon(Glyph.DOWN, NexusColors.Faint, size = 12.dp, modifier = Modifier.rotate(if (open) 180f else 0f))
+        }
+        AnimatedVisibility(visible = open, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                sources.forEach { s ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1B1B1F))
+                            .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.url))) } }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text("${s.n}", color = NexusColors.Mist, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(20.dp).padding(top = 1.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                s.title.ifBlank { s.url }, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                            if (s.url.isNotBlank()) {
+                                Text(WebAnswer.domainOf(s.url), color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -749,39 +697,42 @@ private fun Bubble(item: ChatItem, agentName: String, go: (Screen) -> Unit) {
 private fun Spinner(color: Color, size: Dp) {
     val inf = rememberInfiniteTransition(label = "spin")
     val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "phase")
-    Canvas(Modifier.size(size)) { drawSpinner(color, phase, 2.5.dp.toPx()) }
+    Canvas(Modifier.size(size)) { drawSpinner(color, phase, 2.dp.toPx()) }
 }
 
-/** 요청 정리 · 추론 · 단계별 실행 카드. 실행 중엔 펼쳐지고, 끝나면 접힌다 (누르면 토글). */
+/** 요청 정리 · 추론 · 단계별 실행 / 코딩 4단계 진행 카드 (테두리 없는 단일 패널) */
 @Composable
-private fun TaskProgressCard(state: AgentState, activeModel: String, color: Color, onStop: () -> Unit) {
+private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () -> Unit) {
     var expanded by remember(state.startedAt) { mutableStateOf(true) }
     LaunchedEffect(state.running, state.finishedAt) {
         if (!state.running) expanded = false
     }
-    val shape = RoundedCornerShape(22.dp)
+    val coding = state.coding && state.codingSteps.isNotEmpty()
+    val shape = RoundedCornerShape(18.dp)
     val summary = state.requestSummary.ifBlank { state.goal }.trim()
     val model = activeModel.ifBlank { state.activeModel }
     val ok = state.lastStatus == "done"
-    val edge = if (state.running) NexusColors.Mist else Color.White
     Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
-            .glow(if (state.running) NexusColors.Mist else Color.Transparent, 20.dp, 22.dp, 0.16f)
-            .clip(shape).background(Color(0xFF0D1019))
-            .border(0.7.dp, if (state.running) NexusColors.Mist.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.08f), shape)
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
+            .clip(shape).background(Color(0xFF1B1B1F))
             .clickable { expanded = !expanded }
-            .animateContentSize(NexusMotion.easeOut(320))
+            .animateContentSize(NexusMotion.easeOut(300))
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = if (expanded) 4.dp else 12.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = if (expanded) 4.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.running) Spinner(NexusColors.Mist, 18.dp)
-            else GlyphIcon(if (ok) Glyph.CHECK else Glyph.CLOSE, if (ok) NexusColors.Green else NexusColors.Red, size = 16.dp)
+            if (state.running) Spinner(NexusColors.Mist, 16.dp)
+            else GlyphIcon(if (ok) Glyph.CHECK else Glyph.CLOSE, if (ok) NexusColors.Green else NexusColors.Red, size = 15.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     when {
+                        coding -> if (state.running) "코딩 작업 · 진행 중" else "코딩 작업 · " + when (state.lastStatus) {
+                            "done" -> "완료 (${state.codingSteps.size}단계)"
+                            "stopped" -> "중지됨"
+                            else -> "실패"
+                        }
                         state.running -> "요청 정리 · 실행 중"
                         else -> "요청 정리 · " + when (state.lastStatus) {
                             "done" -> "완료 (${state.steps.size}단계)"
@@ -798,42 +749,73 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, color: Colo
             }
             if (state.running) {
                 Spacer(Modifier.width(8.dp))
-                CircleButton(Glyph.STOP, onStop, size = 36.dp, bg = NexusColors.Red.copy(alpha = 0.18f), fg = NexusColors.Red, iconSize = 18.dp)
+                CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Panel3, fg = NexusColors.Text, iconSize = 15.dp)
             }
             Spacer(Modifier.width(6.dp))
-            GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 16.dp, modifier = Modifier.rotate(if (expanded) 180f else 0f))
+            GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 15.dp, modifier = Modifier.rotate(if (expanded) 180f else 0f))
         }
         if (expanded) {
-            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
-                val lastStepThought = state.steps.lastOrNull()?.thought.orEmpty().trim()
-                val liveThought = state.thought.trim()
-                if (liveThought.isNotBlank() && (state.running || liveThought != lastStepThought)) {
-                    Row(
-                        Modifier.padding(top = 4.dp, bottom = 2.dp).fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp)).background(NexusColors.Mist.copy(alpha = 0.07f))
-                            .padding(horizontal = 11.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Text("추론", color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp, end = 8.dp))
-                        Text(liveThought, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+                if (coding) {
+                    state.codingSteps.forEach { cs -> CodingStepRow(cs) }
+                } else {
+                    val lastStepThought = state.steps.lastOrNull()?.thought.orEmpty().trim()
+                    val liveThought = state.thought.trim()
+                    if (liveThought.isNotBlank() && (state.running || liveThought != lastStepThought)) {
+                        Row(
+                            Modifier.padding(top = 6.dp, bottom = 2.dp).fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text("추론", color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp, end = 8.dp))
+                            Text(liveThought, color = NexusColors.Text.copy(alpha = 0.86f), fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+                        }
+                    }
+                    if (state.progress.isNotBlank()) {
+                        Text("진행 · ${state.progress}", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    if (state.steps.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        state.steps.forEach { s -> StepLine(s) }
+                    }
+                    if (state.running) {
+                        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spinner(NexusColors.Mist, 12.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(state.status.ifBlank { "다음 단계 실행 중" }, color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                        }
+                    } else if (model.isNotBlank()) {
+                        Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
                     }
                 }
-                if (state.progress.isNotBlank()) {
-                    Text("진행 · ${state.progress}", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 4.dp))
-                }
-                if (state.steps.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    state.steps.forEach { s -> StepLine(s) }
-                }
-                if (state.running) {
-                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Spinner(NexusColors.Mist, 13.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(state.status.ifBlank { "다음 단계 실행 중" }, color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
-                    }
-                } else if (model.isNotBlank()) {
-                    Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
-                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodingStepRow(step: CodingStep) {
+    Row(Modifier.padding(vertical = 5.dp).fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Box(Modifier.padding(top = 2.dp).size(16.dp), contentAlignment = Alignment.Center) {
+            when (step.state) {
+                CodingStageState.RUNNING -> Spinner(NexusColors.Mist, 14.dp)
+                CodingStageState.DONE -> GlyphIcon(Glyph.CHECK, NexusColors.Mist, size = 14.dp)
+                CodingStageState.FAILED -> GlyphIcon(Glyph.CLOSE, NexusColors.Red, size = 14.dp)
+                CodingStageState.PENDING -> Box(Modifier.size(5.dp).clip(CircleShape).background(NexusColors.Faint))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "${step.n}. ${step.title}",
+                color = if (step.state == CodingStageState.PENDING) NexusColors.Faint else NexusColors.Text,
+                fontSize = 13.sp,
+                fontWeight = if (step.state == CodingStageState.RUNNING) FontWeight.SemiBold else FontWeight.Medium,
+            )
+            if (step.thought.isNotBlank()) {
+                Text(
+                    step.thought, color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
         }
     }
@@ -865,39 +847,36 @@ private fun StepLine(s: StepLog) {
     }
 }
 
+/** 바닥 고정 단일 캡슐 입력창: ＋ · 자동 확장 입력 · 상황별 단일 버튼(음성 통화 / 전송 / 중지) */
 @Composable
 private fun InputBar(
     input: String,
     onInput: (String) -> Unit,
-    onFocus: (Boolean) -> Unit,
     placeholder: String,
-    color: Color,
+    running: Boolean,
     listening: Boolean,
     onSend: () -> Unit,
-    onMic: () -> Unit,
+    onStop: () -> Unit,
+    onStopListening: () -> Unit,
+    onCall: () -> Unit,
     onTools: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val active = focused || listening
-    val borderAlpha by animateFloatAsState(if (active) 0.60f else 0.14f, NexusMotion.easeOut(300), label = "border")
-    val glowAlpha by animateFloatAsState(if (active) 0.32f else 0f, NexusMotion.easeOut(360), label = "glowA")
-    val shape = RoundedCornerShape(30.dp)
-    val edgeColor = if (active) NexusColors.Mist else NexusColors.Mist.copy(alpha = 0.8f)
+    val borderAlpha by animateFloatAsState(if (focused) 0.30f else 0.0f, NexusMotion.easeOut(260), label = "border")
+    val shape = RoundedCornerShape(26.dp)
     Row(
-        Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp).fillMaxWidth()
-            .glow(color, 20.dp, 30.dp, glowAlpha)
-            .clip(shape).background(Color(0xFF0D1019))
-            .border(1.dp, edgeColor.copy(alpha = borderAlpha), shape)
-            .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp).fillMaxWidth()
+            .clip(shape).background(Color(0xFF1F1F23))
+            .border(1.dp, NexusColors.Mist.copy(alpha = borderAlpha), shape)
+            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircleButton(Glyph.PLUS, onTools, size = 40.dp, bg = NexusColors.Panel2, fg = NexusColors.Mist, iconSize = 18.dp)
-        Spacer(Modifier.width(6.dp))
+        CircleButton(Glyph.PLUS, onTools, size = 38.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 20.dp)
         BasicTextField(
             value = input,
             onValueChange = onInput,
-            modifier = Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 10.dp).onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) },
-            textStyle = TextStyle(color = NexusColors.Text, fontSize = 16.sp, lineHeight = 22.sp),
+            modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 11.dp).onFocusChanged { focused = it.isFocused },
+            textStyle = TextStyle(color = NexusColors.Text, fontSize = 16.sp, lineHeight = 23.sp),
             cursorBrush = SolidColor(NexusColors.Mist),
             maxLines = 5,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -909,26 +888,18 @@ private fun InputBar(
                 }
             },
         )
-        Spacer(Modifier.width(8.dp))
-        val mode = when { input.isNotBlank() -> 1; listening -> 2; else -> 0 }
-        AnimatedContent(
-            targetState = mode,
-            transitionSpec = {
-                (scaleIn(NexusMotion.easeOut(220), initialScale = 0.5f) + fadeIn(tween(180, easing = NexusMotion.EaseOut))) togetherWith
-                    (scaleOut(NexusMotion.easeOut(160), targetScale = 0.5f) + fadeOut(tween(140, easing = NexusMotion.EaseOut)))
-            },
-            label = "sendMic",
-        ) { m ->
-            when (m) {
-                1 -> CircleButton(Glyph.SEND, onSend, size = 44.dp, bg = NexusColors.Mist, fg = Color(0xFF0B101A), iconSize = 20.dp)
-                2 -> CircleButton(Glyph.STOP, onMic, size = 44.dp, bg = Mood.LISTENING.color, fg = Color.Black, iconSize = 22.dp)
-                else -> CircleButton(Glyph.MIC, onMic, size = 44.dp, bg = NexusColors.Panel2, fg = NexusColors.Mist, iconSize = 22.dp)
-            }
+        Spacer(Modifier.width(4.dp))
+        // 상황별 단일 버튼: 생성 중 ■ 중지 · 글자 있음 ↑ 전송 · 비어 있음 음성 통화
+        when {
+            running -> CircleButton(Glyph.STOP, onStop, size = 38.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 15.dp)
+            input.isNotBlank() -> CircleButton(Glyph.SEND, onSend, size = 38.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 18.dp)
+            listening -> CircleButton(Glyph.STOP, onStopListening, size = 38.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 15.dp)
+            else -> CircleButton(Glyph.PHONE, onCall, size = 38.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 17.dp)
         }
     }
 }
 
-/** 채팅 안의 코드/아티팩트 카드 — Claude Artifact 카드처럼 미리보기·편집기로 바로 이어진다 (1.0.21). */
+/** 채팅 안의 코드/아티팩트 카드 — Claude Artifact 카드처럼 미리보기·편집기로 바로 이어진다 */
 @Composable
 private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
     val context = LocalContext.current
@@ -938,15 +909,10 @@ private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
     val lines = remember(block.code) { block.code.count { it == '\n' } + 1 }
     val shape = RoundedCornerShape(14.dp)
     fun save() { saveArtifact(context, name, block.code) }
-    Column(
-        Modifier.fillMaxWidth().clip(shape).background(NexusColors.Panel2).border(1.dp, NexusColors.Line, shape)
-    ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(NexusColors.Accent.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-            ) { GlyphIcon(if (artifact) Glyph.ARTIFACT else Glyph.CODE, NexusColors.Accent, size = 18.dp) }
-            Spacer(Modifier.width(10.dp))
+    Column(Modifier.fillMaxWidth().clip(shape).background(Color(0xFF1B1B1F))) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(if (artifact) Glyph.ARTIFACT else Glyph.CODE, NexusColors.Mist, size = 18.dp)
+            Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     name, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
@@ -954,11 +920,11 @@ private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
                 )
                 Text(
                     "${if (artifact) "아티팩트" else "코드"} · ${artifactKind(block.lang, block.code)} · ${lines}줄",
-                    color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
+                    color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 1.dp),
                 )
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(NexusColors.Line.copy(alpha = 0.7f)))
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.7f)))
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.End,
@@ -970,7 +936,7 @@ private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
                     StudioHandoff.put(StudioDraft(name, block.code, preview = true))
                     go(Screen.CODE)
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 CardAction("미리보기", glyph = Glyph.SPARKLE, primary = true) {
                     save()
                     StudioHandoff.put(StudioDraft(name, block.code, preview = true))
@@ -989,43 +955,156 @@ private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
 
 @Composable
 private fun CardAction(text: String, glyph: Glyph? = null, primary: Boolean = false, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(50)
     Row(
         Modifier.clip(shape).background(if (primary) NexusColors.Mist else Color.Transparent)
-            .then(if (primary) Modifier else Modifier.border(1.dp, NexusColors.Line, shape))
-            .bouncyClick(onClick = onClick).padding(horizontal = 11.dp, vertical = 7.dp),
+            .bouncyClick(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (glyph != null) {
-            GlyphIcon(glyph, if (primary) Color(0xFF0B101A) else NexusColors.Mist, size = 13.dp)
+            GlyphIcon(glyph, if (primary) Color(0xFF0B0B0E) else NexusColors.Dim, size = 13.dp)
             Spacer(Modifier.width(5.dp))
         }
-        Text(text, color = if (primary) Color(0xFF0B101A) else NexusColors.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, color = if (primary) Color(0xFF0B0B0E) else NexusColors.Text.copy(alpha = 0.88f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
-/** `+` 도구 시트의 작업공간 타일 */
+/** `+` 도구 시트의 한 줄 — 아이콘 박스·테두리 없이 글리프 + 제목 + 설명 */
 @Composable
-private fun ToolTile(item: WorkspaceItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        modifier.clip(shape).background(NexusColors.Panel2).border(1.dp, NexusColors.Line, shape)
-            .bouncyClick(onClick = onClick).padding(14.dp),
+private fun ToolRow(glyph: Glyph, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bouncyClick(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        GlyphIcon(glyph, NexusColors.Mist, size = 20.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 1.dp))
+        }
+    }
+}
+
+/** 미니멀 토글 스위치 (모노크롬) */
+@Composable
+fun MiniSwitch(on: Boolean, modifier: Modifier = Modifier) {
+    val bg by animateColorAsState(if (on) NexusColors.Mist else NexusColors.Panel3, NexusMotion.easeOut(200), label = "swBg")
+    val knobX by animateDpAsState(if (on) 18.dp else 2.dp, NexusMotion.easeOut(220), label = "swKnob")
+    Box(modifier.width(40.dp).height(24.dp).clip(RoundedCornerShape(50)).background(bg)) {
         Box(
-            Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(item.tint.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) { GlyphIcon(item.glyph, item.tint, size = 18.dp) }
-        Spacer(Modifier.height(10.dp))
-        Text(item.title, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        Text(
-            item.subtitle, color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+            Modifier.offset(x = knobX, y = 2.dp).size(20.dp).clip(CircleShape)
+                .background(if (on) Color(0xFF131316) else NexusColors.Dim)
         )
     }
 }
 
-/** 왼쪽 위 작은 알약: 지금 쓰는 AI 엔진. 누르면 자동/특정 모델을 고른다. */
+/** Claude식 왼쪽 사이드바: 새 대화 · 음성 통화 · 작업공간 · 대화 목록 · 설정 */
+@Composable
+private fun ChatSidebar(
+    sessions: List<ChatSession>,
+    activeId: Long?,
+    agentName: String,
+    running: Boolean,
+    onClose: () -> Unit,
+    onNew: () -> Unit,
+    onSelect: (Long) -> Unit,
+    onDelete: (Long) -> Unit,
+    onOpen: (Screen) -> Unit,
+    onCall: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier.background(Color(0xFF0F0F12))) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    agentName, color = NexusColors.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                CircleButton(Glyph.CLOSE, onClose, size = 34.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 16.dp)
+            }
+            Spacer(Modifier.height(10.dp))
+            SidebarRow(Glyph.PLUS, "새 대화", enabled = !running, onClick = onNew)
+            SidebarRow(Glyph.PHONE, "음성 통화", onClick = onCall)
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "작업공간", color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+            )
+            workspaceItems.forEach { item ->
+                SidebarRow(item.glyph, item.title) { onOpen(item.screen) }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "대화 목록 · ${sessions.size}", color = NexusColors.Faint, fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+            )
+            if (sessions.isEmpty()) {
+                Text("아직 대화가 없어요", color = NexusColors.Dim, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 10.dp))
+                Spacer(Modifier.weight(1f))
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                ) {
+                    items(sessions, key = { it.id }) { s ->
+                        val active = s.id == activeId
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Color(0xFF242429) else Color.Transparent)
+                                .clickable(enabled = !running) { onSelect(s.id) }
+                                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    s.title.ifBlank { ChatSession.DEFAULT_TITLE },
+                                    color = if (active) NexusColors.Text else NexusColors.Text.copy(alpha = 0.82f),
+                                    fontSize = 14.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    ChatSession.timeLabel(s.updatedAt), color = NexusColors.Faint, fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Box(
+                                Modifier.size(30.dp).clip(CircleShape).clickable(enabled = !running) { onDelete(s.id) },
+                                contentAlignment = Alignment.Center,
+                            ) { GlyphIcon(Glyph.TRASH, NexusColors.Faint, size = 14.dp) }
+                        }
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
+            SidebarRow(Glyph.GEAR, "설정") { onOpen(Screen.SETTINGS) }
+            Text(
+                "대화는 이 기기에 저장됩니다", color = NexusColors.Faint, fontSize = 11.sp,
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(glyph, if (enabled) NexusColors.Dim else NexusColors.Faint, size = 17.dp)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            title, color = if (enabled) NexusColors.Text.copy(alpha = 0.9f) else NexusColors.Faint,
+            fontSize = 15.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** 상단 가운데: 지금 쓰는 AI 엔진 (테두리·배경 없이 글자 + 화살표만). 누르면 자동/특정 모델을 고른다. */
 @Composable
 fun ModelChip(activity: MainActivity) {
     val app = activity.app
@@ -1041,18 +1120,19 @@ fun ModelChip(activity: MainActivity) {
     } else "자동"
     Box {
         Row(
-            Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2.copy(alpha = 0.9f))
-                .border(0.6.dp, NexusColors.Mist.copy(alpha = 0.10f), RoundedCornerShape(50))
-                .bouncyClick { open = true }.padding(start = 11.dp, end = 9.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.clip(RoundedCornerShape(50)).bouncyClick { open = true }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlyphIcon(if (s.routingMode == "single") Glyph.SPARKLE else Glyph.BOLT, if (chain.isEmpty()) NexusColors.Red else NexusColors.Mist, size = 15.dp)
-            Spacer(Modifier.width(6.dp))
-            Text(current.take(22), color = NexusColors.Text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.width(3.dp))
-            GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 13.dp)
+            if (chain.isEmpty()) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(NexusColors.Red))
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(current.take(22), color = NexusColors.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(2.dp))
+            GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 15.dp)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp), containerColor = NexusColors.Panel2) {
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(18.dp), containerColor = Color(0xFF1F1F23)) {
             DropdownMenuItem(
                 text = {
                     Column {

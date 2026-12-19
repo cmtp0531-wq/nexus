@@ -149,10 +149,11 @@ fun NexiCharacter(
     level: Float = 0f,
     lookDown: Boolean = false,
     cameraLook: Offset? = null,
+    speechLevel: Float = 0f,
     onTap: () -> Unit = {},
 ) {
     // 처음 그릴 때부터 자연스러운 자세가 되도록 물리를 미리 1.5초 돌려 둔다
-    val ph = remember { Physics().also { p -> repeat(90) { update(p, 1f / 60f, mood, talking, level, null, lookDown, null) } } }
+    val ph = remember { Physics().also { p -> repeat(90) { update(p, 1f / 60f, mood, talking, level, null, lookDown, null, speechLevel) } } }
     val frame = remember { mutableLongStateOf(0L) }
     var touch by remember { mutableStateOf<Offset?>(null) }
     var area by remember { mutableStateOf(IntSize.Zero) }
@@ -161,6 +162,7 @@ fun NexiCharacter(
     val levelS = rememberUpdatedState(level)
     val downS = rememberUpdatedState(lookDown)
     val cameraS = rememberUpdatedState(cameraLook)
+    val speechS = rememberUpdatedState(speechLevel)
     val tapS = rememberUpdatedState(onTap)
 
     LaunchedEffect(Unit) {
@@ -178,7 +180,7 @@ fun NexiCharacter(
                         ((p.y - h * 0.54f) / (r * 1.5f)).coerceIn(-1f, 1f),
                     )
                 }
-                update(ph, dt, moodS.value, talkS.value, levelS.value, tn, downS.value, cameraS.value)
+                update(ph, dt, moodS.value, talkS.value, levelS.value, tn, downS.value, cameraS.value, speechS.value)
                 frame.longValue = now
             }
         }
@@ -227,7 +229,32 @@ fun NexiCharacter(
     }
 }
 
-private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: Float, touch: Offset?, lookDown: Boolean, cameraLook: Offset?) {
+/**
+ * 1.0.22 — 라이브 음성 통화 화면 정중앙에 놓는 큰 얼굴 캐릭터.
+ * EMO 눈 두 개(44종 감정·모핑·깜빡임)에 말소리 크기[speechLevel]와 듣는 소리 크기[level]를 반영한다.
+ */
+@Composable
+fun EmoCharacter(
+    mood: Mood,
+    speechLevel: Float = 0f,
+    listening: Boolean = false,
+    level: Float = 0f,
+    modifier: Modifier = Modifier,
+    cameraLook: Offset? = null,
+    onTap: () -> Unit = {},
+) {
+    NexiCharacter(
+        mood = mood,
+        talking = speechLevel > 0.02f,
+        modifier = modifier,
+        level = if (listening) level else 0f,
+        cameraLook = cameraLook,
+        speechLevel = speechLevel,
+        onTap = onTap,
+    )
+}
+
+private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: Float, touch: Offset?, lookDown: Boolean, cameraLook: Offset?, speechLevel: Float = 0f) {
     ph.t += dt
     ph.dt = dt
     val t = ph.t
@@ -264,7 +291,7 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
     ph.squash.step(0f, dt, 170f, 9f)
 
     val mouthTarget = when {
-        talking -> 0.35f + 0.65f * abs(sin(t * 11f) * sin(t * 7.3f + 1f))
+        talking -> (0.35f + 0.65f * abs(sin(t * 11f) * sin(t * 7.3f + 1f))) * (0.55f + 0.45f * speechLevel.coerceIn(0f, 1f))
         mood == Mood.SPEAKING -> 0.30f + 0.30f * abs(sin(t * 8f))
         mood == Mood.LISTENING -> 0.16f + level * 0.22f
         mood == Mood.ALERT || mood == Mood.SURPRISED || mood == Mood.SCARED -> 0.22f
