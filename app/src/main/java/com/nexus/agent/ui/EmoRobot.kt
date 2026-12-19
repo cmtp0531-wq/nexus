@@ -33,7 +33,11 @@ data class EmoFaceState(
  * NOX 눈 캐릭터 렌더러 (순수 android.graphics.Canvas).
  *
  * 로봇 몸통·안테나·귀·바이저·상자·테두리는 아무것도 그리지 않는다.
- * 배경 위에 **모서리가 둥근 네모 모양의 귀여운 눈 두 개만** 크게 그린다.
+ * 배경 위에 **모서리가 둥근 아담한 네모 모양의 귀여운 눈 두 개만** 그린다.
+ *  - 비율(1.0.16, EMO·Vector 로봇 눈 비율): 눈 한쪽 폭 = 전체 폭의 0.196,
+ *        눈 높이 = 0.236(세로로 살짝 긴 1.20:1 둥근 사각형),
+ *        좌우 눈 중심 간격 = 전체 폭의 0.55 → 두 눈 사이 빈 간격 = 0.354(눈 폭의 1.8배).
+ *        어떤 표정·변형에서도 빈 간격이 눈 폭의 1.7배 아래로 좁아지지 않게 막는다.
  *  - 색: 남색과 회색이 섞인 엄청나게 연한 페일 미스트 블루그레이
  *        (#F2F5FA → #E7ECF5 → #DCE3EE → #C6D0E1), 상태별로 은은한 색감 변화
  *  - 표정: IDLE(깜빡임·시선 이동) / LISTENING(큰 눈·반짝임·맥동)
@@ -123,24 +127,29 @@ object EmoRobotRenderer {
         val breath = 1f + sin(t * speed) * 0.014f
 
         val grow = when (mood) {
-            Mood.LISTENING -> 1.05f + st.level * 0.06f
-            Mood.ALERT -> 1.10f
+            Mood.LISTENING -> 1.04f + st.level * 0.05f
+            Mood.ALERT -> 1.08f
             Mood.SPEAKING -> 1.0f + st.speech * 0.05f
             Mood.HAPPY -> 1.03f
             Mood.SAD -> 0.96f
             Mood.SLEEPY -> 0.98f
             else -> 1f
         }
-        // 눈 한쪽의 크기 (모서리가 둥근 세로 네모). 톡 칠하면 찌그러지는 squash 변형.
-        val hw = m * 0.130f * grow * (1f - sq * 0.30f)
-        val hh = m * 0.190f * grow * breath * (1f + sq * 0.45f)
-        val dx = m * 0.200f * grow * (1f - sq * 0.22f)
-        var eyeXShift = gx * m * 0.030f
+        // 눈 한쪽의 크기 (모서리가 둥근 아담한 세로 네모) — EMO·Vector 눈 비율.
+        //   폭 0.196 (반폭 0.098) · 높이는 살짝 긴 0.236 (1.20:1) · 중심 간격 0.55 (dx 0.275)
+        //   → 두 눈 사이 빈 간격 0.354 = 눈 한쪽 폭의 1.8배. 톡 칠하면 찌그러지는 squash 변형.
+        val dx = m * 0.275f * grow * (1f - sq * 0.22f)
+        val hwRaw = m * 0.098f * grow * (1f - sq * 0.30f)
+        // 최소 간격 안전장치: 표정·성장·squash 로 눈이 커져도 빈 간격이 눈 폭의 1.7배 이상
+        // (작은 배지·아바타 크기에서도 두 눈이 붙어 뭉개지지 않게 dx 의 36% 를 넘지 않는다)
+        val hw = min(hwRaw, dx * 0.36f)
+        val hh = m * 0.118f * grow * breath * (1f + sq * 0.45f)
+        var eyeXShift = gx * m * 0.032f
         var eyeYShift = gy * m * 0.026f
         val eyeYBase = cy + bob
 
         // 눈 주변에 은은하게 번지는 빛 (상자·테두리 없이 배경 위에 부드럽게)
-        val bloomR = m * (0.66f + 0.06f * glow)
+        val bloomR = m * (0.70f + 0.06f * glow)
         val bloom = P()
         bloom.shader = RadialGradient(
             cx + eyeXShift, eyeYBase + eyeYShift, bloomR,
@@ -168,15 +177,15 @@ object EmoRobotRenderer {
             Mood.IDLE -> {}
             Mood.LISTENING -> sparkle = 0.72f + 0.28f * sin(t * 5f)
             Mood.THINKING -> {
-                // 위쪽을 살짝 응시 + 오른쪽 눈을 가늘게 (궁금한 표정)
-                eyeXShift = m * 0.030f + sin(t * 1.3f) * m * 0.008f
-                eyeYShift = -m * 0.034f
-                lScaleW = 0.96f; rScaleW = 0.96f
-                lScaleH = 0.92f; rScaleH = 0.42f
+                // 위쪽을 살짝 응시 + 오른쪽 눈을 가늘고 살짝 좁게 (궁금한 표정)
+                eyeXShift = m * 0.032f + sin(t * 1.3f) * m * 0.008f
+                eyeYShift = -m * 0.030f
+                lScaleW = 0.98f; rScaleW = 0.92f
+                lScaleH = 0.92f; rScaleH = 0.44f
             }
             Mood.WORKING -> {
-                // 집중해서 좌우로 훑는 눈
-                eyeXShift = sin(t * 1.7f) * m * 0.042f
+                // 집중해서 좌우로 훑는 눈 (살짝 눌린 눈 + 기울임)
+                eyeXShift = sin(t * 1.7f) * m * 0.040f
                 lScaleH = 0.72f; rScaleH = 0.72f
                 lRot = 9f; rRot = -9f
             }
@@ -188,8 +197,8 @@ object EmoRobotRenderer {
             }
             Mood.SAD -> {
                 // 처진 눈 (바깥쪽이 아래로 늘어짐) + 아래를 내려다봄
-                lRot = -14f; rRot = 14f
-                lScaleH = 0.80f; rScaleH = 0.80f
+                lRot = -15f; rRot = 15f
+                lScaleH = 0.82f; rScaleH = 0.82f
                 eyeYShift = gy * m * 0.020f + m * 0.028f
             }
             Mood.ALERT -> sparkle = 0.90f
@@ -202,26 +211,26 @@ object EmoRobotRenderer {
 
         when (mood) {
             Mood.HAPPY -> {
-                // ^ ^ 웃는 호 눈
+                // ^ ^ 웃는 호 눈 — 눈 폭에 맞춘 아담한 호 두 개가 넓은 간격으로 나란히
                 val bounce = abs(sin(t * 7f)) * m * 0.010f
-                drawArcEye(canvas, lx, ey - bounce, hw * 0.82f, hh * 0.95f, light, mid, glowColor, glow, strokeMul = 0.46f, up = true)
-                drawArcEye(canvas, rx, ey - bounce, hw * 0.82f, hh * 0.95f, light, mid, glowColor, glow, strokeMul = 0.46f, up = true)
+                drawArcEye(canvas, lx, ey - bounce, hw * 1.02f, hh * 0.88f, light, mid, glowColor, glow, strokeMul = 0.44f, up = true)
+                drawArcEye(canvas, rx, ey - bounce, hw * 1.02f, hh * 0.88f, light, mid, glowColor, glow, strokeMul = 0.44f, up = true)
                 val tw = 0.60f + 0.40f * sin(t * 4f)
-                drawSparkle(canvas, lx - hw * 1.12f, ey - bounce - hh * 0.58f, m * 0.026f, tw)
-                drawSparkle(canvas, rx + hw * 1.12f, ey - bounce - hh * 0.46f, m * 0.020f, tw * 0.9f)
+                drawSparkle(canvas, lx - hw * 1.20f, ey - bounce - hh * 0.62f, m * 0.024f, tw)
+                drawSparkle(canvas, rx + hw * 1.20f, ey - bounce - hh * 0.50f, m * 0.019f, tw * 0.9f)
             }
             Mood.SLEEPY -> {
                 // 조용히 눈을 감은 차분한 호 눈 (글자·Z 표시 없음)
-                drawArcEye(canvas, lx, ey, hw * 0.80f, hh * 0.92f, light, mid, glowColor, glow, strokeMul = 0.44f, up = false)
-                drawArcEye(canvas, rx, ey, hw * 0.80f, hh * 0.92f, light, mid, glowColor, glow, strokeMul = 0.44f, up = false)
+                drawArcEye(canvas, lx, ey, hw * 0.96f, hh * 0.88f, light, mid, glowColor, glow, strokeMul = 0.42f, up = false)
+                drawArcEye(canvas, rx, ey, hw * 0.96f, hh * 0.88f, light, mid, glowColor, glow, strokeMul = 0.42f, up = false)
             }
             else -> {
                 drawEye(canvas, lx, ey, hw * lScaleW, hh * lScaleH, lRot, lOpen, m, light, mid, deep)
                 drawEye(canvas, rx, ey, hw * rScaleW, hh * rScaleH, rRot, rOpen, m, light, mid, deep)
                 if (sparkle > 0f) {
                     // 눈 옆에서 반짝이는 작은 별빛 (듣기·알림)
-                    drawSparkle(canvas, lx - hw * 1.02f, ey - hh * lScaleH * 0.74f, m * 0.026f, sparkle)
-                    drawSparkle(canvas, rx - hw * 1.02f, ey - hh * rScaleH * 0.74f, m * 0.026f, sparkle)
+                    drawSparkle(canvas, lx - hw * 1.06f, ey - hh * lScaleH * 0.78f, m * 0.024f, sparkle)
+                    drawSparkle(canvas, rx - hw * 1.06f, ey - hh * rScaleH * 0.78f, m * 0.024f, sparkle)
                 }
             }
         }
@@ -246,7 +255,8 @@ object EmoRobotRenderer {
     ) {
         // 깜빡이면 눈이 납작한 둥근 막대로 줄어든다 (완전히 사라지지 않음)
         val h = (hh * open).coerceAtLeast(hw * 0.42f)
-        val rr = min(hw * 0.64f, h)
+        // 모서리 반지름 = 눈 반폭의 50% (둥글지만 네모인 EMO·Vector 눈 모양)
+        val rr = min(hw * 0.50f, h)
         val rect = RectF(-hw, -h, hw, h)
 
         c.save()

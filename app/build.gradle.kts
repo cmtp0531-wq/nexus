@@ -10,9 +10,9 @@ plugins {
 // 서명 키: GitHub Actions 가 환경변수로 넘겨준다.
 // 값이 없으면(로컬 빌드 등) 디버그 키로 서명해서 그대로 설치할 수 있게 한다.
 val releaseStoreFile = System.getenv("NEXUS_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
-// 버전은 저장소 루트의 version.properties 한 곳에서 정한다 (예: versionCode=15 -> 1.0.15).
+// 버전은 저장소 루트의 version.properties 한 곳에서 정한다 (예: versionCode=16 -> 1.0.16).
 // 이 파일이 있으면 그 값이 항상 우선이다 (CI 가 넘기는 NEXUS_VERSION_CODE 보다 앞선다).
-// 파일이 없을 때만 환경변수, 그것도 없으면 15 를 쓴다.
+// 파일이 없을 때만 환경변수, 그것도 없으면 16 를 쓴다.
 val versionProps = Properties().apply {
     val f = rootProject.file("version.properties")
     if (f.exists()) f.inputStream().use { load(it) }
@@ -20,7 +20,7 @@ val versionProps = Properties().apply {
 val fileVersionCode = versionProps.getProperty("versionCode")?.trim()?.toIntOrNull()
 val buildVersionCode = fileVersionCode
     ?: System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull()
-    ?: 15
+    ?: 16
 
 android {
     namespace = "com.nexus.agent"
