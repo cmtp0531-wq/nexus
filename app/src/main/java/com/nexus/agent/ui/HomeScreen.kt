@@ -28,6 +28,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,6 +61,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -148,6 +151,7 @@ fun EmoIcon(mood: Mood, modifier: Modifier = Modifier, live: Boolean = true) {
 
 @Composable
 fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
+    val cameraGaze = rememberFaceGazeTarget()
     val app = activity.app
     val state by app.agent.state.collectAsState()
     val chat by app.agent.chat.collectAsState()
@@ -257,6 +261,23 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 onNew = { if (app.agent.newSession()) { drawerOpen = false } },
                 onSettings = { go(Screen.SETTINGS) },
             )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(
+                    Screen.CHAT, Screen.ASSISTANT, Screen.CODE, Screen.IMAGE,
+                    Screen.ARTIFACTS, Screen.CAMERA, Screen.REMOTE,
+                ).forEach { destination ->
+                    TextButton(
+                        onClick = { go(destination) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(destination.title, color = NexusColors.Mist, fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+            }
             if (wide) {
                 Row(Modifier.fillMaxWidth().weight(1f)) {
                     Column(
@@ -266,7 +287,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     ) {
                         NexiCharacter(
                             mood, speaking, Modifier.fillMaxWidth(0.92f).weight(1f, fill = false).aspectRatio(1.05f),
-                            level = level, lookDown = focused && input.isNotEmpty(), onTap = onCharacterTap,
+                            level = level, lookDown = focused && input.isNotEmpty(), cameraLook = cameraGaze, onTap = onCharacterTap,
                         )
                         StatusBlock(status, state, !started, usableCount, connected, go)
                     }
@@ -279,7 +300,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 Column(Modifier.fillMaxWidth().weight(1f)) {
                     NexiCharacter(
                         mood, speaking, Modifier.fillMaxWidth().height(charH),
-                        level = level, lookDown = focused && input.isNotEmpty(), onTap = onCharacterTap,
+                        level = level, lookDown = focused && input.isNotEmpty(), cameraLook = cameraGaze, onTap = onCharacterTap,
                     )
                     StatusBlock(status, state, !started, usableCount, connected, go)
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {

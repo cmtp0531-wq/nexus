@@ -148,10 +148,11 @@ fun NexiCharacter(
     modifier: Modifier = Modifier,
     level: Float = 0f,
     lookDown: Boolean = false,
+    cameraLook: Offset? = null,
     onTap: () -> Unit = {},
 ) {
     // 처음 그릴 때부터 자연스러운 자세가 되도록 물리를 미리 1.5초 돌려 둔다
-    val ph = remember { Physics().also { p -> repeat(90) { update(p, 1f / 60f, mood, talking, level, null, lookDown) } } }
+    val ph = remember { Physics().also { p -> repeat(90) { update(p, 1f / 60f, mood, talking, level, null, lookDown, null) } } }
     val frame = remember { mutableLongStateOf(0L) }
     var touch by remember { mutableStateOf<Offset?>(null) }
     var area by remember { mutableStateOf(IntSize.Zero) }
@@ -159,6 +160,7 @@ fun NexiCharacter(
     val talkS = rememberUpdatedState(talking)
     val levelS = rememberUpdatedState(level)
     val downS = rememberUpdatedState(lookDown)
+    val cameraS = rememberUpdatedState(cameraLook)
     val tapS = rememberUpdatedState(onTap)
 
     LaunchedEffect(Unit) {
@@ -176,7 +178,7 @@ fun NexiCharacter(
                         ((p.y - h * 0.54f) / (r * 1.5f)).coerceIn(-1f, 1f),
                     )
                 }
-                update(ph, dt, moodS.value, talkS.value, levelS.value, tn, downS.value)
+                update(ph, dt, moodS.value, talkS.value, levelS.value, tn, downS.value, cameraS.value)
                 frame.longValue = now
             }
         }
@@ -220,12 +222,12 @@ fun NexiCharacter(
                 dt = ph.dt,
                 morph = ph.morph,
             )
-            EmoRobotRenderer.draw(c.nativeCanvas, size.width, size.height, state)
+            EmoRobotRenderer.draw(c.nativeCanvas, size.width, size.height, state, drawBody = true)
         }
     }
 }
 
-private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: Float, touch: Offset?, lookDown: Boolean) {
+private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: Float, touch: Offset?, lookDown: Boolean, cameraLook: Offset?) {
     ph.t += dt
     ph.dt = dt
     val t = ph.t
@@ -243,6 +245,7 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
     val ty: Float
     when {
         touch != null -> { tx = touch.x; ty = touch.y }
+        cameraLook != null -> { tx = cameraLook.x; ty = cameraLook.y }
         mood == Mood.THINKING || mood == Mood.PONDERING -> { tx = 0.55f + 0.12f * sin(t * 1.3f); ty = -0.55f }
         mood == Mood.WORKING -> { tx = 0.65f * sin(t * 1.7f); ty = 0.18f }
         mood == Mood.SCRUTINIZING || mood == Mood.FOCUSED -> { tx = 0.50f * sin(t * 1.3f); ty = 0.10f }

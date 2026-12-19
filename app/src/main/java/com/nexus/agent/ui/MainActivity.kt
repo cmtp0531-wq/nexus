@@ -63,9 +63,19 @@ enum class Screen(val title: String, val depth: Int) {
     MEMORY("기억", 2),
     HISTORY("기록", 2),
     TASKS("작업 단계", 2),
-    CLOUD("구글 계정 · 원격 제어", 2);
+    CLOUD("구글 계정 · 원격 제어", 2),
+    CHAT("일반 채팅", 1),
+    ASSISTANT("AI 비서", 1),
+    CODE("코딩 작업실", 1),
+    IMAGE("이미지 제작", 1),
+    ARTIFACTS("아티팩트 보관함", 1),
+    CAMERA("라이브 카메라", 1),
+    REMOTE("원격 조종 작업공간", 1);
 
-    val parent: Screen get() = when (this) { HOME, SETTINGS -> HOME; else -> SETTINGS }
+    val parent: Screen get() = when (this) {
+        HOME, SETTINGS, CHAT, ASSISTANT, CODE, IMAGE, ARTIFACTS, CAMERA, REMOTE -> HOME
+        else -> SETTINGS
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -179,6 +189,13 @@ fun NexusRoot(activity: MainActivity) {
                     Screen.HISTORY -> HistoryScreen(activity) { screen = it }
                     Screen.TASKS -> TasksScreen(activity)
                     Screen.CLOUD -> CloudScreen(activity)
+                    Screen.CHAT -> StudioScreen(activity, s)
+                    Screen.ASSISTANT -> StudioScreen(activity, s)
+                    Screen.CODE -> StudioScreen(activity, s)
+                    Screen.IMAGE -> StudioScreen(activity, s)
+                    Screen.ARTIFACTS -> StudioScreen(activity, s)
+                    Screen.CAMERA -> CameraLiveScreen(activity)
+                    Screen.REMOTE -> CloudScreen(activity)
                     Screen.HOME -> {}
                 }
             }

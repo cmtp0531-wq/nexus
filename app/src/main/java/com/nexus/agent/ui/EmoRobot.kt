@@ -409,7 +409,7 @@ object EmoRobotRenderer {
         var lowerBend = 0f
     }
 
-    fun draw(canvas: Canvas, width: Float, height: Float, st: EmoFaceState) {
+    fun draw(canvas: Canvas, width: Float, height: Float, st: EmoFaceState, drawBody: Boolean = false) {
         if (width <= 0f || height <= 0f) return
         val m = min(width, height)
         val cx = width * 0.5f
@@ -422,6 +422,10 @@ object EmoRobotRenderer {
         val open = st.eyeOpen.coerceIn(0f, 1f)
         val sp = st.speech.coerceIn(0f, 1f)
         val dim = brightnessFor(mood)
+
+        // 메인 캐릭터 전용: 기존 팔레트 안에서 둥근 정사각형 로봇 헤드를 구성한다.
+        // 작은 아이콘/오버레이는 기존의 눈 렌더링을 그대로 유지한다.
+        if (drawBody) drawRobotShell(canvas, cx, cy, m, t, st.squash)
 
         // 표정 모양 — morph 가 있으면 목표 표정을 향해 감쇠 스프링으로 부드럽게 늘어난 현재 모양을 쓴다
         val target = targetShape(mood)
@@ -522,6 +526,60 @@ object EmoRobotRenderer {
 
         drawEye(canvas, lx, ey, hw, hh, sh.roll, l, m, gx, gy, sh.corner, dim)
         drawEye(canvas, rx, ey, hw, hh, -sh.roll, r, m, gx, gy, sh.corner, dim)
+    }
+
+    /**
+     * NOX 본체: 둥근 정사각형 실루엣과 깊이감 있는 글래스 페이스.
+     * 색은 NexusColors의 기존 남색/차콜/페일 미스트 팔레트만 사용한다.
+     */
+    private fun drawRobotShell(c: Canvas, cx: Float, cy: Float, m: Float, t: Float, squash: Float) {
+        val sx = (1f - squash.coerceIn(-0.12f, 0.12f) * 0.12f)
+        val sy = (1f + squash.coerceIn(-0.12f, 0.12f) * 0.16f)
+        val halfW = m * 0.465f * sx
+        val halfH = m * 0.455f * sy
+        val bob = sin(t * 1.55f) * m * 0.006f
+        val top = cy - halfH + bob
+        val bottom = cy + halfH + bob
+        val left = cx - halfW
+        val right = cx + halfW
+        val radius = m * 0.155f
+
+        val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x99000000.toInt()
+            maskFilter = android.graphics.BlurMaskFilter(m * 0.055f, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+        c.drawRoundRect(left + m * 0.012f, top + m * 0.035f, right + m * 0.012f, bottom + m * 0.035f, radius, radius, shadow)
+
+        val shell = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.LinearGradient(
+                left, top, right, bottom,
+                intArrayOf(0xFF272D3E.toInt(), 0xFF181C28.toInt(), 0xFF10131C.toInt()),
+                floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP,
+            )
+        }
+        c.drawRoundRect(left, top, right, bottom, radius, radius, shell)
+
+        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = m * 0.009f
+            color = 0xFF46506A.toInt()
+        }
+        c.drawRoundRect(left + m * 0.009f, top + m * 0.009f, right - m * 0.009f, bottom - m * 0.009f, radius * 0.94f, radius * 0.94f, rim)
+
+        val inset = m * 0.035f
+        val face = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF07080D.toInt()
+        }
+        c.drawRoundRect(left + inset, top + inset, right - inset, bottom - inset, radius * 0.78f, radius * 0.78f, face)
+
+        // 화면 상단의 얇은 반사광: 광택을 과장하지 않고 재질만 구분한다.
+        val reflection = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = m * 0.006f
+            strokeCap = Paint.Cap.ROUND
+            color = 0x1FFFFFFF
+        }
+        c.drawLine(left + m * 0.20f, top + m * 0.052f, right - m * 0.20f, top + m * 0.052f, reflection)
     }
 
     /**
