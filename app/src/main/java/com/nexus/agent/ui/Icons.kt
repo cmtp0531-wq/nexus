@@ -23,7 +23,9 @@ import kotlin.math.sin
 /** 외부 아이콘 라이브러리 없이 선으로 그리는 둥근 아이콘들 */
 enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH, CODE, ARTIFACT, CAMERA, CAMERA_OFF, REMOTE, PHONE, COPY, REFRESH, ATTACH, SEARCH,
     // 1.0.23 — 12대 메뉴·미디어·플러그인용 통일 모노크롬 라인 아이콘
-    PROJECT, LIBRARY, PHOTO, VIDEO, PLAY, SCHEDULE, PLUGIN, AGENT, KEY, SCISSORS, SHARE, DOWNLOAD, GLOBE, MAIL, LINK, CONTACT, CLIPBOARD, GITHUB, DOC, PENCIL, PIN, SUN }
+    PROJECT, LIBRARY, PHOTO, VIDEO, PLAY, SCHEDULE, PLUGIN, AGENT, KEY, SCISSORS, SHARE, DOWNLOAD, GLOBE, MAIL, LINK, CONTACT, CLIPBOARD, GITHUB, DOC, PENCIL, PIN, SUN,
+    // 1.0.24 — 깊게 생각하기(다중 AI 병렬 종합)
+    DEEP }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -322,6 +324,20 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
                 val c = cos(a).toFloat(); val s = sin(a).toFloat()
                 line(0.50f + c * 0.26f, 0.50f + s * 0.26f, 0.50f + c * 0.38f, 0.50f + s * 0.38f)
             }
+        }
+        Glyph.DEEP -> {
+            // 생각이 깊어지는 나선 (겹겹이 말려 들어가는 생각)
+            val p = Path()
+            val cx = w * 0.50f; val cy = h * 0.50f
+            val steps = 64
+            for (i in 0..steps) {
+                val f = i / steps.toFloat()
+                val a = f * 2.1f * 2f * PI.toFloat()
+                val r = w * (0.05f + 0.37f * f)
+                val x = cx + r * cos(a); val y = cy + r * sin(a)
+                if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+            }
+            drawPath(p, color, style = st)
         }
     }
 }

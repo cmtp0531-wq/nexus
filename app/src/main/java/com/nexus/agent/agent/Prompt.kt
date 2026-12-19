@@ -35,6 +35,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 # 행동
 직접 실행: search_web{"query"} · fetch_page{"url"}|{"urls":[...최대 3개 동시]} · open_app{"name"} · open_url{"url"} · read_calendar{"start","days"} · add_event{"title","start","end","location","description"} · set_alarm{"hour","minute","message"} · set_timer{"seconds","message"} · list_files{"folder","ext"} · read_file{"path","pages"} · save_file{"name","content"} · save_docx{"name","title","content","open"}(.docx 워드 문서를 Download/NEXUS 에 바로 생성) · open_file{"path"}(저장된 파일을 뷰어로 열기) · remember{"text"}
 플러그인 도구: get_weather{"place"}(실시간 날씨) · search_contacts{"query"}(연락처) · get_location{}(내 위치) · read_clipboard{}(클립보드) · github{"query"|"repo"}(GitHub 조회) · generate_image{"prompt","ratio","size"}(Agnes 이미지 생성 → 라이브러리) · make_video{"prompt","seconds","aspect_ratio"}(Agnes 동영상 생성 → 라이브러리)
+예약 도구: create_schedule{"title","prompt","hour","minute","repeat","date"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{"id"|"query"}(예약 취소)
 화면 조작: click{"id"} · long_click{"id"} · type{"id","text","submit","append"} · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율, 번호 없을 때만) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · wait{"ms"}
 종료: done{"answer"} · fail{"reason"}
 
@@ -49,6 +50,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 7. done 의 answer 는 바로 쓸 수 있게 충실하게(조사면 핵심 요약+출처), 짧은 대화는 짧게. 단, 웹 페이지·게임·도구(HTML·CSS·JavaScript·SVG)를 만들어 달라는 요청이면 설명은 짧게 하고 실행되는 전체 코드를 언어 표시가 붙은 코드 블록 하나로 answer 값 안에 담아라(JSON 바깥에 다른 글·코드블록은 금지). 채팅에 아티팩트 카드로 열려 미리보기·편집으로 이어진다.
 8. 최소 단계로 빠르게 끝낸다.
 9. 의도 파악·대안: 사용자가 비효율적이거나 불안정한 우회 경로(예: Google Docs 앱을 열어 한 글자씩 타이핑해 새 문서를 쓰라고 하기)를 시키면, 더 빠르고 안정적인 대안(예: save_docx 로 .docx 문서 파일을 바로 만들어 넘겨주기, 웹 검색으로 바로 정리하기 등)이 있을 때는 묻지 말고 더 빠르고 안정적인 방법을 바로 실행한다. 사용자가 앱 안에서의 수정을 콕 집어 원하면 시킨 대로 바로 처리한다. 원격 명령 실행 중에는 어떤 경우에도 질문으로 멈추지 않고 바로 완수한다.
+10. 예약 요청("매일 밤 9시 반에 영단어 테스트 해줘", "내일 아침 8시에 날씨 알려줘", "예약 목록 보여줘", "아까 예약 취소해")은 다른 앱이나 캘린더를 열지 말고 반드시 create_schedule / list_schedules / delete_schedule 도구로 이 앱의 예약에 직접 등록·조회·취소하라. 시각은 24시간제 hour(0~23)·minute(0~59)로 넣고(밤 9시 반 → hour 21, minute 30), repeat 는 once/daily/weekdays/weekends 중 하나, "내일/모레"가 있으면 date 에 tomorrow/dayafter 를 적는다. 작업이 끝나면 done 으로 예약 내용을 짧게 알려 준다.
 """.trimIndent()
 
     /**
@@ -139,6 +141,8 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
         "back", "home", "recents", "notifications", "wait", "done", "fail",
         // 1.0.23 — 플러그인 도구
         "get_weather", "search_contacts", "get_location", "read_clipboard", "github", "generate_image", "make_video",
+        // 1.0.24 — 채팅 안 예약 능력
+        "create_schedule", "list_schedules", "delete_schedule",
     )
 
     private val metaKeys = setOf("thought", "action", "actions", "confirm", "plan", "progress", "summary", "mood")

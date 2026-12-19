@@ -47,9 +47,12 @@ import com.nexus.agent.data.ScheduleMath
 import com.nexus.agent.schedule.ScheduleAlarm
 import kotlinx.coroutines.launch
 
-/** 1.0.23 — 예약: 지정 시각에 알림 + 백그라운드 실행, 결과는 '예약 · 제목' 대화방에 남는다 */
+/**
+ * 1.0.23 — 예약: 지정 시각에 알림 + 백그라운드 실행, 결과는 '예약 · 제목' 대화방에 남는다.
+ * 1.0.24 — 예약은 채팅 안 능력(자연어 create/list/delete_schedule)으로 동작하고, 이 화면은 설정 안에서 목록 확인·켜고 끄기·삭제를 하는 관리 화면이다.
+ */
 @Composable
-fun SchedulesScreen(activity: MainActivity) {
+fun SchedulesScreen(activity: MainActivity, go: (Screen) -> Unit = {}) {
     val app = activity.app
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -82,7 +85,11 @@ fun SchedulesScreen(activity: MainActivity) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        ClaudePageHeader("예약", "정한 시각에 NOX가 알아서 실행하고 알림을 띄운 뒤, 결과를 '예약 · 제목' 대화방에 남겨 둬요.")
+        ClaudePageHeader(
+            "예약",
+            "채팅에서 \"매일 밤 9시 반에 영단어 테스트 해줘\"처럼 말하면 바로 예약돼요. 여기서는 등록된 예약을 확인하고 켜고 끄거나 삭제할 수 있어요.",
+            trailing = { ClaudeButton("채팅에 말하기", { go(Screen.HOME) }, compact = true) },
+        )
         LazyColumn(
             Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),

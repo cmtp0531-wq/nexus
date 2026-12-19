@@ -66,9 +66,8 @@ enum class Screen(val title: String, val depth: Int) {
     HISTORY("기록", 2),
     TASKS("작업 단계", 2),
     CLOUD("구글 계정 · 원격 제어", 2),
-    CODE("코딩", 1),
+    CODE("아티팩트 편집", 1),
     ARTIFACTS("아티팩트 보관함", 1),
-    CAMERA("라이브 카메라", 1),
     SEARCH("채팅 검색", 1),
     PROJECTS("프로젝트", 1),
     LIBRARY("라이브러리", 1),
@@ -79,7 +78,7 @@ enum class Screen(val title: String, val depth: Int) {
     PLUGINS("플러그인", 1);
 
     val parent: Screen get() = when (this) {
-        HOME, SETTINGS, CODE, ARTIFACTS, CAMERA, SEARCH, PROJECTS, LIBRARY, VIDEO, IMAGE, AGENT, SCHEDULES, PLUGINS -> HOME
+        HOME, SETTINGS, CODE, ARTIFACTS, SEARCH, PROJECTS, LIBRARY, VIDEO, IMAGE, AGENT, SCHEDULES, PLUGINS -> HOME
         else -> SETTINGS
     }
 }
@@ -98,6 +97,9 @@ class MainActivity : ComponentActivity() {
     val callActive = mutableStateOf(false)
     val callMuted = mutableStateOf(false)
     val callNotice = mutableStateOf("")
+    /** 1.0.24 — 라이브 통화 + 카메라 통합: 카메라가 켜져 있는지와 지금 비추는 화면의 최신 고해상도 JPEG 프레임(Base64) */
+    val callCameraOn = mutableStateOf(false)
+    @Volatile var callFrameJpegB64: String? = null
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private lateinit var speech: SpeechInput
@@ -121,7 +123,8 @@ class MainActivity : ComponentActivity() {
             onResult = { text ->
                 partial.value = ""; callNotice.value = ""
                 // 1.0.22 — 라이브 통화 중에는 짧은 구어체 답변 경로로 보낸다
-                if (callActive.value) app.agent.submitVoice(text) else app.agent.submit(text)
+                // 1.0.24 — 통화 중 카메라가 켜져 있으면 그 순간의 고해상도 프레임을 함께 보내 비전 모델이 책·문제를 읽게 한다
+                if (callActive.value) app.agent.submitVoice(text, if (callCameraOn.value) callFrameJpegB64 else null) else app.agent.submit(text)
             },
             onListening = { listening.value = it },
             onError = { msg ->
@@ -184,14 +187,18 @@ class MainActivity : ComponentActivity() {
         callActive.value = true
         callMuted.value = false
         callNotice.value = ""
+        callCameraOn.value = false
+        callFrameJpegB64 = null
         app.voiceCallActive = true
         startListening()
     }
 
-    /** 통화 종료: 마이크·음성 출력 모두 정리 */
+    /** 통화 종료: 마이크·음성 출력·카메라 프레임 모두 정리 */
     fun endVoiceCall() {
         callActive.value = false
         callMuted.value = false
+        callCameraOn.value = false
+        callFrameJpegB64 = null
         app.voiceCallActive = false
         callNotice.value = ""
         runCatching { speech.stop() }
@@ -260,14 +267,13 @@ fun NexusRoot(activity: MainActivity) {
                     Screen.CLOUD -> CloudScreen(activity)
                     Screen.CODE -> StudioScreen(activity, s, go)
                     Screen.ARTIFACTS -> StudioScreen(activity, s, go)
-                    Screen.CAMERA -> CameraLiveScreen(activity)
                     Screen.SEARCH -> SearchScreen(activity, go)
                     Screen.PROJECTS -> ProjectsScreen(activity, go)
                     Screen.LIBRARY -> LibraryScreen(activity, go)
                     Screen.VIDEO -> VideoScreen(activity, go)
                     Screen.IMAGE -> ImageScreen(activity, go)
                     Screen.AGENT -> AgentScreen(activity, go)
-                    Screen.SCHEDULES -> SchedulesScreen(activity)
+                    Screen.SCHEDULES -> SchedulesScreen(activity, go)
                     Screen.PLUGINS -> PluginsScreen(activity, go)
                     Screen.HOME -> {}
                 }

@@ -9,11 +9,16 @@ import android.location.Geocoder
 import android.location.LocationManager
 import android.provider.ContactsContract
 import com.nexus.agent.ai.await
+import com.nexus.agent.data.RepeatMode
+import com.nexus.agent.data.Schedule
+import com.nexus.agent.data.ScheduleMath
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * 1.0.23 — 플러그인 실제 도구들.
@@ -196,6 +201,201 @@ object GitHubApi {
             http.newCall(rb.get().build()).await().use { r -> if (!r.isSuccessful) null else r.body?.string() }
         }.getOrNull() ?: return null
         return if (repo != null) parseRepoSummary(body) else parseSearchSummary(body)
+    }
+}
+
+/**
+ * 1.0.24 — 채팅 안 예약 능력.
+ * 사용자가 자연어로 예약을 요청하면 AI가 create_schedule / list_schedules / delete_schedule 도구를 불러
+ * ScheduleStore + ScheduleAlarm 에 실제로 등록·조회·취소한다. 여기에는 그 판단에 쓰는 순수 로직만 둔다.
+ */
+object ScheduleTools {
+
+    val TOOL_NAMES = setOf("create_schedule", "list_schedules", "delete_schedule")
+
+    /** 도구 인자에서 정리한 예약 한 건의 명세 */
+    data class Spec(
+        val title: String,
+        val prompt: String,
+        val hour: Int,
+        val minute: Int,
+        val repeat: RepeatMode,
+        val dayOffset: Int = 0,
+    )
+
+    private val nativeHours = listOf(
+        "열한" to "11", "열두" to "12", "다섯" to "5", "여섯" to "6", "일곱" to "7", "여덟" to "8",
+        "아홉" to "9", "한" to "1", "두" to "2", "세" to "3", "네" to "4", "열" to "10",
+    )
+    private val pmWords = listOf("오후", "저녁", "밤", "늦은")
+    private val amWords = listOf("오전", "새벽", "아침", "이른")
+
+    /** "매일 밤 9시 반" · "오전 7시 30분" · "21:30" 에서 (시, 분)을 읽는다. 실패하면 null. */
+    fun parseTime(text: String): Pair<Int, Int>? {
+        var t = text
+        // 한글 수 시각(한 시·두 시·열한 시…)을 숫자로 바꿔 둔다 ("세 시간" 같은 말은 건너뛴다)
+        Regex("(열한|열두|다섯|여섯|일곱|여덟|아홉|한|두|세|네|열)\\s*시(?!\\s*간)").find(t)?.let { m ->
+            nativeHours.firstOrNull { it.first == m.groupValues[1] }?.let { (_, num) ->
+                t = t.replaceRange(m.range, "${num}시")
+            }
+        }
+        Regex("(?<!\\d)(\\d{1,2})\\s*:\\s*(\\d{2})(?!\\d)").find(t)?.let { m ->
+            val h = m.groupValues[1].toIntOrNull() ?: return@let
+            val mi = m.groupValues[2].toIntOrNull() ?: return@let
+            if (h in 0..23 && mi in 0..59) return h to mi
+        }
+        Regex("(오전|오후|새벽|아침|낮|저녁|밤|늦은|이른)?\\s*(\\d{1,2})\\s*시(?:\\s*(반|\\d{1,2})\\s*분?)?").find(t)?.let { m ->
+            var h = m.groupValues[2].toIntOrNull() ?: return@let
+            val mark = m.groupValues[1]
+            val minRaw = m.groupValues[3]
+            val mi = when {
+                minRaw == "반" -> 30
+                minRaw.isNotBlank() -> minRaw.toIntOrNull() ?: return@let
+                else -> 0
+            }
+            if (h !in 0..23 || mi !in 0..59) return@let
+            if (mark in pmWords && h in 1..11) h += 12
+            else if (mark in amWords && h == 12) h = 0
+            else if (mark == "밤" && h == 12) h = 0 // 밤 12시 = 자정
+            return h to mi
+        }
+        return null
+    }
+
+    /** 반복 방식 추론: 평일·주말·매일, 없으면 한 번 */
+    fun repeatOf(text: String): RepeatMode {
+        val t = text.lowercase()
+        return when {
+            listOf("평일", "주중", "월~금", "월-금", "weekday").any { t.contains(it) } -> RepeatMode.WEEKDAYS
+            listOf("주말", "weekend").any { t.contains(it) } -> RepeatMode.WEEKENDS
+            listOf("매일", "맨날", "날마다", "daily", "every day", "everyday").any { t.contains(it) } -> RepeatMode.DAILY
+            else -> RepeatMode.ONCE
+        }
+    }
+
+    /** 모델이 넘긴 repeat 값 해석 (once/daily/weekdays/weekends · 한글) */
+    fun parseRepeat(raw: String): RepeatMode? {
+        val r = raw.trim().lowercase()
+        if (r.isEmpty()) return null
+        return when {
+            r in listOf("once", "one", "single", "1", "한 번", "한번", "오늘", "내일", "모레") -> RepeatMode.ONCE
+            r in listOf("daily", "day", "everyday", "every day", "매일", "맨날", "날마다") -> RepeatMode.DAILY
+            r in listOf("weekdays", "weekday", "평일", "주중", "평일마다") -> RepeatMode.WEEKDAYS
+            r in listOf("weekends", "weekend", "주말", "주말마다") -> RepeatMode.WEEKENDS
+            else -> repeatOf(r).takeIf { it != RepeatMode.ONCE }
+        }
+    }
+
+    /** "내일"·"모레" 같은 첫 실행 날짜 이동 (오늘/없음 = 0) */
+    fun dayOffsetOf(text: String): Int {
+        val t = text.lowercase()
+        return when {
+            t.contains("모레") || t.contains("dayafter") || t.contains("day after tomorrow") -> 2
+            t.contains("내일") || t.contains("명일") || t.contains("tomorrow") -> 1
+            else -> 0
+        }
+    }
+
+    /** dayOffset 만큼 뒤의 hour:minute 시각(ms). 오늘/과거면 null. */
+    fun firstRunAt(hour: Int, minute: Int, dayOffset: Int, now: Long, tz: TimeZone = TimeZone.getDefault()): Long? {
+        if (dayOffset <= 0) return null
+        val c = Calendar.getInstance(tz).apply {
+            timeInMillis = now
+            add(Calendar.DAY_OF_MONTH, dayOffset)
+            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return c.timeInMillis.takeIf { it > now }
+    }
+
+    /** 예약 제목을 요청 문장에서 만든다: "매일 밤 9시 반에 영단어 테스트 해줘" → "영단어 테스트" */
+    fun deriveTitle(prompt: String): String {
+        var t = prompt.trim().lineSequence().firstOrNull().orEmpty()
+        t = t.replace(Regex("(오전|오후|새벽|아침|낮|저녁|밤|늦은|이른)?\\s*\\d{1,2}\\s*시(\\s*(반|\\d{1,2})\\s*분?)?"), " ")
+        t = t.replace(Regex("\\d{1,2}\\s*:\\s*\\d{2}"), " ")
+        val strip = listOf(
+            "매일매일", "매일", "맨날", "날마다", "평일마다", "평일", "주중", "주말마다", "주말",
+            "오늘", "내일", "모레", "아침", "점심", "저녁", "밤", "새벽", "오전", "오후", "낮",
+            "마다", "반복해서", "한 번", "한번", "에", "에는", "좀", "해줘", "해 줘",
+            "알려줘", "알려 줘", "보여줘", "보여 줘", "보내줘", "보내 줘", "실행해줘", "체크해줘",
+        )
+        strip.forEach { t = t.replace(it, " ") }
+        t = t.replace(Regex("[.,!?~\"'()\\[\\]]"), " ").replace(Regex("\\s+"), " ").trim()
+        return t.take(24).trim().ifBlank { "예약" }
+    }
+
+    /** 모델이 부른 create_schedule 인자를 정리한다. 시각을 알 수 없으면 null. */
+    fun specFromArgs(args: JSONObject, goal: String, now: Long): Spec? {
+        fun str(vararg keys: String): String = keys.firstNotNullOfOrNull { k ->
+            args.optString(k).takeIf { it.isNotBlank() && it != "null" }
+        }.orEmpty().trim()
+        fun intOf(vararg keys: String): Int? = keys.firstNotNullOfOrNull { k ->
+            if (args.has(k)) args.optString(k).trim().toDoubleOrNull()?.toInt() else null
+        }
+        val prompt = str("prompt", "task", "command", "text", "goal", "request").ifBlank { goal.trim() }.take(2000)
+        val timeHint = str("time", "when")
+        var hour = intOf("hour", "h")
+        var minute = intOf("minute", "min", "m")
+        if (hour == null || hour !in 0..23) {
+            val parsed = parseTime(timeHint) ?: parseTime(prompt) ?: parseTime(goal) ?: return null
+            hour = parsed.first; minute = parsed.second
+        } else if (minute == null || minute !in 0..59) {
+            val parsed = parseTime(timeHint) ?: parseTime(prompt) ?: parseTime(goal)
+            minute = if (parsed != null && parsed.first == hour) parsed.second else 0
+        }
+        val repeat = parseRepeat(str("repeat", "repeat_mode", "mode", "repeatType")) ?: repeatOf(prompt + " " + goal)
+        val dayOffset = dayOffsetOf(str("date", "day", "when") + " " + timeHint + " " + prompt + " " + goal)
+        val title = str("title", "name", "label").ifBlank { deriveTitle(prompt) }
+        return Spec(title.take(40), prompt, hour, minute, repeat, dayOffset)
+    }
+
+    /** 예약 한 건을 사람이 읽는 한 줄로 */
+    fun describe(s: Schedule, now: Long = System.currentTimeMillis(), tz: TimeZone = TimeZone.getDefault()): String {
+        val state = if (s.enabled) "켜짐" else "꺼짐"
+        val next = if (s.enabled) ScheduleMath.nextRunLabel(s.nextRunAt, s.repeat, now, tz) else "꺼짐"
+        return "#${s.id} · ${s.title} · ${ScheduleMath.timeText(s)} · ${s.repeat.label} · $state · 다음: $next"
+    }
+
+    /** 목록 전체를 답변용 텍스트로 */
+    fun listText(items: List<Schedule>, now: Long = System.currentTimeMillis(), tz: TimeZone = TimeZone.getDefault()): String {
+        if (items.isEmpty()) return "등록된 예약이 없어요. 예: \"매일 밤 9시 반에 영단어 테스트 해줘\""
+        return items.sortedByDescending { it.createdAt }.joinToString("\n") { s ->
+            describe(s, now, tz) + " · 내용: ${s.prompt.replace('\n', ' ').take(60)}"
+        }
+    }
+
+    /** 취소 대상 예약 찾기: id 우선, 없으면 제목·내용 일치, "아까/방금" 같은 말이면 가장 최근 예약 */
+    fun matchForDelete(items: List<Schedule>, id: Long?, query: String): Schedule? {
+        if (id != null) return items.firstOrNull { it.id == id }
+        val q = query.trim().lowercase()
+        if (q.isNotEmpty()) {
+            items.firstOrNull { it.title.lowercase() == q }?.let { return it }
+            items.firstOrNull { it.title.lowercase().contains(q) || it.prompt.lowercase().contains(q) }?.let { return it }
+            if (listOf("아까", "방금", "최근", "마지막", "그거", "그 예약", "방금 거").any { q.contains(it) }) {
+                return items.maxByOrNull { it.createdAt }
+            }
+            return null
+        }
+        return items.maxByOrNull { it.createdAt }
+    }
+
+    /**
+     * 이 문장이 예약(스케줄) 요청인가 — 대화 경로로 빠지지 않고 에이전트 도구로 보내기 위한 판별.
+     * "예약/스케줄"이 있거나, 시각 + 반복(매일·평일·주말) 또는 시각 + 아침/내일 같은 날짜 말이 함께 있을 때 true.
+     */
+    fun isScheduleRequest(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        val lower = t.lowercase()
+        if (listOf("예약", "스케줄", "schedule").any { lower.contains(it) }) return true
+        val time = parseTime(t) != null
+        if (!time) return false
+        val repeat = listOf("매일", "맨날", "평일", "주중", "주말", "반복").any { lower.contains(it) }
+        val day = listOf("아침", "점심", "저녁", "밤", "새벽", "오전", "오후", "오늘", "내일", "모레", "낮").any { lower.contains(it) }
+        val ask = listOf("알려", "보내", "해줘", "해 줘", "실행", "깨워", "알림", "리마인드", "정리", "체크", "테스트").any { lower.contains(it) }
+        return (repeat && ask) || (day && ask)
     }
 }
 

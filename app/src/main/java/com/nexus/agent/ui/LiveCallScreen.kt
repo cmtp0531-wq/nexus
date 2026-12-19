@@ -1,6 +1,25 @@
 package com.nexus.agent.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.YuvImage
+import android.util.Base64
+import android.util.Size
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -21,11 +40,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,26 +60,37 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nexus.agent.agent.Role
 import kotlinx.coroutines.delay
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.sin
 
 /**
  * 1.0.22 — 피클 전화 스타일 전체 화면 라이브 음성 통화.
- *  - 화면 정중앙에 큰 EmoCharacter (EMO 눈 두 개 · 44종 감정 · 모핑 · 깜빡임 · speechLevel 반응)
- *  - 상단: 연결 상태(듣는 중 / 생각 중 / 말하는 중) + 경과 시간(00:12)
- *  - 중앙 아래: 실시간 인식 자막 / NOX 답변 자막 1~2줄
- *  - 하단: 음소거 · 카메라(얼굴 시선 추적) · 빨간 통화 종료 버튼
+ * 1.0.24 — Gemini Live 식 전화 + 카메라 통합:
+ *  - 카메라 OFF: 화면 정중앙에 큰 EmoCharacter (EMO 눈 두 개 · 44종 감정 · 모핑 · 깜빡임 · speechLevel 반응)
+ *  - 카메라 ON: 실시간 카메라 프리뷰(기본 후면 — 책·문제집·화면 비추기) 위에 상단 상태·작은 EMO 눈 배지,
+ *    하단 자막 1~2줄·컨트롤이 겹쳐 보인다. 말할 때마다 최신 고해상도 프레임(최대 1440px JPEG)을 비전 모델에 함께 보낸다.
+ *  - 하단: 음소거 · 카메라 · (카메라 ON 일 때) 카메라 전환 · 빨간 통화 종료
  */
 @Composable
 fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
     val app = activity.app
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val state by app.agent.state.collectAsState()
     val chat by app.agent.chat.collectAsState()
     val listening by activity.listening
@@ -67,6 +100,14 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
     val muted by activity.callMuted
     val notice by activity.callNotice
     var cameraOn by remember { mutableStateOf(false) }
+    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var cameraGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    var pendingCamera by remember { mutableStateOf(false) }
+    var cameraNotice by remember { mutableStateOf("") }
+    var frameReady by remember { mutableStateOf(false) }
+    var previewView by remember { mutableStateOf<PreviewView?>(null) }
     var seconds by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
@@ -74,8 +115,98 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
     }
     BackHandler { onClose() }
 
-    // 카메라 연동: 켜면 전면 카메라로 얼굴 위치를 따라 눈이 움직인다 (기기 안 처리)
-    val cameraGaze = if (cameraOn) rememberFaceGazeTarget() else null
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        cameraGranted = granted
+        if (granted) {
+            if (pendingCamera) cameraOn = true
+        } else {
+            cameraNotice = "카메라 권한이 필요해요"
+            cameraOn = false
+        }
+        pendingCamera = false
+    }
+
+    fun toggleCamera() {
+        cameraNotice = ""
+        if (cameraOn) { cameraOn = false; return }
+        if (cameraGranted) cameraOn = true
+        else { pendingCamera = true; cameraPermission.launch(Manifest.permission.CAMERA) }
+    }
+
+    // 카메라가 켜져 있는 동안만 통화 프레임을 MainActivity 에 올려 둔다 (말할 때 최신 프레임을 함께 보냄)
+    DisposableEffect(cameraOn) {
+        activity.callCameraOn.value = cameraOn
+        if (!cameraOn) { activity.callFrameJpegB64 = null; previewView = null }
+        onDispose {
+            activity.callCameraOn.value = false
+            activity.callFrameJpegB64 = null
+        }
+    }
+
+    // 카메라 프리뷰 + 고해상도 프레임 분석을 한 번에 바인딩 (전·후면 전환 시 다시 바인딩)
+    DisposableEffect(cameraOn, lensFacing, cameraGranted, previewView) {
+        val pv = previewView
+        if (!cameraOn || !cameraGranted || pv == null) {
+            frameReady = false
+            onDispose { }
+        } else {
+            frameReady = false
+            val future = ProcessCameraProvider.getInstance(context)
+            var provider: ProcessCameraProvider? = null
+            var analysis: ImageAnalysis? = null
+            var executor: ExecutorService? = null
+            var disposed = false
+            var lastFrameAt = 0L
+            future.addListener({
+                if (disposed) return@addListener
+                try {
+                    val p = future.get()
+                    provider = p
+                    val preview = Preview.Builder().build().also { it.setSurfaceProvider(pv.surfaceProvider) }
+                    val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+                    val ex = Executors.newSingleThreadExecutor()
+                    executor = ex
+                    val an = ImageAnalysis.Builder()
+                        .setTargetResolution(Size(1440, 1080))
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis = an
+                    an.setAnalyzer(ex) { proxy ->
+                        try {
+                            val now = System.currentTimeMillis()
+                            if (now - lastFrameAt >= 350L) {
+                                lastFrameAt = now
+                                val b64 = frameJpegBase64(proxy, maxSide = 1440)
+                                if (b64 != null) {
+                                    activity.callFrameJpegB64 = b64
+                                    pv.post { if (!disposed) frameReady = true }
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            proxy.close()
+                        }
+                    }
+                    val selector = if (lensFacing == CameraSelector.LENS_FACING_FRONT) CameraSelector.DEFAULT_FRONT_CAMERA
+                    else CameraSelector.DEFAULT_BACK_CAMERA
+                    p.unbindAll()
+                    p.bindToLifecycle(lifecycleOwner, selector, preview, capture, an)
+                    cameraNotice = ""
+                } catch (e: Exception) {
+                    cameraNotice = "카메라를 시작하지 못했어요: ${e.localizedMessage ?: "알 수 없는 오류"}"
+                    cameraOn = false
+                }
+            }, ContextCompat.getMainExecutor(context))
+            onDispose {
+                disposed = true
+                frameReady = false
+                activity.callFrameJpegB64 = null
+                runCatching { analysis?.clearAnalyzer() }
+                runCatching { provider?.unbindAll() }
+                runCatching { executor?.shutdown() }
+            }
+        }
+    }
 
     val pulse by rememberInfiniteTransition(label = "speech").animateFloat(
         0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "pulse",
@@ -111,63 +242,133 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
         speaking -> answerLine.ifBlank { "말하는 중…" }
         notice.isNotBlank() -> notice
         muted -> "마이크가 꺼져 있어요"
+        cameraOn -> "비추고 있는 것을 말로 물어보세요"
         else -> "말을 걸어 보세요"
     }
+    val cameraActive = cameraOn && cameraGranted
 
-    Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
-        // 얼굴 뒤로 은은하게 퍼지는 빛 (테두리 없이 부드러운 원형 그라데이션만)
-        Box(
-            Modifier.fillMaxSize().drawBehind {
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(NexusColors.Mist.copy(alpha = 0.10f), NexusColors.Mist.copy(alpha = 0.03f), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.44f),
-                        radius = size.minDimension * 0.62f,
-                    )
-                )
-            }
-        )
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp)) {
-            Spacer(Modifier.height(20.dp))
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-                    Text(statusLabel, color = NexusColors.Dim, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(formatCallTime(seconds), color = NexusColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Light, letterSpacing = 1.sp)
-                if (cameraOn) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("얼굴 시선 추적 켜짐", color = NexusColors.Faint, fontSize = 11.sp)
-                }
-            }
-
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                EmoCharacter(
-                    mood = mood,
-                    speechLevel = speechLevel,
-                    listening = listening,
-                    level = level,
-                    cameraLook = cameraGaze,
-                    modifier = Modifier.fillMaxWidth(0.82f).aspectRatio(1f),
-                )
-            }
-
-            Text(
-                subtitle,
-                color = if (listening) NexusColors.Text else NexusColors.Text.copy(alpha = 0.78f),
-                fontSize = 16.sp,
-                lineHeight = 24.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 6.dp),
+    Box(Modifier.fillMaxSize().background(if (cameraActive) Color.Black else NexusColors.Bg)) {
+        if (cameraActive) {
+            // 실시간 카메라 프리뷰가 화면 전체를 채운다 — 비추는 대상(책·문제집·화면)이 또렷하게 보이게
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    PreviewView(ctx).apply {
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        previewView = this
+                    }
+                },
+                update = {},
             )
-            Spacer(Modifier.height(22.dp))
+            // 위·아래만 살짝 어둡게 (자막·컨트롤 가독성)
+            Box(
+                Modifier.fillMaxSize().drawBehind {
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.58f),
+                            0.20f to Color.Transparent,
+                            0.66f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.80f),
+                        )
+                    )
+                }
+            )
+        } else {
+            // 얼굴 뒤로 은은하게 퍼지는 빛 (테두리 없이 부드러운 원형 그라데이션만)
+            Box(
+                Modifier.fillMaxSize().drawBehind {
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(NexusColors.Mist.copy(alpha = 0.10f), NexusColors.Mist.copy(alpha = 0.03f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.44f),
+                            radius = size.minDimension * 0.62f,
+                        )
+                    )
+                }
+            )
+        }
 
-            // 피클 전화 스타일 하단 컨트롤
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp)) {
+            if (cameraActive) {
+                // 상단: 통화 상태 · 타이머 · 작은 EMO 눈 배지
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                            Text(statusLabel, color = Color.White.copy(alpha = 0.92f), fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                            Text(formatCallTime(seconds), color = Color.White.copy(alpha = 0.72f), fontSize = 13.5.sp, fontWeight = FontWeight.Light)
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            (if (lensFacing == CameraSelector.LENS_FACING_FRONT) "전면 카메라" else "후면 카메라") +
+                                " · " + (if (frameReady) "화면을 읽을 준비됨" else "화면 준비 중…"),
+                            color = Color.White.copy(alpha = 0.66f), fontSize = 11.sp,
+                        )
+                    }
+                    Box(
+                        Modifier.size(58.dp).clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha = 0.34f)).padding(5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        EmoCharacter(
+                            mood = mood, speechLevel = speechLevel, listening = listening, level = level,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+            } else {
+                Spacer(Modifier.height(20.dp))
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                        Text(statusLabel, color = NexusColors.Dim, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(formatCallTime(seconds), color = NexusColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Light, letterSpacing = 1.sp)
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    EmoCharacter(
+                        mood = mood,
+                        speechLevel = speechLevel,
+                        listening = listening,
+                        level = level,
+                        cameraLook = null,
+                        modifier = Modifier.fillMaxWidth(0.82f).aspectRatio(1f),
+                    )
+                }
+            }
+
+            // 자막 1~2줄 (카메라 ON 이면 프리뷰 위에 반투명 배경으로 겹침)
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(if (cameraActive) Color.Black.copy(alpha = 0.42f) else Color.Transparent)
+                    .padding(horizontal = if (cameraActive) 12.dp else 6.dp, vertical = if (cameraActive) 8.dp else 0.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    subtitle,
+                    color = if (cameraActive || listening) Color.White else NexusColors.Text.copy(alpha = 0.78f),
+                    fontSize = 15.5.sp,
+                    lineHeight = 23.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = if (cameraActive) 0.dp else 54.dp),
+                )
+            }
+            if (cameraNotice.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(cameraNotice, color = NexusColors.Amber, fontSize = 11.5.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.height(18.dp))
+
+            // 피클 전화 스타일 하단 컨트롤 (+ 카메라가 켜지면 전·후면 전환 버튼)
             Row(
-                Modifier.fillMaxWidth().padding(bottom = 30.dp),
+                Modifier.fillMaxWidth().padding(bottom = 26.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -181,15 +382,27 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                     glyph = if (cameraOn) Glyph.CAMERA_OFF else Glyph.CAMERA,
                     label = if (cameraOn) "카메라 끄기" else "카메라",
                     active = cameraOn,
-                    onClick = { cameraOn = !cameraOn },
+                    onClick = { toggleCamera() },
                 )
+                if (cameraOn) {
+                    CallControl(
+                        glyph = Glyph.REFRESH,
+                        label = "카메라 전환",
+                        active = false,
+                        onClick = {
+                            lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
+                            else CameraSelector.LENS_FACING_BACK
+                            cameraNotice = ""
+                        },
+                    )
+                }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         Modifier.size(66.dp).clip(CircleShape).background(NexusColors.Red).bouncyClick { onClose() },
                         contentAlignment = Alignment.Center,
                     ) { GlyphIcon(Glyph.PHONE, Color.White, size = 27.dp, modifier = Modifier.rotate(135f)) }
                     Spacer(Modifier.height(8.dp))
-                    Text("통화 종료", color = NexusColors.Dim, fontSize = 12.sp)
+                    Text("통화 종료", color = if (cameraActive) Color.White.copy(alpha = 0.78f) else NexusColors.Dim, fontSize = 12.sp)
                 }
             }
         }
@@ -208,6 +421,64 @@ private fun CallControl(glyph: Glyph, label: String, active: Boolean, onClick: (
         Spacer(Modifier.height(8.dp))
         Text(label, color = NexusColors.Dim, fontSize = 12.sp)
     }
+}
+
+/**
+ * 1.0.24 — ImageAnalysis(YUV_420_888) 프레임을 회전하고 최대 [maxSide]px 로 줄여
+ * 글자가 선명히 읽히는 JPEG(Base64)로 만든다. 실패하면 null.
+ */
+private fun frameJpegBase64(proxy: ImageProxy, maxSide: Int): String? {
+    val w = proxy.width
+    val h = proxy.height
+    if (w <= 0 || h <= 0) return null
+    val ySize = w * h
+    val nv21 = ByteArray(ySize * 3 / 2)
+    val yPlane = proxy.planes[0]
+    val uPlane = proxy.planes[1]
+    val vPlane = proxy.planes[2]
+    var pos = 0
+    val yBuf = yPlane.buffer
+    for (row in 0 until h) {
+        yBuf.position(row * yPlane.rowStride)
+        yBuf.get(nv21, pos, w)
+        pos += w
+    }
+    val uBuf = uPlane.buffer
+    val vBuf = vPlane.buffer
+    val cw = w / 2
+    val ch = h / 2
+    for (row in 0 until ch) {
+        val rowV = row * vPlane.rowStride
+        val rowU = row * uPlane.rowStride
+        for (col in 0 until cw) {
+            nv21[pos++] = vBuf.get(rowV + col * vPlane.pixelStride)
+            nv21[pos++] = uBuf.get(rowU + col * uPlane.pixelStride)
+        }
+    }
+    val yuv = YuvImage(nv21, ImageFormat.NV21, w, h, null)
+    val rawOut = ByteArrayOutputStream()
+    if (!yuv.compressToJpeg(Rect(0, 0, w, h), 88, rawOut)) return null
+    var bmp = BitmapFactory.decodeByteArray(rawOut.toByteArray(), 0, rawOut.size()) ?: return null
+    val rot = proxy.imageInfo.rotationDegrees
+    if (rot != 0) {
+        val m = Matrix().apply { postRotate(rot.toFloat()) }
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (rotated !== bmp) bmp.recycle()
+        bmp = rotated
+    }
+    val longest = max(bmp.width, bmp.height)
+    if (longest > maxSide) {
+        val scale = maxSide.toFloat() / longest
+        val nw = (bmp.width * scale).toInt().coerceAtLeast(1)
+        val nh = (bmp.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true)
+        if (scaled !== bmp) bmp.recycle()
+        bmp = scaled
+    }
+    val out = ByteArrayOutputStream()
+    bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+    bmp.recycle()
+    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
 }
 
 /** 초를 `00:12` 형식으로 */

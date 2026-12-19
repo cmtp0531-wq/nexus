@@ -175,6 +175,17 @@ data class ChatSession(
                 val f = JSONArray(); m.files.forEach { f.put(it) }
                 o.put("files", f)
             }
+            // 1.0.24 — 깊게 생각하기: 답변 아래 '참여 AI 분석 N건' 카드를 다시 열 수 있게 저장한다
+            if (m.deepOpinions.isNotEmpty()) {
+                val d = JSONArray()
+                m.deepOpinions.forEach { op ->
+                    d.put(
+                        JSONObject().put("perspective", op.perspective).put("model", op.model)
+                            .put("text", op.text).put("summary", op.summary)
+                    )
+                }
+                o.put("deepOpinions", d)
+            }
             arr.put(o)
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
@@ -212,6 +223,17 @@ data class ChatSession(
                         }
                     }.orEmpty(),
                     files = m.optJSONArray("files")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optString(i).takeIf { it.isNotBlank() } } }.orEmpty(),
+                    deepOpinions = m.optJSONArray("deepOpinions")?.let { a ->
+                        (0 until a.length()).mapNotNull { i ->
+                            val op = a.optJSONObject(i) ?: return@mapNotNull null
+                            com.nexus.agent.agent.DeepOpinion(
+                                perspective = op.optString("perspective"),
+                                model = op.optString("model"),
+                                text = op.optString("text"),
+                                summary = op.optString("summary"),
+                            )
+                        }
+                    }.orEmpty(),
                 )
             }
             return ChatSession(

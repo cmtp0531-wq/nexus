@@ -126,8 +126,8 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ClaudePageHeader(
-                "코딩 작업실",
-                "HTML · CSS · JavaScript 를 편집하고 앱 안에서 바로 실행해요.",
+                "아티팩트 편집",
+                "채팅의 아티팩트 카드에서 연 코드를 편집하고 앱 안에서 바로 실행해요.",
                 trailing = { if (status.isNotBlank()) Badge(status, NexusColors.Green) },
             )
             ClaudeCard {
@@ -255,11 +255,15 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
                         Text("아직 저장된 아티팩트가 없어요", color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "채팅에서 코드가 담긴 아티팩트 카드를 열거나\n코딩 작업실에서 저장하면 여기에 모여요.",
+                            "채팅에서 코드가 담긴 아티팩트 카드를 열면 여기에 모여요.\n코딩은 일반 채팅의 능력이에요 — 채팅에서 \"코딩해줘\"라고 말하거나\n사이드바 `</> 코딩`으로 새 코딩 채팅을 시작하세요.",
                             color = NexusColors.Dim, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 18.sp,
                         )
                         Spacer(Modifier.height(14.dp))
-                        ClaudeButton("코딩 작업실 열기", { go(Screen.CODE) }, primary = false, glyph = Glyph.CODE)
+                        ClaudeButton("새 코딩 채팅 시작", {
+                            activity.app.settings.codingMode = true
+                            if (!activity.app.agent.state.value.running) activity.app.agent.newSession()
+                            go(Screen.HOME)
+                        }, primary = false, glyph = Glyph.CODE)
                     }
                 }
             } else {

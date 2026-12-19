@@ -15,11 +15,13 @@ import com.nexus.agent.data.Schedule
 import com.nexus.agent.data.ScheduleMath
 import com.nexus.agent.data.StepLog
 import com.nexus.agent.data.TaskRecord
+import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.ui.MainActivity
 import com.nexus.agent.ui.Mood
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -28,6 +30,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,6 +59,8 @@ data class ChatItem(
     val sources: List<WebSource> = emptyList(),
     /** 첨부한 파일·사진 이름 */
     val files: List<String> = emptyList(),
+    /** 1.0.24 — 깊게 생각하기: 답변 아래 접히는 '참여 AI 분석 N건' 카드에 쓰는 개별 AI 의견 */
+    val deepOpinions: List<DeepOpinion> = emptyList(),
 )
 
 data class AgentState(
@@ -90,6 +95,10 @@ data class AgentState(
     val coding: Boolean = false,
     /** 코딩 4단계 진행 상황 (요구사항 분석 → 구조·UI 설계 → 코드 작성 → 아티팩트 생성) */
     val codingSteps: List<CodingStep> = emptyList(),
+    /** 1.0.24 — 깊게 생각하기(다중 AI 병렬 종합) 동작 중/진행 상황 */
+    val deepThink: Boolean = false,
+    /** 병렬 분석에 참여하는 AI별 진행 상태 (관점 · 모델명 · 완료/실패) */
+    val deepSteps: List<DeepStep> = emptyList(),
 )
 
 /**
@@ -269,12 +278,18 @@ class AgentEngine(private val app: NexusApp) {
         start(t, attachments)
     }
 
-    /** 1.0.22 — 라이브 음성 통화에서 들어온 음성 명령 (짧고 빠른 구어체 답변) */
-    fun submitVoice(text: String) {
+    /**
+     * 1.0.22 — 라이브 음성 통화에서 들어온 음성 명령 (짧고 빠른 구어체 답변).
+     * 1.0.24 — 카메라가 켜져 있으면 그 순간의 고해상도 카메라 프레임(JPEG Base64)을 함께 보내 비전 모델이 책·문제를 읽게 한다.
+     */
+    fun submitVoice(text: String, frameJpegB64: String? = null) {
         val t = text.trim()
         if (t.isEmpty()) return
         if (_state.value.running) return
-        start(t)
+        val atts = if (!frameJpegB64.isNullOrBlank()) {
+            listOf(ChatAttachment("카메라 화면", "image/jpeg", imageJpegB64 = frameJpegB64))
+        } else emptyList()
+        start(t, atts)
     }
 
     /** 1.0.22 — 같은 요청을 다시 생성: 마지막 사용자 메시지 이후 답변을 지우고 다시 보낸다 */
@@ -366,8 +381,15 @@ class AgentEngine(private val app: NexusApp) {
             RemoteRoute.Local -> {}
         }
 
+        // 1.0.24 — 채팅 안 예약 능력: "매일 밤 9시 반에…", "예약 목록 보여줘", "아까 예약 취소해" → 에이전트 도구
+        val scheduleIntent = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
+
+        // 1.0.24 — 깊게 생각하기: 켜져 있고 질문이면 여러 AI 병렬 분석 → 종합 (예약·코딩·최신정보 검색은 제외)
+        val deepIntent = attachments.isEmpty() && !scheduleIntent && app.settings.deepThink &&
+            !CodingFlow.isCodingRequest(goal) && !WebAnswer.needsSearch(goal) && DeepThink.isQuestion(goal)
+
         // 1.0.22 — 채팅 안 코딩 능력: 코딩 모드 토글 또는 자연어 코딩 요청 자동 감지
-        val coding = attachments.isEmpty() &&
+        val coding = attachments.isEmpty() && !scheduleIntent && !deepIntent &&
             (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && !isPureChat(goal)))
         if (coding) {
             lastWasTask = true
@@ -382,8 +404,22 @@ class AgentEngine(private val app: NexusApp) {
             return
         }
 
+        // 1.0.24 — 깊게 생각하기: 서로 다른 AI 5개 이상이 병렬로 분석하고 하나로 종합한다
+        if (deepIntent) {
+            lastWasTask = true
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "깊게 생각하기 준비 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = true, deepThink = true, deepSteps = emptyList(),
+                stageMood = Mood.THINKING,
+            )
+            job = app.appScope.launch { runDeepThink(goal, conversation) }
+            return
+        }
+
         // 1.0.22 — 실시간 웹 검색이 필요한 질문은 곧바로 검색 → 출처 번호 답변 → 출처 카드
-        if (attachments.isEmpty() && WebAnswer.needsSearch(goal)) {
+        if (attachments.isEmpty() && !scheduleIntent && WebAnswer.needsSearch(goal)) {
             lastWasTask = true
             val now = System.currentTimeMillis()
             _state.value = AgentState(
@@ -395,8 +431,8 @@ class AgentEngine(private val app: NexusApp) {
         }
 
         // 순수 대화(인사·잡담·일반 지식)는 화면 읽기·스크린샷·에이전트 프롬프트를 전혀 타지 않고 바로 대화 경로로
-        // 사진·파일 첨부가 있으면 화면 조작이 아닌 대화(분석) 경로로 보낸다
-        val pure = (isPureChat(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
+        // 사진·파일 첨부가 있으면 화면 조작이 아닌 대화(분석) 경로로 보낸다 (예약 요청은 항상 에이전트 도구로)
+        val pure = !scheduleIntent && (isPureChat(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
         lastWasTask = !pure
         if (pure) {
             _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
@@ -470,6 +506,8 @@ class AgentEngine(private val app: NexusApp) {
                 app.router.prewarm()
                 // 1.0.23 — 켜 둔 플러그인 중 문장에 맞는 실시간 자료(날씨·GitHub·연락처·위치·클립보드)를 먼저 모은다
                 val pluginData = runCatching { pluginContext(goal) }.getOrDefault("")
+                // 1.0.24 — 라이브 통화 카메라 프레임이 함께 오면 책·문제집 읽기·풀이 지침을 붙이고 답변 길이를 늘린다
+                val visionNote = if (images.isNotEmpty()) cameraFrameInstruction() else ""
                 val reply = app.router.complete(
                     requireVision = images.isNotEmpty(),
                     hedgeAfterMs = 8_000L,
@@ -478,11 +516,11 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = chatSystem(voice),
+                        system = chatSystem(voice) + visionNote,
                         user = buildChatUser(goal, conversation, attachments, pluginData),
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = 0.7,
-                        maxTokens = if (voice) 280 else 1400,
+                        maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else 1400,
                         json = false,
                     )
                 }
@@ -510,6 +548,12 @@ class AgentEngine(private val app: NexusApp) {
             finishChat(finalText, status, model, startedAt, mood)
         }
     }
+
+    /** 1.0.24 — 라이브 통화 카메라: 사진 프레임이 함께 오면 책·문제집·화면을 읽고 풀이한다는 지침 */
+    private fun cameraFrameInstruction(): String =
+        "\n\n# 카메라 화면\n" +
+            "- 첨부된 사진은 지금 카메라로 비추는 실제 화면(책·문제집·노트·화면)이다. 글자와 숫자를 정확히 읽고 사용자의 질문에 맞게 설명·풀이한다.\n" +
+            "- 수학·과학 문제는 식과 숫자를 하나씩 확인하며 단계적으로 풀고 답을 분명히 말한다. 글자가 흐리면 흐리다고 말하고 다시 비춰 달라고 한다."
 
     // ─────────── 1.0.22: 실시간 웹 검색 + 출처 카드 (Perplexity식) ───────────
 
@@ -688,6 +732,145 @@ class AgentEngine(private val app: NexusApp) {
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
             val speech = if (status == "done") "코드 완성했어. 아래 아티팩트 카드에서 바로 열어 봐." else clean.take(240)
             app.speaker.say(speech, flush = true, onDone = { afterSpeech() })
+        }
+    }
+
+    // ─────────── 1.0.24 — 깊게 생각하기: 다중 AI 병렬 분석 → 종합 ───────────
+
+    private suspend fun runDeepThink(goal: String, conversation: List<Pair<String, String>>) {
+        val startedAt = System.currentTimeMillis()
+        var finalText = ""
+        var status = "failed"
+        var model = ""
+        var mood: Mood? = null
+        var opinions: List<DeepOpinion> = emptyList()
+        val jobs = DeepThink.plan(app.router.candidates())
+        if (jobs.isEmpty()) {
+            finishDeepThink(
+                "사용할 수 있는 모델이 없어요. 설정 → AI 엔진에서 API 키를 넣고 모델을 켜 주세요.",
+                "failed", "", startedAt, Mood.APOLOGETIC, emptyList(),
+            )
+            return
+        }
+        val agentName = app.settings.agentNameOr()
+        val labels = jobs.map { app.catalog.labelFor(it.item) }
+        val steps = jobs.mapIndexed { i, j -> DeepStep(j.perspective, labels[i], CodingStageState.PENDING, "") }.toMutableList()
+        val context = conversation.takeLast(6).joinToString("\n") { (who, text) -> "$who: ${text.take(400)}" }
+        fun snapshotSteps() { _state.update { it.copy(deepSteps = synchronized(steps) { steps.toList() }) } }
+        _state.update {
+            it.copy(
+                running = true, status = DeepThink.progressTitle(jobs.size, true),
+                deepThink = true, deepSteps = synchronized(steps) { steps.toList() },
+                chatting = true, stageMood = Mood.THINKING,
+            )
+        }
+        try {
+            withTimeout(3 * 60_000L) {
+                val collected = arrayOfNulls<DeepOpinion>(jobs.size)
+                coroutineScope {
+                    jobs.mapIndexed { idx, job ->
+                        async(Dispatchers.IO) {
+                            val label = labels[idx]
+                            synchronized(steps) { steps[idx] = steps[idx].copy(state = CodingStageState.RUNNING, note = "분석 중…") }
+                            snapshotSteps()
+                            // 1) 여러 AI에 서로 다른 관점으로 병렬 요청 → 실패·타임아웃 모델은 제외
+                            val res = app.router.attemptParallel(job.item, 55_000L) {
+                                LlmRequest(
+                                    system = DeepThink.systemPrompt(agentName, job.perspective) + projectSuffix(),
+                                    user = DeepThink.userPrompt(goal, context),
+                                    temperature = 0.6,
+                                    maxTokens = 1000,
+                                    json = false,
+                                )
+                            }
+                            val text = res.text
+                            if (!text.isNullOrBlank()) {
+                                val op = DeepThink.opinionFrom(job, label, text)
+                                collected[idx] = op
+                                synchronized(steps) {
+                                    steps[idx] = steps[idx].copy(state = CodingStageState.DONE, note = "완료 — ${op.summary.take(56)}")
+                                }
+                            } else {
+                                val why = res.error.ifBlank { "응답 없음" }
+                                synchronized(steps) { steps[idx] = steps[idx].copy(state = CodingStageState.FAILED, note = why.take(80)) }
+                            }
+                            _state.update {
+                                it.copy(deepSteps = synchronized(steps) { steps.toList() }, status = DeepThink.progressTitle(jobs.size, true))
+                            }
+                        }
+                    }.awaitAll()
+                }
+                opinions = collected.filterNotNull()
+                if (opinions.isEmpty()) {
+                    finalText = "모든 AI가 응답하지 못했어요. 잠시 뒤에 다시 시도해 주세요."
+                    mood = Mood.APOLOGETIC
+                    status = "failed"
+                    return@withTimeout
+                }
+                // 2) 가장 우선순위가 높은 합성 모델이 핵심 합의 · 다른 관점/반론 · 최종 결론을 통합
+                _state.update { it.copy(status = "종합 정리 중… · ${opinions.size}개 AI 의견 통합", stageMood = Mood.FOCUSED) }
+                val top = jobs.firstOrNull()?.item
+                val reply = app.router.complete(
+                    prefer = top?.key,
+                    hedgeAfterMs = 12_000L,
+                    attemptTimeoutMs = 70_000L,
+                    onSwitch = { why -> set { it.copy(status = "종합 모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
+                ) { item ->
+                    set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
+                    LlmRequest(
+                        system = DeepThink.synthSystem(agentName) + projectSuffix(),
+                        user = DeepThink.synthUser(goal, opinions),
+                        temperature = 0.45,
+                        maxTokens = 1500,
+                        json = false,
+                    )
+                }
+                model = app.catalog.labelFor(reply.item)
+                val (clean, tagMood) = Prompt.extractMoodTag(reply.text)
+                finalText = clean
+                mood = tagMood ?: Mood.COMPLETE
+                status = "done"
+            }
+        } catch (e: TimeoutCancellationException) {
+            finalText = "깊게 생각하기가 시간 안에 끝나지 않았어요. 질문을 짧게 나눠 다시 시도해 줘."
+            mood = Mood.APOLOGETIC
+            status = "failed"
+        } catch (e: CancellationException) {
+            finalText = "깊게 생각하기를 멈췄어요."
+            mood = Mood.PAUSED
+            status = "stopped"
+        } catch (e: LlmException) {
+            finalText = e.message ?: "AI 모델 호출 실패"
+            mood = Mood.APOLOGETIC
+            status = "failed"
+        } catch (e: Exception) {
+            finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+            mood = Mood.APOLOGETIC
+            status = "failed"
+        } finally {
+            finishDeepThink(finalText, status, model, startedAt, mood, opinions)
+        }
+    }
+
+    private fun finishDeepThink(
+        text: String, status: String, model: String, startedAt: Long, mood: Mood?, opinions: List<DeepOpinion>,
+    ) {
+        val clean = Prompt.extractMoodTag(text).first
+            .ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
+        val endMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC
+        val now = System.currentTimeMillis()
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, clean, model = model, deepOpinions = opinions))
+        completeRemote(RemoteOutcome(status == "done", clean))
+        set {
+            it.copy(
+                running = false, chatting = false, activeModel = "",
+                status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
+                lastStatus = status, finishedAt = now,
+                stageMood = null, responseMood = endMood, responseMoodAt = now,
+            )
+        }
+        if (status != "stopped" && app.settings.voiceFeedback != "off") {
+            app.speaker.say(clean.take(if (app.voiceCallActive) 400 else 600), flush = true, onDone = { afterSpeech() })
         }
     }
 
@@ -915,6 +1098,8 @@ class AgentEngine(private val app: NexusApp) {
         fun isPureChat(goal: String): Boolean {
             val t = goal.trim()
             if (t.isEmpty()) return false
+            // 1.0.24 — 예약 요청은 인사·잡담이 아니라 에이전트 도구(create/list/delete_schedule)로 보낸다
+            if (ScheduleTools.isScheduleRequest(t)) return false
             val lower = t.lowercase()
             if (chatActionWords.any { lower.contains(it) }) return false
             if (chatActionAscii.any { Regex("\\b" + Regex.escape(it) + "\\b").containsMatchIn(lower) }) return false
@@ -989,11 +1174,14 @@ class AgentEngine(private val app: NexusApp) {
             "remember" -> "remember|" + f("text")
             "get_weather" -> "weather|" + f("place") + "|" + f("city")
             "github" -> "github|" + f("query") + "|" + f("repo")
+            "create_schedule" -> "sched|" + f("title") + "|" + f("prompt") + "|" + f("hour") + ":" + f("minute") + "|" + f("repeat") + "|" + f("date") + f("day")
+            "list_schedules" -> "schedlist|"
+            "delete_schedule" -> "scheddel|" + f("id") + "|" + f("query") + f("title")
             else -> null
         }
     }
 
-    private val readOnlyTools = setOf("search_web", "fetch_page", "read_file", "list_files", "read_calendar", "get_weather", "github", "search_contacts", "get_location", "read_clipboard")
+    private val readOnlyTools = setOf("search_web", "fetch_page", "read_file", "list_files", "read_calendar", "get_weather", "github", "search_contacts", "get_location", "read_clipboard", "list_schedules")
 
     private class Fast(val answer: String, val log: StepLog)
 
@@ -1236,6 +1424,7 @@ class AgentEngine(private val app: NexusApp) {
                             when (action.name) {
                                 "add_event" -> doneCache.keys.removeAll { it.startsWith("cal|") }
                                 "save_file", "save_docx" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
+                                "create_schedule", "delete_schedule" -> doneCache.keys.removeAll { it.startsWith("schedlist|") }
                             }
                         }
                         var obs = result.observation
@@ -1578,6 +1767,37 @@ class AgentEngine(private val app: NexusApp) {
                     app.agnes.download(url, f)
                     val item = app.library.register(f, "agnes_$ts.mp4", "Agnes AI", prompt)
                     ExecResult(item != null, if (item != null) "동영상 생성 완료 — 라이브러리에 저장됨: ${item.name} (${sec}초, $aspect). 동영상 탭에서 편집·AI 피드백을 받을 수 있어요." else "동영상을 저장하지 못했어요.")
+                }
+
+                // ── 1.0.24 예약 능력 (ScheduleStore + ScheduleAlarm) ──
+                "create_schedule" -> {
+                    val now = System.currentTimeMillis()
+                    val spec = ScheduleTools.specFromArgs(args, _state.value.goal, now)
+                        ?: return ExecResult(false, "몇 시에 실행할지 알 수 없어요. hour(0~23)와 minute(0~59)을 넣어 다시 불러 주세요. 예: 밤 9시 반 → hour 21, minute 30")
+                    val firstAt = ScheduleTools.firstRunAt(spec.hour, spec.minute, spec.dayOffset, now)
+                    val s = app.schedules.add(spec.title, spec.prompt, spec.hour, spec.minute, spec.repeat, now, firstAt)
+                    ScheduleAlarm.ensureChannel(app)
+                    ScheduleAlarm.schedule(app, s)
+                    ExecResult(
+                        true,
+                        "예약 등록 완료 — ${ScheduleTools.describe(s, now)} · 내용: ${s.prompt.take(80)}. 사용자에게 예약이 등록됐다고 짧게 알려 주고 done 으로 마무리하라.",
+                    )
+                }
+                "list_schedules" -> {
+                    val now = System.currentTimeMillis()
+                    val items = app.schedules.items.value
+                    ExecResult(true, "예약 목록 (${items.size}개)\n" + ScheduleTools.listText(items, now))
+                }
+                "delete_schedule" -> {
+                    val items = app.schedules.items.value
+                    if (items.isEmpty()) return ExecResult(false, "취소할 예약이 없어요.")
+                    val id = intArg("id")?.toLong()
+                    val query = strArg("query", "title", "name", "prompt", "target")
+                    val target = ScheduleTools.matchForDelete(items, id, query)
+                        ?: return ExecResult(false, "일치하는 예약을 찾지 못했어요. 현재 예약: " + items.joinToString(", ") { "#${it.id} ${it.title}" })
+                    ScheduleAlarm.cancel(app, target.id)
+                    app.schedules.delete(target.id)
+                    ExecResult(true, "예약 취소 완료 — #${target.id} \"${target.title}\" (${ScheduleMath.timeText(target)} · ${target.repeat.label}). 사용자에게 취소됐다고 알려 주고 done 으로 마무리하라.")
                 }
 
                 // ── 화면 조작 ──

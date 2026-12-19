@@ -103,6 +103,9 @@ import com.nexus.agent.agent.ChatAttachment
 import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.CodingStageState
 import com.nexus.agent.agent.CodingStep
+import com.nexus.agent.agent.DeepOpinion
+import com.nexus.agent.agent.DeepStep
+import com.nexus.agent.agent.DeepThink
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Role
 import com.nexus.agent.agent.WebAnswer
@@ -113,21 +116,20 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.sin
 
-/** 왼쪽 사이드바 · `＋` 도구 시트에 나오는 작업공간 (1.0.23 — 12대 메뉴) */
-private data class WorkspaceItem(val screen: Screen, val title: String, val subtitle: String, val glyph: Glyph)
+/** 왼쪽 사이드바에 나오는 작업공간 (1.0.24 — 예약은 채팅 능력으로, 라이브 카메라는 통화 화면으로 통합) */
+internal data class WorkspaceItem(val screen: Screen, val title: String, val subtitle: String, val glyph: Glyph)
 
-private val workspaceItems = listOf(
+internal val workspaceItems = listOf(
     WorkspaceItem(Screen.PROJECTS, "프로젝트", "주제별 지시사항과 참고 자료", Glyph.PROJECT),
     WorkspaceItem(Screen.LIBRARY, "라이브러리", "자료·이미지·동영상·문서 보관", Glyph.LIBRARY),
     WorkspaceItem(Screen.ARTIFACTS, "아티팩트 보관함", "코딩 결과물 미리보기·편집", Glyph.ARTIFACT),
     WorkspaceItem(Screen.VIDEO, "동영상", "Agnes AI 생성 · 편집 · AI 피드백", Glyph.VIDEO),
     WorkspaceItem(Screen.IMAGE, "이미지", "Agnes AI 이미지 생성 · 편집", Glyph.PHOTO),
-    WorkspaceItem(Screen.CODE, "코딩", "단계별 추론으로 코드 작성", Glyph.CODE),
+    // `</> 코딩` — 누르면 편집기가 아니라 코딩 능력이 켜진 새 일반 채팅이 열린다
+    WorkspaceItem(Screen.CODE, "코딩", "코딩 능력이 켜진 새 채팅", Glyph.CODE),
     WorkspaceItem(Screen.AGENT, "에이전트", "화면 조작·권한·동작 설정", Glyph.AGENT),
     WorkspaceItem(Screen.CLOUD, "원격 조종", "다른 기기 연결과 제어", Glyph.REMOTE),
-    WorkspaceItem(Screen.SCHEDULES, "예약", "정한 시각에 자동 실행", Glyph.SCHEDULE),
     WorkspaceItem(Screen.PLUGINS, "플러그인", "기본 능력·확장 도구 켜고 끄기", Glyph.PLUGIN),
-    WorkspaceItem(Screen.CAMERA, "라이브 카메라", "실시간 인식과 촬영", Glyph.CAMERA),
 )
 
 /** 1.0.22 — Claude 모바일 앱처럼 초미니멀한 Composer-first 홈 채팅 */
@@ -153,6 +155,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val usableCount = remember(settingsVer, keysVer) { app.router.candidates().size }
     val agentName = remember(settingsVer) { app.settings.agentNameOr() }
     val codingMode = remember(settingsVer) { app.settings.codingMode }
+    val deepThink = remember(settingsVer) { app.settings.deepThink }
     var input by rememberSaveable { mutableStateOf("") }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
@@ -202,6 +205,18 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
         activity.startVoiceCall()
     }
 
+    /** 사이드바 작업공간 열기 — `</> 코딩`은 편집기 화면 대신 코딩 능력이 켜진 새 일반 채팅을 연다 (1.0.24) */
+    fun openWorkspace(target: Screen) {
+        drawerOpen = false
+        toolsOpen = false
+        if (target == Screen.CODE) {
+            app.settings.codingMode = true
+            if (!state.running && chat.any { it.role == Role.USER }) app.agent.newSession()
+            return
+        }
+        go(target)
+    }
+
     // 새 대화: 이미 빈 새 대화 화면이면 대화방을 또 만들지 않고 닫기만 한다
     fun startNewChat() {
         drawerOpen = false
@@ -242,6 +257,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         projectName = activeProjectName,
                         codingMode = codingMode,
                         onCodingModeOff = { app.settings.codingMode = false },
+                        deepThink = deepThink,
+                        onDeepThinkOff = { app.settings.deepThink = false },
                         usableCount = usableCount,
                         connected = connected,
                         send = ::send,
@@ -273,7 +290,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
             onSearch = { drawerOpen = false; go(Screen.SEARCH) },
             onSelect = { id -> if (app.agent.switchSession(id)) drawerOpen = false },
             onDelete = { id -> app.agent.deleteSession(id) },
-            onOpen = { target -> drawerOpen = false; go(target) },
+            onOpen = { target -> openWorkspace(target) },
             onCall = { openCall() },
             modifier = Modifier.align(Alignment.CenterStart).fillMaxHeight().width(drawerWidth)
                 .offset { IntOffset(drawerOffset.roundToPx(), 0) },
@@ -309,43 +326,22 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 dragHandle = { BottomSheetDefaults.DragHandle(color = NexusColors.Line) },
             ) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp)) {
-                    Text("도구", color = NexusColors.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp, modifier = Modifier.padding(start = 2.dp))
-                    Spacer(Modifier.height(6.dp))
-                    ToolRow(Glyph.ATTACH, "사진·파일 첨부", "사진은 눈으로 보고, 글 파일은 내용을 읽어요") {
+                    // 1.0.24 — `+` 시트는 딱 6개만: 사진·파일 첨부 · 깊게 생각하기 · 코딩 · 이미지 만들기 · 동영상 만들기 · 예약하기
+                    ToolRow(Glyph.ATTACH, "사진 · 파일 첨부", "사진은 눈으로 보고, 글 파일은 내용을 읽어요") {
                         toolsOpen = false
                         runCatching { filePicker.launch(arrayOf("image/*", "text/*", "application/json", "application/javascript", "text/html", "text/css")) }
                     }
-                    ToolRow(Glyph.SEARCH, "채팅 검색", "지난 대화의 제목과 내용을 찾아요") { toolsOpen = false; go(Screen.SEARCH) }
-                    ToolRow(Glyph.PHONE, "음성 통화", "전체 화면 라이브 통화로 바로 말해요") { openCall() }
-                    workspaceItems.forEach { item ->
-                        ToolRow(item.glyph, item.title, item.subtitle) { toolsOpen = false; go(item.screen) }
-                    }
-                    ToolRow(Glyph.WAVE, "말투", "성격·말투와 음성·음성 안내를 바꿔요") { toolsOpen = false; go(Screen.PREFS) }
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
-                    Spacer(Modifier.height(12.dp))
+                    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     Text(
                         "능력", color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
+                        letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp),
                     )
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .bouncyClick { app.settings.codingMode = !codingMode }
-                            .padding(horizontal = 2.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlyphIcon(Glyph.CODE, if (codingMode) NexusColors.Mist else NexusColors.Dim, size = 20.dp)
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("코딩", color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                "요구사항 분석 → 설계 → 코드 → 아티팩트 단계로 만들어요",
-                                color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 1.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        MiniSwitch(codingMode)
-                    }
+                    AbilityToggleRow(Glyph.DEEP, "깊게 생각하기", "여러 AI가 병렬로 분석하고 하나로 종합해요", deepThink) { app.settings.deepThink = !deepThink }
+                    AbilityToggleRow(Glyph.CODE, "코딩", "요구사항 분석 → 설계 → 코드 → 아티팩트", codingMode) { app.settings.codingMode = !codingMode }
+                    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
+                    ToolRow(Glyph.PHOTO, "이미지 만들기", "Agnes AI로 이미지 생성 · 편집") { toolsOpen = false; go(Screen.IMAGE) }
+                    ToolRow(Glyph.VIDEO, "동영상 만들기", "Agnes AI로 동영상 생성 · 편집 · AI 피드백") { toolsOpen = false; go(Screen.VIDEO) }
+                    ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
                 }
             }
         }
@@ -394,6 +390,8 @@ private fun ChatColumn(
     projectName: String,
     codingMode: Boolean,
     onCodingModeOff: () -> Unit,
+    deepThink: Boolean,
+    onDeepThinkOff: () -> Unit,
     usableCount: Int,
     connected: Boolean,
     send: () -> Unit,
@@ -450,8 +448,9 @@ private fun ChatColumn(
         }
 
         // 작업 카드: 실행 중엔 펼쳐지고, 끝나면 접혀서 남는다 (누르면 다시 펼침)
+        val showDepth = state.deepThink && state.deepSteps.isNotEmpty()
         val showCoding = state.coding && state.codingSteps.isNotEmpty()
-        val showTaskCard = showCoding || (!state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank()))
+        val showTaskCard = showDepth || showCoding || (!state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank()))
         AnimatedVisibility(
             visible = showTaskCard,
             enter = fadeIn(NexusMotion.easeOut(240)) + expandVertically(NexusMotion.easeOut(320)),
@@ -492,6 +491,25 @@ private fun ChatColumn(
                     Spacer(Modifier.width(3.dp))
                     Box(
                         Modifier.size(20.dp).clip(CircleShape).bouncyClick { onCodingModeOff() },
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
+                }
+            }
+        }
+
+        if (deepThink) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.DEEP, NexusColors.Mist, size = 12.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("깊게 생각하기", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(3.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onDeepThinkOff() },
                         contentAlignment = Alignment.Center,
                     ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
                 }
@@ -654,6 +672,7 @@ private fun Bubble(
                     }
                 }
                 if (item.sources.isNotEmpty()) SourceCard(item.sources)
+                if (item.deepOpinions.isNotEmpty()) DeepOpinionCard(item.deepOpinions)
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     MiniAction(Glyph.COPY, "복사") {
@@ -730,6 +749,61 @@ private fun SourceCard(sources: List<WebSource>) {
     }
 }
 
+/** 1.0.24 — 깊게 생각하기: 답변 하단에 접히는 '참여 AI 분석 N건' 카드 (모델명·핵심 요약 → 펼치면 전체 의견) */
+@Composable
+private fun DeepOpinionCard(opinions: List<DeepOpinion>) {
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.padding(top = 10.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).bouncyClick { open = !open }.padding(vertical = 5.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlyphIcon(Glyph.DEEP, NexusColors.Dim, size = 13.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(DeepThink.participantsTitle(opinions.size), color = NexusColors.Dim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(3.dp))
+            GlyphIcon(Glyph.DOWN, NexusColors.Faint, size = 12.dp, modifier = Modifier.rotate(if (open) 180f else 0f))
+        }
+        AnimatedVisibility(visible = open, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                opinions.forEach { o ->
+                    var full by remember(o) { mutableStateOf(false) }
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1B1B1F))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(o.perspective, color = NexusColors.Mist, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "  ·  ${o.model}", color = NexusColors.Faint, fontSize = 11.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            o.summary.ifBlank { o.text.replace('\n', ' ').take(140) },
+                            color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 12.5.sp, lineHeight = 18.sp,
+                        )
+                        if (o.text.length > o.summary.length + 20) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                if (full) "접기" else "전체 의견 보기", color = NexusColors.Dim, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
+                                modifier = Modifier.clip(RoundedCornerShape(50)).bouncyClick { full = !full }.padding(vertical = 3.dp),
+                            )
+                            if (full) {
+                                Spacer(Modifier.height(4.dp))
+                                SelectionContainer {
+                                    Text(o.text, color = NexusColors.Text.copy(alpha = 0.82f), fontSize = 12.sp, lineHeight = 17.5.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Spinner(color: Color, size: Dp) {
     val inf = rememberInfiniteTransition(label = "spin")
@@ -744,6 +818,7 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
     LaunchedEffect(state.running, state.finishedAt) {
         if (!state.running) expanded = false
     }
+    val deep = state.deepThink && state.deepSteps.isNotEmpty()
     val coding = state.coding && state.codingSteps.isNotEmpty()
     val shape = RoundedCornerShape(18.dp)
     val summary = state.requestSummary.ifBlank { state.goal }.trim()
@@ -765,6 +840,9 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
             Column(Modifier.weight(1f)) {
                 Text(
                     when {
+                        deep -> if (state.running) DeepThink.progressTitle(state.deepSteps.size, true)
+                        else if (state.lastStatus == "done") DeepThink.progressTitle(state.deepSteps.size, false, state.deepSteps.count { it.state == CodingStageState.DONE })
+                        else "깊게 생각하기 · " + if (state.lastStatus == "stopped") "중지됨" else "실패"
                         coding -> if (state.running) "코딩 작업 · 진행 중" else "코딩 작업 · " + when (state.lastStatus) {
                             "done" -> "완료 (${state.codingSteps.size}단계)"
                             "stopped" -> "중지됨"
@@ -793,7 +871,18 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
         }
         if (expanded) {
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
-                if (coding) {
+                if (deep) {
+                    state.deepSteps.forEach { ds -> DeepStepRow(ds) }
+                    if (state.running) {
+                        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spinner(NexusColors.Mist, 12.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(state.status.ifBlank { "종합 정리 중" }, color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                        }
+                    } else if (model.isNotBlank()) {
+                        Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
+                    }
+                } else if (coding) {
                     state.codingSteps.forEach { cs -> CodingStepRow(cs) }
                 } else {
                     val lastStepThought = state.steps.lastOrNull()?.thought.orEmpty().trim()
@@ -824,6 +913,36 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                         Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeepStepRow(step: DeepStep) {
+    Row(Modifier.padding(vertical = 5.dp).fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Box(Modifier.padding(top = 2.dp).size(16.dp), contentAlignment = Alignment.Center) {
+            when (step.state) {
+                CodingStageState.RUNNING -> Spinner(NexusColors.Mist, 14.dp)
+                CodingStageState.DONE -> GlyphIcon(Glyph.CHECK, NexusColors.Mist, size = 14.dp)
+                CodingStageState.FAILED -> GlyphIcon(Glyph.CLOSE, NexusColors.Red, size = 14.dp)
+                CodingStageState.PENDING -> Box(Modifier.size(5.dp).clip(CircleShape).background(NexusColors.Faint))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "${step.perspective} · ${step.model}",
+                color = if (step.state == CodingStageState.PENDING) NexusColors.Faint else NexusColors.Text,
+                fontSize = 13.sp,
+                fontWeight = if (step.state == CodingStageState.RUNNING) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (step.note.isNotBlank()) {
+                Text(
+                    step.note, color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 18.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+                )
             }
         }
     }
@@ -1009,6 +1128,25 @@ private fun CardAction(text: String, glyph: Glyph? = null, primary: Boolean = fa
             Spacer(Modifier.width(5.dp))
         }
         Text(text, color = if (primary) Color(0xFF0B0B0E) else NexusColors.Text.copy(alpha = 0.88f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** 1.0.24 — `+` 도구 시트의 능력 토글 한 줄 (깊게 생각하기 · 코딩) */
+@Composable
+private fun AbilityToggleRow(glyph: Glyph, title: String, subtitle: String, on: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bouncyClick(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(glyph, if (on) NexusColors.Mist else NexusColors.Dim, size = 20.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp)
+            Text(subtitle, color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 1.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        MiniSwitch(on)
     }
 }
 

@@ -30,6 +30,9 @@ data class ModelStatus(
 
 data class RouterReply(val text: String, val item: ChainItem, val ms: Long, val skipped: List<String>)
 
+/** 1.0.24 — 깊게 생각하기 병렬 호출 한 건의 결과 (실패는 예외 대신 이유 문자열) */
+data class ParallelResult(val text: String? = null, val error: String = "")
+
 /**
  * 여러 AI 모델을 묶어서 하나처럼 쓰게 해 주는 라우터.
  *
@@ -257,6 +260,21 @@ class ModelRouter(private val app: NexusApp) {
             }
         } finally {
             _active.value = ""
+        }
+    }
+
+    /**
+     * 1.0.24 — 깊게 생각하기: 특정 모델 하나에 직접 요청한다 (병렬 분석용).
+     * 성공하면 응답 글, 실패하면 이유를 돌려주고 예외를 밖으로 던지지 않는다 (취소 제외).
+     */
+    suspend fun attemptParallel(
+        item: ChainItem, timeoutMs: Long, build: suspend (ChainItem) -> LlmRequest,
+    ): ParallelResult {
+        val p = app.catalog.provider(item.providerId) ?: return ParallelResult(error = "제공업체 없음")
+        if (!app.catalog.hasKey(p)) return ParallelResult(error = "API 키 없음")
+        return when (val r = attempt(item, timeoutMs, build)) {
+            is Attempt.Ok -> ParallelResult(text = r.text)
+            is Attempt.Fail -> ParallelResult(error = r.why)
         }
     }
 

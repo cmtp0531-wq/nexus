@@ -156,7 +156,10 @@ class ScheduleStore(context: Context) {
     private fun nextId(): Long = maxOf(System.currentTimeMillis(), (_items.value.maxOfOrNull { it.id } ?: 0L) + 1)
 
     @Synchronized
-    fun add(title: String, prompt: String, hour: Int, minute: Int, repeat: RepeatMode, now: Long = System.currentTimeMillis()): Schedule {
+    fun add(
+        title: String, prompt: String, hour: Int, minute: Int, repeat: RepeatMode,
+        now: Long = System.currentTimeMillis(), firstAt: Long? = null,
+    ): Schedule {
         val base = Schedule(
             id = nextId(),
             title = title.trim().take(40).ifBlank { "예약" },
@@ -167,7 +170,8 @@ class ScheduleStore(context: Context) {
             enabled = true,
             createdAt = now,
         )
-        val s = base.copy(nextRunAt = ScheduleMath.nextRun(base, now) ?: 0L)
+        // 1.0.24 — "내일 아침 8시"처럼 첫 실행 날짜가 지정되면 그 시각(firstAt)을 그대로 쓴다
+        val s = base.copy(nextRunAt = firstAt?.takeIf { it > now } ?: (ScheduleMath.nextRun(base, now) ?: 0L))
         _items.value = (listOf(s) + _items.value).sortedByDescending { it.createdAt }
         save()
         return s
@@ -175,7 +179,13 @@ class ScheduleStore(context: Context) {
 
     @Synchronized
     fun update(s: Schedule) {
-        val withNext = if (s.enabled) s.copy(nextRunAt = ScheduleMath.nextRun(s, System.currentTimeMillis()) ?: s.nextRunAt) else s.copy(nextRunAt = 0L)
+        val now = System.currentTimeMillis()
+        val withNext = when {
+            !s.enabled -> s.copy(nextRunAt = 0L)
+            // 한 번짜리 예약은 다음 실행 시각이 아직 미래면(예: 내일 아침) 그 날짜를 유지한다
+            s.repeat == RepeatMode.ONCE && s.nextRunAt > now -> s
+            else -> s.copy(nextRunAt = ScheduleMath.nextRun(s, now) ?: s.nextRunAt)
+        }
         _items.value = _items.value.map { if (it.id == withNext.id) withNext else it }
         save()
     }

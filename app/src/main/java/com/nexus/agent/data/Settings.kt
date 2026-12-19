@@ -162,6 +162,11 @@ class Settings(context: Context) {
         get() = p.getBoolean("coding_mode", false)
         set(v) { p.edit().putBoolean("coding_mode", v).apply(); bump() }
 
+    /** 1.0.24 — 깊게 생각하기: 켜 두면 다음 질문을 여러 AI가 병렬로 분석하고 하나로 종합한다 */
+    var deepThink: Boolean
+        get() = p.getBoolean("deep_think", false)
+        set(v) { p.edit().putBoolean("deep_think", v).apply(); bump() }
+
     var speechRate: Float
         get() = p.getFloat("speech_rate", 1.05f)
         set(v) { p.edit().putFloat("speech_rate", v.coerceIn(0.5f, 2.0f)).apply(); bump() }
