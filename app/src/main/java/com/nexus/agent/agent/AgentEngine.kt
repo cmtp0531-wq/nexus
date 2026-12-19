@@ -286,7 +286,7 @@ class AgentEngine(private val app: NexusApp) {
     /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 설정된 성격·말투를 그대로 반영한다. */
     private fun chatSystem(): String {
         val name = app.settings.agentNameOr()
-        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다.\n\n" + Prompt.chatMoodInstruction()
+        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다.\n\n" + Prompt.chatMoodInstruction() + "\n\n" + Prompt.chatArtifactInstruction()
         val personality = app.settings.personalityInstruction().trim()
         if (personality.isEmpty()) return base
         return base + "\n\n# 말투·성격\n" + personality +

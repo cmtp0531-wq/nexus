@@ -1,5 +1,6 @@
 package com.nexus.agent
 
+import com.nexus.agent.agent.Prompt
 import com.nexus.agent.ui.CodeBlock
 import com.nexus.agent.ui.MessagePart
 import com.nexus.agent.ui.artifactFileName
@@ -75,5 +76,11 @@ class ArtifactParsingTest {
         assertEquals("untitled.html", safeArtifactName("   "))
         assertEquals("note.md", safeArtifactName("note.md"))
         assertEquals("hello.js", safeArtifactName("hello", "js"))
+    }
+
+    @Test fun promptsAskForFencedArtifacts() {
+        assertTrue(Prompt.chatArtifactInstruction().contains("아티팩트"))
+        assertTrue(Prompt.chatArtifactInstruction().contains("```html"))
+        assertTrue(Prompt.SYSTEM.contains("아티팩트 카드"))
     }
 }
