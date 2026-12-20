@@ -207,10 +207,11 @@ class Version131Test {
     // ─────────── 5. 버전 ───────────
 
     @Test fun versionBumpedTo131() {
-        val props = File("../version.properties").let { if (it.exists()) it else File("version.properties") }.readText()
-        assertTrue(props.contains("versionCode=31"))
-        assertTrue(props.contains("versionName=1.0.31"))
+        // 1.0.32 에서 현재 버전은 32 로 올라갔다 — 이 테스트는 1.0.31 이력이 README 에 남아 있는지만 확인한다
         val readme = File("../README.md").let { if (it.exists()) it else File("README.md") }.readText()
         assertTrue(readme.contains("## NOX 1.0.31"))
+        val props = File("../version.properties").let { if (it.exists()) it else File("version.properties") }.readText()
+        val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        assertTrue("versionCode 는 31 이상이어야 한다", code >= 31)
     }
 }

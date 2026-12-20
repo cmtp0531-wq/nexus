@@ -84,7 +84,11 @@ object DeepThink {
 
     fun userPrompt(question: String, context: String = ""): String {
         val sb = StringBuilder()
-        if (context.isNotBlank()) sb.append("# 최근 대화\n").append(context.trim().take(1800)).append("\n\n")
+        if (context.isNotBlank()) {
+            // 1.0.32 — 롤링 요약 + 최근 대화 컴팩트 블록(최대 2,500자)을 그대로 받아 쓴다
+            sb.append("# 이전 대화 맥락 (앞 대화의 흐름·조건·인물을 이어서 분석하라)\n")
+                .append(context.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
+        }
         sb.append("# 사용자 질문\n").append(question.trim()).append("\n\n")
         sb.append("위 질문에 네가 맡은 관점에서 독립적으로 분석한 의견을 적어라.")
         return sb.toString()
@@ -105,8 +109,12 @@ object DeepThink {
         """.trimIndent()
     }
 
-    fun synthUser(question: String, opinions: List<DeepOpinion>): String {
+    fun synthUser(question: String, opinions: List<DeepOpinion>, context: String = ""): String {
         val sb = StringBuilder()
+        if (context.isNotBlank()) {
+            sb.append("# 이전 대화 맥락 (앞 대화의 흐름·조건·인물을 이어서 최종 답에 반영하라)\n")
+                .append(context.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
+        }
         sb.append("# 사용자 질문\n").append(question.trim()).append("\n\n")
         sb.append("# 참여 AI 분석 (${opinions.size}건 — 서로 다른 관점의 독립 의견)\n")
         opinions.forEachIndexed { i, o ->

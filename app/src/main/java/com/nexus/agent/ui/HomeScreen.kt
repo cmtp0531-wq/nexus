@@ -223,6 +223,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val agentName = remember(settingsVer) { app.settings.agentNameOr() }
     val codingMode = remember(settingsVer) { app.settings.codingMode }
     val deepThink = remember(settingsVer) { app.settings.deepThink }
+    val writingMode = remember(settingsVer) { app.settings.writingMode }
+    val searchMode = remember(settingsVer) { app.settings.searchMode }
     var input by rememberSaveable { mutableStateOf("") }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
@@ -352,6 +354,10 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         onCodingModeOff = { app.settings.codingMode = false },
                         deepThink = deepThink,
                         onDeepThinkOff = { app.settings.deepThink = false },
+                        writingMode = writingMode,
+                        onWritingModeOff = { app.settings.writingMode = false },
+                        searchMode = searchMode,
+                        onSearchModeOff = { app.settings.searchMode = "off" },
                         usableCount = usableCount,
                         connected = connected,
                         send = ::send,
@@ -422,7 +428,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 dragHandle = { BottomSheetDefaults.DragHandle(color = NexusColors.Line) },
             ) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp)) {
-                    // 1.0.24 — `+` 시트: 사진·파일 첨부 · 사진 찍어 올리기 · 깊게 생각하기 · 코딩 · 이미지 만들기 · 동영상 만들기 · 예약하기
+                    // 1.0.24 — `+` 시트: 사진·파일 첨부 · 사진 찍어 올리기 · 글쓰기 · 검색 · 심층리서치 · 깊게 생각하기 · 코딩 · 이미지 만들기 · 동영상 만들기 · 예약하기
                     ToolRow(Glyph.ATTACH, "사진 · 파일 첨부", "사진은 눈으로 보고, 글 파일은 내용을 읽어요") {
                         toolsOpen = false
                         runCatching { filePicker.launch(arrayOf("*/*")) } // 1.0.25 — 모든 파일 형식 첨부 가능
@@ -436,6 +442,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         "능력", color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                         letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp),
                     )
+                    AbilityToggleRow(Glyph.PENCIL, "글쓰기", "독후감·에세이·보고서·기사·대본·메일 — 문체와 구성을 다듬어 써요", writingMode) { app.settings.writingMode = !writingMode }
+                    AbilityToggleRow(Glyph.SEARCH, "검색", "빠른 웹 검색 — 상위 2~3개 페이지 핵심만 읽고 출처 번호로 답해요", searchMode == "search") { app.settings.searchMode = if (searchMode == "search") "off" else "search" }
+                    AbilityToggleRow(Glyph.RESEARCH, "심층리서치", "다단계 재검색 + 상위 6개 페이지 정독 → 구조화된 리서치 보고서", searchMode == "deep") { app.settings.searchMode = if (searchMode == "deep") "off" else "deep" }
                     AbilityToggleRow(Glyph.DEEP, "깊게 생각하기", "여러 AI가 병렬로 분석하고 하나로 종합해요", deepThink) { app.settings.deepThink = !deepThink }
                     AbilityToggleRow(Glyph.CODE, "코딩", "요구사항 분석 → 설계 → 코드 → 아티팩트", codingMode) { app.settings.codingMode = !codingMode }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
@@ -493,6 +502,10 @@ private fun ChatColumn(
     onCodingModeOff: () -> Unit,
     deepThink: Boolean,
     onDeepThinkOff: () -> Unit,
+    writingMode: Boolean,
+    onWritingModeOff: () -> Unit,
+    searchMode: String,
+    onSearchModeOff: () -> Unit,
     usableCount: Int,
     connected: Boolean,
     send: () -> Unit,
@@ -624,6 +637,46 @@ private fun ChatColumn(
                     Spacer(Modifier.width(3.dp))
                     Box(
                         Modifier.size(20.dp).clip(CircleShape).bouncyClick { onDeepThinkOff() },
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
+                }
+            }
+        }
+
+        // 1.0.32 — 글쓰기 · 검색 · 심층리서치 활성 모드 배지
+        if (writingMode) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.PENCIL, NexusColors.Mist, size = 12.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("글쓰기 켜짐", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(3.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onWritingModeOff() },
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
+                }
+            }
+        }
+
+        if (searchMode == "search" || searchMode == "deep") {
+            val deepMode = searchMode == "deep"
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(if (deepMode) Glyph.RESEARCH else Glyph.SEARCH, NexusColors.Mist, size = 12.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (deepMode) "심층리서치 켜짐" else "검색 켜짐", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(3.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onSearchModeOff() },
                         contentAlignment = Alignment.Center,
                     ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
                 }

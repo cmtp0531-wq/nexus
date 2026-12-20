@@ -257,12 +257,15 @@ object VoiceTuning {
     /**
      * 1.0.29 — 오디오 태그(`[laughs]`, `[sighs]`, `[excited]` …)를 살려서 보낼 수 있는 엔진·모델인지.
      * ElevenLabs 의 v3 이상 모델(eleven_v3, eleven_v4, eleven_v3_conversational …)에서만 true.
+     * 1.0.32 — Fish Audio 의 s3-pro-free · s3-pro · s2.1-pro · drama-3 모델도 true (ElevenLabs v3 와 같은 [tag] 인라인 태그 지원).
      * 기기 TTS · Typecast · ElevenLabs v2 이하(flash 등)에서는 false → 태그를 벗겨 내고 읽는다.
      */
     fun supportsAudioTags(ttsEngine: String, modelId: String): Boolean {
-        if (ttsEngine.trim().lowercase() != "elevenlabs") return false
+        val eng = ttsEngine.trim().lowercase()
         val m = modelId.trim().lowercase()
         if (m.isEmpty()) return false
+        if (eng == "fish") return FishTuning.supportsAudioTags(m)
+        if (eng != "elevenlabs") return false
         val major = Regex("(?:_v|v)(\\d+)").findAll(m)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .maxOrNull() ?: return false
@@ -369,13 +372,20 @@ class Speaker(private val app: NexusApp) {
         val key = app.secure.get("key_elevenlabs")
         val model = VoiceTuning.effectiveModel(s.elevenModelId)
         val useEleven = s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank()
+        // 1.0.32 — Fish Audio TTS (POST https://api.fish.audio/v1/tts, Authorization: Bearer, model: s3-pro-free 기본)
+        val fishKey = app.secure.get(FishTuning.KEY_NAME)
+        val fishModel = FishTuning.effectiveModel(s.fishModel)
+        val useFish = s.ttsEngine == "fish" && !fishKey.isNullOrBlank()
         // 1.0.29 — 오디오 태그는 ElevenLabs v3 이상에서만 살리고, 기기 TTS·Typecast·v2 이하는 벗겨 낸다
-        val keepAudioTags = useEleven && VoiceTuning.supportsAudioTags("elevenlabs", model)
+        // 1.0.32 — Fish Audio 의 s3-pro-free · s3-pro · s2.1-pro · drama-3 도 오디오 태그를 살린다
+        val keepAudioTags = useEleven && VoiceTuning.supportsAudioTags("elevenlabs", model) ||
+            (useFish && VoiceTuning.supportsAudioTags("fish", fishModel))
         val t = VoiceTuning.cleanText(text, keepAudioTags)
         if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
         if (flush) stop()
         // 1.0.31 — v3 이상(keepAudioTags)일 때는 문장마다 쪼개지 않고 maxLen=1500 으로 크게 묶어
         // [laughs]·[sighs] 같은 감정 태그의 맥락이 문장 사이에서 끊기지 않게 한 흐름으로 생성·재생한다
+        // 1.0.32 — Fish Audio 오디오 태그 모델도 같은 1500자 한 호흡 묶음을 쓴다
         val chunks = VoiceTuning.splitSentences(
             t,
             maxLen = if (keepAudioTags) VoiceTuning.AUDIO_TAG_CHUNK_CHARS else VoiceTuning.MAX_CHUNK_CHARS,
@@ -383,6 +393,14 @@ class Speaker(private val app: NexusApp) {
         ).ifEmpty { listOf(t) }
         when {
             useEleven -> speakEleven(chunks, key!!, s.elevenVoiceId, model, onDone)
+            s.ttsEngine == "fish" -> {
+                if (!fishKey.isNullOrBlank()) {
+                    speakFish(chunks, fishKey, s.fishVoiceId, fishModel, onDone)
+                } else {
+                    _lastError.value = "Fish Audio API 키가 설정되지 않아 기기 음성으로 읽어요"
+                    main.post { speakSystemChunks(chunks, onDone) }
+                }
+            }
             s.ttsEngine == "typecast" -> {
                 val tKey = app.secure.get(TypecastTuning.KEY_NAME)
                 if (!tKey.isNullOrBlank() && s.typecastVoiceId.isNotBlank()) {
@@ -534,6 +552,59 @@ class Speaker(private val app: NexusApp) {
         cloudJob = job
     }
 
+    // ─────────── 1.0.32 — Fish Audio TTS (Bearer 키, POST /v1/tts, model 헤더) ───────────
+
+    private suspend fun fetchFish(text: String, key: String, voiceId: String, model: String): ByteArray {
+        val body = FishTuning.requestBody(text, voiceId)
+        val builder = Request.Builder().url(FishTuning.TTS_URL)
+        // 헤더: Authorization: Bearer {apiKey} · Content-Type: application/json · model: {fishModel}
+        FishTuning.ttsHeaders(key, model).forEach { (name, value) -> builder.header(name, value) }
+        val req = builder
+            .header("Accept", "audio/mpeg")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return app.http.newCall(req).await().use { r ->
+            if (!r.isSuccessful) throw IllegalStateException("Fish Audio HTTP ${r.code}: ${r.body?.string()?.take(200)}")
+            r.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
+    private fun speakFish(chunks: List<String>, key: String, voiceId: String, model: String, onDone: (() -> Unit)?) {
+        val job = app.appScope.launch {
+            val files = mutableListOf<File>()
+            try {
+                coroutineScope {
+                    var prefetched: Deferred<ByteArray>? = async { fetchFish(chunks[0], key, voiceId, model) }
+                    var played = 0
+                    for (i in chunks.indices) {
+                        val bytes = prefetched!!.await()
+                        prefetched = if (i + 1 < chunks.size) async { fetchFish(chunks[i + 1], key, voiceId, model) } else null
+                        if (bytes.isEmpty()) continue
+                        val f = File(app.cacheDir, "tts_fish_${System.currentTimeMillis()}_$i.mp3")
+                        f.writeBytes(bytes)
+                        files += f
+                        // Fish Audio 는 ElevenLabs 처럼 MediaPlayer.playbackParams 로 재생 속도를 조절한다
+                        playFile(f, isLast = i == chunks.lastIndex, speed = app.settings.speechRate)
+                        played++
+                        if (i == chunks.lastIndex) _speaking.value = false
+                    }
+                    if (played == 0) throw IllegalStateException("Fish Audio 빈 응답")
+                }
+                _lastError.value = ""
+                withContext(Dispatchers.Main) { onDone?.invoke() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _lastError.value = "Fish Audio 실패 → 기기 음성으로 대신 읽음: ${e.message}"
+                withContext(Dispatchers.Main) { speakSystemChunks(chunks, onDone) }
+            } finally {
+                files.forEach { runCatching { it.delete() } }
+            }
+        }
+        cloudJob = job
+    }
+
     /**
      * 1.0.29 — API 음성(MP3/WAV) 재생.
      *  - [speed] 가 1 이 아니면 MediaPlayer.playbackParams 로 재생 속도를 바꾼다(API 23+, 범위 0.6~1.8).
@@ -631,6 +702,21 @@ class Speaker(private val app: NexusApp) {
             val text = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IllegalStateException("Typecast HTTP ${r.code}: ${text.take(200)}")
             TypecastTuning.parseVoices(text)
+        }
+    }
+
+    // ─────────── 1.0.32 — Fish Audio 목소리 목록 (GET /model?language=ko&sort_by=score&page_size=30&page_number=1) ───────────
+
+    suspend fun fishVoices(language: String = FishTuning.DEFAULT_LANGUAGE, selfOnly: Boolean = false): List<FishVoice> {
+        val key = app.secure.get(FishTuning.KEY_NAME)
+        val builder = Request.Builder().url(FishTuning.voicesUrl(language = language, selfOnly = selfOnly))
+        // Authorization 헤더는 키가 있을 때만 — 없어도 공개 조회는 가능하다
+        if (!key.isNullOrBlank()) builder.header("Authorization", FishTuning.bearer(key))
+        val req = builder.header("Accept", "application/json").get().build()
+        return app.http.newCall(req).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Fish Audio HTTP ${r.code}: ${text.take(200)}")
+            FishTuning.parseVoices(text)
         }
     }
 

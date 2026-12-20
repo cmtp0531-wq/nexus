@@ -162,6 +162,10 @@ data class ChatSession(
     val projectId: Long? = null,
     /** 1.0.25 — 연결된 커스텀 에이전트(Gem) id (역할·성격·참고 자료·개별 권한이 이 대화에 적용된다) */
     val gemId: String? = null,
+    /** 1.0.32 — 오래된 대화(최근 5턴 이전)의 롤링 요약(400자 내외). 모든 AI·모드 전환에서 맥락을 이어 간다 */
+    val rollingSummary: String = "",
+    /** 1.0.32 — 이 롤링 요약에 이미 접어 넣은 오래된 대화 턴 수 */
+    val summarizedCount: Int = 0,
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray()
@@ -199,6 +203,8 @@ data class ChatSession(
             .put("createdAt", createdAt).put("updatedAt", updatedAt)
             .also { o -> projectId?.let { o.put("projectId", it) } }
             .also { o -> gemId?.takeIf { it.isNotBlank() }?.let { o.put("gemId", it) } }
+            .also { o -> if (rollingSummary.isNotBlank()) o.put("rollingSummary", rollingSummary) }
+            .also { o -> if (summarizedCount > 0) o.put("summarizedCount", summarizedCount) }
     }
 
     companion object {
@@ -255,6 +261,8 @@ data class ChatSession(
                 updatedAt = o.optLong("updatedAt"),
                 projectId = o.optLong("projectId", 0L).takeIf { it > 0L },
                 gemId = o.optString("gemId").trim().takeIf { it.isNotBlank() },
+                rollingSummary = o.optString("rollingSummary", ""),
+                summarizedCount = o.optInt("summarizedCount", 0).coerceAtLeast(0),
             )
         }
 

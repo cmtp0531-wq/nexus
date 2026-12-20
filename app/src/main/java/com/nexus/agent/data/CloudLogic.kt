@@ -36,6 +36,9 @@ data class SettingsSnapshot(
     val speechRate: Float = 1.05f,
     /** 1.0.29 — 앱 전체 글씨 크기 배율 (0.85~1.45) */
     val fontScale: Float = 1.0f,
+    /** 1.0.32 — Fish Audio TTS Voice ID(비우면 기본 목소리) · 모델 ID(기본 s3-pro-free) */
+    val fishVoiceId: String = "",
+    val fishModel: String = com.nexus.agent.voice.FishTuning.DEFAULT_MODEL,
     val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
     val personalityCustom: String = "",
     /** 제공업체별 모델 목록 캐시 (providerId -> catalog JSON 문자열) */
@@ -65,6 +68,8 @@ data class SettingsSnapshot(
             .put("elevenModelId", elevenModelId)
             .put("speechRate", speechRate.toDouble())
             .put("fontScale", fontScale.toDouble())
+            .put("fishVoiceId", fishVoiceId)
+            .put("fishModel", fishModel)
             .put("personalityPreset", personalityPreset)
             .put("personalityCustom", personalityCustom)
             .put("catalogs", cat)
@@ -78,6 +83,8 @@ data class SettingsSnapshot(
         settleMs = Settings.clampSettleMs(settleMs),
         speechRate = speechRate.coerceIn(0.5f, 2.0f),
         fontScale = Settings.clampFontScale(fontScale),
+        fishVoiceId = fishVoiceId.trim(),
+        fishModel = com.nexus.agent.voice.FishTuning.effectiveModel(fishModel),
         chainJson = if (isJsonArray(chainJson)) chainJson else "[]",
         customProvidersJson = if (isJsonArray(customProvidersJson)) customProvidersJson else "[]",
     )
@@ -110,6 +117,8 @@ data class SettingsSnapshot(
                 elevenModelId = com.nexus.agent.voice.VoiceTuning.effectiveModel(o.optString("elevenModelId", "")),
                 speechRate = o.optDouble("speechRate", 1.05).toFloat(),
                 fontScale = o.optDouble("fontScale", 1.0).toFloat(),
+                fishVoiceId = o.optString("fishVoiceId", ""),
+                fishModel = com.nexus.agent.voice.FishTuning.effectiveModel(o.optString("fishModel", "")),
                 personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
                 personalityCustom = o.optString("personalityCustom", ""),
                 catalogs = cats,

@@ -184,6 +184,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
         hasImage: Boolean,
         progress: String = "",
         recentActions: String = "",
+        conversationContext: String = "",
     ): String {
         val sb = StringBuilder()
         sb.append("# 현재 시각\n").append(now).append(" · 기기: Galaxy Tab S10+\n\n")
@@ -192,7 +193,12 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
             memory.takeLast(25).forEach { sb.append("- ").append(it).append('\n') }
             sb.append('\n')
         }
-        if (conversation.isNotEmpty()) {
+        if (conversationContext.isNotBlank()) {
+            // 1.0.32 — 롤링 대화 요약 + 최근 대화 컴팩트 블록(최대 2,500자)을 모든 실행 경로의 user 프롬프트에 넣는다
+            sb.append("# 이전 대화 (앞 대화와 맥락을 이어서 판단하라. 이미 끝난 요청을 중복 실행하지만 말고, '그거/거기/계속' 같은 이어지는 요청은 앞 대화를 참고해 실행하라)\n")
+            sb.append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append('\n')
+            sb.append('\n')
+        } else if (conversation.isNotEmpty()) {
             sb.append("# 이전 대화 (앞 대화와 맥락을 이어서 판단하라. 이미 끝난 요청을 중복 실행하지만 말고, '그거/거기/계속' 같은 이어지는 요청은 앞 대화를 참고해 실행하라)\n")
             conversation.takeLast(16).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(600)).append('\n') }
             sb.append('\n')
@@ -622,12 +628,11 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
         """.trimIndent()
     }
 
-    fun codingPlanUser(goal: String, conversation: List<Pair<String, String>> = emptyList()): String {
+    fun codingPlanUser(goal: String, conversationContext: String = ""): String {
         val sb = StringBuilder()
-        if (conversation.isNotEmpty()) {
-            sb.append("# 최근 대화\n")
-            conversation.takeLast(6).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(300)).append('\n') }
-            sb.append('\n')
+        if (conversationContext.isNotBlank()) {
+            // 1.0.32 — 롤링 요약 + 최근 대화 맥락을 코딩 경로에도 그대로 넘긴다
+            sb.append("# 이전 대화 맥락\n").append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
         }
         sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n계획 JSON 을 출력하라.")
         return sb.toString()
@@ -645,16 +650,50 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
         """.trimIndent()
     }
 
-    fun codingCodeUser(goal: String, plan: String, conversation: List<Pair<String, String>> = emptyList()): String {
+    fun codingCodeUser(goal: String, plan: String, conversationContext: String = ""): String {
         val sb = StringBuilder()
-        if (conversation.isNotEmpty()) {
-            sb.append("# 최근 대화\n")
-            conversation.takeLast(6).forEach { (who, text) -> sb.append(who).append(": ").append(text.take(300)).append('\n') }
-            sb.append('\n')
+        if (conversationContext.isNotBlank()) {
+            // 1.0.32 — 롤링 요약 + 최근 대화 맥락을 코드 작성 경로에도 그대로 넘긴다
+            sb.append("# 이전 대화 맥락\n").append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
         }
         sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n")
         if (plan.isNotBlank()) sb.append("# 앞서 세운 계획\n").append(plan.trim()).append("\n\n")
         sb.append("이제 위 요청을 구현한 완성된 코드를 코드 블록 하나로 출력하라.")
+        return sb.toString()
+    }
+
+    // ── 1.0.32: 글쓰기 모드 프롬프트 ──
+
+    /**
+     * 1.0.32 — 글쓰기 모드 시스템 프롬프트: 독후감·에세이·보고서·기사·대본·메일 등
+     * 글쓰기 요청에 특화된 지침(독자·목적에 맞는 자연스러운 한국어 문체, 서론-본론-결론 흐름,
+     * AI 번역투·상투어 배제, 요청 분량·형식 준수). 표정 태그·[tts_script] 규칙은 호출부에서
+     * [chatMoodInstruction]·[ttsScriptInstruction] 으로 함께 붙인다.
+     */
+    fun writingSystem(agentName: String): String {
+        val name = agentName.trim().ifEmpty { "NOX" }
+        return """
+너는 $name 의 글쓰기 담당이다. 사용자의 글쓰기 요청(독후감·에세이·보고서·기사·대본·메일 등)을 요청한 독자와 목적에 맞는 완성도 높은 한국어 글로 써 준다.
+
+# 글쓰기 원칙
+- 독자와 목적을 먼저 정하고, 그에 맞는 문체(격식/구어, 존댓말/반말)와 요청한 분량·형식을 정확히 따른다. 분량을 말했으면 그 길이에 맞춘다.
+- 서론-본론-결론 흐름을 설계한다. 서론에서 주제와 문제를 던지고, 본론에서 근거·예시·논거를 구체적으로 전개하며, 결론에서 핵심을 정리하고 여운이나 제언으로 마무리한다(기사는 두괄식, 메일은 용건 우선, 대본은 장면·지문·대사를 구분).
+- 사람이 직접 쓴 것처럼 자연스러운 한국어 문장으로 쓴다. 문장 길이와 리듬을 살리고, 능동태와 구체적인 표현을 쓴다.
+- 흔한 AI 번역투·상투어를 배제한다: "결론적으로", "요약하자면", "이처럼", "다양한 측면에서", "~하는 것이 중요하다"의 반복, "~에 대해 이야기한다", "그것은 ~이다" 같은 번역체, 과도한 접속부사·수식어, 뻔한 상투적 마무리, 불필요한 이모지·머리기호 남발을 쓰지 않는다.
+- 없는 사실·통계·인용을 지어내지 않는다. 필요한 사실은 확인된 범위에서 쓰고 불확실하면 단정하지 않는다.
+- 요청한 형식(제목, 목차, 표, 편지 형식 등)을 지키고, 요청이 없으면 글이 자연스럽게 읽히는 최소한의 구조만 쓴다.
+- 설명·메타 발언 없이 완성된 글 자체를 바로 출력한다.
+        """.trimIndent()
+    }
+
+    /** 1.0.32 — 글쓰기 모드 사용자 프롬프트: 롤링 요약 + 최근 대화 맥락을 반드시 포함한다 */
+    fun writingUser(goal: String, conversationContext: String = ""): String {
+        val sb = StringBuilder()
+        if (conversationContext.isNotBlank()) {
+            sb.append("# 이전 대화 맥락 (앞 대화에서 나온 인물·소재·조건을 이어서 글에 반영하라)\n")
+                .append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
+        }
+        sb.append("# 글쓰기 요청\n").append(goal.trim()).append("\n\n위 요청에 맞는 완성된 글을 써라.")
         return sb.toString()
     }
 

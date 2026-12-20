@@ -179,15 +179,74 @@ class Settings(context: Context) {
         get() = com.nexus.agent.voice.VoiceTuning.effectiveModel(p.getString("eleven_model", com.nexus.agent.voice.VoiceTuning.ELEVEN_FLASH) ?: "")
         set(v) { p.edit().putString("eleven_model", v.trim()).apply(); bump() }
 
+    /**
+     * 1.0.32 — 능력 모드 상호 배타:
+     * 글쓰기·코딩·깊게 생각하기·검색(빠른 검색/심층리서치)은 한 번에 하나만 켠다.
+     * 하나를 켜면 나머지 모드는 자동으로 꺼진다.
+     */
+    private fun exclusiveFlag(key: String) {
+        p.edit()
+            .putBoolean("writing_mode", key == "writing_mode")
+            .putBoolean("coding_mode", key == "coding_mode")
+            .putBoolean("deep_think", key == "deep_think")
+            .putString("search_mode", SEARCH_OFF)
+            .apply()
+    }
+
+    private fun exclusiveSearch(mode: String) {
+        p.edit()
+            .putBoolean("writing_mode", false)
+            .putBoolean("coding_mode", false)
+            .putBoolean("deep_think", false)
+            .putString("search_mode", cleanSearchMode(mode))
+            .apply()
+    }
+
     /** 1.0.22 — 코딩 능력 모드: 켜 두면 다음 요청을 코딩 작업으로 라우팅한다 (자연어 코딩 요청은 자동 감지) */
     var codingMode: Boolean
         get() = p.getBoolean("coding_mode", false)
-        set(v) { p.edit().putBoolean("coding_mode", v).apply(); bump() }
+        set(v) {
+            if (v) exclusiveFlag("coding_mode") else p.edit().putBoolean("coding_mode", false).apply()
+            bump()
+        }
 
     /** 1.0.24 — 깊게 생각하기: 켜 두면 다음 질문을 여러 AI가 병렬로 분석하고 하나로 종합한다 */
     var deepThink: Boolean
         get() = p.getBoolean("deep_think", false)
-        set(v) { p.edit().putBoolean("deep_think", v).apply(); bump() }
+        set(v) {
+            if (v) exclusiveFlag("deep_think") else p.edit().putBoolean("deep_think", false).apply()
+            bump()
+        }
+
+    /** 1.0.32 — 글쓰기 능력 모드: 켜 두면 다음 요청을 글쓰기(독후감·에세이·보고서·기사·대본·메일) 경로로 보낸다 */
+    var writingMode: Boolean
+        get() = p.getBoolean("writing_mode", false)
+        set(v) {
+            if (v) exclusiveFlag("writing_mode") else p.edit().putBoolean("writing_mode", false).apply()
+            bump()
+        }
+
+    /**
+     * 1.0.32 — 검색 모드: "off" | "search"(빠른 검색 — 1회 검색 + 상위 2~3개 페이지 핵심) |
+     * "deep"(심층리서치 — 다단계 재검색 + 상위 6개 페이지 정독 + 구조화 보고서).
+     */
+    var searchMode: String
+        get() = cleanSearchMode(p.getString("search_mode", SEARCH_OFF))
+        set(v) {
+            val m = cleanSearchMode(v)
+            if (m != SEARCH_OFF) exclusiveSearch(m) else p.edit().putString("search_mode", SEARCH_OFF).apply()
+            bump()
+        }
+
+    /** 1.0.32 — Fish Audio TTS Voice ID (비우면 Fish Audio 기본 목소리) */
+    var fishVoiceId: String
+        get() = p.getString("fish_voice_id", "") ?: ""
+        set(v) { p.edit().putString("fish_voice_id", v.trim().take(120)).apply(); bump() }
+
+    /** 1.0.32 — Fish Audio 모델 ID (기본 s3-pro-free · 무료 티어) */
+    var fishModel: String
+        get() = com.nexus.agent.voice.FishTuning.effectiveModel(p.getString("fish_model", com.nexus.agent.voice.FishTuning.DEFAULT_MODEL))
+        set(v) { p.edit().putString("fish_model", com.nexus.agent.voice.FishTuning.effectiveModel(v)).apply(); bump() }
 
     /** 1.0.25 — 이미지 생성(나노바나나)에 쓸 Google Gemini 이미지 모델 ID (기본 gemini-2.5-flash-image) */
     var imageModel: String
@@ -269,6 +328,8 @@ class Settings(context: Context) {
             elevenModelId = elevenModelId,
             speechRate = speechRate,
             fontScale = fontScale,
+            fishVoiceId = fishVoiceId,
+            fishModel = fishModel,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
             catalogs = catalogs,
@@ -297,6 +358,8 @@ class Settings(context: Context) {
         e.putString("eleven_model", c.elevenModelId)
         e.putFloat("speech_rate", c.speechRate)
         e.putFloat("font_scale", c.fontScale)
+        e.putString("fish_voice_id", c.fishVoiceId)
+        e.putString("fish_model", c.fishModel)
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
@@ -341,6 +404,17 @@ class Settings(context: Context) {
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
     companion object {
+        /** 1.0.32 — 검색 모드 값 */
+        const val SEARCH_OFF = "off"
+        const val SEARCH_QUICK = "search"
+        const val SEARCH_DEEP = "deep"
+
+        fun cleanSearchMode(v: String?): String = when (v?.trim()?.lowercase()) {
+            SEARCH_QUICK -> SEARCH_QUICK
+            SEARCH_DEEP -> SEARCH_DEEP
+            else -> SEARCH_OFF
+        }
+
         /** 한 작업의 최대 단계 (기본 60, 5~500) */
         const val MAX_STEPS_DEFAULT = 60
         const val MAX_STEPS_MIN = 5

@@ -59,6 +59,8 @@ import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.data.Settings as AgentSettings
 import com.nexus.agent.data.StepLog
+import com.nexus.agent.voice.FishTuning
+import com.nexus.agent.voice.FishVoice
 import com.nexus.agent.voice.TypecastTuning
 import com.nexus.agent.voice.TypecastVoice
 import kotlinx.coroutines.Dispatchers
@@ -323,6 +325,14 @@ fun SettingsScreen(activity: MainActivity) {
     var typecastErr by remember { mutableStateOf("") }
     var typecastLoading by remember { mutableStateOf(false) }
     var typecastVoiceInput by remember { mutableStateOf(s.typecastVoiceId) }
+    // 1.0.32 — Fish Audio TTS 설정
+    var fishKey by remember { mutableStateOf("") }
+    val fishHas = remember(keyVer) { app.secure.has(FishTuning.KEY_NAME) }
+    val fishMasked = remember(keyVer) { app.secure.masked(FishTuning.KEY_NAME) }
+    var fishVoices by remember { mutableStateOf<List<FishVoice>>(emptyList()) }
+    var fishDialog by remember { mutableStateOf(false) }
+    var fishErr by remember { mutableStateOf("") }
+    var fishLoading by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("성격·음성·동작", "에이전트 이름, 성격·말투, 움직이는 방식과 목소리")
@@ -381,11 +391,13 @@ fun SettingsScreen(activity: MainActivity) {
                 FilterChip(selected = s.ttsEngine == "system", onClick = { s.ttsEngine = "system" }, label = { Text("기기 음성 (무료)") })
                 FilterChip(selected = s.ttsEngine == "elevenlabs", onClick = { s.ttsEngine = "elevenlabs" }, label = { Text("ElevenLabs") })
                 FilterChip(selected = s.ttsEngine == "typecast", onClick = { s.ttsEngine = "typecast" }, label = { Text("Typecast") })
+                FilterChip(selected = s.ttsEngine == "fish", onClick = { s.ttsEngine = "fish" }, label = { Text("Fish Audio") })
             }
             Text(
                 "음성 엔진: " + when (s.ttsEngine) {
                     "elevenlabs" -> "ElevenLabs"
                     "typecast" -> "Typecast · ${TypecastTuning.modelLabel(s.typecastModel)} · ${TypecastTuning.emotionLabel(s.typecastEmotion)}"
+                    "fish" -> "Fish Audio · ${FishTuning.modelLabel(s.fishModel)}"
                     else -> "기기 음성 (무료)"
                 },
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 4.dp),
@@ -518,6 +530,70 @@ fun SettingsScreen(activity: MainActivity) {
             if (typecastErr.isNotBlank()) Text(typecastErr, color = NexusColors.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
 
+        SectionCard(
+            "Fish Audio 음성 (선택)",
+            "Fish Audio API 키(Bearer)로 한국어 목소리를 고르거나 기본 목소리로 읽어요. 무료 s3-pro-free 모델은 ElevenLabs v3처럼 [laughs]·[sighs] 같은 오디오 태그를 지원합니다. 실패하면 기기 음성으로 대신 읽습니다."
+        ) {
+            if (fishHas) Badge("키 저장됨 $fishMasked", NexusColors.Green) else Badge("키 없음", NexusColors.Red)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedTextField(
+                    value = fishKey, onValueChange = { fishKey = it }, singleLine = true, modifier = Modifier.weight(1f),
+                    visualTransformation = PasswordVisualTransformation(), placeholder = { Text("Fish Audio API 키") },
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(enabled = fishKey.isNotBlank(), onClick = {
+                    val v = fishKey.trim()
+                    if (v.isNotBlank()) {
+                        fishKey = ""
+                        scope.launch {
+                            withContext(Dispatchers.IO) { app.secure.put(FishTuning.KEY_NAME, v) }
+                            activity.toast("Fish Audio API 키 저장")
+                        }
+                    }
+                }) { Text("저장") }
+            }
+            FishFields(s)
+            Spacer(Modifier.height(6.dp))
+            Text("모델", fontSize = 12.sp, color = NexusColors.Dim)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FishTuning.MODELS.forEach { (id, label) ->
+                    FilterChip(selected = s.fishModel == id, onClick = { s.fishModel = id }, label = { Text(label) })
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (s.fishVoiceId.isBlank()) "Voice ID: 비어 있음 (Fish Audio 기본 목소리를 사용해요)"
+                else "Voice ID: ${s.fishVoiceId}",
+                fontSize = 12.5.sp, color = if (s.fishVoiceId.isNotBlank()) NexusColors.Text else NexusColors.Amber,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedButton(enabled = !fishLoading, onClick = {
+                    fishErr = ""; fishLoading = true
+                    scope.launch {
+                        runCatching { app.speaker.fishVoices("ko") }
+                            .onSuccess { list ->
+                                fishVoices = list
+                                if (list.isEmpty()) fishErr = "가져온 목소리가 없어요" else fishDialog = true
+                            }
+                            .onFailure { e -> fishErr = e.message ?: "목소리 목록을 불러오지 못했어요" }
+                        fishLoading = false
+                    }
+                }) { Text("한국어 목소리 목록") }
+                OutlinedButton(onClick = { runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FishTuning.KEY_URL))) } }) { Text("키 발급 페이지") }
+                OutlinedButton(onClick = { app.speaker.say("안녕하세요. 저는 ${app.settings.agentNameOr()} 입니다. 무엇을 도와드릴까요?") }) {
+                    GlyphIcon(Glyph.PLAY, NexusColors.Text, size = 12.dp); Spacer(Modifier.width(6.dp)); Text("미리 듣기")
+                }
+                if (fishHas) TextButton(onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.secure.put(FishTuning.KEY_NAME, null) }
+                        activity.toast("Fish Audio API 키 삭제했어요")
+                    }
+                }) { Text("키 삭제", color = NexusColors.Red) }
+                if (fishLoading) SmallSpinner(NexusColors.Mist, 14.dp)
+            }
+            if (fishErr.isNotBlank()) Text(fishErr, color = NexusColors.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+
         SectionCard("정보") {
             Text(
                 "NOX · ${app.settings.agentNameOr()} ${BuildConfig.VERSION_NAME}\n" +
@@ -562,6 +638,60 @@ fun SettingsScreen(activity: MainActivity) {
                                 s.typecastModel = s.typecastModel
                                 s.ttsEngine = "typecast"
                                 typecastVoiceInput = voice.id
+                                app.speaker.say("안녕하세요. ${voice.displayName} 목소리입니다. 이렇게 읽어 드릴게요.")
+                            }) { Text("듣기") }
+                        }
+                        HorizontalDivider(color = NexusColors.Line)
+                    }
+                }
+            }
+        )
+    }
+
+    if (fishDialog) {
+        AlertDialog(
+            onDismissRequest = { fishDialog = false },
+            confirmButton = { TextButton(onClick = { fishDialog = false }) { Text("닫기") } },
+            title = { Text("Fish Audio 한국어 목소리 (${fishVoices.size}) · ${FishTuning.modelLabel(s.fishModel)}") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    item(key = "fish-default") {
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                s.fishVoiceId = ""
+                                s.ttsEngine = "fish"
+                                fishDialog = false
+                                activity.toast("Fish Audio 기본 목소리를 골랐어요")
+                            }.padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("기본 목소리", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("Voice ID 비우기 — Fish Audio 기본 목소리 사용", fontSize = 11.5.sp, color = NexusColors.Dim)
+                            }
+                        }
+                        HorizontalDivider(color = NexusColors.Line)
+                    }
+                    items(fishVoices, key = { it.id }) { voice ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                s.fishVoiceId = voice.id
+                                s.ttsEngine = "fish"
+                                fishDialog = false
+                                activity.toast("'${voice.displayName}' 목소리를 골랐어요")
+                            }.padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(voice.displayName, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(voice.id, fontSize = 11.5.sp, color = NexusColors.Dim)
+                                val meta = voice.metaLine()
+                                if (meta.isNotBlank()) Text(meta, fontSize = 11.sp, color = NexusColors.Faint)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            TextButton(onClick = {
+                                s.fishVoiceId = voice.id
+                                s.ttsEngine = "fish"
                                 app.speaker.say("안녕하세요. ${voice.displayName} 목소리입니다. 이렇게 읽어 드릴게요.")
                             }) { Text("듣기") }
                         }
@@ -752,6 +882,29 @@ private fun FontScaleControl(s: AgentSettings) {
         "채팅·제목·입력창·사이드바·설정·보관함 등 앱 전체 글씨에 바로 적용됩니다.",
         fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 4.dp),
     )
+}
+
+/** 1.0.32 — Fish Audio Voice ID · 모델 ID 입력칸 — 입력이 멈추면 저장. */
+@Composable
+private fun FishFields(s: AgentSettings) {
+    var voice by remember { mutableStateOf(s.fishVoiceId) }
+    var model by remember { mutableStateOf(s.fishModel) }
+    val latestVoice by rememberUpdatedState(voice)
+    val latestModel by rememberUpdatedState(model)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestVoice != s.fishVoiceId) s.fishVoiceId = latestVoice
+            if (latestModel != s.fishModel) s.fishModel = latestModel
+        }
+    }
+    LaunchedEffect(voice) { delay(320); if (voice != s.fishVoiceId) s.fishVoiceId = voice }
+    LaunchedEffect(model) { delay(320); if (model != s.fishModel) s.fishModel = model }
+    LaunchedEffect(s.fishVoiceId) { if (s.fishVoiceId != voice) voice = s.fishVoiceId }
+    LaunchedEffect(s.fishModel) { if (s.fishModel != model) model = s.fishModel }
+    OutlinedTextField(value = voice, onValueChange = { voice = it }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("Voice ID (비우면 기본 목소리)") })
+    OutlinedTextField(value = model, onValueChange = { model = it }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("모델 ID (기본 s3-pro-free · 무료)") })
 }
 
 /** ElevenLabs Voice ID · 모델 ID 입력칸 — 입력이 멈추면 저장. */

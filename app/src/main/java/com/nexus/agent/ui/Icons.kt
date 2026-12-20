@@ -25,7 +25,9 @@ enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH
     // 1.0.23 — 12대 메뉴·미디어·플러그인용 통일 모노크롬 라인 아이콘
     PROJECT, LIBRARY, PHOTO, VIDEO, PLAY, SCHEDULE, PLUGIN, AGENT, KEY, SCISSORS, SHARE, DOWNLOAD, GLOBE, MAIL, LINK, CONTACT, CLIPBOARD, GITHUB, DOC, PENCIL, PIN, SUN,
     // 1.0.24 — 깊게 생각하기(다중 AI 병렬 종합)
-    DEEP }
+    DEEP,
+    // 1.0.32 — 심층리서치(돋보기 + 문서 줄)
+    RESEARCH }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -338,6 +340,14 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
                 if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
             }
             drawPath(p, color, style = st)
+        }
+        Glyph.RESEARCH -> {
+            // 1.0.32 — 심층리서치: 돋보기 안에 문서 줄 (검색보다 깊이 읽는 느낌)
+            drawCircle(color, w * 0.25f, Offset(w * 0.42f, h * 0.42f), style = st)
+            line(0.61f, 0.61f, 0.84f, 0.84f)
+            line(0.32f, 0.36f, 0.50f, 0.36f)
+            line(0.32f, 0.45f, 0.47f, 0.45f)
+            line(0.32f, 0.54f, 0.42f, 0.54f)
         }
     }
 }
