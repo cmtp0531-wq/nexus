@@ -5,7 +5,9 @@ import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.AgnesClient
 import com.nexus.agent.ai.ModelCatalog
 import com.nexus.agent.ai.ModelRouter
+import com.nexus.agent.ai.NanoBananaClient
 import com.nexus.agent.data.ChatSessionStore
+import com.nexus.agent.data.GemStore
 import com.nexus.agent.data.HistoryStore
 import com.nexus.agent.data.LibraryStore
 import com.nexus.agent.data.MemoryStore
@@ -58,6 +60,10 @@ class NexusApp : Application() {
     lateinit var schedules: ScheduleStore; private set
     lateinit var plugins: PluginStore; private set
     lateinit var agnes: AgnesClient; private set
+    /** 1.0.25 — 나노바나나 이미지 생성 클라이언트 */
+    lateinit var nano: NanoBananaClient; private set
+    /** 1.0.25 — 제미나이 Gem 스타일 커스텀 에이전트 저장소 */
+    lateinit var gems: GemStore; private set
 
     override fun onCreate() {
         super.onCreate()
@@ -75,6 +81,8 @@ class NexusApp : Application() {
         schedules = ScheduleStore(this)
         plugins = PluginStore(this)
         agnes = AgnesClient(this)
+        nano = NanoBananaClient(this)
+        gems = GemStore(this)
         agent = AgentEngine(this)
         sync = FirebaseSync(this)
         // 설정·API 키가 바뀔 때마다 같은 계정의 다른 기기로 자동 동기화 (로그인 전이면 로컬에만 반영)

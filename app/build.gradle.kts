@@ -32,6 +32,10 @@ android {
         targetSdk = 35
         versionCode = buildVersionCode
         versionName = "1.0.$buildVersionCode"
+        // 1.0.25 — APK 용량 슬림화: 에뮬레이터용 x86/x86_64 네이티브 라이브러리를 제외하고 실제 태블릿·폰용 ABI만 넣는다
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     signingConfigs {

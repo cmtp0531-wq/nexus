@@ -83,7 +83,8 @@ class Version123Test {
         assertTrue(url.contains("video_id=task_abc"))
         assertTrue(url.contains("model_name=agnes-video-2.5-flash"))
         assertEquals("https://apihub.agnes-ai.com/v1/videos", AgnesApi.VIDEOS_URL)
-        assertEquals("https://apihub.agnes-ai.com/v1/images/generations", AgnesApi.IMAGES_URL)
+        // 1.0.25 — Agnes 는 동영상 전용. 이미지 생성 API(agnes-image-2.5-flash)는 제거됐다.
+        assertEquals("agnes-video-2.5-flash", AgnesApi.VIDEO_MODEL)
     }
 
     @Test fun agnesTaskParsesCompletedAndNestedResponses() {
@@ -115,26 +116,16 @@ class Version123Test {
         assertEquals("content policy", failed.error)
     }
 
-    @Test fun agnesImageRequestAndResponse() {
-        val text2img = JSONObject(AgnesApi.imageRequestJson("고양이 우주복", "16:9", "2K"))
-        assertEquals("agnes-image-2.5-flash", text2img.getString("model"))
-        assertEquals("2K", text2img.getString("size"))
-        assertEquals("16:9", text2img.getString("ratio"))
-        assertFalse(text2img.has("extra_body"))
-        assertFalse(text2img.getBoolean("return_base64"))
-
-        val img2img = JSONObject(AgnesApi.imageRequestJson("네온으로 바꿔", "1:1", "1K", refImages = listOf("data:image/jpeg;base64,AAA"), b64 = true))
-        val extra = img2img.getJSONObject("extra_body")
-        assertEquals("data:image/jpeg;base64,AAA", extra.getJSONArray("image").getString(0))
-        assertEquals("b64_json", extra.getString("response_format"))
-        assertFalse(img2img.has("response_format"))
-
-        val res = AgnesApi.parseImageResponse("""{"created":1,"data":[{"url":"https://cdn.x/a.png","b64_json":null,"revised_prompt":"a cat"}]}""")
-        assertEquals("https://cdn.x/a.png", res.url)
-        assertEquals("a cat", res.revisedPrompt)
-        val b64 = AgnesApi.parseImageResponse("""{"data":[{"b64_json":"QUJD"}]}""")
-        assertEquals("QUJD", b64.b64)
-        assertEquals("", b64.url)
+    @Test fun agnesImageGenerationWasRetiredIn1025() {
+        // 1.0.25 — Agnes 이미지 모델은 완전히 제거되고 이미지 생성은 나노바나나(Google Gemini)로 옮겼다.
+        assertFalse(AgnesApi.FREE_NOTE.contains("이미지도 만들 수 있어요"))
+        assertTrue(AgnesApi.FREE_NOTE.contains("나노바나나"))
+        val src = java.io.File("src/main/java/com/nexus/agent/agent/AgnesApi.kt").takeIf { it.isFile }
+            ?.readText().orEmpty()
+        if (src.isNotEmpty()) {
+            assertFalse(src.contains("agnes-image-2.5-flash"))
+            assertFalse(src.contains("IMAGE_MODEL"))
+        }
     }
 
     @Test fun agnesErrorMessagesAreHelpful() {
@@ -342,8 +333,12 @@ class Version123Test {
         assertTrue(defs["weather"] == true)
         assertTrue(defs["screen_agent"] == true)
         assertEquals(false, defs["agnes_media"])
-        assertEquals(false, defs["gmail"])
+        // 1.0.25 — 외부 서비스 연동(커넥터) 개편: Notion·Slack·Webhook 같은 키 필수 커넥터만 기본 꺼짐
+        assertEquals(false, defs["notion"])
+        assertEquals(false, defs["slack"])
         assertEquals(false, defs["webhook"])
+        assertEquals(true, defs["github"])
+        assertEquals(true, defs["google_docs"])
 
         val decoded = PluginRegistry.decodeStates("""{"weather":false}""")
         assertEquals(false, decoded["weather"])
@@ -354,7 +349,10 @@ class Version123Test {
         assertEquals(true, round["docx"])
 
         val agnes = PluginRegistry.byId("agnes_media")!!
-        assertEquals(PluginGroup.EXTENDED, agnes.group)
+        // 1.0.25 — Agnes 동영상은 내장 기능(BUILTIN)으로 분리, 메인 자리는 외부 서비스 커넥터(EXTENDED)가 차지한다
+        assertEquals(PluginGroup.BUILTIN, agnes.group)
+        assertEquals(PluginGroup.EXTENDED, PluginRegistry.byId("github")!!.group)
+        assertEquals(PluginGroup.EXTENDED, PluginRegistry.byId("notion")!!.group)
         // 필수 키가 없으면 꺼진 것처럼 쓸 수 없다
         assertFalse(PluginRegistry.isUsable(agnes, mapOf("agnes_media" to true)) { false })
         assertTrue(PluginRegistry.isUsable(agnes, mapOf("agnes_media" to true)) { true })
@@ -372,7 +370,9 @@ class Version123Test {
         assertTrue(PluginRouter.route("내 위치 어디야").contains("contacts"))
         assertTrue(PluginRouter.route("클립보드 내용 요약해줘").contains("contacts"))
         assertTrue(PluginRouter.route("깃허브에서 flutter 저장소 찾아줘").contains("github"))
-        assertTrue(PluginRouter.route("고양이 이미지 만들어줘").contains("agnes_media"))
+        // 1.0.25 — Agnes 는 동영상 전용. 이미지 생성은 나노바나나(generate_image)로 가므로 agnes_media 로 라우팅하지 않는다.
+        assertFalse(PluginRouter.route("고양이 이미지 만들어줘").contains("agnes_media"))
+        assertTrue(PluginRouter.route("고양이 동영상 만들어줘").contains("agnes_media"))
         assertTrue(PluginRouter.route("받은 메일 요약해줘").contains("gmail"))
         assertTrue(PluginRouter.route("오늘 일정 알려줘").contains("calendar"))
         assertTrue(PluginRouter.route("7시 알람 맞춰줘").contains("alarm"))
@@ -384,8 +384,8 @@ class Version123Test {
 
         val states = PluginRegistry.defaultStates() + ("agnes_media" to true)
         // 키 없는 확장 플러그인은 activeRoute 에서 빠진다
-        assertFalse(PluginRouter.activeRoute("고양이 이미지 만들어줘", states) { false }.contains("agnes_media"))
-        assertTrue(PluginRouter.activeRoute("고양이 이미지 만들어줘", states) { it == "key_agnes" }.contains("agnes_media"))
+        assertFalse(PluginRouter.activeRoute("고양이 동영상 만들어줘", states) { false }.contains("agnes_media"))
+        assertTrue(PluginRouter.activeRoute("고양이 동영상 만들어줘", states) { it == "key_agnes" }.contains("agnes_media"))
         assertFalse(PluginRouter.activeRoute("오늘 날씨", states + ("weather" to false)) { true }.contains("weather"))
 
         assertEquals("weather", PluginRouter.toolOf("서울 날씨 알려줘"))

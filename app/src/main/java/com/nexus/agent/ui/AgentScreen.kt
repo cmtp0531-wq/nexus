@@ -1,59 +1,447 @@
 package com.nexus.agent.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.data.AgentGem
+import com.nexus.agent.data.GemContext
+import com.nexus.agent.data.GemKnowledge
+import com.nexus.agent.data.GemPermissions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-/** 1.0.23 — 에이전트: 화면 조작 에이전트의 상태·권한·동작 설정을 한곳에서 */
+/**
+ * 1.0.25 — 에이전트: 제미나이 Gem 스타일.
+ * 에이전트마다 ① 무엇을 하는 역할인지(설명) ② 성격·지침(Instructions) ③ 참고 자료(텍스트·첨부 파일)
+ * ④ 개별 권한 6종(웹 검색 · 화면 조작 · 파일 생성 · 예약·알람 · 원격 조종 · 이미지·동영상)을 따로 가진다.
+ */
 @Composable
 fun AgentScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val app = activity.app
-    val state by app.agent.state.collectAsState()
+    val gems by app.gems.items.collectAsState()
+    var editingId by remember { mutableStateOf<String?>(null) }
+    val editing = remember(gems, editingId) { gems.firstOrNull { it.id == editingId } }
+
+    fun startChat(gem: AgentGem) {
+        if (app.agent.newSession(gemId = gem.id)) {
+            activity.toast("'${gem.name}' 에이전트와 새 대화를 시작했어요")
+            go(Screen.HOME)
+        } else activity.toast("작업 중에는 새 대화를 시작할 수 없어요")
+    }
+
+    if (editing != null) {
+        GemEditor(
+            activity = activity,
+            gem = editing,
+            go = go,
+            onBack = { editingId = null },
+            onStart = { startChat(editing) },
+        )
+    } else {
+        AgentList(
+            activity = activity,
+            gems = gems,
+            go = go,
+            onNew = {
+                val g = app.gems.create("새 에이전트")
+                editingId = g.id
+            },
+            onEdit = { editingId = it.id },
+            onDuplicate = { g ->
+                val copy = app.gems.duplicate(g.id)
+                if (copy != null) activity.toast("'${copy.name}' 복제본을 만들었어요")
+            },
+            onDelete = { g ->
+                app.gems.delete(g.id)
+                activity.toast("'${g.name}' 에이전트를 삭제했어요")
+            },
+            onStart = { startChat(it) },
+        )
+    }
+}
+
+@Composable
+private fun AgentList(
+    activity: MainActivity,
+    gems: List<AgentGem>,
+    go: (Screen) -> Unit,
+    onNew: () -> Unit,
+    onEdit: (AgentGem) -> Unit,
+    onDuplicate: (AgentGem) -> Unit,
+    onDelete: (AgentGem) -> Unit,
+    onStart: (AgentGem) -> Unit,
+) {
+    val app = activity.app
+    val activeGemId = app.agent.activeGem()?.id
+    Column(Modifier.fillMaxSize()) {
+        ClaudePageHeader(
+            "에이전트",
+            "제미나이 Gem처럼 역할·성격·참고 자료·권한을 에이전트마다 따로 정해요. '대화 시작'을 누르면 그 에이전트와 새 채팅이 열려요.",
+            trailing = { ClaudeButton("새 에이전트", onNew, compact = true, primary = true, glyph = Glyph.PLUS) },
+        )
+        if (gems.isEmpty()) {
+            EmptyHint(
+                Glyph.AGENT, "아직 에이전트가 없어요",
+                "새 에이전트를 만들어 역할·성격·참고 자료·권한을 정해 보세요.",
+                actionText = "새 에이전트 만들기", onAction = onNew,
+            )
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp),
+            ) {
+                items(gems, key = { it.id }) { g ->
+                    AgentCard(
+                        gem = g,
+                        active = g.id == activeGemId,
+                        onStart = { onStart(g) },
+                        onEdit = { onEdit(g) },
+                        onDuplicate = { onDuplicate(g) },
+                        onDelete = { onDelete(g) },
+                    )
+                }
+            }
+        }
+        DeviceAdvancedCard(activity, go)
+    }
+}
+
+@Composable
+private fun AgentCard(
+    gem: AgentGem,
+    active: Boolean,
+    onStart: () -> Unit,
+    onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
+            .border(if (active) 0.9.dp else 0.6.dp, if (active) NexusColors.Mist.copy(alpha = 0.55f) else NexusColors.Hairline, RoundedCornerShape(14.dp))
+            .padding(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MonoIconBox(Glyph.AGENT, size = 36.dp, icon = 18.dp)
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(gem.name, color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (active) Badge("대화 중", NexusColors.Mist)
+                    if (gem.knowledgeItems.isNotEmpty()) Badge("참고 ${gem.knowledgeItems.size}", NexusColors.Dim)
+                }
+                if (gem.description.isNotBlank()) {
+                    Text(gem.description, color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                }
+            }
+        }
+        if (gem.permissions.enabledLabels().isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                gem.permissions.enabledLabels().forEach { label -> Badge(label, NexusColors.Mist) }
+            }
+        }
+        Spacer(Modifier.height(11.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            ClaudeButton("대화 시작", onStart, primary = true, compact = true, glyph = Glyph.SPARKLE)
+            ClaudeButton("편집", onEdit, compact = true, glyph = Glyph.PENCIL)
+            ClaudeButton("복제", onDuplicate, compact = true, glyph = Glyph.COPY)
+            ClaudeButton("삭제", onDelete, compact = true, glyph = Glyph.TRASH)
+        }
+    }
+}
+
+@Composable
+private fun GemEditor(
+    activity: MainActivity,
+    gem: AgentGem,
+    go: (Screen) -> Unit,
+    onBack: () -> Unit,
+    onStart: () -> Unit,
+) {
+    val app = activity.app
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var name by remember(gem.id) { mutableStateOf(gem.name) }
+    var description by remember(gem.id) { mutableStateOf(gem.description) }
+    var instructions by remember(gem.id) { mutableStateOf(gem.instructions) }
+    var knowledge by remember(gem.id) { mutableStateOf(gem.knowledgeItems) }
+    var perms by remember(gem.id) { mutableStateOf(gem.permissions) }
+    var newTitle by remember(gem.id) { mutableStateOf("") }
+    var newText by remember(gem.id) { mutableStateOf("") }
+    var status by remember(gem.id) { mutableStateOf("") }
+
+    fun save(silent: Boolean = false) {
+        val updated = gem.copy(
+            name = name.trim().ifBlank { "내 에이전트" },
+            description = description.trim(),
+            instructions = instructions.trim(),
+            knowledgeItems = knowledge,
+            permissions = perms,
+        )
+        app.gems.save(updated)
+        name = updated.name
+        if (!silent) { activity.toast("'${updated.name}' 에이전트를 저장했어요"); onBack() }
+    }
+
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val fileName = AttachmentReader.fileName(context, uri)
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val ext = fileName.substringAfterLast('.', "").lowercase()
+                        val textExt = ext in setOf("txt", "md", "markdown", "csv", "json", "xml", "html", "htm", "css", "js", "kt", "java", "py", "ts", "yaml", "yml", "log")
+                        if (!textExt) return@runCatching null
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { r ->
+                            val buf = CharArray(GemKnowledge.MAX_TEXT)
+                            val n = r.read(buf)
+                            if (n > 0) String(buf, 0, n) else ""
+                        }
+                    }.getOrNull()
+                }
+                if (text.isNullOrBlank()) {
+                    activity.toast("텍스트 문서만 참고 자료로 첨부할 수 있어요")
+                } else {
+                    knowledge = knowledge + GemKnowledge(
+                        id = "k_" + System.currentTimeMillis(), title = fileName,
+                        text = text, source = fileName, addedAt = System.currentTimeMillis(),
+                    )
+                    status = "'$fileName' 내용을 참고 자료에 넣었어요 (${text.length}자)"
+                }
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).bouncyClick(onClick = { save(silent = true); onBack() }).padding(end = 10.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(Glyph.BACK, NexusColors.Dim, size = 15.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("에이전트 목록", color = NexusColors.Dim, fontSize = 12.5.sp)
+            }
+        }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ClaudePageHeader("에이전트 편집", "역할·성격·참고 자료·권한을 정하면 이 에이전트와 대화할 때마다 그대로 적용돼요.")
+
+            // ① 이름 + ② 무엇을 하는 에이전트인지
+            ClaudeCard {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it.take(AgentGem.MAX_NAME) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("① 에이전트 이름", fontSize = 12.sp) },
+                    placeholder = { Text("예: 심층 리서처 · 수학 튜터", fontSize = 12.5.sp) },
+                    textStyle = NexusType.Body.copy(color = NexusColors.Text),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.height(9.dp))
+                OutlinedTextField(
+                    value = description, onValueChange = { description = it.take(AgentGem.MAX_DESC) },
+                    modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
+                    label = { Text("② 무엇을 하는 에이전트인지 (역할 설명)", fontSize = 12.sp) },
+                    placeholder = { Text("예: 최신 자료를 조사해 수치와 출처를 갖춘 보고서를 써 주는 에이전트", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+            }
+
+            // ③ 지침·성격 (Instructions)
+            ClaudeCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("③ 지침·성격 (Instructions)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                        Text("말투·성격·규칙·응답 방식을 적어 두면 시스템 프롬프트에 그대로 들어가요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = instructions, onValueChange = { instructions = it.take(AgentGem.MAX_INSTRUCTIONS) },
+                    modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 10,
+                    placeholder = { Text("예: 항상 존댓말로, 핵심 요약 → 상세 분석 → 출처 순서로 답한다. 모르면 추정이라고 밝힌다.", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+            }
+
+            // ④ 참고 자료
+            ClaudeCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("④ 참고 자료", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                        Text("직접 쓴 텍스트 메모나 기기에서 고른 텍스트 문서 내용을 넣어 둘 수 있어요 (${knowledge.size}개).", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    ClaudeButton("파일 첨부", { runCatching { pickFile.launch(arrayOf("*/*")) } }, compact = true, glyph = Glyph.ATTACH)
+                }
+                if (status.isNotBlank()) { Spacer(Modifier.height(6.dp)); HintLine(status) }
+                if (knowledge.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    knowledge.forEach { k ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(11.dp)).background(NexusColors.Panel2).padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GlyphIcon(if (k.source == "직접 입력") Glyph.DOC else Glyph.ATTACH, NexusColors.Mist, size = 15.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(k.title, color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${k.source} · ${k.text.length}자 · ${k.text.replace('\n', ' ').take(70)}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            CircleButton(Glyph.TRASH, { knowledge = knowledge.filterNot { it.id == k.id } }, size = 28.dp, bg = NexusColors.Panel3, fg = NexusColors.Dim, iconSize = 13.dp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(9.dp))
+                OutlinedTextField(
+                    value = newTitle, onValueChange = { newTitle = it.take(80) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    placeholder = { Text("참고 자료 제목 (선택 · 예: 시험 범위 정리)", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = newText, onValueChange = { newText = it.take(GemKnowledge.MAX_TEXT) },
+                    modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6,
+                    placeholder = { Text("참고 자료로 넣을 텍스트를 붙여넣거나 적어 주세요", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClaudeButton("텍스트 추가", {
+                        val t = newText.trim()
+                        if (t.isNotEmpty()) {
+                            knowledge = knowledge + GemKnowledge(
+                                id = "k_" + System.currentTimeMillis(),
+                                title = newTitle.trim().ifBlank { "메모" },
+                                text = t, source = "직접 입력", addedAt = System.currentTimeMillis(),
+                            )
+                            newTitle = ""; newText = ""
+                            status = "텍스트 참고 자료를 추가했어요"
+                        }
+                    }, compact = true, primary = true, glyph = Glyph.PLUS, enabled = newText.isNotBlank())
+                    Text("추가한 자료는 대화할 때 참고 자료 블록으로 자동 주입돼요", color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                }
+            }
+
+            // ⑤ 개별 권한 6종
+            ClaudeCard {
+                Text("⑤ 권한 설정 (에이전트별로 따로)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                Text("끈 권한의 기능은 프롬프트에서 빠지고 실행 단계에서도 차단돼 이 에이전트는 할 수 없어요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                Spacer(Modifier.height(6.dp))
+                GemPermissions.LABELS.forEach { (key, label) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(label, color = NexusColors.Text, fontSize = 13.sp, letterSpacing = (-0.1).sp)
+                            Text(GemPermissions.DETAILS[key].orEmpty(), color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 1.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        NexusSwitch(perms.value(key)) { on -> perms = perms.with(key, on) }
+                    }
+                }
+            }
+
+            // 저장 · 시작
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ClaudeButton("저장", { save() }, primary = true, glyph = Glyph.CHECK)
+                ClaudeButton("저장하고 대화 시작", {
+                    save(silent = true)
+                    onStart()
+                }, glyph = Glyph.SPARKLE)
+                ClaudeButton("취소", { onBack() }, compact = true)
+            }
+
+            DeviceAdvancedCard(activity, go)
+        }
+    }
+}
+
+/** 맨 아래 접이식: 기존 화면 조작 접근성 상태 & 기기 제어 설정 링크(Screen.DEVICE · Screen.PREFS) 유지 */
+@Composable
+private fun DeviceAdvancedCard(activity: MainActivity, go: (Screen) -> Unit) {
+    val app = activity.app
     val connected by NexusAccessibilityService.connected.collectAsState()
+    val state by app.agent.state.collectAsState()
     val ver by app.settings.version.collectAsState()
     val pluginStates by app.plugins.states.collectAsState()
     val s = remember(ver) { app.settings }
     val stepOn = remember(pluginStates) { app.plugins.isEnabled("screen_agent") }
+    var open by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize()) {
-        ClaudePageHeader("에이전트", "태블릿 화면을 읽고 앱을 직접 조작하는 실행 에이전트예요. 말로 시키면 단계를 나눠 스스로 실행해요.")
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ClaudeCard {
+    ClaudeCard {
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MonoIconBox(Glyph.TOUCH, size = 32.dp, icon = 16.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("화면 조작 접근성 · 기기 제어 설정", color = NexusColors.Text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp)
+                StatusDot(connected, if (connected) "접근성 연결됨 · 화면을 읽고 누를 수 있어요" else "화면 제어 권한이 꺼져 있어요")
+            }
+            GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 15.dp, modifier = Modifier.rotate(if (open) 180f else 0f))
+        }
+        AnimatedVisibility(visible = open, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            Column(Modifier.padding(top = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    MonoIconBox(Glyph.AGENT, size = 36.dp, icon = 18.dp)
-                    Spacer(Modifier.width(11.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("화면 조작 에이전트", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
-                        Spacer(Modifier.height(3.dp))
-                        StatusDot(connected, if (connected) "접근성 연결됨 · 화면을 읽고 누를 수 있어요" else "화면 제어 권한이 꺼져 있어요")
-                    }
+                    Text("화면 조작 에이전트", color = NexusColors.Text, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     NexusSwitch(stepOn) { app.plugins.setEnabled("screen_agent", it) }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     when {
                         state.running -> "지금 작업 중 · ${state.status}"
@@ -63,51 +451,16 @@ fun AgentScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     },
                     color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.5.sp,
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ClaudeButton("화면 제어 권한", { go(Screen.DEVICE) }, compact = true, primary = !connected, glyph = Glyph.TOUCH)
-                    ClaudeButton("작업 단계", { go(Screen.TASKS) }, compact = true, glyph = Glyph.LIST)
-                    ClaudeButton("음성 통화", { activity.startVoiceCall() }, compact = true, glyph = Glyph.PHONE)
-                }
-            }
-
-            ClaudeCard {
-                Text("동작 설정", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(8.dp))
                 AgentToggle("화면 캡처 이미지 보내기", "비전 모델일 때 현재 화면 이미지를 함께 봐요", s.sendScreenshot) { s.sendScreenshot = it }
                 AgentToggle("작업 중 플로팅 패널", "다른 앱 위에 진행 상황과 긴급 중지 버튼을 띄워요", s.showOverlay) { s.showOverlay = it }
                 AgentToggle("작업이 끝나면 NOX로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("최대 단계 ${s.maxSteps} · 화면 대기 ${s.settleMs}ms", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
-                    ClaudeButton("성격·동작 설정", { go(Screen.PREFS) }, compact = true, glyph = Glyph.WAVE)
-                }
-            }
-
-            ClaudeCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("최근 작업 단계", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp, modifier = Modifier.weight(1f))
-                    if (state.steps.isNotEmpty()) Badge("${state.steps.size}단계", NexusColors.Mist)
-                }
-                Spacer(Modifier.height(8.dp))
-                if (state.steps.isEmpty()) {
-                    Text("아직 실행한 작업이 없어요.", color = NexusColors.Faint, fontSize = 12.sp)
-                } else {
-                    state.steps.takeLast(5).forEach { st ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(9.dp)).background(NexusColors.Panel2).padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            GlyphIcon(if (st.ok) Glyph.CHECK else Glyph.CLOSE, if (st.ok) NexusColors.Green else NexusColors.Amber, size = 13.dp, modifier = Modifier.padding(top = 2.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("${st.n}. ${st.action}", color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (st.thought.isNotBlank()) Text(st.thought, color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val obs = st.observation.replace('\n', ' ').trim()
-                                if (obs.isNotBlank()) Text(obs.take(110), color = NexusColors.Faint, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ClaudeButton("화면 제어 권한", { go(Screen.DEVICE) }, compact = true, primary = !connected, glyph = Glyph.TOUCH)
+                    ClaudeButton("성격·음성·동작 설정", { go(Screen.PREFS) }, compact = true, glyph = Glyph.WAVE)
+                    ClaudeButton("작업 단계", { go(Screen.TASKS) }, compact = true, glyph = Glyph.LIST)
+                    ClaudeButton("음성 통화", { activity.startVoiceCall() }, compact = true, glyph = Glyph.PHONE)
                 }
             }
         }

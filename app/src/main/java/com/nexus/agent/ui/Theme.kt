@@ -2,8 +2,10 @@ package com.nexus.agent.ui
 
 import android.graphics.BlurMaskFilter
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -146,12 +149,36 @@ fun Modifier.glow(color: Color, radius: Dp = 18.dp, corner: Dp = 24.dp, alpha: F
         }
     }
 
-/** 누르면 살짝 작아지는 탄성 클릭 */
+/**
+ * 1.0.25 — 부드러운 소프트 그림자 + 은은한 글로우.
+ * 딱딱한 테두리 대신 카드 아래에 옅은 빛이 번지는 느낌을 준다 (Android 12+ ambient/spot 컬러 섬도우 + BlurMaskFilter).
+ */
+fun Modifier.softGlow(
+    corner: Dp = 14.dp,
+    color: Color = NexusColors.Mist,
+    alpha: Float = 0.07f,
+    radius: Dp = 16.dp,
+    elevation: Dp = 4.dp,
+): Modifier = this
+    .shadow(
+        elevation = elevation,
+        shape = RoundedCornerShape(corner),
+        ambientColor = color.copy(alpha = 0.18f),
+        spotColor = Color.Black.copy(alpha = 0.35f),
+    )
+    .glow(color, radius = radius, corner = corner, alpha = alpha)
+
+/** 누르면 살짝 작아지는 탄성 클릭 — 1.0.25 감쇠 스프링으로 부드럽게 */
 @Composable
 fun Modifier.bouncyClick(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val s by animateFloatAsState(if (pressed) 0.94f else 1f, NexusMotion.easeOut(140), label = "press")
+    val s by animateFloatAsState(
+        if (pressed) 0.95f else 1f,
+        if (pressed) spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
+        else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow),
+        label = "press",
+    )
     return this.scale(s).clickable(src, indication = null, enabled = enabled, onClick = onClick)
 }
 
@@ -167,8 +194,11 @@ fun CircleButton(
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
 ) {
+    val glowAlpha = if (bg.alpha > 0.05f && enabled) 0.10f else 0f
     Box(
-        modifier.size(size).clip(CircleShape).background(bg).bouncyClick(enabled, onClick),
+        modifier.size(size)
+            .softGlow(corner = size / 2, color = fg, alpha = glowAlpha, radius = 12.dp, elevation = if (glowAlpha > 0f) 3.dp else 0.dp)
+            .clip(CircleShape).background(bg).bouncyClick(enabled, onClick),
         contentAlignment = Alignment.Center,
     ) { GlyphIcon(glyph, fg, size = iconSize) }
 }
@@ -194,8 +224,10 @@ fun PillButton(
 @Composable
 fun ClaudeCard(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(14.dp))
+        modifier.fillMaxWidth()
+            .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.045f, radius = 14.dp, elevation = 3.dp)
+            .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
+            .border(0.6.dp, NexusColors.Hairline.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
             .padding(padding),
         content = content,
     )
@@ -240,7 +272,13 @@ fun ClaudeButton(
     val bg = if (primary) NexusColors.Mist else NexusColors.Panel2
     val fg = if (primary) Color(0xFF0B101A) else NexusColors.Text
     Row(
-        modifier.clip(shape).background(bg.copy(alpha = bg.alpha * alpha))
+        modifier
+            .glow(NexusColors.Mist, radius = 12.dp, corner = if (compact) 9.dp else 11.dp, alpha = if (primary && enabled) 0.22f else 0f)
+            .shadow(
+                elevation = if (primary && enabled) 4.dp else 0.dp, shape = shape,
+                ambientColor = NexusColors.Mist.copy(alpha = 0.24f), spotColor = Color.Black.copy(alpha = 0.3f),
+            )
+            .clip(shape).background(bg.copy(alpha = bg.alpha * alpha))
             .border(0.6.dp, if (primary) Color.Transparent else NexusColors.Hairline.copy(alpha = alpha), shape)
             .bouncyClick(enabled, onClick)
             .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 5.dp else 8.dp),
@@ -273,8 +311,9 @@ fun claudeFieldColors() = OutlinedTextFieldDefaults.colors(
 fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
         modifier.fillMaxWidth().padding(vertical = 6.dp)
+            .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.045f, radius = 14.dp, elevation = 3.dp)
             .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(14.dp))
+            .border(0.6.dp, NexusColors.Hairline.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
             .padding(14.dp)
     ) {
         Text(title, fontWeight = FontWeight.Medium, fontSize = 14.5.sp, letterSpacing = (-0.25).sp, color = NexusColors.Text)
@@ -292,8 +331,9 @@ fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Mo
 fun GroupBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier.fillMaxWidth().padding(vertical = 5.dp)
+            .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.04f, radius = 14.dp, elevation = 3.dp)
             .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(14.dp)),
+            .border(0.6.dp, NexusColors.Hairline.copy(alpha = 0.75f), RoundedCornerShape(14.dp)),
         content = content,
     )
 }

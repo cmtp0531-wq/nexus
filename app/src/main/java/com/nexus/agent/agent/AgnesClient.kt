@@ -102,33 +102,7 @@ class AgnesClient(private val app: NexusApp) {
         }
     }
 
-    /** POST /v1/images/generations */
-    suspend fun generateImage(
-        prompt: String,
-        ratio: String = "1:1",
-        size: String = "1K",
-        refImages: List<String> = emptyList(),
-        b64: Boolean = refImages.isEmpty() && false,
-    ): AgnesImageResult {
-        val k = requireKey()
-        if (prompt.trim().isEmpty()) throw IOException("이미지 프롬프트를 입력해 주세요.")
-        val body = AgnesApi.imageRequestJson(prompt, ratio, size, refImages, b64)
-        val request = Request.Builder()
-            .url(AgnesApi.IMAGES_URL)
-            .header("Authorization", "Bearer $k")
-            .post(body.toRequestBody(jsonType))
-            .build()
-        val text = http.newCall(request).await().use { r ->
-            val t = r.body?.string().orEmpty()
-            if (!r.isSuccessful) throw IOException(AgnesApi.errorMessage(r.code, t))
-            t
-        }
-        val result = AgnesApi.parseImageResponse(text)
-        if (result.url.isBlank() && result.b64.isBlank()) throw IOException("이미지 결과를 받지 못했어요: ${text.take(160)}")
-        return result
-    }
-
-    /** 생성된 미디어를 기기로 내려받는다 (agnes 호스트면 인증 헤더 첨부). */
+    /** 생성된 동영상을 기기로 내려받는다 (agnes 호스트면 인증 헤더 첨부). 이미지 생성은 나노바나나([com.nexus.agent.ai.NanoBananaClient])가 맡는다. */
     suspend fun download(url: String, dest: File) {
         val rb = Request.Builder().url(url).get()
         if (url.contains("agnes-ai.com")) {

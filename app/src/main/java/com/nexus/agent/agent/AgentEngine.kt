@@ -4,8 +4,14 @@ import android.content.Intent
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
+import com.nexus.agent.ai.NanoBananaApi
+import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.DeviceInfo
+import com.nexus.agent.data.GemContext
+import com.nexus.agent.data.GemPolicy
+import com.nexus.agent.data.PluginConnection
+import com.nexus.agent.data.PluginDef
 import com.nexus.agent.data.PluginRegistry
 import com.nexus.agent.data.PluginRouter
 import com.nexus.agent.data.Project
@@ -61,6 +67,8 @@ data class ChatItem(
     val files: List<String> = emptyList(),
     /** 1.0.24 — 깊게 생각하기: 답변 아래 접히는 '참여 AI 분석 N건' 카드에 쓰는 개별 AI 의견 */
     val deepOpinions: List<DeepOpinion> = emptyList(),
+    /** 1.0.25 — 채팅에 붙는 파일 다운로드 첨부 카드 (자동 저장 금지 → [다운로드]·[열기]·[보관함에 저장]) */
+    val generatedFiles: List<GeneratedFileAttachment> = emptyList(),
 )
 
 data class AgentState(
@@ -171,10 +179,10 @@ class AgentEngine(private val app: NexusApp) {
         persistCurrentSession()
     }
 
-    /** + 새 대화: 빈 대화방을 만들어 연다. (작업 중에는 바꾸지 않는다). [projectId] 를 주면 그 프로젝트 대화로 만든다. */
-    fun newSession(projectId: Long? = null): Boolean {
+    /** + 새 대화: 빈 대화방을 만들어 연다. (작업 중에는 바꾸지 않는다). [projectId] 를 주면 그 프로젝트 대화로, [gemId] 를 주면 그 에이전트 대화로 만든다. */
+    fun newSession(projectId: Long? = null, gemId: String? = null): Boolean {
         if (_state.value.running) return false
-        val s = app.sessionStore.create(listOf(greeting()), projectId = projectId)
+        val s = app.sessionStore.create(listOf(greeting()), projectId = projectId, gemId = gemId)
         _activeSessionId.value = s.id
         _chat.value = s.messages
         recentActions = ""
@@ -189,6 +197,25 @@ class AgentEngine(private val app: NexusApp) {
     private fun activeProject(): Project? {
         val pid = currentSession()?.projectId ?: return null
         return app.projects.items.value.firstOrNull { it.id == pid }
+    }
+
+    // ─────────── 1.0.25 — 제미나이 Gem 스타일 에이전트 연결 ───────────
+
+    /** 지금 대화방에 연결된 활성 에이전트(없으면 null = 기본 NOX) */
+    fun activeGem(): AgentGem? = currentSession()?.gemId?.let { app.gems.find(it) }
+
+    /** 지금 대화방에 활성 에이전트의 역할·지침·참고 자료 블록을 붙일 문자열 (없으면 빈 문자열) */
+    private fun gemBlock(): String {
+        val g = activeGem() ?: return ""
+        return "\n\n" + GemContext.promptBlock(g)
+    }
+
+    /** 채팅 상단 헤더에서 활성 에이전트를 바꾸거나 해제한다 (null = 해제) */
+    fun setActiveGem(gemId: String?) {
+        if (_state.value.running) return
+        val cur = currentSession() ?: return
+        val valid = gemId?.takeIf { app.gems.find(it) != null }
+        app.sessionStore.upsert(cur.copy(gemId = valid, updatedAt = System.currentTimeMillis()))
     }
 
     /** 지금 대화가 프로젝트 안이면 그 지시사항·참고 자료를 시스템 프롬프트에 붙일 블록으로 돌려준다. */
@@ -330,6 +357,12 @@ class AgentEngine(private val app: NexusApp) {
             addChat(ChatItem(Role.SYSTEM, "원격 제어 안내: $reason"))
             return
         }
+        activeGem()?.let { g ->
+            if (!GemPolicy.allowsRemote(g)) {
+                addChat(ChatItem(Role.SYSTEM, "권한 꺼짐: 에이전트 '${g.name}'는 다른 기기 원격 조종 권한이 꺼져 있어 원격 명령을 보낼 수 없어요. 에이전트 편집에서 '원격 조종' 권한을 켜 주세요."))
+                return
+            }
+        }
         val goal = "원격 · ${target.deviceName}: $t"
         addChat(ChatItem(Role.USER, goal))
         app.speaker.stop()
@@ -354,10 +387,24 @@ class AgentEngine(private val app: NexusApp) {
         addChat(ChatItem(Role.USER, goal, files = attachments.map { it.name }))
         app.speaker.stop()
 
+        // 1.0.25 — 활성 에이전트(Gem)의 개별 권한을 실행 단계에서 강제한다
+        val gem = activeGem()
+
         // 다른 기기를 지목한 명령("휴대폰에서 유튜브 틀어줘", "SM-X810에서 …")이면 이 기기에서 실행하지 않고 원격으로 보낸다
         val route = if (attachments.isEmpty()) app.sync.routeRemote(goal) else RemoteRoute.Local
         when (route) {
             is RemoteRoute.Send -> {
+                if (!GemPolicy.allowsRemote(gem)) {
+                    val now = System.currentTimeMillis()
+                    val msg = "권한 꺼짐: 에이전트 '${gem?.name}'는 다른 기기 원격 조종 권한이 꺼져 있어 원격 명령을 보낼 수 없어요. 에이전트 편집에서 '원격 조종' 권한을 켜 주세요."
+                    addChat(ChatItem(Role.SYSTEM, msg))
+                    _state.value = AgentState(
+                        running = false, goal = goal, status = "권한 꺼짐", lastStatus = "failed",
+                        startedAt = now, finishedAt = now, responseMood = Mood.APOLOGETIC, responseMoodAt = now,
+                    )
+                    if (app.settings.voiceFeedback != "off") app.speaker.say(msg, flush = true)
+                    return
+                }
                 lastWasTask = true
                 _state.value = AgentState(
                     running = true, goal = goal, status = "원격 명령을 ${route.target.deviceName}에 보내는 중",
@@ -419,7 +466,8 @@ class AgentEngine(private val app: NexusApp) {
         }
 
         // 1.0.22 — 실시간 웹 검색이 필요한 질문은 곧바로 검색 → 출처 번호 답변 → 출처 카드
-        if (attachments.isEmpty() && !scheduleIntent && WebAnswer.needsSearch(goal)) {
+        // 1.0.25 — 활성 에이전트의 웹 검색 권한이 꺼져 있으면 검색하지 않고 일반 경로로 보낸다 (execute 에서도 search_web 차단)
+        if (attachments.isEmpty() && !scheduleIntent && GemPolicy.allowsWebSearch(gem) && WebAnswer.needsSearch(goal)) {
             lastWasTask = true
             val now = System.currentTimeMillis()
             _state.value = AgentState(
@@ -450,19 +498,27 @@ class AgentEngine(private val app: NexusApp) {
 
     // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
 
-    /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 설정된 성격·말투를 그대로 반영한다. */
+    /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 성격·말투와 활성 에이전트(Gem)의 역할·지침·참고 자료를 반영한다. */
     private fun chatSystem(voiceCall: Boolean = false): String {
         val name = app.settings.agentNameOr()
+        val gem = activeGem()
         val voice = if (voiceCall) "\n\n" + Prompt.voiceCallInstruction() else ""
-        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다. 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. 자연스럽고 간결하게 한국어로 답한다.\n\n" + Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.chatArtifactInstruction()
-        val plugins = PluginRouter.promptSection(enabledPlugins())
+        val access = if (gem != null && !gem.permissions.deviceControl) {
+            " 이 에이전트는 화면 조작 권한이 꺼져 있어 화면·기기를 직접 조작할 수 없다. 화면 조작이 필요한 요청은 권한이 꺼져 있다고 알려 준다."
+        } else {
+            " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라."
+        }
+        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
+            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction()
+        val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
+        val withGem = if (gem == null) withPlugins else withPlugins + "\n\n" + GemContext.promptBlock(gem)
         val proj = projectSuffix()
-        val withProject = if (proj.isBlank()) withPlugins else withPlugins + proj
+        val withProject = if (proj.isBlank()) withGem else withGem + proj
         val personality = app.settings.personalityInstruction().trim()
         if (personality.isEmpty()) return withProject
         return withProject + "\n\n# 말투·성격\n" + personality +
-            "\n- 위 말투·성격은 답변 말투에만 적용하고, $name 정체성과 화면을 조작할 수 있다는 규칙은 그대로 지킨다."
+            "\n- 위 말투·성격은 답변 말투에만 적용하고, $name 정체성과 권한 규칙은 그대로 지킨다."
     }
 
     private fun buildChatUser(goal: String, conversation: List<Pair<String, String>>, attachments: List<ChatAttachment> = emptyList(), pluginData: String = ""): String {
@@ -482,7 +538,12 @@ class AgentEngine(private val app: NexusApp) {
         val textFiles = attachments.filter { !it.text.isNullOrBlank() }
         if (textFiles.isNotEmpty()) {
             sb.append("\n\n# 첨부 파일 내용\n")
-            textFiles.forEach { a -> sb.append("## ").append(a.name).append('\n').append(a.text!!.take(6000)).append("\n\n") }
+            // 1.0.25 — 첨부 텍스트 상한 100만 자까지 전부 LLM 페이로드에 전달한다 (UI 말풍선만 배지로 요약)
+            textFiles.forEach { a ->
+                sb.append("## ").append(a.name).append(" (")
+                    .append(String.format(Locale.US, "%,d", a.text!!.length)).append("자)\n")
+                    .append(a.text!!).append("\n\n")
+            }
         }
         val images = attachments.filter { !it.imageJpegB64.isNullOrBlank() }
         if (images.isNotEmpty()) {
@@ -520,7 +581,7 @@ class AgentEngine(private val app: NexusApp) {
                         user = buildChatUser(goal, conversation, attachments, pluginData),
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = 0.7,
-                        maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else 1400,
+                        maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else 8192,
                         json = false,
                     )
                 }
@@ -557,6 +618,10 @@ class AgentEngine(private val app: NexusApp) {
 
     // ─────────── 1.0.22: 실시간 웹 검색 + 출처 카드 (Perplexity식) ───────────
 
+    /** 1.0.25 — JS 렌더링·403·빈 본문 페이지를 백그라운드 WebView(evaluateJavascript innerText, ~4초)로 한 번 더 읽는다. */
+    private suspend fun webViewFetch(url: String): String? =
+        runCatching { WebViewFetcher.fetch(app, url, 4000L) }.getOrNull()
+
     private suspend fun runWebAnswer(goal: String, conversation: List<Pair<String, String>>) {
         val startedAt = System.currentTimeMillis()
         var finalText = ""
@@ -566,23 +631,83 @@ class AgentEngine(private val app: NexusApp) {
         var sources: List<WebSource> = emptyList()
         val voice = app.voiceCallActive
         try {
-            withTimeout(60_000L) {
+            // 1.0.25 — 다단계 심층 리서치: 검색(Tavily → Brave → DDG 폴백) + 상위 6페이지 병렬 정독(5500자) + 후속 재검색 최대 2라운드 + 출력 8192토큰
+            withTimeout(5 * 60_000L) {
                 app.router.prewarm()
+                val tavilyKey = app.secure.get(WebTools.KEY_TAVILY)
+                val serperKey = app.secure.get(WebTools.KEY_SERPER)
+                val serpApiKey = app.secure.get(WebTools.KEY_SERPAPI)
+                val braveKey = app.secure.get(WebTools.KEY_BRAVE)
+                val allHits = LinkedHashMap<String, WebTools.Hit>()
+                val rawByUrl = mutableMapOf<String, String>()
+                val pageText = LinkedHashMap<String, String>()
+
+                suspend fun fetchPages(hits: List<WebTools.Hit>, takeN: Int, label: String) {
+                    val fresh = hits.filter { it.url !in pageText }.take(takeN)
+                    if (fresh.isEmpty()) return
+                    set { it.copy(status = "$label ${fresh.size}개 읽는 중…", stageMood = Mood.SCRUTINIZING) }
+                    coroutineScope {
+                        fresh.map { h ->
+                            async {
+                                val pre = rawByUrl[h.url]?.trim()?.takeIf { it.length > 300 }
+                                val t = pre ?: runCatching { WebTools.fetch(app.http, h.url, WebAnswer.PAGE_EXCERPT_CHARS, webView = ::webViewFetch) }.getOrElse { "" }
+                                h.url to t
+                            }
+                        }.awaitAll()
+                    }.forEach { (u, t) -> if (t.isNotBlank()) pageText[u] = t }
+                }
+
                 set { it.copy(status = "웹에서 검색 중…", stageMood = Mood.SCRUTINIZING) }
-                val hits = runCatching { WebTools.searchHits(app.http, goal, 5) }.getOrDefault(emptyList())
-                sources = hits.mapIndexed { i, h -> WebSource(i + 1, h.title, h.url, h.snippet) }
-                val pages: List<Pair<WebSource, String>> = if (sources.isEmpty()) emptyList() else coroutineScope {
-                    sources.take(3).map { s ->
-                        async { s to runCatching { WebTools.fetch(app.http, s.url, 2200) }.getOrElse { "" } }
-                    }.awaitAll()
-                }.filter { it.second.isNotBlank() }
-                set { it.copy(status = "출처를 정리하는 중…", stageMood = Mood.THINKING) }
+                val first = runCatching {
+                    WebTools.searchSmart(app.http, goal, 10, tavilyKey = tavilyKey, braveKey = braveKey, serperKey = serperKey, serpApiKey = serpApiKey)
+                }.getOrDefault(WebTools.SearchBundle(emptyList()))
+                val engineLabel = when (first.engine) { "tavily" -> "Tavily"; "serper" -> "Serper"; "serpapi" -> "SerpApi"; "brave" -> "Brave"; else -> "웹" }
+                first.sources.forEach { allHits.putIfAbsent(it.url, it) }
+                rawByUrl.putAll(first.rawByUrl)
+                set { it.copy(status = "$engineLabel 검색 ${first.sources.size}개 · 상위 페이지 읽는 중…", stageMood = Mood.SCRUTINIZING) }
+                fetchPages(first.sources, 6, "상위 페이지")
+
+                // 다단계 재검색 루프: 모델이 부족한 정보·교차 검증할 후속 검색어를 뽑아 최대 2라운드 더 검색·정독한다
+                for (round in 1..WebAnswer.MAX_FOLLOW_UP_ROUNDS) {
+                    if (allHits.isEmpty()) break
+                    val curSources = allHits.values.mapIndexed { i, h -> WebSource(i + 1, h.title, h.url, h.snippet) }
+                    val curPages = curSources.mapNotNull { s -> pageText[s.url]?.let { s to it } }
+                    set { it.copy(status = "부족한 부분 후속 검색어 뽑는 중… ($round/${WebAnswer.MAX_FOLLOW_UP_ROUNDS})", stageMood = Mood.THINKING) }
+                    val followUp = runCatching {
+                        app.router.complete(hedgeAfterMs = 10_000L, attemptTimeoutMs = 45_000L) { item ->
+                            set { it.copy(activeModel = item.modelId) }
+                            LlmRequest(
+                                system = WebAnswer.followUpSystem(app.settings.agentNameOr()),
+                                user = WebAnswer.followUpPrompt(goal, curSources, curPages),
+                                temperature = 0.2, maxTokens = 300, json = false,
+                            )
+                        }.text
+                    }.getOrNull().orEmpty()
+                    val queries = WebAnswer.parseFollowUpQueries(followUp)
+                    if (queries.isEmpty()) break
+                    set { it.copy(status = "추가 재검색 중 ($round/${WebAnswer.MAX_FOLLOW_UP_ROUNDS}): ${queries.joinToString(", ").take(50)}", stageMood = Mood.SCRUTINIZING) }
+                    val before = allHits.size
+                    val newHits = mutableListOf<WebTools.Hit>()
+                    queries.forEach { q ->
+                        val bundle = runCatching { WebTools.searchSmart(app.http, q, 6, tavilyKey = tavilyKey, braveKey = braveKey, serperKey = serperKey, serpApiKey = serpApiKey) }.getOrNull() ?: return@forEach
+                        rawByUrl.putAll(bundle.rawByUrl)
+                        bundle.sources.forEach { h ->
+                            if (!allHits.containsKey(h.url)) { allHits[h.url] = h; newHits += h }
+                        }
+                    }
+                    if (allHits.size == before) continue
+                    fetchPages(newHits, 4, "추가 자료 페이지")
+                }
+
+                sources = allHits.values.mapIndexed { i, h -> WebSource(i + 1, h.title, h.url, h.snippet) }
+                val pages: List<Pair<WebSource, String>> = sources.mapNotNull { s -> pageText[s.url]?.let { s to it } }
+                set { it.copy(status = "심층 보고서를 작성하는 중…", stageMood = Mood.THINKING) }
                 val sys = (if (sources.isEmpty()) chatSystem(voice) else WebAnswer.searchSystem(app.settings.agentNameOr(), app.settings.personalityInstruction()) +
-                    if (voice) "\n\n" + Prompt.voiceCallInstruction() else "").trim() + projectSuffix()
+                    if (voice) "\n\n" + Prompt.voiceCallInstruction() else "").trim() + gemBlock() + projectSuffix()
                 val user = if (sources.isEmpty()) buildChatUser(goal, conversation) else WebAnswer.searchUser(goal, sources, pages)
                 val reply = app.router.complete(
-                    hedgeAfterMs = 8_000L,
-                    attemptTimeoutMs = 30_000L,
+                    hedgeAfterMs = 12_000L,
+                    attemptTimeoutMs = 90_000L,
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
@@ -590,7 +715,7 @@ class AgentEngine(private val app: NexusApp) {
                         system = sys,
                         user = user,
                         temperature = 0.4,
-                        maxTokens = if (voice) 300 else 900,
+                        maxTokens = if (voice) 400 else 8192,
                         json = false,
                     )
                 }
@@ -641,7 +766,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + projectSuffix(),
+                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + gemBlock() + projectSuffix(),
                         user = Prompt.codingPlanUser(goal, conversation),
                         temperature = 0.4,
                         maxTokens = 500,
@@ -667,10 +792,10 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + projectSuffix(),
+                        system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + gemBlock() + projectSuffix(),
                         user = Prompt.codingCodeUser(goal, plan.analysis + "\n" + plan.design, conversation),
                         temperature = 0.5,
-                        maxTokens = 3900,
+                        maxTokens = 8192,
                         json = false,
                     )
                 }
@@ -776,7 +901,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 1) 여러 AI에 서로 다른 관점으로 병렬 요청 → 실패·타임아웃 모델은 제외
                             val res = app.router.attemptParallel(job.item, 55_000L) {
                                 LlmRequest(
-                                    system = DeepThink.systemPrompt(agentName, job.perspective) + projectSuffix(),
+                                    system = DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + projectSuffix(),
                                     user = DeepThink.userPrompt(goal, context),
                                     temperature = 0.6,
                                     maxTokens = 1000,
@@ -818,10 +943,10 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = DeepThink.synthSystem(agentName) + projectSuffix(),
+                        system = DeepThink.synthSystem(agentName) + gemBlock() + projectSuffix(),
                         user = DeepThink.synthUser(goal, opinions),
                         temperature = 0.45,
-                        maxTokens = 1500,
+                        maxTokens = 8192,
                         json = false,
                     )
                 }
@@ -1011,16 +1136,30 @@ class AgentEngine(private val app: NexusApp) {
                 app.router.prewarm()
                 val pluginData = runCatching { pluginContext(goal) }.getOrDefault("")
                 if (WebAnswer.needsSearch(goal) && app.plugins.isEnabled("web_search")) {
-                    val hits = runCatching { WebTools.searchHits(app.http, goal, 5) }.getOrDefault(emptyList())
+                    // 1.0.25 — 예약 실행 조사도 같은 기준(Tavily/Brave 우선 + 10개 검색 + 5개 페이지 병렬 + 5500자 + WebView 폴백 + 8192토큰)
+                    val bundle = runCatching {
+                        WebTools.searchSmart(
+                            app.http, goal, 10,
+                            tavilyKey = app.secure.get(WebTools.KEY_TAVILY), braveKey = app.secure.get(WebTools.KEY_BRAVE),
+                            serperKey = app.secure.get(WebTools.KEY_SERPER), serpApiKey = app.secure.get(WebTools.KEY_SERPAPI),
+                        )
+                    }
+                        .getOrDefault(WebTools.SearchBundle(emptyList()))
+                    val hits = bundle.sources
                     sources = hits.mapIndexed { i, h -> WebSource(i + 1, h.title, h.url, h.snippet) }
                     val pages: List<Pair<WebSource, String>> = if (sources.isEmpty()) emptyList() else coroutineScope {
-                        sources.take(2).map { src -> async { src to runCatching { WebTools.fetch(app.http, src.url, 1800) }.getOrElse { "" } } }.awaitAll()
+                        sources.take(5).map { src ->
+                            async {
+                                val pre = bundle.rawByUrl[src.url]?.trim()?.takeIf { it.length > 300 }
+                                src to (pre ?: runCatching { WebTools.fetch(app.http, src.url, WebAnswer.PAGE_EXCERPT_CHARS, webView = ::webViewFetch) }.getOrElse { "" })
+                            }
+                        }.awaitAll()
                     }.filter { it.second.isNotBlank() }
                     val user = if (sources.isEmpty()) buildChatUser(goal, emptyList(), pluginData = pluginData)
                     else WebAnswer.searchUser(goal, sources, pages)
                     val sys = (if (sources.isEmpty()) chatSystem(false) else WebAnswer.searchSystem(name, app.settings.personalityInstruction())) + projectSuffix()
-                    val reply = app.router.complete(hedgeAfterMs = 10_000L, attemptTimeoutMs = 40_000L) {
-                        LlmRequest(system = sys, user = user, temperature = 0.4, maxTokens = 1000, json = false)
+                    val reply = app.router.complete(hedgeAfterMs = 10_000L, attemptTimeoutMs = 90_000L) {
+                        LlmRequest(system = sys, user = user, temperature = 0.4, maxTokens = 8192, json = false)
                     }
                     modelLabel = app.catalog.labelFor(reply.item)
                     answer = Prompt.extractMoodTag(reply.text).first
@@ -1237,6 +1376,9 @@ class AgentEngine(private val app: NexusApp) {
         }
         val doneCache = HashMap<String, Pair<Int, String>>()
         var leftApp = false
+        // 1.0.25 — 활성 에이전트(Gem): 권한 필터된 프롬프트 + 실행 차단, 생성 파일 다운로드 카드 모으기
+        val gem = activeGem()
+        val outFiles = mutableListOf<GeneratedFileAttachment>()
 
         try {
             withTimeout(15 * 60_000L) {
@@ -1311,7 +1453,7 @@ class AgentEngine(private val app: NexusApp) {
                             shot
                         } else null
                         LlmRequest(
-                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr()) + projectSuffix(),
+                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + projectSuffix(),
                             user = if (img != null) userPrompt.replace(
                                 "\n다음 행동을 JSON 으로 출력하라.",
                                 "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."
@@ -1427,6 +1569,7 @@ class AgentEngine(private val app: NexusApp) {
                                 "create_schedule", "delete_schedule" -> doneCache.keys.removeAll { it.startsWith("schedlist|") }
                             }
                         }
+                        result.file?.let { f -> if (outFiles.none { it.path == f.path }) outFiles += f }
                         var obs = result.observation
 
                         // 5) 화면 변화 확인 (보고서 6.1 '화면 변화 감지')
@@ -1543,7 +1686,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류로 멈췄습니다: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             finalMood = Mood.APOLOGETIC
         } finally {
-            finish(goal, finalText, status, steps, startedAt, leftApp, finalMood)
+            finish(goal, finalText, status, steps, startedAt, leftApp, finalMood, outFiles)
         }
     }
 
@@ -1551,12 +1694,12 @@ class AgentEngine(private val app: NexusApp) {
 
     private fun finish(
         goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long,
-        leftApp: Boolean = false, mood: Mood? = null,
+        leftApp: Boolean = false, mood: Mood? = null, files: List<GeneratedFileAttachment> = emptyList(),
     ) {
         val answer = Prompt.extractMoodTag(text).first.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다
         summarizeActions(steps).takeIf { it.isNotBlank() }?.let { recentActions = it }
-        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty()))
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty(), generatedFiles = files.toList()))
         app.history.add(TaskRecord(System.currentTimeMillis(), goal, answer, status, steps.toList(), startedAt, System.currentTimeMillis()))
 
         val svc = NexusAccessibilityService.instance
@@ -1598,6 +1741,8 @@ class AgentEngine(private val app: NexusApp) {
         val uiAction: Boolean = false,
         val terminal: Boolean = false,
         val answer: String? = null,
+        /** 1.0.25 — 이 실행으로 만든 파일 (채팅 다운로드 카드로 붙인다) */
+        val file: GeneratedFileAttachment? = null,
     )
 
     private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? =
@@ -1618,6 +1763,9 @@ class AgentEngine(private val app: NexusApp) {
         fun needSvc(): ExecResult? = if (svc == null) ExecResult(false, "접근성 서비스가 꺼져 있어 화면 조작을 할 수 없음") else null
         fun intArg(vararg keys: String): Int? = keys.firstNotNullOfOrNull { k -> if (args.has(k)) args.optString(k).trim().toDoubleOrNull()?.toInt() else null }
         fun strArg(vararg keys: String): String = keys.firstNotNullOfOrNull { k -> args.optString(k).takeIf { it.isNotBlank() && it != "null" } }.orEmpty()
+
+        // 1.0.25 — 활성 에이전트(Gem)의 꺼진 권한은 프롬프트에서 뺄 뿐 아니라 실행 단계에서도 차단한다
+        GemPolicy.blockedReason(activeGem(), a.name)?.let { return ExecResult(false, it) }
 
         return try {
             when (a.name) {
@@ -1679,15 +1827,16 @@ class AgentEngine(private val app: NexusApp) {
                     ExecResult(ok, Safety.quoteExternal(msg))
                 }
                 "save_file" -> {
-                    val (ok, msg) = DeviceTools.saveFile(app, strArg("name", "filename"), args.optString("content"))
-                    ExecResult(ok, msg)
+                    // 1.0.25 — 보관함·다운로드에 자동 저장하지 않고 아웃박스 파일 + 채팅 다운로드 카드로 전달
+                    val r = DeviceTools.saveTextToOutbox(app, strArg("name", "filename"), args.optString("content"))
+                    ExecResult(r.ok, r.message, file = r.attachment)
                 }
                 "save_docx" -> {
-                    val (ok, msg) = DeviceTools.saveDocx(
+                    val r = DeviceTools.saveDocxToOutbox(
                         app, strArg("name", "filename", "file"), strArg("title"), args.optString("content"),
                         open = args.optBoolean("open"),
                     )
-                    ExecResult(ok, msg)
+                    ExecResult(r.ok, r.message, file = r.attachment)
                 }
                 "open_file" -> {
                     val (ok, msg) = DeviceTools.openFile(ctx, strArg("path", "file", "name"))
@@ -1731,26 +1880,191 @@ class AgentEngine(private val app: NexusApp) {
                     val out = runCatching { GitHubApi.lookup(app.http, q, app.secure.get(PluginRegistry.KEY_GITHUB)) }.getOrNull()
                     ExecResult(out != null, out ?: "GitHub 조회 결과를 가져오지 못했어요.")
                 }
+                // ── 1.0.25 외부 서비스 연동(커넥터) 실제 편집 도구 ──
+                "github_edit" -> {
+                    if (!app.plugins.isEnabled("github")) return ExecResult(false, "GitHub 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_GITHUB).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "GitHub 토큰이 필요해요. 플러그인 → GitHub에서 토큰을 연결해 주세요.")
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    if (!repo.contains('/')) return ExecResult(false, "어느 저장소인지 repo(owner/repo)를 알려 주세요.")
+                    val path = strArg("path", "file", "filename")
+                    if (path.isBlank()) return ExecResult(false, "수정할 파일 경로(path)를 알려 주세요.")
+                    val content = args.optString("content")
+                    val message = strArg("message", "commit_message").ifBlank { "NOX: update $path" }
+                    set { it.copy(status = "GitHub 파일 커밋 중: ${path.take(40)}") }
+                    val out = runCatching {
+                        GitHubEditApi.putFile(app.http, token, repo, path, content, message, strArg("sha").ifBlank { null }, strArg("branch").ifBlank { null })
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 편집 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "github_issue" -> {
+                    if (!app.plugins.isEnabled("github")) return ExecResult(false, "GitHub 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_GITHUB).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "GitHub 토큰이 필요해요. 플러그인 → GitHub에서 토큰을 연결해 주세요.")
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    if (!repo.contains('/')) return ExecResult(false, "어느 저장소인지 repo(owner/repo)를 알려 주세요.")
+                    val title = strArg("title", "name")
+                    if (title.isBlank()) return ExecResult(false, "이슈 제목(title)을 알려 주세요.")
+                    val body = args.optString("body").ifBlank { args.optString("content") }
+                    val labels = args.optJSONArray("labels")?.let { a -> (0 until a.length()).map { a.optString(it) } }
+                        ?: strArg("labels").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    set { it.copy(status = "GitHub 이슈 작성 중") }
+                    val out = runCatching { GitHubEditApi.createIssue(app.http, token, repo, title, body, labels) }
+                        .getOrElse { e -> return ExecResult(false, "GitHub 이슈 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "notion_search" -> {
+                    if (!app.plugins.isEnabled("notion")) return ExecResult(false, "Notion 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_NOTION).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "Notion 토큰이 필요해요. 플러그인 → Notion에서 토큰을 연결해 주세요.")
+                    val q = strArg("query", "q", "text")
+                    set { it.copy(status = "노션 검색 중: ${q.take(30)}") }
+                    val out = runCatching { NotionApi.search(app.http, token, q, strArg("filter", "type").ifBlank { null }) }
+                        .getOrElse { e -> return ExecResult(false, "Notion 검색 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "notion_read" -> {
+                    if (!app.plugins.isEnabled("notion")) return ExecResult(false, "Notion 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_NOTION).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "Notion 토큰이 필요해요. 플러그인 → Notion에서 토큰을 연결해 주세요.")
+                    val pageId = strArg("page_id", "pageId", "page", "id", "url")
+                    if (pageId.isBlank()) return ExecResult(false, "읽을 노션 페이지 id 또는 URL 을 알려 주세요.")
+                    set { it.copy(status = "노션 페이지 읽는 중") }
+                    val out = runCatching { NotionApi.readPage(app.http, token, pageId) }
+                        .getOrElse { e -> return ExecResult(false, "Notion 읽기 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, Safety.quoteExternal(out))
+                }
+                "notion_append" -> {
+                    if (!app.plugins.isEnabled("notion")) return ExecResult(false, "Notion 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_NOTION).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "Notion 토큰이 필요해요. 플러그인 → Notion에서 토큰을 연결해 주세요.")
+                    val target = strArg("block_id", "page_id", "pageId", "page", "id", "url")
+                    if (target.isBlank()) return ExecResult(false, "내용을 추가할 노션 페이지·블록 id 또는 URL 을 알려 주세요.")
+                    val text = args.optString("text").ifBlank { args.optString("content") }
+                    if (text.isBlank()) return ExecResult(false, "노션에 추가할 내용(text)이 비어 있어요.")
+                    set { it.copy(status = "노션에 블록 추가 중") }
+                    val out = runCatching { NotionApi.append(app.http, token, target, text) }
+                        .getOrElse { e -> return ExecResult(false, "Notion 추가 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "slack_channels" -> {
+                    if (!app.plugins.isEnabled("slack")) return ExecResult(false, "Slack 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_SLACK).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "Slack Bot 토큰이 필요해요. 플러그인 → Slack에서 토큰을 연결해 주세요.")
+                    set { it.copy(status = "Slack 채널 조회 중") }
+                    val out = runCatching { SlackApi.channels(app.http, token) }
+                        .getOrElse { e -> return ExecResult(false, "Slack 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "slack_send" -> {
+                    if (!app.plugins.isEnabled("slack")) return ExecResult(false, "Slack 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_SLACK).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "Slack Bot 토큰이 필요해요. 플러그인 → Slack에서 토큰을 연결해 주세요.")
+                    val channel = strArg("channel", "channel_id", "to")
+                    val text = strArg("text", "message", "content")
+                    if (channel.isBlank() || text.isBlank()) return ExecResult(false, "보낼 channel 과 text 가 필요해요.")
+                    set { it.copy(status = "Slack 메시지 전송 중") }
+                    val out = runCatching { SlackApi.post(app.http, token, channel, text) }
+                        .getOrElse { e -> return ExecResult(false, "Slack 전송 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "discord_send" -> {
+                    if (!app.plugins.isEnabled("discord")) return ExecResult(false, "Discord 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_DISCORD).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "Discord Bot 토큰이 필요해요. 플러그인 → Discord에서 토큰을 연결해 주세요.")
+                    val channel = strArg("channel_id", "channel", "to")
+                    val content = strArg("content", "text", "message")
+                    if (channel.isBlank() || content.isBlank()) return ExecResult(false, "보낼 channel_id 와 content 가 필요해요.")
+                    set { it.copy(status = "Discord 메시지 전송 중") }
+                    val out = runCatching { DiscordApi.send(app.http, token, channel, content) }
+                        .getOrElse { e -> return ExecResult(false, "Discord 전송 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "gmail_search" -> {
+                    if (!app.plugins.isEnabled("gmail")) return ExecResult(false, "Gmail 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_GOOGLE).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "Gmail 은 Google OAuth 토큰이 필요해요. 플러그인 → Gmail에서 토큰을 연결해 주세요.")
+                    val q = strArg("query", "q", "text")
+                    set { it.copy(status = "Gmail 검색 중") }
+                    val out = runCatching { GmailApi.search(app.http, token, q, intArg("max") ?: 5) }
+                        .getOrElse { e -> return ExecResult(false, "Gmail 검색 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, Safety.quoteExternal(out))
+                }
+                "gmail_send" -> {
+                    if (!app.plugins.isEnabled("gmail")) return ExecResult(false, "Gmail 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val token = app.secure.get(PluginRegistry.KEY_GOOGLE).orEmpty().trim()
+                    if (token.isBlank()) return ExecResult(false, "Gmail 발송은 Google OAuth 토큰이 필요해요. 플러그인 → Gmail에서 토큰을 연결해 주세요.")
+                    val to = strArg("to", "email", "address")
+                    val subject = strArg("subject", "title")
+                    val body = args.optString("body").ifBlank { args.optString("content") }
+                    if (to.isBlank()) return ExecResult(false, "받는 사람(to) 주소가 필요해요.")
+                    set { it.copy(status = "Gmail 발송 중") }
+                    val out = runCatching { GmailApi.send(app.http, token, to, subject, body) }
+                        .getOrElse { e -> return ExecResult(false, "Gmail 발송 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "canva_open_edit" -> {
+                    if (!app.plugins.isEnabled("canva")) return ExecResult(false, "Canva 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val def = PluginRegistry.byId("canva") ?: return ExecResult(false, "Canva 연결 정보를 찾지 못했어요.")
+                    set { it.copy(status = "Canva 여는 중") }
+                    val (ok, msg) = ServiceLauncher.open(ctx, def, strArg("url", "link"))
+                    val note = if (app.secure.has(PluginRegistry.KEY_CANVA)) " (Canva Connect 토큰 연결됨)" else ""
+                    ExecResult(
+                        ok,
+                        if (ok) "$msg$note. 지금 화면의 [번호] 요소를 읽고 캔바 디자인·텍스트를 접근성 조작(click·type·scroll)으로 직접 편집하세요. 편집이 끝나면 done 으로 결과를 알려 주세요." else "Canva 를 열지 못했어요: $msg",
+                        uiAction = ok,
+                    )
+                }
+                "docs_open_edit" -> {
+                    if (!app.plugins.isEnabled("google_docs")) return ExecResult(false, "Google Docs 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    val def = PluginRegistry.byId("google_docs") ?: return ExecResult(false, "Google Docs 연결 정보를 찾지 못했어요.")
+                    val docId = strArg("doc_id", "document_id", "id")
+                    val url = strArg("url", "link").ifBlank { if (docId.isNotBlank()) "https://docs.google.com/document/d/$docId/edit" else "" }
+                    set { it.copy(status = "구글 독스 여는 중") }
+                    val (ok, msg) = ServiceLauncher.open(ctx, def, url)
+                    ExecResult(
+                        ok,
+                        if (ok) "$msg. 지금 화면의 [번호] 요소를 읽고 문서 내용을 접근성 조작(click·type·scroll)으로 직접 편집하세요. 편집이 끝나면 done 으로 결과를 알려 주세요." else "구글 독스를 열지 못했어요: $msg",
+                        uiAction = ok,
+                    )
+                }
+                "open_service" -> {
+                    val query = strArg("service", "plugin_id", "id", "name", "app")
+                    val def = ServiceLauncher.resolve(query) ?: return ExecResult(false, "'$query' 에 해당하는 외부 서비스를 찾지 못했어요. 플러그인 화면의 서비스 이름으로 다시 불러 주세요.")
+                    if (!app.plugins.isEnabled(def.id)) return ExecResult(false, "${def.name} 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    set { it.copy(status = "${def.name} 여는 중") }
+                    val (ok, msg) = ServiceLauncher.open(ctx, def, strArg("url", "link"))
+                    val how = if (def.connection == PluginConnection.API_TOKEN && !app.secure.has(def.keyName.orEmpty())) " (토큰이 없으면 플러그인 화면에서 연결해 주세요)" else ""
+                    ExecResult(
+                        ok,
+                        if (ok) "$msg$how. 지금 화면의 [번호] 요소를 읽고 접근성 조작(click·type·scroll)으로 요청한 작업을 직접 편집·실행하세요. 끝나면 done 으로 결과를 알려 주세요." else "${def.name} 을 열지 못했어요: $msg",
+                        uiAction = ok,
+                    )
+                }
+
                 "generate_image" -> {
-                    if (!app.plugins.isEnabled("agnes_media")) return ExecResult(false, "Agnes 이미지·동영상 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
-                    if (!app.agnes.hasKey()) return ExecResult(false, "Agnes API 키가 연결되지 않았어요. 설정 → API 키의 Agnes 칸에서 연결해 주세요.")
+                    // 1.0.25 — 이미지 생성은 무조건 나노바나나(Google Gemini). Agnes 키·플러그인을 요구하지 않는다.
+                    if (!app.nano.hasKey()) return ExecResult(false, "${NanoBananaApi.MISSING_KEY_MESSAGE}. 설정의 Google Gemini API 키 칸에서 연결해 주세요.")
                     val prompt = strArg("prompt", "text", "description")
                     if (prompt.isBlank()) return ExecResult(false, "이미지 프롬프트가 비어 있어요.")
-                    set { it.copy(status = "Agnes 이미지 생성 중…") }
-                    val res = app.agnes.generateImage(prompt, strArg("ratio").ifBlank { "1:1" }, strArg("size").ifBlank { "1K" })
+                    set { it.copy(status = "나노바나나 이미지 생성 중…") }
+                    val ratio = strArg("ratio", "aspect_ratio", "aspect").ifBlank { "1:1" }
+                    val model = strArg("model").ifBlank { app.settings.imageModel }
+                    val res = app.nano.generateImage(prompt, ratio, model)
                     val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                    val item = if (res.b64.isNotBlank()) {
-                        val bytes = android.util.Base64.decode(res.b64, android.util.Base64.DEFAULT)
-                        app.library.addBytes(bytes, "agnes_$ts.png", "Agnes AI", prompt, mime = "image/png")
-                    } else {
-                        val tmp = java.io.File(app.cacheDir, "agnes_$ts.img")
-                        app.agnes.download(res.url, tmp)
-                        app.library.addFile(tmp, "agnes_$ts.png", "Agnes AI", prompt, mime = "image/png").also { runCatching { tmp.delete() } }
-                    }
-                    if (item == null) ExecResult(false, "이미지를 저장하지 못했어요.") else ExecResult(true, "이미지 생성 완료 — 라이브러리에 저장됨: ${item.name}")
+                    val bytes = android.util.Base64.decode(res.imageB64, android.util.Base64.DEFAULT)
+                    val ext = if (res.mime.contains("jpeg") || res.mime.contains("jpg")) "jpg" else "png"
+                    val out = DeviceTools.saveBytesToOutbox(app, "나노바나나_$ts.$ext", bytes, res.mime)
+                    val att = out.attachment
+                    if (!out.ok || att == null) ExecResult(false, "이미지를 저장하지 못했어요: ${out.message}")
+                    else ExecResult(
+                        true,
+                        "나노바나나로 이미지를 만들었어요 (${NanoBananaApi.modelLabel(res.modelUsed)}). 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다: ${att.name}",
+                        file = att,
+                    )
                 }
                 "make_video" -> {
-                    if (!app.plugins.isEnabled("agnes_media")) return ExecResult(false, "Agnes 이미지·동영상 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
+                    if (!app.plugins.isEnabled("agnes_media")) return ExecResult(false, "Agnes 동영상 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
                     if (!app.agnes.hasKey()) return ExecResult(false, "Agnes API 키가 연결되지 않았어요. 설정 → API 키의 Agnes 칸에서 연결해 주세요.")
                     val prompt = strArg("prompt", "text", "description")
                     if (prompt.isBlank()) return ExecResult(false, "동영상 프롬프트가 비어 있어요.")
@@ -1763,10 +2077,17 @@ class AgentEngine(private val app: NexusApp) {
                     if (AgnesApi.isFailed(done.status)) return ExecResult(false, "동영상 생성 실패: ${done.error.ifBlank { done.status }}")
                     val url = done.url.ifBlank { return ExecResult(false, "완성된 동영상 주소가 없어요.") }
                     val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                    val f = app.library.newFile("agnes_$ts.mp4")
-                    app.agnes.download(url, f)
-                    val item = app.library.register(f, "agnes_$ts.mp4", "Agnes AI", prompt)
-                    ExecResult(item != null, if (item != null) "동영상 생성 완료 — 라이브러리에 저장됨: ${item.name} (${sec}초, $aspect). 동영상 탭에서 편집·AI 피드백을 받을 수 있어요." else "동영상을 저장하지 못했어요.")
+                    val tmp = java.io.File(app.cacheDir, "agnes_$ts.mp4")
+                    app.agnes.download(url, tmp)
+                    val out = DeviceTools.saveBytesToOutbox(app, "agnes_$ts.mp4", tmp.readBytes(), "video/mp4")
+                    runCatching { tmp.delete() }
+                    val att = out.attachment
+                    if (!out.ok || att == null) ExecResult(false, "동영상을 저장하지 못했어요: ${out.message}")
+                    else ExecResult(
+                        true,
+                        "동영상 생성 완료 (${sec}초, $aspect). 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다: ${att.name}",
+                        file = att,
+                    )
                 }
 
                 // ── 1.0.24 예약 능력 (ScheduleStore + ScheduleAlarm) ──

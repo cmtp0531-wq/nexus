@@ -53,6 +53,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.nexus.agent.agent.AgnesApi
+import com.nexus.agent.agent.DeviceTools
+import com.nexus.agent.agent.GeneratedFileAttachment
+import com.nexus.agent.ai.NanoBananaApi
 import com.nexus.agent.agent.AgnesFeedback
 import com.nexus.agent.agent.AgnesVideoRequest
 import com.nexus.agent.agent.VideoEditMath
@@ -480,7 +483,7 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
     }
 }
 
-// ─────────────────────────── 1.0.23 이미지 탭 (Agnes 이미지 생성 + 참고 이미지 편집) ───────────────────────────
+// ─────────────────────────── 1.0.25 이미지 탭 (나노바나나 = Google Gemini 이미지 생성 + 참고 이미지 편집) ───────────────────────────
 
 @Composable
 fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
@@ -488,18 +491,22 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyVer by app.secure.version.collectAsState()
-    val hasKey = remember(keyVer) { app.agnes.hasKey() }
+    val hasKey = remember(keyVer) { app.nano.hasKey() }
     val items by app.library.items.collectAsState()
     val images = remember(items) { items.filter { it.kind == LibraryKind.IMAGE } }
+    val ver by app.settings.version.collectAsState()
 
     var prompt by remember { mutableStateOf("") }
     var ratio by remember { mutableStateOf("1:1") }
-    var size by remember { mutableStateOf("1K") }
+    var model by remember(ver) { mutableStateOf(app.settings.imageModel) }
     var refB64 by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf("") }
-    var lastImageId by remember { mutableStateOf<Long?>(null) }
+    // 1.0.25 — 만든 이미지는 보관함 탭에 자동 저장하지 않고, 다운로드 카드로 먼저 보여 준다
+    var lastFile by remember { mutableStateOf<GeneratedFileAttachment?>(null) }
+    var savedToLibrary by remember { mutableStateOf(false) }
+    var savedToDownloads by remember { mutableStateOf(false) }
 
     val pickRef = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -512,26 +519,20 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
         val p = prompt.trim()
         if (p.isEmpty()) { errorText = "이미지 프롬프트를 먼저 적어 주세요."; return }
         if (busy) return
-        busy = true; errorText = ""; statusText = "Agnes에 이미지 생성을 요청하는 중…"
-        val refs = listOfNotNull(refB64?.let { "data:image/jpeg;base64,$it" })
+        busy = true; errorText = ""; statusText = "나노바나나에 이미지 생성을 요청하는 중…"
+        val refs = listOfNotNull(refB64)
         scope.launch {
             runCatching {
-                val res = app.agnes.generateImage(p, ratio, size, refs, b64 = false)
+                val res = app.nano.generateImage(p, ratio, model, refs)
                 statusText = "이미지를 저장하는 중…"
                 val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val item = withContext(Dispatchers.IO) {
-                    if (res.b64.isNotBlank()) {
-                        val bytes = Base64.decode(res.b64, Base64.DEFAULT)
-                        app.library.addBytes(bytes, "이미지_$ts.png", "Agnes AI", p, mime = "image/png")
-                    } else {
-                        val tmp = File(context.cacheDir, "agnes_img_$ts.img")
-                        app.agnes.download(res.url, tmp)
-                        runCatching { app.library.addFile(tmp, "이미지_$ts.png", "Agnes AI", p, mime = "image/png") }
-                            .also { runCatching { tmp.delete() } }.getOrNull()
-                    }
-                } ?: error("이미지를 저장하지 못했어요.")
-                lastImageId = item.id
-                statusText = "완성! 라이브러리에 저장했어요."
+                val bytes = Base64.decode(res.imageB64, Base64.DEFAULT)
+                val ext = if (res.mime.contains("jpeg") || res.mime.contains("jpg")) "jpg" else "png"
+                val out = withContext(Dispatchers.IO) { DeviceTools.saveBytesToOutbox(context, "나노바나나_$ts.$ext", bytes, res.mime) }
+                if (!out.ok || out.attachment == null) error(out.message)
+                lastFile = out.attachment
+                savedToLibrary = false; savedToDownloads = false
+                statusText = "완성! 아래 다운로드 카드에서 [다운로드]·[열기]·[보관함에 저장]을 고를 수 있어요."
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 errorText = e.message ?: "이미지 생성에 실패했어요."
@@ -544,12 +545,12 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         ClaudePageHeader(
             "이미지",
-            "Agnes AI(agnes-image-2.5-flash)로 이미지를 만들고, 참고 이미지를 넣으면 그 사진을 바탕으로 편집해요.",
+            "나노바나나(Google Gemini)로 이미지를 만들고, 참고 이미지를 넣으면 그 사진을 바탕으로 편집해요.",
             trailing = { if (images.isNotEmpty()) Badge("${images.size}개", NexusColors.Dim) },
         )
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!hasKey) {
-                AgnesKeyGuide(go, "이미지 생성")
+                GeminiKeyGuide(go, "이미지 생성")
             } else {
                 ClaudeCard {
                     Text("새 이미지 만들기", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
@@ -563,13 +564,13 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("비율", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
-                        AgnesApi.IMAGE_RATIOS.forEach { r -> SlimChip(r, ratio == r) { ratio = r } }
+                        Text("모델", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
+                        NanoBananaApi.MODELS.forEach { m -> SlimChip(m.label, model == m.id) { model = m.id; app.settings.imageModel = m.id } }
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("화질", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
-                        AgnesApi.IMAGE_SIZES.forEach { s -> SlimChip(s, size == s) { size = s } }
+                        Text("비율", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
+                        NanoBananaApi.ASPECT_RATIOS.forEach { r -> SlimChip(r, ratio == r) { ratio = r } }
                     }
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -589,40 +590,49 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ClaudeButton(if (busy) "그리는 중…" else "생성", { generate() }, primary = true, glyph = Glyph.SPARKLE, enabled = !busy && prompt.isNotBlank())
                         if (busy) SmallSpinner(NexusColors.Mist, 14.dp)
-                        Text("Agnes AI · ${ratio} · $size", color = NexusColors.Faint, fontSize = 11.5.sp)
+                        Text("나노바나나 · ${NanoBananaApi.modelLabel(model)} · $ratio", color = NexusColors.Faint, fontSize = 11.5.sp)
                     }
                 }
             }
             if (busy || statusText.isNotBlank()) HintLine(statusText)
             if (errorText.isNotBlank()) HintLine(errorText, error = true)
 
-            val lastImage = lastImageId?.let { id -> items.firstOrNull { it.id == id } }
-            if (lastImage != null) {
-                val file = app.library.fileOf(lastImage)
+            lastFile?.let { att ->
+                val file = File(att.path)
                 ClaudeCard(padding = 12.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        GlyphIcon(Glyph.LIBRARY, NexusColors.Mist, size = 16.dp)
+                        GlyphIcon(Glyph.PHOTO, NexusColors.Mist, size = 16.dp)
                         Spacer(Modifier.width(7.dp))
-                        Text(lastImage.name, color = NexusColors.Text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Badge("라이브러리 저장됨", NexusColors.Mist)
+                        Text(att.name, color = NexusColors.Text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (savedToDownloads) Badge("저장됨", NexusColors.Green)
+                        else if (savedToLibrary) Badge("보관함 저장됨", NexusColors.Mist)
+                        else Badge(att.typeLabel(), NexusColors.Mist)
                     }
                     Spacer(Modifier.height(8.dp))
-                    ImagePreview(file, Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)))
+                    if (file.isFile) ImagePreview(file, Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)))
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ClaudeButton("공유", { if (!VideoEditor.shareFile(context, file, lastImage.mime.ifBlank { "image/png" })) activity.toast("공유할 앱이 없어요") }, compact = true, glyph = Glyph.SHARE)
-                        ClaudeButton("저장", {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ClaudeButton("다운로드", {
                             scope.launch {
-                                val msg = withContext(Dispatchers.IO) { VideoEditor.exportToDownloads(context, file) }
+                                val msg = withContext(Dispatchers.IO) { DeviceTools.downloadOutbox(context, att) }
+                                savedToDownloads = msg.startsWith("다운로드")
                                 statusText = msg
+                                activity.toast(msg)
                             }
-                        }, compact = true, glyph = Glyph.DOWNLOAD)
-                        ClaudeButton("라이브러리", { go(Screen.LIBRARY) }, compact = true, glyph = Glyph.LIBRARY)
+                        }, primary = true, compact = true, glyph = Glyph.DOWNLOAD)
+                        ClaudeButton("열기", {
+                            val (ok, msg) = DeviceTools.openOutbox(context, att)
+                            if (!ok) activity.toast(msg)
+                        }, compact = true, glyph = Glyph.PLAY)
+                        ClaudeButton("보관함에 저장", {
+                            val item = app.library.addFile(file, att.name, "나노바나나", prompt, att.mime)
+                            if (item != null) { savedToLibrary = true; activity.toast("보관함에 저장했어요") } else activity.toast("보관함에 저장하지 못했어요")
+                        }, compact = true, glyph = Glyph.LIBRARY, enabled = !savedToLibrary)
                     }
                 }
             }
 
-            val recent = images.filter { it.source.startsWith("Agnes") }.take(8)
+            val recent = images.filter { it.source.startsWith("나노바나나") || it.source.startsWith("Agnes") }.take(8)
             if (recent.isNotEmpty()) {
                 ClaudeCard {
                     Text("최근 만든 이미지", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
@@ -638,7 +648,7 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
                                     Text(img.prompt.ifBlank { img.source }, color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
                                     Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         ClaudeButton("공유", { if (!VideoEditor.shareFile(context, f, img.mime.ifBlank { "image/png" })) activity.toast("공유할 앱이 없어요") }, compact = true, glyph = Glyph.SHARE)
-                                        ClaudeButton("삭제", { app.library.delete(img.id); if (lastImageId == img.id) lastImageId = null }, compact = true, glyph = Glyph.TRASH)
+                                        ClaudeButton("삭제", { app.library.delete(img.id) }, compact = true, glyph = Glyph.TRASH)
                                     }
                                 }
                             }

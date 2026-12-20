@@ -22,3 +22,6 @@ output-metadata.json
 # OS
 .DS_Store
 Thumbs.db
+
+# Kotlin
+.kotlin/

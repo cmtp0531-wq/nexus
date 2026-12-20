@@ -91,9 +91,10 @@ object VoiceTuning {
 /**
  * 음성 출력.
  *  - 기본: 기기 내장 TTS (무료, 오프라인 가능)
- *  - 선택: ElevenLabs (설정에서 키·Voice ID·모델 ID 입력). 실패하면 자동으로 기기 TTS 로 이어서 읽는다.
+ *  - 선택: ElevenLabs / Typecast (설정에서 키·Voice ID·모델 입력). 실패하면 자동으로 기기 TTS 로 이어서 읽는다.
  *  - 1.0.22: 문장 단위로 쪼개 첫 문장부터 즉시 발화 (기기 TTS 는 QUEUE_FLUSH → QUEUE_ADD,
  *    ElevenLabs 는 문장별 요청을 미리 받아 두고 이어서 재생).
+ *  - 1.0.25: Typecast TTS(POST /v1/text-to-speech, X-API-KEY)를 같은 문장 단위 선재생 파이프라인으로 재생.
  */
 class Speaker(private val app: NexusApp) {
 
@@ -103,7 +104,8 @@ class Speaker(private val app: NexusApp) {
     private val pending = mutableListOf<Pair<String, (() -> Unit)?>>()
     private val callbacks = ConcurrentHashMap<String, () -> Unit>()
     private var player: MediaPlayer? = null
-    private var elevenJob: Job? = null
+    /** ElevenLabs / Typecast 공용 재생 작업 */
+    private var cloudJob: Job? = null
     private var seq = 0
     /** 기기 TTS 에 넣어 둔 문장 수 — 마지막 문장이 끝나야 speaking=false */
     private var queued = 0
@@ -154,10 +156,19 @@ class Speaker(private val app: NexusApp) {
         val s = app.settings
         val key = app.secure.get("key_elevenlabs")
         val chunks = VoiceTuning.splitSentences(t).ifEmpty { listOf(t) }
-        if (s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank()) {
-            speakEleven(chunks, key, s.elevenVoiceId, VoiceTuning.effectiveModel(s.elevenModelId), onDone)
-        } else {
-            main.post { speakSystemChunks(chunks, onDone) }
+        when {
+            s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank() ->
+                speakEleven(chunks, key, s.elevenVoiceId, VoiceTuning.effectiveModel(s.elevenModelId), onDone)
+            s.ttsEngine == "typecast" -> {
+                val tKey = app.secure.get(TypecastTuning.KEY_NAME)
+                if (!tKey.isNullOrBlank() && s.typecastVoiceId.isNotBlank()) {
+                    speakTypecast(chunks, tKey, onDone)
+                } else {
+                    _lastError.value = "Typecast API 키 또는 목소리가 설정되지 않아 기기 음성으로 읽어요"
+                    main.post { speakSystemChunks(chunks, onDone) }
+                }
+            }
+            else -> main.post { speakSystemChunks(chunks, onDone) }
         }
     }
 
@@ -232,7 +243,68 @@ class Speaker(private val app: NexusApp) {
                 files.forEach { runCatching { it.delete() } }
             }
         }
-        elevenJob = job
+        cloudJob = job
+    }
+
+    // ─────────── 1.0.25 — Typecast TTS (X-API-KEY, POST /v1/text-to-speech) ───────────
+
+    private suspend fun fetchTypecast(
+        text: String, key: String, voiceId: String, model: String, emotion: String, tempo: Double,
+    ): Pair<ByteArray, String> {
+        val body = TypecastTuning.requestJson(voiceId, text, model, emotion, tempo)
+        val req = Request.Builder()
+            .url(TypecastTuning.TTS_URL)
+            .header("X-API-KEY", key)
+            .header("Content-Type", "application/json")
+            .header("Accept", "audio/mpeg, audio/wav")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        return app.http.newCall(req).await().use { r ->
+            if (!r.isSuccessful) throw IllegalStateException("Typecast HTTP ${r.code}: ${r.body?.string()?.take(200)}")
+            val ct = r.header("Content-Type").orEmpty().lowercase()
+            val ext = if (ct.contains("wav")) "wav" else "mp3"
+            (r.body?.bytes() ?: ByteArray(0)) to ext
+        }
+    }
+
+    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
+    private fun speakTypecast(chunks: List<String>, key: String, onDone: (() -> Unit)?) {
+        val s = app.settings
+        val voiceId = s.typecastVoiceId
+        val model = s.typecastModel
+        val emotion = s.typecastEmotion
+        val tempo = s.speechRate.toDouble().coerceIn(0.5, 2.0)
+        val job = app.appScope.launch {
+            val files = mutableListOf<File>()
+            try {
+                coroutineScope {
+                    var prefetched: Deferred<Pair<ByteArray, String>>? = async { fetchTypecast(chunks[0], key, voiceId, model, emotion, tempo) }
+                    var played = 0
+                    for (i in chunks.indices) {
+                        val (bytes, ext) = prefetched!!.await()
+                        prefetched = if (i + 1 < chunks.size) async { fetchTypecast(chunks[i + 1], key, voiceId, model, emotion, tempo) } else null
+                        if (bytes.isEmpty()) continue
+                        val f = File(app.cacheDir, "tts_tc_${System.currentTimeMillis()}_$i.$ext")
+                        f.writeBytes(bytes)
+                        files += f
+                        playFile(f, isLast = i == chunks.lastIndex)
+                        played++
+                        if (i == chunks.lastIndex) _speaking.value = false
+                    }
+                    if (played == 0) throw IllegalStateException("Typecast 빈 응답")
+                }
+                _lastError.value = ""
+                withContext(Dispatchers.Main) { onDone?.invoke() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _lastError.value = "Typecast 실패 → 기기 음성으로 대신 읽음: ${e.message}"
+                withContext(Dispatchers.Main) { speakSystemChunks(chunks, onDone) }
+            } finally {
+                files.forEach { runCatching { it.delete() } }
+            }
+        }
+        cloudJob = job
     }
 
     private suspend fun playFile(f: File, isLast: Boolean) = suspendCancellableCoroutine<Unit> { cont ->
@@ -271,8 +343,8 @@ class Speaker(private val app: NexusApp) {
     }
 
     fun stop() {
-        elevenJob?.cancel()
-        elevenJob = null
+        cloudJob?.cancel()
+        cloudJob = null
         main.post {
             runCatching { player?.stop() }
             player?.release(); player = null
@@ -294,6 +366,19 @@ class Speaker(private val app: NexusApp) {
             if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}: ${text.take(200)}")
             val arr = JSONObject(text).optJSONArray("voices") ?: JSONArray()
             (0 until arr.length()).map { val v = arr.getJSONObject(it); v.optString("voice_id") to v.optString("name") }
+        }
+    }
+
+    // ─────────── 1.0.25 — Typecast 목소리 목록 (GET /v3/voices?model=…, X-API-KEY) ───────────
+
+    suspend fun typecastVoices(model: String = TypecastTuning.DEFAULT_MODEL): List<TypecastVoice> {
+        val key = app.secure.get(TypecastTuning.KEY_NAME)
+        if (key.isNullOrBlank()) throw IllegalStateException("Typecast API 키가 없습니다")
+        val req = Request.Builder().url(TypecastTuning.voicesUrl(model)).header("X-API-KEY", key).get().build()
+        return app.http.newCall(req).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Typecast HTTP ${r.code}: ${text.take(200)}")
+            TypecastTuning.parseVoices(text)
         }
     }
 

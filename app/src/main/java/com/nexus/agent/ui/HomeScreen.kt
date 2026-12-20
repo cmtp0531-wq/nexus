@@ -83,6 +83,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -98,6 +99,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.AgentState
 import com.nexus.agent.agent.ChatAttachment
 import com.nexus.agent.agent.ChatItem
@@ -106,13 +108,20 @@ import com.nexus.agent.agent.CodingStep
 import com.nexus.agent.agent.DeepOpinion
 import com.nexus.agent.agent.DeepStep
 import com.nexus.agent.agent.DeepThink
+import com.nexus.agent.agent.DeviceTools
+import com.nexus.agent.agent.GeneratedFileAttachment
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Role
 import com.nexus.agent.agent.WebAnswer
 import com.nexus.agent.agent.WebSource
+import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.StepLog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -124,10 +133,10 @@ internal val workspaceItems = listOf(
     WorkspaceItem(Screen.LIBRARY, "라이브러리", "자료·이미지·동영상·문서 보관", Glyph.LIBRARY),
     WorkspaceItem(Screen.ARTIFACTS, "아티팩트 보관함", "코딩 결과물 미리보기·편집", Glyph.ARTIFACT),
     WorkspaceItem(Screen.VIDEO, "동영상", "Agnes AI 생성 · 편집 · AI 피드백", Glyph.VIDEO),
-    WorkspaceItem(Screen.IMAGE, "이미지", "Agnes AI 이미지 생성 · 편집", Glyph.PHOTO),
+    WorkspaceItem(Screen.IMAGE, "이미지", "나노바나나(Google Gemini) 이미지 생성 · 편집", Glyph.PHOTO),
     // `</> 코딩` — 누르면 편집기가 아니라 코딩 능력이 켜진 새 일반 채팅이 열린다
     WorkspaceItem(Screen.CODE, "코딩", "코딩 능력이 켜진 새 채팅", Glyph.CODE),
-    WorkspaceItem(Screen.AGENT, "에이전트", "화면 조작·권한·동작 설정", Glyph.AGENT),
+    WorkspaceItem(Screen.AGENT, "에이전트", "제미나이 Gem처럼 역할·성격·참고자료·권한", Glyph.AGENT),
     WorkspaceItem(Screen.CLOUD, "원격 조종", "다른 기기 연결과 제어", Glyph.REMOTE),
     WorkspaceItem(Screen.PLUGINS, "플러그인", "기본 능력·확장 도구 켜고 끄기", Glyph.PLUGIN),
 )
@@ -146,6 +155,10 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
         val pid = sessions.firstOrNull { it.id == activeSessionId }?.projectId
         projects.firstOrNull { it.id == pid }?.name.orEmpty()
     }
+    // 1.0.25 — 현재 대화방에 연결된 커스텀 에이전트(Gem) 배지
+    val gems by app.gems.items.collectAsState()
+    val activeGemId = sessions.firstOrNull { it.id == activeSessionId }?.gemId
+    val activeGem = remember(gems, activeGemId) { gems.firstOrNull { it.id == activeGemId } }
     val connected by NexusAccessibilityService.connected.collectAsState()
     val activeModel by app.router.active.collectAsState()
     val listening by activity.listening
@@ -240,6 +253,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
                     ChatColumn(
                         activity = activity,
+                        sessionId = activeSessionId ?: 0L,
                         chat = chat,
                         state = state,
                         activeModel = activeModel,
@@ -250,7 +264,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         onRemoveAttachment = { a -> attachments = attachments - a },
                         onPickAttachment = {
                             toolsOpen = false
-                            runCatching { filePicker.launch(arrayOf("image/*", "text/*", "application/json", "application/javascript", "text/html", "text/css")) }
+                            runCatching { filePicker.launch(arrayOf("*/*")) } // 1.0.25 — 모든 파일 형식 첨부 가능
                         },
                         listening = listening,
                         agentName = agentName,
@@ -265,6 +279,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         onCall = { openCall() },
                         onTools = { toolsOpen = true },
                         go = go,
+                        gems = gems,
+                        activeGem = activeGem,
+                        onSelectGem = { gemId -> app.agent.setActiveGem(gemId) },
                     )
                 }
             }
@@ -329,7 +346,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     // 1.0.24 — `+` 시트는 딱 6개만: 사진·파일 첨부 · 깊게 생각하기 · 코딩 · 이미지 만들기 · 동영상 만들기 · 예약하기
                     ToolRow(Glyph.ATTACH, "사진 · 파일 첨부", "사진은 눈으로 보고, 글 파일은 내용을 읽어요") {
                         toolsOpen = false
-                        runCatching { filePicker.launch(arrayOf("image/*", "text/*", "application/json", "application/javascript", "text/html", "text/css")) }
+                        runCatching { filePicker.launch(arrayOf("*/*")) } // 1.0.25 — 모든 파일 형식 첨부 가능
                     }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     Text(
@@ -339,7 +356,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     AbilityToggleRow(Glyph.DEEP, "깊게 생각하기", "여러 AI가 병렬로 분석하고 하나로 종합해요", deepThink) { app.settings.deepThink = !deepThink }
                     AbilityToggleRow(Glyph.CODE, "코딩", "요구사항 분석 → 설계 → 코드 → 아티팩트", codingMode) { app.settings.codingMode = !codingMode }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
-                    ToolRow(Glyph.PHOTO, "이미지 만들기", "Agnes AI로 이미지 생성 · 편집") { toolsOpen = false; go(Screen.IMAGE) }
+                    ToolRow(Glyph.PHOTO, "이미지 만들기", "나노바나나(Google Gemini)로 이미지 생성 · 편집") { toolsOpen = false; go(Screen.IMAGE) }
                     ToolRow(Glyph.VIDEO, "동영상 만들기", "Agnes AI로 동영상 생성 · 편집 · AI 피드백") { toolsOpen = false; go(Screen.VIDEO) }
                     ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
                 }
@@ -376,6 +393,7 @@ private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Un
 @Composable
 private fun ChatColumn(
     activity: MainActivity,
+    sessionId: Long,
     chat: List<ChatItem>,
     state: AgentState,
     activeModel: String,
@@ -398,12 +416,25 @@ private fun ChatColumn(
     onCall: () -> Unit,
     onTools: () -> Unit,
     go: (Screen) -> Unit,
+    gems: List<AgentGem>,
+    activeGem: AgentGem?,
+    onSelectGem: (String?) -> Unit,
 ) {
     val app = activity.app
-    val listState = rememberLazyListState()
-    LaunchedEffect(chat.size) { if (chat.isNotEmpty()) listState.animateScrollToItem(chat.lastIndex) }
+    // 1.0.25 — 채팅방에 들어가거나 세션을 바꿔도 맨 위가 아니라 '가장 최근 메시지(맨 아래)' 위치에서 바로 시작한다
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = chat.lastIndex.coerceAtLeast(0))
+    LaunchedEffect(sessionId) {
+        // 세션 전환·재진입: 애니메이션 없이 즉시 현재 대화 위치(맨 아래)로 점프
+        if (chat.isNotEmpty()) listState.scrollToItem(chat.lastIndex)
+    }
+    LaunchedEffect(chat.size) {
+        // 새 메시지가 도착할 때만 부드럽게 내려간다
+        if (chat.isNotEmpty()) listState.animateScrollToItem(chat.lastIndex)
+    }
 
     Column(Modifier.fillMaxSize()) {
+        // 1.0.25 — 채팅 상단 헤더: 현재 활성 에이전트 이름 배지 (클릭하면 전환·해제)
+        GemHeaderRow(gems = gems, activeGem = activeGem, running = state.running, onSelect = onSelectGem, onManage = { go(Screen.AGENT) })
         if (!started) {
             WelcomeView(Modifier.weight(1f).fillMaxWidth()) { prompt -> app.agent.submit(prompt) }
         } else {
@@ -414,7 +445,7 @@ private fun ChatColumn(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 itemsIndexed(chat, key = { i, it -> "$i-${it.time}" }) { idx, item ->
-                    Box(Modifier.animateItem()) {
+                    Box(Modifier.animateItem(fadeInSpec = tween(260, easing = NexusMotion.EaseOut), placementSpec = NexusMotion.easeOut(260))) {
                         Bubble(
                             item = item,
                             agentName = agentName,
@@ -543,7 +574,9 @@ private fun ChatColumn(
                     ) {
                         GlyphIcon(if (a.imageJpegB64 != null) Glyph.CAMERA else Glyph.ATTACH, NexusColors.Dim, size = 13.dp)
                         Spacer(Modifier.width(6.dp))
-                        Text(a.name.take(24), color = NexusColors.Text, fontSize = 12.sp, maxLines = 1)
+                        // 1.0.25 — 긴 첨부 텍스트는 UI에 다 펼치지 않고 '파일명 · 123,456자' 배지로 가볍게 보여 준다
+                        val chipLabel = a.name.take(24) + if (!a.text.isNullOrEmpty()) " · " + java.lang.String.format(java.util.Locale.US, "%,d", a.text!!.length) + "자" else if (a.imageJpegB64 != null) " · 사진" else ""
+                        Text(chipLabel, color = NexusColors.Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.width(4.dp))
                         Box(
                             Modifier.size(22.dp).clip(CircleShape).bouncyClick { onRemoveAttachment(a) },
@@ -569,6 +602,84 @@ private fun ChatColumn(
             onCall = onCall,
             onTools = onTools,
         )
+    }
+}
+
+/** 1.0.25 — 채팅 상단 에이전트(Gem) 배지: 현재 활성 에이전트 이름·켜진 권한 · 클릭하면 전환/해제 */
+@Composable
+private fun GemHeaderRow(
+    gems: List<AgentGem>,
+    activeGem: AgentGem?,
+    running: Boolean,
+    onSelect: (String?) -> Unit,
+    onManage: () -> Unit,
+) {
+    if (gems.isEmpty() && activeGem == null) return
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            Row(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(if (activeGem != null) Color(0xFF242429) else Color.Transparent)
+                    .bouncyClick(enabled = !running) { open = true }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(Glyph.AGENT, if (activeGem != null) NexusColors.Mist else NexusColors.Faint, size = 13.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (activeGem != null) "에이전트 · ${activeGem.name}" else "에이전트 선택",
+                    color = if (activeGem != null) NexusColors.Text else NexusColors.Dim,
+                    fontSize = 12.sp, fontWeight = if (activeGem != null) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(3.dp))
+                GlyphIcon(Glyph.DOWN, NexusColors.Faint, size = 11.dp)
+            }
+            DropdownMenu(
+                expanded = open, onDismissRequest = { open = false },
+                shape = RoundedCornerShape(16.dp), containerColor = Color(0xFF1F1F23),
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("해제 (기본 NOX)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("에이전트 역할 없이 일반 대화", fontSize = 11.sp, color = NexusColors.Dim)
+                        }
+                    },
+                    trailingIcon = { if (activeGem == null) GlyphIcon(Glyph.CHECK, NexusColors.Mist, size = 15.dp) },
+                    onClick = { onSelect(null); open = false },
+                )
+                gems.forEach { g ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(g.name, fontSize = 14.sp)
+                                if (g.description.isNotBlank()) Text(g.description.take(44), fontSize = 11.sp, color = NexusColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        },
+                        trailingIcon = { if (activeGem?.id == g.id) GlyphIcon(Glyph.CHECK, NexusColors.Mist, size = 15.dp) },
+                        onClick = { onSelect(g.id); open = false },
+                    )
+                }
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusColors.Hairline))
+                DropdownMenuItem(
+                    text = { Text("에이전트 만들기 · 편집", fontSize = 13.sp, color = NexusColors.Dim) },
+                    onClick = { open = false; onManage() },
+                )
+            }
+        }
+        if (activeGem != null) {
+            Spacer(Modifier.width(8.dp))
+            val labels = activeGem.permissions.enabledLabels()
+            Text(
+                if (labels.isEmpty()) "권한 없음" else labels.joinToString(" · "),
+                color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
@@ -673,6 +784,8 @@ private fun Bubble(
                 }
                 if (item.sources.isNotEmpty()) SourceCard(item.sources)
                 if (item.deepOpinions.isNotEmpty()) DeepOpinionCard(item.deepOpinions)
+                // 1.0.25 — 생성된 문서·이미지·파일은 보관함에 자동 저장하지 않고 채팅에 다운로드 카드로 띄운다
+                item.generatedFiles.forEach { att -> GeneratedFileCard(att) }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     MiniAction(Glyph.COPY, "복사") {
@@ -689,6 +802,74 @@ private fun Bubble(
                     item.text, color = NexusColors.Dim, fontSize = 12.5.sp, textAlign = TextAlign.Center,
                     lineHeight = 18.sp, modifier = Modifier.widthIn(max = 560.dp).padding(vertical = 2.dp),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 1.0.25 — 채팅 파일 다운로드 첨부 카드.
+ * [다운로드] → MediaStore.Downloads 의 Download/NOX/ 에 실제 저장 + 토스트,
+ * [열기] → FileProvider 로 기본 뷰어에서 열기,
+ * [보관함에 저장] → 사용자가 원할 때만 라이브러리 탭에 저장.
+ */
+@Composable
+private fun GeneratedFileCard(att: GeneratedFileAttachment) {
+    val context = LocalContext.current
+    val app = context.applicationContext as? NexusApp
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var savedToDownloads by remember(att.path) { mutableStateOf(false) }
+    var savedToLibrary by remember(att.path) { mutableStateOf(false) }
+    val glyph = when (att.kind) {
+        "image" -> Glyph.PHOTO
+        "video" -> Glyph.VIDEO
+        "document" -> Glyph.DOC
+        else -> Glyph.ATTACH
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(top = 10.dp)
+            .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.05f, radius = 14.dp, elevation = 3.dp)
+            .clip(RoundedCornerShape(14.dp)).background(Color(0xFF1B1B1F))
+            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(14.dp)).padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(NexusColors.Panel2),
+                contentAlignment = Alignment.Center,
+            ) { GlyphIcon(glyph, NexusColors.Mist, size = 17.dp) }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(att.name, color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(att.metaLine(), color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 1.dp))
+            }
+            if (savedToDownloads) Badge("저장됨", NexusColors.Green)
+            else if (savedToLibrary) Badge("보관함 저장됨", NexusColors.Mist)
+        }
+        Spacer(Modifier.height(9.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            CardAction("다운로드", glyph = Glyph.DOWNLOAD, primary = true) {
+                scope.launch {
+                    val msg = withContext(Dispatchers.IO) { DeviceTools.downloadOutbox(context, att) }
+                    if (msg.startsWith("다운로드")) savedToDownloads = true
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            CardAction("열기", glyph = Glyph.PLAY) {
+                val (ok, msg) = DeviceTools.openOutbox(context, att)
+                if (!ok) android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            CardAction("보관함에 저장", glyph = Glyph.LIBRARY) {
+                val lib = app?.library
+                scope.launch {
+                    // 1.0.25 — 파일 복사·색인은 IO 스레드에서 (버튼 클릭 렉 방지)
+                    val item = withContext(Dispatchers.IO) { lib?.addFile(File(att.path), att.name, "채팅 결과물", mime = att.mime) }
+                    if (item != null) {
+                        savedToLibrary = true
+                        android.widget.Toast.makeText(context, "보관함에 저장했어요", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        android.widget.Toast.makeText(context, "보관함에 저장하지 못했어요", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
@@ -1022,6 +1203,9 @@ private fun InputBar(
     val shape = RoundedCornerShape(24.dp)
     Row(
         Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 46.dp)
+            // 1.0.25 — 캡슐 입력창에 은은한 글로우 + 포커스 시 부드럽게 밝아지는 빛
+            .glow(NexusColors.Mist, radius = 18.dp, corner = 24.dp, alpha = 0.06f + borderAlpha * 0.4f)
+            .shadow(if (focused) 6.dp else 3.dp, shape, ambientColor = NexusColors.Mist.copy(alpha = 0.16f + borderAlpha), spotColor = Color.Black.copy(alpha = 0.3f))
             .clip(shape).background(Color(0xFF1F1F23))
             .border(0.8.dp, NexusColors.Mist.copy(alpha = borderAlpha), shape)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
@@ -1119,7 +1303,9 @@ private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
 private fun CardAction(text: String, glyph: Glyph? = null, primary: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Row(
-        Modifier.clip(shape).background(if (primary) NexusColors.Mist else Color.Transparent)
+        Modifier
+            .glow(NexusColors.Mist, radius = 10.dp, corner = 24.dp, alpha = if (primary) 0.22f else 0f)
+            .clip(shape).background(if (primary) NexusColors.Mist else Color.Transparent)
             .bouncyClick(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

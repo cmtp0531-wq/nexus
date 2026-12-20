@@ -4,12 +4,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 1.0.23 — Agnes AI 단일 미디어 엔진 (동영상 agnes-video-2.5-flash · 이미지 agnes-image-2.5-flash).
- * 다른 동영상 AI(Zhipu·Kling 등)는 넣지 않고 Agnes AI 하나로 통일한다.
+ * 1.0.25 — Agnes AI 는 동영상(agnes-video-2.5-flash)만 담당한다.
+ * 이미지 생성은 Agnes 를 쓰지 않고 무조건 나노바나나(Google Gemini, [com.nexus.agent.ai.NanoBananaClient])로 만든다.
  *
  * - 동영상 생성: POST https://apihub.agnes-ai.com/v1/videos
  * - 동영상 조회: GET  https://apihub.agnes-ai.com/agnesapi?video_id=<VIDEO_ID>&model_name=agnes-video-2.5-flash
- * - 이미지 생성: POST https://apihub.agnes-ai.com/v1/images/generations
  * 이 파일은 Android 의존성이 없는 순수 요청/응답 해석 로직이라 단위 테스트로 그대로 검증한다.
  */
 enum class VideoMode(val api: String, val label: String, val hint: String) {
@@ -43,25 +42,15 @@ data class AgnesTask(
     val seconds: String = "",
 )
 
-data class AgnesImageResult(
-    val url: String = "",
-    val b64: String = "",
-    val revisedPrompt: String = "",
-)
-
 object AgnesApi {
     const val KEY_NAME = "key_agnes"
     const val BASE = "https://apihub.agnes-ai.com"
     const val VIDEOS_URL = "$BASE/v1/videos"
-    const val IMAGES_URL = "$BASE/v1/images/generations"
     const val VIDEO_MODEL = "agnes-video-2.5-flash"
-    const val IMAGE_MODEL = "agnes-image-2.5-flash"
     const val VIDEO_SIZE = "720P"
     const val KEY_URL = "https://platform.agnes-ai.com/"
 
     val ASPECTS = listOf("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
-    val IMAGE_RATIOS = listOf("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9")
-    val IMAGE_SIZES = listOf("1K", "2K")
     const val SECONDS_MIN = 4
     const val SECONDS_MAX = 12
 
@@ -135,44 +124,6 @@ object AgnesApi {
     fun isDone(status: String): Boolean = status.lowercase() in setOf("completed", "succeeded", "success", "done", "finished")
     fun isFailed(status: String): Boolean = status.lowercase() in setOf("failed", "error", "cancelled", "canceled", "expired")
 
-    /** POST /v1/images/generations 요청 본문. size 는 1K/2K 티어 + ratio 조합, response_format 은 extra_body 안에 넣는다. */
-    fun imageRequestJson(
-        prompt: String,
-        ratio: String = "1:1",
-        size: String = "1K",
-        refImages: List<String> = emptyList(),
-        b64: Boolean = false,
-    ): String {
-        val o = JSONObject()
-            .put("model", IMAGE_MODEL)
-            .put("prompt", prompt.trim())
-            .put("n", 1)
-            .put("size", if (size in IMAGE_SIZES) size else "1K")
-            .put("ratio", if (ratio in IMAGE_RATIOS) ratio else "1:1")
-        val refs = refImages.map { it.trim() }.filter { it.isNotEmpty() }.take(4)
-        val extra = JSONObject()
-        if (refs.isNotEmpty()) {
-            extra.put("image", JSONArray(refs))
-            extra.put("response_format", if (b64) "b64_json" else "url")
-        } else {
-            o.put("return_base64", b64)
-        }
-        if (extra.length() > 0) o.put("extra_body", extra)
-        return o.toString()
-    }
-
-    /** 이미지 생성 응답 해석: data[0].url 또는 data[0].b64_json */
-    fun parseImageResponse(body: String): AgnesImageResult {
-        val o = runCatching { JSONObject(body.trim()) }.getOrNull() ?: return AgnesImageResult()
-        val d = o.optJSONArray("data")?.optJSONObject(0)
-        val url = d?.optString("url")?.trim()?.takeIf { it.startsWith("http") && it != "null" }
-            ?: o.optString("url").trim().takeIf { it.startsWith("http") }.orEmpty()
-        val b64 = d?.optString("b64_json")?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
-            ?: o.optString("b64_json").trim().takeIf { it.isNotEmpty() && it != "null" }.orEmpty()
-        val revised = d?.optString("revised_prompt")?.trim()?.takeIf { it.isNotEmpty() && it != "null" }.orEmpty()
-        return AgnesImageResult(url, b64, revised)
-    }
-
     /** HTTP 오류 본문을 사람이 읽을 수 있는 안내 문장으로 바꾼다. */
     fun errorMessage(code: Int, body: String): String {
         val parsed = runCatching { JSONObject(body.trim()) }.getOrNull()
@@ -196,8 +147,8 @@ object AgnesApi {
         }
     }
 
-    /** 사용자에게 보여 줄 무료 한도 안내 (2026-12 기준 문서) */
+    /** 사용자에게 보여 줄 무료 한도 안내 (2026-12 기준 문서) — Agnes 는 이제 동영상 전용 */
     const val FREE_NOTE =
-        "agnes-video-2.5-flash · agnes-image-2.5-flash — 무료 체험 기간에는 \$0 로 쓸 수 있어요. " +
-            "동영상은 4~12초 · 720P, 하루 한도는 24시간 기준으로 초기화돼요. 같은 키로 이미지도 만들 수 있어요."
+        "agnes-video-2.5-flash — 무료 체험 기간에는 \$0 로 쓸 수 있어요. " +
+            "동영상은 4~12초 · 720P, 하루 한도는 24시간 기준으로 초기화돼요. 이미지 생성은 나노바나나(Google Gemini)가 맡아요."
 }

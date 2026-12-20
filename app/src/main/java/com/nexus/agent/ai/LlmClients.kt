@@ -20,7 +20,8 @@ data class LlmRequest(
     val user: String,
     val imagesJpegB64: List<String> = emptyList(),
     val temperature: Double = 0.2,
-    val maxTokens: Int = 4096,
+    /** 1.0.25 — 조사·설명 응답이 중간에 잘리지 않게 기본 출력 토큰을 8192 로 넓혔다 */
+    val maxTokens: Int = 8192,
     val json: Boolean = true,
     /** true 면 모델의 '생각' 단계를 최소로 줄여 응답을 빠르게 받는다 (Gemini thinkingLevel, gpt-oss reasoning_effort). */
     val fast: Boolean = true,
@@ -290,6 +291,8 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
         val mergeSystem: Boolean = false,
         val dropImages: Boolean = false,
         val noTemperature: Boolean = false,
+        /** 1.0.25 — max_tokens 8192 를 거부(400)하는 모델을 위한 작은 토큰 폴백 */
+        val smallTokens: Boolean = false,
     )
 
     private val memo = java.util.concurrent.ConcurrentHashMap<String, Variant>()
@@ -323,6 +326,8 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
         out += Variant(false, false, mergeSystem = true, dropImages = img)
         // 6) temperature 거부 대응: 생략
         out += Variant(false, false, mergeSystem = true, dropImages = img, noTemperature = true)
+        // 7) 1.0.25 — 큰 max_tokens(8192)를 거부하는 모델 대응: 2048 로 낮춰 다시 보낸다
+        if (req.maxTokens > 2048) out += Variant(false, false, mergeSystem = true, dropImages = img, noTemperature = true, smallTokens = true)
         // 이미지가 없을 때도 json 만 끄고 system 은 유지하는 단계는 위 4번에 포함된다
         return out.distinct()
     }
@@ -375,8 +380,8 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
         val body = JSONObject()
             .put("model", model)
             .put("messages", messages)
-            // 일부 모델이 큰 max_tokens(4096)나 이상한 temperature 를 400 으로 거부한다 — 안전한 값으로 제한
-            .put("max_tokens", req.maxTokens.coerceIn(64, 2048))
+            // 1.0.25 — 조사·설명 응답이 잘리지 않게 8192 까지 허용한다. 이 값을 거부하는 모델은 smallTokens 단계(2048)로 내려간다
+            .put("max_tokens", if (v.smallTokens) req.maxTokens.coerceIn(64, 2048) else req.maxTokens.coerceIn(64, 8192))
         if (!v.noTemperature) body.put("temperature", req.temperature.coerceIn(0.0, 1.0))
         if (json) body.put("response_format", JSONObject().put("type", "json_object"))
         if (v.reasoning) reasoningParams(p, model)?.forEach { (k, value) -> body.put(k, value) }

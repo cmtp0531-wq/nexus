@@ -143,10 +143,32 @@ class Settings(context: Context) {
         get() = p.getBoolean("continuous_voice", false)
         set(v) { p.edit().putBoolean("continuous_voice", v).apply(); bump() }
 
-    /** "system" (기기 TTS) | "elevenlabs" */
+    /** "system" (기기 TTS) | "elevenlabs" | "typecast" */
     var ttsEngine: String
         get() = p.getString("tts_engine", "system") ?: "system"
         set(v) { p.edit().putString("tts_engine", v).apply(); bump() }
+
+    // ───────── 1.0.25 — Typecast TTS 설정 ─────────
+
+    /** Typecast 목소리 id (직접 입력하거나 목록에서 선택) */
+    var typecastVoiceId: String
+        get() = p.getString("typecast_voice_id", "") ?: ""
+        set(v) { p.edit().putString("typecast_voice_id", v.trim().take(80)).apply(); bump() }
+
+    /** 목록에서 고른 목소리의 표시 이름 (예: 발키리) */
+    var typecastVoiceName: String
+        get() = p.getString("typecast_voice_name", "") ?: ""
+        set(v) { p.edit().putString("typecast_voice_name", v.trim().take(60)).apply(); bump() }
+
+    /** Typecast 모델: ssfm-v30 (기본) | ssfm-v31 */
+    var typecastModel: String
+        get() = com.nexus.agent.voice.TypecastTuning.effectiveModel(p.getString("typecast_model", com.nexus.agent.voice.TypecastTuning.DEFAULT_MODEL))
+        set(v) { p.edit().putString("typecast_model", com.nexus.agent.voice.TypecastTuning.effectiveModel(v)).apply(); bump() }
+
+    /** Typecast 감정 프리셋: normal · happy · sad · angry · whisper · toneup · tonedown */
+    var typecastEmotion: String
+        get() = com.nexus.agent.voice.TypecastTuning.effectiveEmotion(p.getString("typecast_emotion", com.nexus.agent.voice.TypecastTuning.DEFAULT_EMOTION))
+        set(v) { p.edit().putString("typecast_emotion", com.nexus.agent.voice.TypecastTuning.effectiveEmotion(v)).apply(); bump() }
 
     var elevenVoiceId: String
         get() = p.getString("eleven_voice", "") ?: ""
@@ -166,6 +188,13 @@ class Settings(context: Context) {
     var deepThink: Boolean
         get() = p.getBoolean("deep_think", false)
         set(v) { p.edit().putBoolean("deep_think", v).apply(); bump() }
+
+    /** 1.0.25 — 이미지 생성(나노바나나)에 쓸 Google Gemini 이미지 모델 ID (기본 gemini-2.5-flash-image) */
+    var imageModel: String
+        get() = p.getString("image_model", com.nexus.agent.ai.NanoBananaApi.DEFAULT_MODEL)
+            ?.trim()?.ifEmpty { com.nexus.agent.ai.NanoBananaApi.DEFAULT_MODEL }
+            ?: com.nexus.agent.ai.NanoBananaApi.DEFAULT_MODEL
+        set(v) { p.edit().putString("image_model", com.nexus.agent.ai.NanoBananaApi.validModel(v)).apply(); bump() }
 
     var speechRate: Float
         get() = p.getFloat("speech_rate", 1.05f)

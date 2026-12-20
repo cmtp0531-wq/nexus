@@ -3,17 +3,23 @@ package com.nexus.agent.agent
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.LocationManager
 import android.provider.ContactsContract
 import com.nexus.agent.ai.await
+import com.nexus.agent.data.PluginDef
+import com.nexus.agent.data.PluginRegistry
 import com.nexus.agent.data.RepeatMode
 import com.nexus.agent.data.Schedule
 import com.nexus.agent.data.ScheduleMath
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Calendar
@@ -201,6 +207,541 @@ object GitHubApi {
             http.newCall(rb.get().build()).await().use { r -> if (!r.isSuccessful) null else r.body?.string() }
         }.getOrNull() ?: return null
         return if (repo != null) parseRepoSummary(body) else parseSearchSummary(body)
+    }
+}
+
+/**
+ * 1.0.25 — GitHub 실제 편집 도구.
+ *  - github_edit : PUT /repos/{owner}/{repo}/contents/{path} — 파일 생성/수정 커밋 (기존 SHA 자동 조회)
+ *  - github_issue: POST /repos/{owner}/{repo}/issues — 이슈 작성
+ * 요청 빌더는 순수 JSONObject 라 단위 테스트로 검증한다.
+ */
+object GitHubEditApi {
+    const val API = "https://api.github.com"
+    private const val JSON_TYPE = "application/json; charset=utf-8"
+    private const val UA = "NOX-Android"
+
+    fun encodePath(path: String): String =
+        path.trim().trimStart('/').split('/').filter { it.isNotEmpty() }
+            .joinToString("/") { seg -> URLEncoder.encode(seg, "UTF-8").replace("+", "%20") }
+
+    fun repoOf(text: String): String? = GitHubApi.repoOf(text)
+
+    fun contentsUrl(repo: String, path: String): String =
+        "$API/repos/${repo.trim()}/contents/${encodePath(path)}"
+
+    fun putContentsUrl(repo: String, path: String): String = contentsUrl(repo, path)
+
+    /** PUT /contents/{path} 본문 — content 는 Base64(줄바꿈 없음), 기존 파일 수정이면 sha 포함 */
+    fun putContentsJson(message: String, contentBase64: String, sha: String? = null, branch: String? = null): String {
+        val o = JSONObject()
+            .put("message", message.trim().ifBlank { "NOX: update file" })
+            .put("content", contentBase64.trim())
+        sha?.trim()?.takeIf { it.isNotEmpty() }?.let { o.put("sha", it) }
+        branch?.trim()?.takeIf { it.isNotEmpty() }?.let { o.put("branch", it) }
+        return o.toString()
+    }
+
+    fun issueUrl(repo: String): String = "$API/repos/${repo.trim()}/issues"
+
+    fun issueJson(title: String, body: String, labels: List<String> = emptyList(), assignees: List<String> = emptyList()): String {
+        val o = JSONObject().put("title", title.trim().take(256)).put("body", body.trim())
+        if (labels.isNotEmpty()) {
+            val a = JSONArray(); labels.map { it.trim() }.filter { it.isNotEmpty() }.forEach { a.put(it) }
+            o.put("labels", a)
+        }
+        if (assignees.isNotEmpty()) {
+            val a = JSONArray(); assignees.map { it.trim() }.filter { it.isNotEmpty() }.forEach { a.put(it) }
+            o.put("assignees", a)
+        }
+        return o.toString()
+    }
+
+    private fun auth(token: String) = token.trim()
+
+    /** 기존 파일의 blob SHA 조회 (없는 파일이면 null → 새 파일 생성) */
+    suspend fun getFileSha(http: OkHttpClient, token: String, repo: String, path: String, branch: String? = null): String? {
+        val url = contentsUrl(repo, path) + (branch?.trim()?.takeIf { it.isNotEmpty() }?.let { "?ref=" + URLEncoder.encode(it, "UTF-8") } ?: "")
+        val rb = Request.Builder().url(url)
+            .header("Accept", "application/vnd.github+json").header("User-Agent", UA)
+            .header("Authorization", "Bearer ${auth(token)}")
+        http.newCall(rb.get().build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (r.code == 404) return null
+            if (!r.isSuccessful) throw IllegalStateException("GitHub 조회 HTTP ${r.code}: ${text.take(200)}")
+            return runCatching { JSONObject(text).optString("sha").trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    /** 파일 생성/수정 커밋. 성공하면 사람이 읽는 요약 문장을 돌려준다. */
+    suspend fun putFile(
+        http: OkHttpClient, token: String, repo: String, path: String, content: String,
+        message: String, shaIn: String? = null, branch: String? = null,
+    ): String {
+        if (token.isBlank()) throw IllegalStateException("GitHub 토큰이 필요합니다. 플러그인 → GitHub에서 토큰을 연결해 주세요.")
+        val cleanRepo = repo.trim().trim('/')
+        if (!cleanRepo.contains('/')) throw IllegalStateException("repo 는 owner/repo 형식이어야 합니다.")
+        val cleanPath = path.trim().trimStart('/')
+        if (cleanPath.isBlank()) throw IllegalStateException("수정할 파일 경로가 비어 있습니다.")
+        val sha = shaIn?.trim()?.takeIf { it.isNotEmpty() } ?: getFileSha(http, token, cleanRepo, cleanPath, branch)
+        val b64 = android.util.Base64.encodeToString(content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val body = putContentsJson(message, b64, sha, branch)
+        val rb = Request.Builder().url(putContentsUrl(cleanRepo, cleanPath))
+            .header("Accept", "application/vnd.github+json").header("User-Agent", UA)
+            .header("Authorization", "Bearer ${auth(token)}")
+            .put(body.toRequestBody(JSON_TYPE.toMediaType()))
+        return http.newCall(rb.build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("GitHub 편집 HTTP ${r.code}: ${text.take(200)}")
+            val o = runCatching { JSONObject(text) }.getOrNull()
+            val commit = o?.optJSONObject("commit")?.optString("sha").orEmpty().take(7)
+            val html = o?.optJSONObject("content")?.optString("html_url").orEmpty()
+            "GitHub 파일 ${if (sha == null) "생성" else "수정"} 완료: $cleanRepo/$cleanPath (커밋 ${commit.ifBlank { "?" }})" +
+                (if (html.isNotBlank()) " · $html" else "")
+        }
+    }
+
+    /** 이슈 작성. 성공하면 번호와 주소를 돌려준다. */
+    suspend fun createIssue(
+        http: OkHttpClient, token: String, repo: String, title: String, body: String,
+        labels: List<String> = emptyList(),
+    ): String {
+        if (token.isBlank()) throw IllegalStateException("GitHub 토큰이 필요합니다. 플러그인 → GitHub에서 토큰을 연결해 주세요.")
+        val cleanRepo = repo.trim().trim('/')
+        if (title.isBlank()) throw IllegalStateException("이슈 제목이 비어 있습니다.")
+        val payload = issueJson(title, body, labels)
+        val rb = Request.Builder().url(issueUrl(cleanRepo))
+            .header("Accept", "application/vnd.github+json").header("User-Agent", UA)
+            .header("Authorization", "Bearer ${auth(token)}")
+            .post(payload.toRequestBody(JSON_TYPE.toMediaType()))
+        return http.newCall(rb.build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("GitHub 이슈 HTTP ${r.code}: ${text.take(200)}")
+            val o = runCatching { JSONObject(text) }.getOrNull()
+            "GitHub 이슈 작성 완료 #${o?.optInt("number") ?: 0}: ${title.trim()} · ${o?.optString("html_url").orEmpty()}"
+        }
+    }
+}
+
+/**
+ * 1.0.25 — Notion 실제 편집 도구 (Notion API 2022-06-28).
+ *  - notion_search : POST /v1/search — 페이지·DB 검색
+ *  - notion_read   : GET /v1/pages/{id} + GET /v1/blocks/{id}/children — 페이지 제목·본문 읽기
+ *  - notion_append : PATCH /v1/blocks/{id}/children — 새 글·블록 추가
+ */
+object NotionApi {
+    const val BASE = "https://api.notion.com/v1"
+    const val VERSION = "2022-06-28"
+    const val SEARCH_URL = "$BASE/search"
+    private const val JSON_TYPE = "application/json; charset=utf-8"
+
+    fun searchUrl(): String = SEARCH_URL
+
+    fun searchJson(query: String, filter: String? = null, pageSize: Int = 10): String {
+        val o = JSONObject().put("query", query.trim()).put("page_size", pageSize.coerceIn(1, 100))
+        when (filter?.trim()?.lowercase()) {
+            "page" -> o.put("filter", JSONObject().put("property", "object").put("value", "page"))
+            "database", "db" -> o.put("filter", JSONObject().put("property", "object").put("value", "database"))
+        }
+        return o.toString()
+    }
+
+    /** Notion id 정리: URL 이나 하이픈 포함 id 에서 32자리(하이픈 제거)를 뽑는다 */
+    fun id(raw: String): String {
+        // URL 안 제목 끝 글자가 16진수(e, a …)여도 마지막 32자리를 취해 정확한 id 를 뽑는다
+        Regex("[0-9a-fA-F]{32,}").findAll(raw.replace("-", "")).lastOrNull()?.let { return it.value.takeLast(32) }
+        val tail = raw.trim().substringAfterLast('/').substringBefore('?').substringBefore('#')
+        return tail.replace("-", "")
+    }
+
+    fun pageUrl(pageId: String): String = "$BASE/pages/${id(pageId)}"
+
+    fun blocksUrl(blockId: String, pageSize: Int = 100): String =
+        "$BASE/blocks/${id(blockId)}/children?page_size=${pageSize.coerceIn(1, 100)}"
+
+    fun appendUrl(blockId: String): String = "$BASE/blocks/${id(blockId)}/children"
+
+    fun appendTextJson(text: String): String = appendBlocksJson(text)
+
+    /** 글을 Notion 블록 JSON(children)으로 바꾼다. 줄 앞 #/##/###/-/> 로 제목·목록·인용을 만든다. */
+    fun appendBlocksJson(text: String): String {
+        val children = JSONArray()
+        val lines = text.trim().lines().map { it.trimEnd() }.filter { it.isNotBlank() }.take(100)
+        fun block(type: String, content: String) {
+            val rt = JSONArray().put(
+                JSONObject().put("type", "text")
+                    .put("text", JSONObject().put("content", content.trim().take(2000)))
+            )
+            children.put(JSONObject().put("object", "block").put("type", type).put(type, JSONObject().put("rich_text", rt)))
+        }
+        lines.forEach { raw ->
+            val t = raw.trimStart()
+            when {
+                t.startsWith("### ") -> block("heading_3", t.removePrefix("### "))
+                t.startsWith("## ") -> block("heading_2", t.removePrefix("## "))
+                t.startsWith("# ") -> block("heading_1", t.removePrefix("# "))
+                t.startsWith("- ") || t.startsWith("* ") -> block("bulleted_list_item", t.drop(2))
+                t.startsWith("> ") -> block("quote", t.drop(2))
+                else -> block("paragraph", t)
+            }
+        }
+        if (children.length() == 0) block("paragraph", text)
+        return JSONObject().put("children", children).toString()
+    }
+
+    private fun richText(arr: JSONArray?): String {
+        if (arr == null) return ""
+        val sb = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            sb.append(o.optString("plain_text").ifBlank { o.optJSONObject("text")?.optString("content").orEmpty() })
+        }
+        return sb.toString()
+    }
+
+    private fun titleOf(o: JSONObject): String {
+        o.optJSONArray("title")?.let { return richText(it) }
+        val props = o.optJSONObject("properties") ?: return ""
+        val keys = props.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val p = props.optJSONObject(k) ?: continue
+            val t = p.optJSONArray("title") ?: continue
+            val s = richText(t)
+            if (s.isNotBlank()) return s
+        }
+        return ""
+    }
+
+    /** 검색 결과를 사람이 읽는 목록으로 */
+    fun parseSearchResults(json: String): String {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return "노션 응답을 해석할 수 없어요"
+        val arr = o.optJSONArray("results") ?: JSONArray()
+        if (arr.length() == 0) return "노션 검색 결과가 없어요. (Integration 에 페이지·DB 가 연결돼 있는지 확인해 주세요)"
+        val sb = StringBuilder("노션 검색 결과 (${arr.length()}개)\n")
+        for (i in 0 until arr.length()) {
+            val r = arr.optJSONObject(i) ?: continue
+            val obj = r.optString("object", "page")
+            val title = titleOf(r).ifBlank { "(제목 없음)" }
+            val url = r.optString("url").trim()
+            sb.append("${i + 1}. [${if (obj == "database") "DB" else "페이지"}] $title\n")
+            sb.append("   id: ${r.optString("id")}\n")
+            if (url.isNotBlank()) sb.append("   $url\n")
+        }
+        return sb.toString().trim()
+    }
+
+    /** 블록 children 응답에서 글자만 뽑는다 */
+    fun parseBlocksText(json: String): String {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return ""
+        val arr = o.optJSONArray("results") ?: return ""
+        val lines = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val b = arr.optJSONObject(i) ?: continue
+            val type = b.optString("type")
+            val body = b.optJSONObject(type) ?: continue
+            val text = richText(body.optJSONArray("rich_text"))
+            if (text.isBlank()) continue
+            lines += when (type) {
+                "heading_1" -> "# $text"
+                "heading_2" -> "## $text"
+                "heading_3" -> "### $text"
+                "bulleted_list_item" -> "- $text"
+                "numbered_list_item" -> "1. $text"
+                "quote" -> "> $text"
+                "code" -> "```\n$text\n```"
+                else -> text
+            }
+        }
+        return lines.joinToString("\n")
+    }
+
+    fun parsePageTitle(json: String): String {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return ""
+        return titleOf(o)
+    }
+
+    private fun headers(token: String, rb: Request.Builder): Request.Builder = rb
+        .header("Authorization", "Bearer ${token.trim()}")
+        .header("Notion-Version", VERSION)
+        .header("Content-Type", "application/json")
+
+    private fun requireToken(token: String) {
+        if (token.isBlank()) throw IllegalStateException("Notion 토큰이 필요합니다. 플러그인 → Notion에서 토큰을 연결해 주세요.")
+    }
+
+    suspend fun search(http: OkHttpClient, token: String, query: String, filter: String? = null): String {
+        requireToken(token)
+        val rb = headers(token, Request.Builder().url(searchUrl()))
+            .post(searchJson(query, filter).toRequestBody(JSON_TYPE.toMediaType()))
+        return http.newCall(rb.build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Notion HTTP ${r.code}: ${text.take(200)}")
+            parseSearchResults(text)
+        }
+    }
+
+    suspend fun readPage(http: OkHttpClient, token: String, pageId: String): String {
+        requireToken(token)
+        val cleanId = id(pageId)
+        if (cleanId.isBlank()) throw IllegalStateException("읽을 노션 페이지 id 또는 URL 이 필요합니다.")
+        val pageTitle: String
+        http.newCall(headers(token, Request.Builder().url(pageUrl(cleanId))).get().build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Notion 페이지 HTTP ${r.code}: ${text.take(200)}")
+            pageTitle = parsePageTitle(text)
+        }
+        val bodyText: String
+        http.newCall(headers(token, Request.Builder().url(blocksUrl(cleanId))).get().build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Notion 블록 HTTP ${r.code}: ${text.take(200)}")
+            bodyText = parseBlocksText(text)
+        }
+        return buildString {
+            append("노션 페이지: ").append(pageTitle.ifBlank { "(제목 없음)" }).append(" (").append(cleanId).append(")\n")
+            append(bodyText.ifBlank { "(본문 블록이 비어 있음)" })
+        }
+    }
+
+    /** page_id 또는 block_id 에 글·블록을 추가한다 (PATCH /blocks/{id}/children) */
+    suspend fun append(http: OkHttpClient, token: String, blockId: String, text: String): String {
+        requireToken(token)
+        if (text.isBlank()) throw IllegalStateException("노션에 추가할 내용이 비어 있습니다.")
+        val cleanId = id(blockId)
+        if (cleanId.isBlank()) throw IllegalStateException("추가할 노션 페이지·블록 id 가 필요합니다.")
+        val rb = headers(token, Request.Builder().url(appendUrl(cleanId)))
+            .patch(appendBlocksJson(text).toRequestBody(JSON_TYPE.toMediaType()))
+        return http.newCall(rb.build()).await().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Notion 추가 HTTP ${r.code}: ${body.take(200)}")
+            val n = runCatching { JSONObject(body).optJSONArray("results")?.length() ?: 0 }.getOrDefault(0)
+            "노션에 블록 ${n}개를 추가했어요 ($cleanId)."
+        }
+    }
+}
+
+/** 1.0.25 — Slack 연동 (Bot 토큰): 채널 조회 · 메시지 전송 */
+object SlackApi {
+    const val BASE = "https://slack.com/api"
+    const val CHANNELS_URL = "$BASE/conversations.list?types=public_channel,private_channel,im&limit=50"
+    private const val JSON_TYPE = "application/json; charset=utf-8"
+
+    fun postMessageUrl(): String = "$BASE/chat.postMessage"
+
+    fun postMessageJson(channel: String, text: String): String =
+        JSONObject().put("channel", channel.trim()).put("text", text.trim().take(3900)).toString()
+
+    fun parseChannels(json: String): List<Pair<String, String>> {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return emptyList()
+        if (!o.optBoolean("ok", false)) return emptyList()
+        val arr = o.optJSONArray("channels") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val c = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = c.optString("id").trim()
+            if (id.isBlank()) null else id to c.optString("name").ifBlank { c.optString("user") }.ifBlank { id }
+        }
+    }
+
+    fun parsePostResult(json: String, channel: String): String {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return "Slack 응답을 해석할 수 없어요"
+        if (!o.optBoolean("ok", false)) return "Slack 전송 실패: ${o.optString("error").ifBlank { "unknown_error" }}"
+        val ts = o.optString("ts")
+        return "Slack 메시지 전송 완료 (${o.optString("channel").ifBlank { channel }}${if (ts.isNotBlank()) " · ts $ts" else ""})"
+    }
+
+    private fun requireToken(token: String) {
+        if (token.isBlank()) throw IllegalStateException("Slack Bot 토큰이 필요합니다. 플러그인 → Slack에서 토큰을 연결해 주세요.")
+    }
+
+    suspend fun channels(http: OkHttpClient, token: String): String {
+        requireToken(token)
+        val rb = Request.Builder().url(CHANNELS_URL).header("Authorization", "Bearer ${token.trim()}")
+        return http.newCall(rb.get().build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Slack HTTP ${r.code}: ${text.take(200)}")
+            val list = parseChannels(text)
+            if (list.isEmpty()) "Slack 채널이 없거나 응답을 읽지 못했어요: ${text.take(160)}"
+            else "Slack 채널 (${list.size}개)\n" + list.joinToString("\n") { (id, name) -> "- $name ($id)" }
+        }
+    }
+
+    suspend fun post(http: OkHttpClient, token: String, channel: String, text: String): String {
+        requireToken(token)
+        if (channel.isBlank()) throw IllegalStateException("메시지를 보낼 Slack 채널(id 또는 이름)이 필요합니다.")
+        if (text.isBlank()) throw IllegalStateException("보낼 메시지가 비어 있습니다.")
+        val rb = Request.Builder().url(postMessageUrl())
+            .header("Authorization", "Bearer ${token.trim()}")
+            .header("Content-Type", "application/json; charset=utf-8")
+            .post(postMessageJson(channel, text).toRequestBody(JSON_TYPE.toMediaType()))
+        return http.newCall(rb.build()).await().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Slack HTTP ${r.code}: ${body.take(200)}")
+            parsePostResult(body, channel)
+        }
+    }
+}
+
+/** 1.0.25 — Discord (Bot 토큰): 채널에 메시지 전송 */
+object DiscordApi {
+    const val API = "https://discord.com/api/v10"
+    private const val JSON_TYPE = "application/json; charset=utf-8"
+
+    fun channelMessagesUrl(channelId: String): String = "$API/channels/${channelId.trim()}/messages"
+
+    fun messageJson(content: String): String = JSONObject().put("content", content.trim().take(1900)).toString()
+
+    fun parseSent(json: String): String {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return "Discord 응답을 해석할 수 없어요"
+        val err = o.optString("message").trim()
+        if (!o.has("id")) return "Discord 전송 실패: ${err.ifBlank { json.take(160) }}"
+        return "Discord 메시지 전송 완료 (id ${o.optString("id")})"
+    }
+
+    suspend fun send(http: OkHttpClient, token: String, channelId: String, content: String): String {
+        if (token.isBlank()) throw IllegalStateException("Discord Bot 토큰이 필요합니다. 플러그인 → Discord에서 연결해 주세요.")
+        if (channelId.isBlank()) throw IllegalStateException("메시지를 보낼 Discord 채널 id 가 필요합니다.")
+        if (content.isBlank()) throw IllegalStateException("보낼 메시지가 비어 있습니다.")
+        val rb = Request.Builder().url(channelMessagesUrl(channelId))
+            .header("Authorization", "Bot ${token.trim()}")
+            .header("Content-Type", "application/json; charset=utf-8")
+            .post(messageJson(content).toRequestBody(JSON_TYPE.toMediaType()))
+        return http.newCall(rb.build()).await().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Discord HTTP ${r.code}: ${body.take(200)}")
+            parseSent(body)
+        }
+    }
+}
+
+/** 1.0.25 — Gmail (Google OAuth 토큰): 메일 검색·요약·발송 */
+object GmailApi {
+    const val API = "https://gmail.googleapis.com/gmail/v1/users/me"
+    private const val JSON_TYPE = "application/json; charset=utf-8"
+
+    fun sendUrl(): String = "$API/messages/send"
+
+    fun listUrl(query: String, max: Int = 5): String {
+        val q = query.trim()
+        val base = "$API/messages?maxResults=${max.coerceIn(1, 20)}"
+        return if (q.isEmpty()) base else base + "&q=" + URLEncoder.encode(q, "UTF-8")
+    }
+
+    fun messageUrl(id: String): String =
+        "$API/messages/${URLEncoder.encode(id.trim(), "UTF-8")}?format=metadata" +
+            "&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&metadataHeaders=To"
+
+    /** RFC 2822 메일 원문을 Gmail API raw 필드용 Base64URL 문자열로 만든다 */
+    fun rawMessage(to: String, subject: String, body: String): String {
+        val raw = "Content-Type: text/plain; charset=UTF-8\r\n" +
+            "MIME-Version: 1.0\r\n" +
+            "To: ${to.trim()}\r\n" +
+            "Subject: ${subject.trim()}\r\n\r\n" + body
+        // 순수 JVM Base64URL — 단위 테스트에서도 동작하고 API 26+ 에서 표준이지다
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(raw.toByteArray(Charsets.UTF_8))
+    }
+
+    fun sendJson(to: String, subject: String, body: String): String =
+        JSONObject().put("raw", rawMessage(to, subject, body)).toString()
+
+    fun parseSend(json: String): String {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull()
+        val id = o?.optString("id").orEmpty()
+        return if (id.isNotBlank()) "Gmail 전송 완료 (id $id)" else "Gmail 전송 응답을 해석할 수 없어요: ${json.take(120)}"
+    }
+
+    fun parseListIds(json: String): List<String> {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return emptyList()
+        val arr = o.optJSONArray("messages") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() } }
+    }
+
+    fun parseMessageSummary(json: String): String {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return ""
+        val headers = o.optJSONObject("payload")?.optJSONArray("headers")
+        var subject = ""; var from = ""; var date = ""
+        if (headers != null) for (i in 0 until headers.length()) {
+            val h = headers.optJSONObject(i) ?: continue
+            when (h.optString("name").lowercase()) {
+                "subject" -> subject = h.optString("value")
+                "from" -> from = h.optString("value")
+                "date" -> date = h.optString("value")
+            }
+        }
+        val snippet = o.optString("snippet")
+        return listOf(
+            "제목: ${subject.ifBlank { "(제목 없음)" }}",
+            if (from.isNotBlank()) "보낸 사람: $from" else "",
+            if (date.isNotBlank()) "날짜: $date" else "",
+            if (snippet.isNotBlank()) "미리보기: ${snippet.take(160)}" else "",
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    private fun requireToken(token: String) {
+        if (token.isBlank()) throw IllegalStateException("Gmail(Google OAuth) 토큰이 필요합니다. 플러그인 → Gmail에서 토큰을 연결해 주세요.")
+    }
+
+    suspend fun search(http: OkHttpClient, token: String, query: String, max: Int = 5): String {
+        requireToken(token)
+        val rb = Request.Builder().url(listUrl(query, max)).header("Authorization", "Bearer ${token.trim()}")
+        val ids = http.newCall(rb.get().build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Gmail HTTP ${r.code}: ${text.take(200)}")
+            parseListIds(text)
+        }
+        if (ids.isEmpty()) return "Gmail 검색 결과가 없어요"
+        val sb = StringBuilder("Gmail 검색 결과 (${ids.size}개)\n")
+        ids.take(max).forEachIndexed { i, id ->
+            val summary = runCatching {
+                http.newCall(Request.Builder().url(messageUrl(id)).header("Authorization", "Bearer ${token.trim()}").get().build()).await().use { r ->
+                    if (!r.isSuccessful) "" else parseMessageSummary(r.body?.string().orEmpty())
+                }
+            }.getOrDefault("")
+            sb.append("${i + 1}. $id · ${summary.ifBlank { "(내용 없음)" }}\n")
+        }
+        return sb.toString().trim()
+    }
+
+    suspend fun send(http: OkHttpClient, token: String, to: String, subject: String, body: String): String {
+        requireToken(token)
+        if (to.isBlank()) throw IllegalStateException("받는 사람(to) 주소가 필요합니다.")
+        val rb = Request.Builder().url(sendUrl())
+            .header("Authorization", "Bearer ${token.trim()}")
+            .header("Content-Type", "application/json; charset=utf-8")
+            .post(sendJson(to, subject, body).toRequestBody(JSON_TYPE.toMediaType()))
+        return http.newCall(rb.build()).await().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IllegalStateException("Gmail HTTP ${r.code}: ${text.take(200)}")
+            parseSend(text)
+        }
+    }
+}
+
+/**
+ * 1.0.25 — 앱·웹 직접 조작형 외부 서비스 열기.
+ * PluginDef 의 appPackage 가 설치돼 있으면 앱을 먼저 열고, 없으면 공식 웹(url)을 연다.
+ * 그 뒤 에이전트가 화면 [번호]를 읽고 접근성 조작으로 직접 편집·실행한다.
+ */
+object ServiceLauncher {
+    fun resolve(query: String): PluginDef? = PluginRegistry.findConnector(query)
+
+    fun isInstalled(ctx: Context, pkg: String): Boolean =
+        pkg.isNotBlank() && runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+
+    /** 앱이 설치돼 있으면 앱을 먼저 열고, 없으면 공식 웹(url)을 연다. [urlOverride] 가 있으면 항상 그 주소를 연다. */
+    fun open(ctx: Context, def: PluginDef, urlOverride: String = ""): Pair<Boolean, String> {
+        if (urlOverride.isBlank() && def.appPackage.isNotBlank() && isInstalled(ctx, def.appPackage)) {
+            val launch = ctx.packageManager.getLaunchIntentForPackage(def.appPackage)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                if (runCatching { ctx.startActivity(launch) }.isSuccess) {
+                    return true to "${def.name} 앱(${def.appName.ifBlank { def.name }})을 열었습니다"
+                }
+            }
+        }
+        val url = urlOverride.trim().ifBlank { def.url }
+        if (url.isBlank()) return false to "${def.name} 앱이 설치돼 있지 않고 공식 웹 주소도 없습니다"
+        val (ok, _) = DeviceTools.openUrl(ctx, url)
+        return ok to "${def.name} 웹($url)을 열었습니다"
     }
 }
 

@@ -160,6 +160,8 @@ data class ChatSession(
     val updatedAt: Long,
     /** 1.0.23 — 프로젝트 안에서 시작한 대화면 그 프로젝트 id (지시사항·참고 자료가 자동 적용된다) */
     val projectId: Long? = null,
+    /** 1.0.25 — 연결된 커스텀 에이전트(Gem) id (역할·성격·참고 자료·개별 권한이 이 대화에 적용된다) */
+    val gemId: String? = null,
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray()
@@ -186,11 +188,17 @@ data class ChatSession(
                 }
                 o.put("deepOpinions", d)
             }
+            // 1.0.25 — 생성된 파일 다운로드 카드 정보를 대화방에 함께 저장한다
+            if (m.generatedFiles.isNotEmpty()) {
+                val g = JSONArray(); m.generatedFiles.forEach { g.put(it.toJson()) }
+                o.put("generatedFiles", g)
+            }
             arr.put(o)
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
             .put("createdAt", createdAt).put("updatedAt", updatedAt)
             .also { o -> projectId?.let { o.put("projectId", it) } }
+            .also { o -> gemId?.takeIf { it.isNotBlank() }?.let { o.put("gemId", it) } }
     }
 
     companion object {
@@ -234,6 +242,9 @@ data class ChatSession(
                             )
                         }
                     }.orEmpty(),
+                    generatedFiles = m.optJSONArray("generatedFiles")?.let { a ->
+                        (0 until a.length()).mapNotNull { i -> com.nexus.agent.agent.GeneratedFileAttachment.fromJson(a.optJSONObject(i)) }
+                    }.orEmpty(),
                 )
             }
             return ChatSession(
@@ -243,6 +254,7 @@ data class ChatSession(
                 createdAt = o.optLong("createdAt"),
                 updatedAt = o.optLong("updatedAt"),
                 projectId = o.optLong("projectId", 0L).takeIf { it > 0L },
+                gemId = o.optString("gemId").trim().takeIf { it.isNotBlank() },
             )
         }
 
@@ -311,8 +323,8 @@ class ChatSessionStore(context: Context) {
     }
 
     @Synchronized
-    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null): ChatSession {
-        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId)
+    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() })
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }
         save()
         setActive(s.id)
@@ -321,8 +333,8 @@ class ChatSessionStore(context: Context) {
 
     /** 1.0.23 — 예약 실행 결과처럼 보고 있지 않는 곳에 대화방을 만들 때 (현재 대화방은 그대로 둔다) */
     @Synchronized
-    fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null): ChatSession {
-        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId)
+    fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() })
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }.take(100)
         save()
         return s

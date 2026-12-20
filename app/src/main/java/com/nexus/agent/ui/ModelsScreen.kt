@@ -62,8 +62,10 @@ import com.nexus.agent.ai.ModelStatus
 import com.nexus.agent.ai.Provider
 import com.nexus.agent.ai.Providers
 import com.nexus.agent.data.Settings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 1.0.19 — 설정(모델) 화면 렉 제거:
@@ -167,6 +169,7 @@ fun ModelsScreen(activity: MainActivity) {
                 }
             })
         }
+        item(key = "search-api-keys") { SearchApiKeysCard(activity) }
         item(key = "custom-provider") { CustomProviderCard(activity) }
     }
 
@@ -293,6 +296,76 @@ private fun CooldownNote(st: ModelStatus?) {
     }
 }
 
+private data class SearchKeyRow(val label: String, val keyName: String, val keyUrl: String, val has: Boolean, val masked: String)
+
+/**
+ * 1.0.25 — 자료 조사 전용 검색 API 키: Tavily · Serper · SerpApi · Brave Search.
+ * 키가 있으면 자료 조사가 Tavily → Serper → SerpApi → Brave 순으로 우선 사용하고, 없으면 무료 검색으로 자동 폴백한다.
+ */
+@Composable
+private fun SearchApiKeysCard(activity: MainActivity) {
+    val app = activity.app
+    val keyVer by app.secure.version.collectAsState()
+    val scope = rememberCoroutineScope()
+    var inputs by remember { mutableStateOf(mapOf<String, String>()) }
+    val entries: List<SearchKeyRow> = remember(keyVer) {
+        listOf(
+            SearchKeyRow("Tavily", com.nexus.agent.agent.WebTools.KEY_TAVILY, com.nexus.agent.agent.WebTools.TAVILY_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_TAVILY), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_TAVILY)),
+            SearchKeyRow("Serper", com.nexus.agent.agent.WebTools.KEY_SERPER, com.nexus.agent.agent.WebTools.SERPER_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_SERPER), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_SERPER)),
+            SearchKeyRow("SerpApi", com.nexus.agent.agent.WebTools.KEY_SERPAPI, com.nexus.agent.agent.WebTools.SERPAPI_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_SERPAPI), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_SERPAPI)),
+            SearchKeyRow("Brave Search", com.nexus.agent.agent.WebTools.KEY_BRAVE, com.nexus.agent.agent.WebTools.BRAVE_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_BRAVE), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_BRAVE)),
+        )
+    }
+    SectionCard(
+        "검색 전용 API 키 (자료 조사 강화)",
+        "Tavily · Serper · SerpApi · Brave 중 키를 넣은 것이 있으면 그 API를 우선 사용하고(Tavily → Serper → SerpApi → Brave), 없으면 무료 검색으로 자동 폴백해요. 키 발급: Tavily(app.tavily.com · 월 1,000회) · Serper(serper.dev) · SerpApi(serpapi.com) · Brave(월 2,000회).",
+    ) {
+        entries.forEachIndexed { idx, row ->
+            val label = row.label
+            val keyName = row.keyName
+            val keyUrl = row.keyUrl
+            val has = row.has
+            val masked = row.masked
+            val input = inputs[keyName].orEmpty()
+            if (idx > 0) Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (has && masked.isNotBlank()) Badge("$label 저장됨 $masked", NexusColors.Green) else Badge("$label 없음", NexusColors.Dim)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = input, onValueChange = { inputs = inputs + (keyName to it) },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                    placeholder = { Text(if (has) "새 $label 키로 바꾸려면 입력" else "$label API 키 붙여넣기") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(enabled = input.isNotBlank(), onClick = {
+                    val v = input.trim()
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.secure.put(keyName, v) } // 키 암호화는 IO 스레드에서 — 클릭 렉 방지
+                        inputs = inputs - keyName
+                        activity.toast("$label 키 저장했어요")
+                    }
+                }) { Text("저장") }
+                if (has) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { app.secure.put(keyName, null) }
+                            activity.toast("$label 키 삭제했어요")
+                        }
+                    }) { Text("삭제", color = NexusColors.Red) }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            OutlinedButton(onClick = { runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(keyUrl))) } }) {
+                Text("$label 키 발급 페이지 열기")
+            }
+        }
+    }
+}
+
 @Composable
 private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit, onAddManual: (String) -> Unit) {
     val app = activity.app
@@ -303,6 +376,7 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
     val hasKey = remember(keyVer, p.id) { app.catalog.hasKey(p) }
     val hasSaved = remember(keyVer, p.id) { app.secure.has("key_${p.id}") }
     val masked = remember(keyVer, p.id) { app.secure.masked("key_${p.id}") }
+    val scope = rememberCoroutineScope()
 
     SectionCard(p.name + if (p.custom) " (직접 추가)" else "", p.freeNote) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -323,10 +397,20 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
             )
             Spacer(Modifier.width(8.dp))
             Button(enabled = keyInput.isNotBlank(), onClick = {
-                app.catalog.setKey(p.id, keyInput.trim()); keyInput = ""; app.router.resetCooldowns(); activity.toast("${p.name} 키 저장")
+                val v = keyInput.trim()
+                scope.launch {
+                    // 1.0.25 — Keystore 암호화는 IO 스레드로 옮겨 버튼 클릭 렉 제거
+                    withContext(Dispatchers.IO) { app.catalog.setKey(p.id, v) }
+                    keyInput = ""; app.router.resetCooldowns(); activity.toast("${p.name} 키 저장")
+                }
             }) { Text("저장") }
             if (hasSaved) {
-                TextButton(onClick = { app.catalog.setKey(p.id, null) }) { Text("삭제", color = NexusColors.Red) }
+                TextButton(onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.catalog.setKey(p.id, null) }
+                        activity.toast("${p.name} 키 삭제했어요")
+                    }
+                }) { Text("삭제", color = NexusColors.Red) }
             }
         }
         Spacer(Modifier.height(6.dp))

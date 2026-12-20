@@ -440,96 +440,132 @@ object DeviceTools {
         return from to to
     }
 
-    /** 결과 문서를 Download/NEXUS 폴더에 저장한다. 코딩 외 문서는 라이브러리에도 자동으로 모은다. */
-    fun saveFile(ctx: Context, name: String, content: String): Pair<Boolean, String> {
+    // ─────────── 1.0.25 생성 파일 아웃박스 + 다운로드 카드 ───────────
+
+    data class OutboxResult(val ok: Boolean, val message: String, val attachment: GeneratedFileAttachment? = null)
+
+    /**
+     * 채팅·탭에서 만든 결과물을 잠깐 두는 앱 내부 폴더(filesDir/nexus_outbox).
+     * 1.0.25 부터는 만들자마자 보관함 탭이나 Download 에 자동 저장하지 않고,
+     * 이 파일을 가리키는 채팅 다운로드 카드([다운로드]·[열기]·[보관함에 저장])를 먼저 띄운다.
+     */
+    fun outboxDir(ctx: Context): File = File(ctx.filesDir, "nexus_outbox").apply { runCatching { mkdirs() } }
+
+    private fun uniqueOutboxFile(ctx: Context, rawName: String, fallbackExt: String): File {
+        val dir = outboxDir(ctx)
+        val safe = com.nexus.agent.data.LibraryCodec.safeName(rawName.ifBlank { "nexus_${System.currentTimeMillis()}.$fallbackExt" }, "nexus.$fallbackExt")
+        val withExt = if (safe.contains('.')) safe else "$safe.$fallbackExt"
+        val existing = dir.listFiles()?.map { it.name }?.toSet().orEmpty()
+        return File(dir, com.nexus.agent.data.LibraryCodec.uniqueName(existing, withExt))
+    }
+
+    /** 바이트를 아웃박스에 저장하고 다운로드 카드 메타데이터를 돌려준다 (보관함·다운로드에 자동 저장하지 않음). */
+    fun saveBytesToOutbox(ctx: Context, displayName: String, bytes: ByteArray, mime: String = ""): OutboxResult = try {
+        val extGuess = when {
+            mime.contains("png") -> "png"; mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+            mime.contains("webp") -> "webp"; mime.contains("mp4") -> "mp4"; mime.contains("pdf") -> "pdf"
+            mime.contains("wordprocessingml") -> "docx"; mime.startsWith("text/") -> "txt"
+            else -> displayName.substringAfterLast('.', "bin").lowercase()
+        }
+        val f = uniqueOutboxFile(ctx, displayName, extGuess)
+        f.writeBytes(bytes)
+        val m = mime.ifBlank { mimeOf(f.extension.lowercase()) }
+        OutboxResult(true, "준비 완료: ${f.name}", GeneratedFileAttachment.create(f.name, m, f.length(), f.absolutePath))
+    } catch (e: Exception) {
+        OutboxResult(false, "파일을 만들지 못했어요: ${e.message}")
+    }
+
+    /** 텍스트 문서를 아웃박스에 만들고 채팅 다운로드 카드로 전달할 결과를 돌려준다. */
+    fun saveTextToOutbox(ctx: Context, name: String, content: String): OutboxResult {
         val safe = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "nexus_${System.currentTimeMillis()}.txt" }
             .let { if (it.contains('.')) it else "$it.txt" }
-        val bytes = content.toByteArray(Charsets.UTF_8)
-        val res = writeBytes(ctx, safe, bytes, ext = safe.substringAfterLast('.', "txt").lowercase())
-        if (res.first) runCatching { (ctx.applicationContext as? NexusApp)?.library?.addBytes(bytes, safe, "NOX 문서") }
-        return res
+        val r = saveBytesToOutbox(ctx, safe, content.toByteArray(Charsets.UTF_8), mimeOf(safe.substringAfterLast('.', "txt").lowercase()))
+        val a = r.attachment ?: return r
+        return r.copy(message = "파일을 만들었어요: ${a.name} (${a.sizeLabel()}). 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다.")
     }
 
     /**
-     * 표준 OOXML(.docx) 문서를 만들어 Download/NEXUS 폴더에 저장한다.
+     * 표준 OOXML(.docx) 문서를 만들어 아웃박스에 둔다.
      * 외부 라이브러리 없이 [DocxBuilder] 가 만든 바이트를 그대로 쓴다.
-     * [open] 이 true 면 저장 직후 문서 뷰어(구글 문서·Word·한컴 등)로 바로 연다.
+     * 1.0.25 — 보관함 탭에 자동 저장하지 않는다(사용자가 카드에서 [보관함에 저장]을 누를 때만).
      */
-    fun saveDocx(ctx: Context, name: String, title: String, content: String, open: Boolean = false): Pair<Boolean, String> {
+    fun saveDocxToOutbox(ctx: Context, name: String, title: String, content: String, open: Boolean = false): OutboxResult {
         val base = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "nexus_${System.currentTimeMillis()}" }
         val stem = base.substringBeforeLast('.', base).ifBlank { "nexus" }
-        val safe = "$stem.docx"
         val docTitle = title.trim().ifBlank { stem }
         val bytes = try {
             DocxBuilder.build(docTitle, content)
         } catch (e: Exception) {
-            return false to "DOCX 생성 실패: ${e.message}"
+            return OutboxResult(false, "DOCX 생성 실패: ${e.message}")
         }
-        val saved = writeBytes(ctx, safe, bytes, ext = "docx")
-        // 1.0.23 — AI가 만든 .docx 는 다운로드와 함께 라이브러리에도 자동 저장
-        if (saved.first) runCatching { (ctx.applicationContext as? NexusApp)?.library?.addBytes(bytes, safe, "NOX 문서") }
-        if (!saved.first || !open) return saved
-        val path = saved.second.removePrefix("저장 완료:").trim()
-        val (ok, msg) = openFile(ctx, path)
-        return saved.first to (saved.second + " · " + msg + if (ok) "" else " (파일 경로: $path)")
+        val r = saveBytesToOutbox(ctx, "$stem.docx", bytes, DocxBuilder.MIME)
+        val a = r.attachment ?: return r
+        var msg = "문서를 만들었어요: ${a.name} (${a.sizeLabel()}). 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다."
+        if (open) {
+            val (ok, om) = openOutbox(ctx, a)
+            msg += " · " + om + (if (ok) "" else " (파일 경로: ${a.path})")
+        }
+        return r.copy(message = msg)
     }
+
+    /** 다운로드 버튼: Android MediaStore.Downloads 의 Download/NOX/ 에 실제로 저장한다. */
+    fun downloadOutbox(ctx: Context, att: GeneratedFileAttachment): String {
+        val f = File(att.path)
+        if (!f.isFile) return "파일을 찾지 못했어요: ${att.name}"
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, att.name)
+            put(MediaStore.Downloads.MIME_TYPE, att.mime.ifBlank { mimeOf(att.ext) })
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/NOX")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        return try {
+            val resolver = ctx.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return "다운로드 저장 실패"
+            resolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } } ?: return "다운로드 저장 실패"
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            runCatching { resolver.update(uri, done, null, null) }
+            "다운로드 폴더에 저장됨 (${att.name})"
+        } catch (e: Exception) {
+            "다운로드 저장 실패: ${e.message}"
+        }
+    }
+
+    /** 열기 버튼: FileProvider URI 로 기본 뷰어 앱에서 바로 연다. */
+    fun openOutbox(ctx: Context, att: GeneratedFileAttachment): Pair<Boolean, String> = openFile(ctx, att.path)
 
     /** 파일 이름에 맞는 MIME 을 돌려준다 (docx 등 MimeTypeMap 이 모르는 형식 포함). */
     private fun mimeOf(ext: String): String = when (ext.lowercase()) {
         "docx" -> DocxBuilder.MIME
-        "txt", "md", "log" -> "text/plain"
+        "txt", "md", "log", "csv" -> "text/plain"
         "pdf" -> "application/pdf"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "mp4" -> "video/mp4"
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase()) ?: "*/*"
     }
 
-    private fun writeBytes(ctx: Context, safe: String, bytes: ByteArray, ext: String): Pair<Boolean, String> {
-        if (hasAllFilesAccess()) {
-            @Suppress("DEPRECATION")
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "NEXUS")
-            dir.mkdirs()
-            val f = File(dir, safe)
-            return try {
-                f.writeBytes(bytes)
-                true to "저장 완료: ${f.absolutePath}"
-            } catch (e: Exception) {
-                false to "저장 실패: ${e.message}"
-            }
-        }
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, safe)
-            put(MediaStore.Downloads.MIME_TYPE, mimeOf(ext))
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/NEXUS")
-        }
-        return try {
-            val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: return false to "저장 실패"
-            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-            true to "저장 완료: Download/NEXUS/$safe"
-        } catch (e: Exception) {
-            false to "저장 실패: ${e.message}"
-        }
-    }
-
-    /** "저장 완료: /경로/파일.docx" 나 "Download/NEXUS/파일.docx" 같은 경로를 실제 파일로 찾는다. */
+    /** "저장 완료: /경로/파일.docx" 나 "Download/NEXUS/파일.docx", 아웃박스 경로 같은 것을 실제 파일로 찾는다. */
     @Suppress("DEPRECATION")
-    private fun resolveFile(pathIn: String): File? {
+    private fun resolveFile(ctx: Context, pathIn: String): File? {
         val p = pathIn.trim().removePrefix("저장 완료:").trim()
         if (p.isEmpty()) return null
         val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val base = p.substringAfterLast('/')
-        val candidates = listOf(
+        val candidates = listOfNotNull(
             File(p),
             File(dl, p),
             File(File(dl, "NEXUS"), p),
             File(File(dl, "NEXUS"), base),
             File(dl, base),
+            File(outboxDir(ctx), base),
         )
         return candidates.firstOrNull { it.isFile }
     }
 
     /** 저장된 파일을 다른 앱(문서 뷰어 등)으로 연다. FileProvider URI + ACTION_VIEW. */
     fun openFile(ctx: Context, pathIn: String): Pair<Boolean, String> {
-        val f = resolveFile(pathIn) ?: return false to "파일을 찾지 못했습니다: $pathIn"
+        val f = resolveFile(ctx, pathIn) ?: return false to "파일을 찾지 못했습니다: $pathIn"
         val ext = f.extension.lowercase()
         val mime = mimeOf(ext)
         return try {

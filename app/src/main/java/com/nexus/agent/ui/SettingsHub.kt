@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.AgnesApi
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.ai.NanoBananaApi
 import kotlinx.coroutines.delay
 
 /** 1.0.23 — 설정 첫 화면: 맨 위 Agnes API 키(연결하기 직행 대상) + 계정·작업공간·에이전트 설정 */
@@ -65,8 +66,14 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     var agnesHighlight by remember { mutableStateOf(false) }
     val hasAgnes = remember(keyVer) { app.secure.has(AgnesApi.KEY_NAME) }
     val maskedAgnes = remember(keyVer) { app.secure.masked(AgnesApi.KEY_NAME) }
+    // 1.0.25 — 나노바나나(Google Gemini) 이미지 생성용 Gemini API 키 칸
+    val geminiFocus = remember { FocusRequester() }
+    var geminiKey by remember { mutableStateOf("") }
+    var geminiHighlight by remember { mutableStateOf(false) }
+    val hasGemini = remember(keyVer) { app.secure.has(NanoBananaApi.KEY_NAME) }
+    val maskedGemini = remember(keyVer) { app.secure.masked(NanoBananaApi.KEY_NAME) }
 
-    // 동영상·이미지 탭의 "API 연결하기" 로 들어오면 Agnes 칸으로 스크롤 + 포커스 + 강조
+    // 동영상 탭의 "API 연결하기" → Agnes 칸, 이미지 탭의 "API 연결하기" → Google Gemini 칸으로 스크롤 + 포커스 + 강조
     LaunchedEffect(Unit) {
         if (SettingsFocus.consume("agnes")) {
             agnesHighlight = true
@@ -75,6 +82,13 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             runCatching { agnesFocus.requestFocus() }
             delay(2600)
             agnesHighlight = false
+        } else if (SettingsFocus.consume("gemini")) {
+            geminiHighlight = true
+            runCatching { scroll.animateScrollTo(320) }
+            delay(200)
+            runCatching { geminiFocus.requestFocus() }
+            delay(2600)
+            geminiHighlight = false
         }
     }
 
@@ -97,7 +111,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                             Text("Agnes AI · API 키", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
                             if (hasAgnes) Badge("연결됨 $maskedAgnes", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
                         }
-                        Text("동영상 agnes-video-2.5-flash · 이미지 agnes-image-2.5-flash (같은 키)", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
+                        Text("동영상 전용 · agnes-video-2.5-flash (이미지는 나노바나나가 맡아요)", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
                 Spacer(Modifier.height(7.dp))
@@ -121,6 +135,48 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                     if (hasAgnes) ClaudeButton("삭제", { app.secure.put(AgnesApi.KEY_NAME, null); activity.toast("Agnes 키를 삭제했어요") }, compact = true)
                     ClaudeButton("발급 페이지", {
                         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AgnesApi.KEY_URL))) }
+                    }, compact = true, glyph = Glyph.LINK)
+                }
+            }
+
+            // ── Google Gemini API 키 (나노바나나 이미지 생성 · 이미지 탭에서 바로 연결하러 오는 곳) ──
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    .border(if (geminiHighlight) 1.dp else 0.6.dp, if (geminiHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
+                    .padding(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MonoIconBox(Glyph.PHOTO, size = 32.dp, icon = 16.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Google Gemini · API 키 (나노바나나 이미지)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                            if (hasGemini) Badge("연결됨 $maskedGemini", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
+                        }
+                        Text("이미지 생성은 나노바나나(${NanoBananaApi.DEFAULT_MODEL} 등)가 맡아요 · AI 엔진의 Google Gemini 키와 같은 칸", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                Spacer(Modifier.height(7.dp))
+                Text("나노바나나로 이미지를 만들려면 Google Gemini API 키가 있어요. AI 엔진에서 이미 Gemini 를 쓰고 있다면 키를 다시 넣을 필요 없어요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.5.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = geminiKey, onValueChange = { geminiKey = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(geminiFocus),
+                    singleLine = true,
+                    placeholder = { Text("Google Gemini API 키 붙여넣기", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ClaudeButton("저장", {
+                        val v = geminiKey.trim()
+                        if (v.isNotBlank()) { app.secure.put(NanoBananaApi.KEY_NAME, v); geminiKey = ""; app.router.resetCooldowns(); activity.toast("Google Gemini 키를 저장했어요") }
+                    }, primary = true, glyph = Glyph.CHECK, enabled = geminiKey.isNotBlank())
+                    if (hasGemini) ClaudeButton("삭제", { app.secure.put(NanoBananaApi.KEY_NAME, null); activity.toast("Google Gemini 키를 삭제했어요") }, compact = true)
+                    ClaudeButton("발급 페이지", {
+                        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(NanoBananaApi.KEY_URL))) }
                     }, compact = true, glyph = Glyph.LINK)
                 }
             }

@@ -60,6 +60,13 @@ fun pluginGlyph(name: String): Glyph = when (name.uppercase()) {
     "PLUGIN" -> Glyph.PLUGIN
     "AGENT" -> Glyph.AGENT
     "KEY" -> Glyph.KEY
+    // 1.0.25 — 외부 서비스 커넥터 100종용 글리프
+    "PHOTO" -> Glyph.PHOTO
+    "CANVA" -> Glyph.PHOTO
+    "GOOGLE" -> Glyph.GLOBE
+    "NOTION" -> Glyph.DOC
+    "SLACK" -> Glyph.CONTACT
+    "PIN" -> Glyph.PIN
     else -> Glyph.PLUGIN
 }
 
@@ -124,7 +131,7 @@ fun SlimChip(text: String, selected: Boolean, modifier: Modifier = Modifier, onC
     }
 }
 
-/** 동영상·이미지 탭 공통: Agnes API 키가 없을 때 안내 카드 + 원클릭 설정 이동 */
+/** 1.0.25 — 동영상 탭: Agnes API 키(동영상 전용)가 없을 때 안내 카드 + 원클릭 설정 이동 */
 @Composable
 fun AgnesKeyGuide(go: (Screen) -> Unit, feature: String) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -134,12 +141,12 @@ fun AgnesKeyGuide(go: (Screen) -> Unit, feature: String) {
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text("Agnes AI 연결이 필요해요", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
-                Text("${feature}는 Agnes AI 하나로 만들어요. 키를 한 번 넣으면 여기서 바로 쓸 수 있어요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                Text("${feature}는 Agnes AI(동영상 전용)로 만들어요. 키를 한 번 넣으면 여기서 바로 쓸 수 있어요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
             }
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "무료 체험 키로 동영상(4~12초 · 720P)과 이미지를 만들 수 있고, 하루 한도는 24시간마다 초기화돼요.",
+            "Agnes 는 이제 동영상(agnes-video-2.5-flash · 4~12초 · 720P)만 맡아요. 이미지 생성은 나노바나나(Google Gemini)가 맡습니다.",
             color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.5.sp,
         )
         Spacer(Modifier.height(12.dp))
@@ -150,6 +157,37 @@ fun AgnesKeyGuide(go: (Screen) -> Unit, feature: String) {
             }, primary = true, glyph = Glyph.KEY)
             ClaudeButton("키 발급 페이지", {
                 runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(com.nexus.agent.agent.AgnesApi.KEY_URL))) }
+            }, primary = false, compact = true)
+        }
+    }
+}
+
+/** 1.0.25 — 이미지 탭: 나노바나나(Google Gemini) 키가 없을 때 안내 카드 + 설정 Gemini 키 입력 칸으로 바로 이동 */
+@Composable
+fun GeminiKeyGuide(go: (Screen) -> Unit, feature: String) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    ClaudeCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MonoIconBox(Glyph.KEY, size = 36.dp, icon = 18.dp)
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Gemini API 키가 필요해요", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                Text("${feature}는 나노바나나(Google Gemini)로 만들어요. Gemini API 키를 한 번 넣으면 여기서 바로 쓸 수 있어요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "AI 엔진에서 쓰는 Google Gemini 키와 같은 키를 사용해요. 설정 맨 위의 Google Gemini API 키 칸에 붙여 넣어 주세요.",
+            color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.5.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ClaudeButton("API 연결하기", {
+                SettingsFocus.request("gemini")
+                go(Screen.SETTINGS)
+            }, primary = true, glyph = Glyph.KEY)
+            ClaudeButton("키 발급 페이지", {
+                runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(com.nexus.agent.ai.NanoBananaApi.KEY_URL))) }
             }, primary = false, compact = true)
         }
     }

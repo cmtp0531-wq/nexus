@@ -59,6 +59,8 @@ import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.data.Settings as AgentSettings
 import com.nexus.agent.data.StepLog
+import com.nexus.agent.voice.TypecastTuning
+import com.nexus.agent.voice.TypecastVoice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -310,6 +312,15 @@ fun SettingsScreen(activity: MainActivity) {
     @Suppress("UNUSED_VARIABLE") val v = ver
     val elevenHas = remember(keyVer) { app.secure.has("key_elevenlabs") }
     val elevenMasked = remember(keyVer) { app.secure.masked("key_elevenlabs") }
+    // 1.0.25 — Typecast TTS 설정
+    var typecastKey by remember { mutableStateOf("") }
+    val typecastHas = remember(keyVer) { app.secure.has(TypecastTuning.KEY_NAME) }
+    val typecastMasked = remember(keyVer) { app.secure.masked(TypecastTuning.KEY_NAME) }
+    var typecastVoices by remember { mutableStateOf<List<TypecastVoice>>(emptyList()) }
+    var typecastDialog by remember { mutableStateOf(false) }
+    var typecastErr by remember { mutableStateOf("") }
+    var typecastLoading by remember { mutableStateOf(false) }
+    var typecastVoiceInput by remember { mutableStateOf(s.typecastVoiceId) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("성격·음성·동작", "에이전트 이름, 성격·말투, 움직이는 방식과 목소리")
@@ -363,7 +374,16 @@ fun SettingsScreen(activity: MainActivity) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = s.ttsEngine == "system", onClick = { s.ttsEngine = "system" }, label = { Text("기기 음성 (무료)") })
                 FilterChip(selected = s.ttsEngine == "elevenlabs", onClick = { s.ttsEngine = "elevenlabs" }, label = { Text("ElevenLabs") })
+                FilterChip(selected = s.ttsEngine == "typecast", onClick = { s.ttsEngine = "typecast" }, label = { Text("Typecast") })
             }
+            Text(
+                "음성 엔진: " + when (s.ttsEngine) {
+                    "elevenlabs" -> "ElevenLabs"
+                    "typecast" -> "Typecast · ${TypecastTuning.modelLabel(s.typecastModel)} · ${TypecastTuning.emotionLabel(s.typecastEmotion)}"
+                    else -> "기기 음성 (무료)"
+                },
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 4.dp),
+            )
             Spacer(Modifier.height(6.dp))
             OutlinedButton(onClick = { app.speaker.say("안녕하세요. 저는 ${app.settings.agentNameOr()} 입니다. 무엇을 도와드릴까요?") }) {
                 GlyphIcon(Glyph.PLAY, NexusColors.Text, size = 12.dp)
@@ -399,6 +419,80 @@ fun SettingsScreen(activity: MainActivity) {
             if (listErr.isNotBlank()) Text(listErr, color = NexusColors.Red, fontSize = 12.sp)
         }
 
+        SectionCard(
+            "Typecast 음성 (선택)",
+            "Typecast API 키(X-API-KEY)로 한국어·영어 목소리를 목록에서 고르고 감정 프리셋으로 읽어요. 실패하면 기기 음성으로 대신 읽습니다."
+        ) {
+            if (typecastHas) Badge("키 저장됨 $typecastMasked", NexusColors.Green) else Badge("키 없음", NexusColors.Red)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedTextField(
+                    value = typecastKey, onValueChange = { typecastKey = it }, singleLine = true, modifier = Modifier.weight(1f),
+                    visualTransformation = PasswordVisualTransformation(), placeholder = { Text("Typecast API 키") },
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(enabled = typecastKey.isNotBlank(), onClick = {
+                    app.secure.put(TypecastTuning.KEY_NAME, typecastKey.trim()); typecastKey = ""; activity.toast("Typecast API 키 저장")
+                }) { Text("저장") }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedButton(onClick = { runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TypecastTuning.KEY_URL))) } }) { Text("키 발급 페이지") }
+                if (typecastHas) TextButton(onClick = { app.secure.put(TypecastTuning.KEY_NAME, null); activity.toast("Typecast API 키 삭제했어요") }) { Text("키 삭제", color = NexusColors.Red) }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text("모델", fontSize = 12.sp, color = NexusColors.Dim)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TypecastTuning.MODELS.forEach { m ->
+                    FilterChip(selected = s.typecastModel == m.id, onClick = { s.typecastModel = m.id }, label = { Text(m.label) })
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("감정 프리셋", fontSize = 12.sp, color = NexusColors.Dim)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TypecastTuning.EMOTIONS.forEach { (key, label) ->
+                    FilterChip(selected = s.typecastEmotion == key, onClick = { s.typecastEmotion = key }, label = { Text(label) })
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "선택된 목소리: " + (s.typecastVoiceName.ifBlank { "없음" }) + " (" + s.typecastVoiceId.ifBlank { "voice_id 없음" } + ")",
+                fontSize = 12.5.sp, color = if (s.typecastVoiceId.isNotBlank()) NexusColors.Text else NexusColors.Amber,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedTextField(
+                    value = typecastVoiceInput, onValueChange = { typecastVoiceInput = it }, singleLine = true, modifier = Modifier.weight(1f),
+                    placeholder = { Text("voice_id 직접 입력 (예: tc_60e5426de8b95f1d3000d7b5)", fontSize = 12.sp) },
+                )
+                Spacer(Modifier.width(6.dp))
+                Button(enabled = typecastVoiceInput.isNotBlank(), onClick = {
+                    s.typecastVoiceId = typecastVoiceInput.trim()
+                    s.typecastVoiceName = typecastVoices.firstOrNull { it.id == typecastVoiceInput.trim() }?.displayName.orEmpty()
+                    s.ttsEngine = "typecast"
+                    activity.toast("Typecast voice_id 적용")
+                }) { Text("적용") }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedButton(enabled = typecastHas && !typecastLoading, onClick = {
+                    typecastErr = ""; typecastLoading = true
+                    scope.launch {
+                        runCatching { app.speaker.typecastVoices(s.typecastModel) }
+                            .onSuccess { list ->
+                                typecastVoices = list
+                                if (list.isEmpty()) typecastErr = "가져온 목소리가 없어요" else typecastDialog = true
+                            }
+                            .onFailure { e -> typecastErr = e.message ?: "목소리 목록을 불러오지 못했어요" }
+                        typecastLoading = false
+                    }
+                }) { Text("목소리 목록 불러오기") }
+                OutlinedButton(onClick = { app.speaker.say("안녕하세요. 저는 ${app.settings.agentNameOr()} 입니다. 무었을 도와드릴까요?") }) {
+                    GlyphIcon(Glyph.PLAY, NexusColors.Text, size = 12.dp); Spacer(Modifier.width(6.dp)); Text("미리 듣기")
+                }
+                if (typecastLoading) SmallSpinner(NexusColors.Mist, 14.dp)
+            }
+            if (typecastErr.isNotBlank()) Text(typecastErr, color = NexusColors.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+
         SectionCard("정보") {
             Text(
                 "NOX · ${app.settings.agentNameOr()} ${BuildConfig.VERSION_NAME}\n" +
@@ -408,6 +502,49 @@ fun SettingsScreen(activity: MainActivity) {
             )
         }
         Spacer(Modifier.height(40.dp))
+    }
+
+    if (typecastDialog) {
+        AlertDialog(
+            onDismissRequest = { typecastDialog = false },
+            confirmButton = { TextButton(onClick = { typecastDialog = false }) { Text("닫기") } },
+            title = { Text("Typecast 목소리 (${typecastVoices.size}) · ${TypecastTuning.modelLabel(s.typecastModel)}") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(typecastVoices, key = { it.id }) { voice ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                s.typecastVoiceId = voice.id
+                                s.typecastVoiceName = voice.displayName
+                                s.ttsEngine = "typecast"
+                                typecastVoiceInput = voice.id
+                                typecastDialog = false
+                                activity.toast("'${voice.displayName}' 목소리를 골랐어요")
+                            }.padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(voice.displayName, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(voice.id, fontSize = 11.5.sp, color = NexusColors.Dim)
+                                val meta = voice.metaLine()
+                                if (meta.isNotBlank() && meta != voice.displayName) Text(meta, fontSize = 11.5.sp, color = NexusColors.Dim)
+                                if (voice.emotions.isNotEmpty()) Text("감정: " + voice.emotions.take(8).joinToString(", "), fontSize = 11.sp, color = NexusColors.Faint)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            TextButton(onClick = {
+                                s.typecastVoiceId = voice.id
+                                s.typecastVoiceName = voice.displayName
+                                s.typecastModel = s.typecastModel
+                                s.ttsEngine = "typecast"
+                                typecastVoiceInput = voice.id
+                                app.speaker.say("안녕하세요. ${voice.displayName} 목소리입니다. 이렇게 읽어 드릴게요.")
+                            }) { Text("듣기") }
+                        }
+                        HorizontalDivider(color = NexusColors.Line)
+                    }
+                }
+            }
+        )
     }
 
     listDialog?.let { (kind, list) ->
