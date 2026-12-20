@@ -237,18 +237,62 @@ object PollinationsApi {
  * Cloudflare FLUX · Pollinations 는 영어 전용 이미지 모델이라 "고양이 그려줘" 같은 한글을 그대로
  * 보내면 토큰을 못 알아듣고 엉뚱한 그림(사람 등)이 나온다.
  *  - [needsTranslation]: 한글 음절(가-힣) · 자모(ㄱ-ㅎ, ㅏ-ㅣ)가 섞여 있으면 true
- *  - [TRANSLATE_SYSTEM]: 채팅 AI 로 1줄짜리 정확한 영어 이미지 프롬프트를 만들 때 쓰는 시스템 지시문
+ *  - [TRANSLATE_SYSTEM]: 채팅 AI 로 30~80단어 시각적 외형 묘사 영어 이미지·동영상 프롬프트를 만들 때 쓰는 시스템 지시문
+ *  - [VISUAL_EXPANSIONS]: LLM 번역이 안 될 때 고유명사(블래키·피카츄 등)를 외형 묘사로 풀어 쓰는 폴백 사전
  *  - [cleanLlmPrompt]/[usableTranslation]: AI 응답에서 머리말·따옴표·코드블록을 걷어 내고 쓸 수 있는지 판별
  *  - [fallbackTranslate]: 채팅 AI 호출이 실패하거나 키가 없을 때의 기본 한글→영어 단어 치환 폴백
  */
 object ImagePromptHelper {
     const val QUALITY_SUFFIX = "clear subject, detailed, natural lighting, high quality"
     const val DEFAULT_PROMPT = "a beautiful detailed illustration, $QUALITY_SUFFIX"
-    const val MAX_PROMPT_CHARS = 400
+    /** 1.0.33 — 30~80단어 시각 묘사 확장 프롬프트를 담을 수 있게 600자로 확대 */
+    const val MAX_PROMPT_CHARS = 600
+    const val VIDEO_MOTION_SUFFIX = "smooth natural motion, gentle camera movement"
 
-    const val TRANSLATE_SYSTEM = """You are an expert text-to-image prompt translator. Convert the user's Korean (or mixed Korean/English) request into ONE line of vivid, accurate English text-to-image prompt. Keep the main subject exactly as requested and preserve every detail (number, color, style, mood, background, composition). Never replace the subject with something else. Output ONLY the English prompt on a single line — no quotes, no explanation, no Korean, no prefix like "Prompt:".
-Example: 고양이 그려줘 -> a cute cat, clear subject, detailed fur, natural lighting, high quality
-Example: 우주복 입은 고양이 그려줘 -> a cat wearing a white astronaut spacesuit floating in outer space, detailed fur, cinematic lighting, high quality"""
+    /**
+     * 1.0.33 — 시각적 외형 묘사 확장 시스템 지시문.
+     * 블래키·피카츄 같은 고유명사·캐릭터·브랜드·사물은 일반 이미지/동영상 AI(Cloudflare FLUX·Pollinations·Agnes·Zhipu 등)가
+     * 이름만으로는 알아듣지 못하므로, 실제 외형(체형·색상·무늬·장신구·표정·자세·배경)을 30~80단어 영어로 풀어 쓰게 한다.
+     */
+    const val TRANSLATE_SYSTEM = """You are an expert text-to-image/video prompt writer. Convert the user's Korean (or mixed Korean/English) request into ONE line of vivid, accurate English generation prompt, 30 to 80 words long, describing concrete VISUAL APPEARANCE instead of a literal translation.
+Rules:
+1. Never translate a proper noun (character, Pokemon, anime/game character, brand, product, landmark) by its name alone — generic image/video models such as Cloudflare FLUX, Pollinations, Agnes and Zhipu do not know the name. Unpack it into what it actually looks like: body shape and proportions, colors, patterns and markings, eyes, ears, accessories and clothing, expression, pose, environment and mood. You may keep the name as a hint, but always follow it with the full visual description.
+2. Example: 블래키 -> Umbreon-like sleek black fox-like creature with long ears, glowing yellow circular rings on forehead, ears, legs and tail, crimson eyes, dark blue-black fur, standing in a moonlit forest, cinematic lighting, high detail
+3. Keep the main subject exactly as requested and preserve every detail (number, color, style, mood, background, composition, motion/camera movement for video). Never replace the subject with something else.
+4. Output ONLY the English prompt on a single line — no quotes, no explanation, no Korean, no prefix like "Prompt:"."""
+
+    /** 동영상용 — 같은 외형 묘사 규칙에 자연스러운 움직임·카메라 무브를 한 줄 안에 덧붙이게 한다 */
+    const val VIDEO_TRANSLATE_SYSTEM = TRANSLATE_SYSTEM +
+        "\n5. This is for a short VIDEO: also describe natural motion and camera movement (for example slow pan, wind in fur, drifting clouds, flowing water) inside the same single line."
+
+    /** 1.0.33 — 고유명사를 실제 외형 묘사로 풀어 쓰는 폴백 시각 사전 (LLM 번역 실패 시에도 일반 엔진에 외형이 전달된다) */
+    val VISUAL_EXPANSIONS: List<Pair<String, String>> = listOf(
+        "블래키" to "Umbreon-like sleek black fox-like creature with long ears, glowing yellow circular rings on forehead, ears, legs and tail, crimson eyes, dark blue-black fur",
+        "블랙키" to "Umbreon-like sleek black fox-like creature with long ears, glowing yellow circular rings on forehead, ears, legs and tail, crimson eyes, dark blue-black fur",
+        "umbreon" to "Umbreon-like sleek black fox-like creature with long ears, glowing yellow circular rings on forehead, ears, legs and tail, crimson eyes, dark blue-black fur",
+        "피카츄" to "Pikachu-like small chubby yellow mouse creature with red circular cheeks, long ears with black tips, lightning-bolt tail, brown stripes on back, cheerful expression",
+        "pikachu" to "Pikachu-like small chubby yellow mouse creature with red circular cheeks, long ears with black tips, lightning-bolt tail, brown stripes on back, cheerful expression",
+        "리자몽" to "Charizard-like large orange bipedal dragon with cream belly, big wings with teal undersides, horned head, long flame-tipped tail, fierce expression",
+        "이상해씨" to "Bulbasaur-like small teal quadruped creature with darker teal spots, large red eyes, and a green plant bulb on its back",
+        "꼬부기" to "Squirtle-like small light-blue bipedal turtle creature with brown shell, curled tail, big dark eyes, cheerful expression",
+        "잠만보" to "Snorlax-like huge round dark-teal and cream sleeping creature with closed eyes, small fangs and a big belly",
+        "푸린" to "Jigglypuff-like small round pink creature with large teal eyes, pointed cat-like ears and a curl of fur on its forehead",
+        "뮤츠" to "Mewtwo-like tall pale-lavender humanoid feline creature with purple eyes and a long purple tail",
+    ).sortedByDescending { it.first.length }
+
+    /** 텍스트 안의 고유명사(한글·영문)를 시각적 외형 묘사로 풀어쓴다. 모르는 이름은 그대로 둔다. */
+    fun expandProperNouns(text: String): String {
+        if (text.isBlank()) return text
+        var s = text
+        VISUAL_EXPANSIONS.forEach { (name, desc) ->
+            s = if (name.any { it in '가'..'힣' }) {
+                s.replace(name, " $desc ")
+            } else {
+                Regex("(?i)(?<![A-Za-z])${Regex.escape(name)}(?![A-Za-z])").replace(s) { " $desc " }
+            }
+        }
+        return SPACES.replace(s, " ").trim()
+    }
 
     /** 한글 음절/자모 포함 여부 */
     fun needsTranslation(prompt: String): Boolean = prompt.any { ch ->
@@ -296,21 +340,24 @@ Example: 우주복 입은 고양이 그려줘 -> a cat wearing a white astronaut
     /**
      * 채팅 AI 호출이 실패했거나 키가 없을 때의 폴백 정리.
      *  1) "그려줘/만들어줘/이미지/그림" 같은 요청 표현 제거
-     *  2) 기본 단어 치환표로 고양이→cat, 강아지→dog 등 치환
-     *  3) 아직 남은 한글은 영어 전용 모델에 방해만 되므로 제거
-     *  결과가 비면 기본 영어 프롬프트를 돌려준다.
+     *  2) 고유명사(블래키 등)는 시각적 외형 묘사로 먼저 풀어쓴다 (VISUAL_EXPANSIONS)
+     *  3) 기본 단어 치환표로 고양이→cat, 강아지→dog 등 치환
+     *  4) 아직 남은 한글은 영어 전용 모델에 방해만 되므로 제거
+     *  결과가 비면 기본 영어 프롬프트를 돌려준다. [forVideo] 면 움직임·카메라 무브 문구를 덧붙인다.
      */
-    fun fallbackTranslate(prompt: String): String {
+    fun fallbackTranslate(prompt: String, forVideo: Boolean = false): String {
         val raw = prompt.trim()
-        if (raw.isEmpty()) return DEFAULT_PROMPT
+        if (raw.isEmpty()) return if (forVideo) "$DEFAULT_PROMPT, $VIDEO_MOTION_SUFFIX" else DEFAULT_PROMPT
         var s = REQUEST_WORDS.replace(raw, " ")
         s = IMAGE_WORDS.replace(s, " ")
+        s = expandProperNouns(s)
         DICTIONARY.forEach { (ko, en) -> s = s.replace(ko, " $en ") }
         s = HANGUL_RUN.replace(s, " ")
         s = SPACES.replace(s, " ").trim()
         s = s.trim(',', '.', '!', '?', '~', '-', '_', ' ')
-        if (s.isBlank() || s.none { it.isLetter() }) return DEFAULT_PROMPT
-        return "$s, $QUALITY_SUFFIX"
+        if (s.isBlank() || s.none { it.isLetter() }) return if (forVideo) "$DEFAULT_PROMPT, $VIDEO_MOTION_SUFFIX" else DEFAULT_PROMPT
+        val base = "$s, $QUALITY_SUFFIX"
+        return if (forVideo) "$base, $VIDEO_MOTION_SUFFIX" else base
     }
 
     /** AI 응답 한 줄에서 코드블록·머리말·따옴표를 걷어 낸다 */
@@ -555,17 +602,29 @@ class ImageRouter(
      */
     suspend fun translatePromptIfNeeded(prompt: String): String {
         val p = prompt.trim()
-        if (p.isEmpty() || !ImagePromptHelper.needsTranslation(p)) return p
+        if (p.isEmpty()) return p
+        if (!ImagePromptHelper.needsTranslation(p)) return ImagePromptHelper.expandProperNouns(p)
         return translateWithChatAi(p) ?: ImagePromptHelper.fallbackTranslate(p)
     }
 
-    /** 채팅 AI 로 영어 이미지 프롬프트를 만든다. 실패하면 null (취소는 그대로 전파) */
-    private suspend fun translateWithChatAi(prompt: String): String? {
+    /**
+     * 1.0.33 — 동영상(Agnes·Zhipu) 프롬프트를 시각적 외형 묘사가 담긴 한 줄 영어로 변환한다.
+     * 한글·고유명사가 있으면 채팅 AI 로 30~80단어 외형 묘사를 만들고, 실패하면 외형 사전 폴백을 쓴다.
+     */
+    suspend fun translateForVideo(prompt: String): String {
+        val p = prompt.trim()
+        if (p.isEmpty()) return p
+        if (!ImagePromptHelper.needsTranslation(p)) return ImagePromptHelper.expandProperNouns(p)
+        return translateWithChatAi(p, forVideo = true) ?: ImagePromptHelper.fallbackTranslate(p, forVideo = true)
+    }
+
+    /** 채팅 AI 로 영어 이미지·동영상 프롬프트를 만든다. 실패하면 null (취소는 그대로 전파) */
+    private suspend fun translateWithChatAi(prompt: String, forVideo: Boolean = false): String? {
         return try {
             val raw = withTimeoutOrNull(TRANSLATE_TIMEOUT_MS) {
                 app.router.complete(attemptTimeoutMs = TRANSLATE_TIMEOUT_MS) { _ ->
                     LlmRequest(
-                        system = ImagePromptHelper.TRANSLATE_SYSTEM,
+                        system = if (forVideo) ImagePromptHelper.VIDEO_TRANSLATE_SYSTEM else ImagePromptHelper.TRANSLATE_SYSTEM,
                         user = prompt,
                         json = false,
                         temperature = 0.2,

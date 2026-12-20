@@ -3,6 +3,8 @@ package com.nexus.agent
 import android.app.Application
 import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.AgnesClient
+import com.nexus.agent.agent.VideoRouter
+import com.nexus.agent.agent.ZhipuVideoClient
 import com.nexus.agent.ai.ImageRouter
 import com.nexus.agent.ai.ModelCatalog
 import com.nexus.agent.ai.ModelRouter
@@ -61,6 +63,10 @@ class NexusApp : Application() {
     lateinit var schedules: ScheduleStore; private set
     lateinit var plugins: PluginStore; private set
     lateinit var agnes: AgnesClient; private set
+    /** 1.0.33 — Zhipu CogVideoX-Flash 무료 동영상 폴백 클라이언트 */
+    lateinit var zhipu: ZhipuVideoClient; private set
+    /** 1.0.33 — 동영상 생성 라우터 (Agnes 우선 → 503·실패·키 없음 시 Zhipu 자동 폴백) */
+    lateinit var videoRouter: VideoRouter; private set
     /** 1.0.25 — 나노바나나 이미지 생성 클라이언트 */
     lateinit var nano: NanoBananaClient; private set
     /** 1.0.26 — 무료 이미지 엔진(Cloudflare FLUX · Pollinations) 통합 라우터 */
@@ -84,6 +90,8 @@ class NexusApp : Application() {
         schedules = ScheduleStore(this)
         plugins = PluginStore(this)
         agnes = AgnesClient(this)
+        zhipu = ZhipuVideoClient(this)
+        videoRouter = VideoRouter(this, zhipu)
         nano = NanoBananaClient(this)
         imageRouter = ImageRouter(this, nano)
         gems = GemStore(this)

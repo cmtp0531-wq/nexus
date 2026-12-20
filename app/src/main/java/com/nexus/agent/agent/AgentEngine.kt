@@ -2257,6 +2257,7 @@ class AgentEngine(private val app: NexusApp) {
 
                 "generate_image" -> {
                     // 1.0.26 — 통합 이미지 라우팅: 자동(나노바나나 → Cloudflare FLUX → Pollinations) · 키 없음/429 자동 폴백
+                    // 1.0.33 — ImageRouter.generate 안에서 한글·고유명사 프롬프트를 시각적 외형 묘사 영어로 확장해 모든 이미지 엔진에 전달
                     val prompt = strArg("prompt", "text", "description")
                     if (prompt.isBlank()) return ExecResult(false, "이미지 프롬프트가 비어 있어요.")
                     val ratio = strArg("ratio", "aspect_ratio", "aspect").ifBlank { "1:1" }
@@ -2282,29 +2283,39 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 "make_video" -> {
                     if (!app.plugins.isEnabled("agnes_media")) return ExecResult(false, "Agnes 동영상 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
-                    if (!app.agnes.hasKey()) return ExecResult(false, "Agnes API 키가 연결되지 않았어요. 설정 → API 키의 Agnes 칸에서 연결해 주세요.")
+                    if (!app.videoRouter.hasAgnes() && !app.videoRouter.hasZhipu()) {
+                        return ExecResult(false, "동영상 API 키가 연결되지 않았어요. 설정 → API 키의 Agnes 칸 또는 Zhipu CogVideoX-Flash(무료 폴백) 칸에서 연결해 주세요.")
+                    }
                     val prompt = strArg("prompt", "text", "description")
                     if (prompt.isBlank()) return ExecResult(false, "동영상 프롬프트가 비어 있어요.")
                     val sec = (intArg("seconds") ?: 5).coerceIn(AgnesApi.SECONDS_MIN, AgnesApi.SECONDS_MAX)
                     val aspect = strArg("aspect_ratio", "aspect").ifBlank { "16:9" }
-                    set { it.copy(status = "Agnes 동영상 생성 중…") }
-                    val task = app.agnes.createVideo(AgnesVideoRequest(prompt, sec, aspect, VideoMode.TEXT))
-                    val vid = task.videoId.ifBlank { task.id }
-                    val done = app.agnes.waitForVideo(vid) { t -> set { it.copy(status = "Agnes 동영상 생성 중… ${t.progress}%") } }
-                    if (AgnesApi.isFailed(done.status)) return ExecResult(false, "동영상 생성 실패: ${done.error.ifBlank { done.status }}")
-                    val url = done.url.ifBlank { return ExecResult(false, "완성된 동영상 주소가 없어요.") }
+                    set { it.copy(status = "동영상 생성 준비 중…") }
                     val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                     val tmp = java.io.File(app.cacheDir, "agnes_$ts.mp4")
-                    app.agnes.download(url, tmp)
+                    // 1.0.33 — Agnes 우선 → 503 재시도 끝에도 실패·키 없음이면 무료 Zhipu CogVideoX-Flash 자동 폴백
+                    // + 고유명사·한글 프롬프트는 VideoRouter 안에서 시각적 외형 묘사 영어로 확장해 전달
+                    val gen = try {
+                        app.videoRouter.generate(AgnesVideoRequest(prompt, sec, aspect, VideoMode.TEXT), tmp) { msg ->
+                            set { it.copy(status = msg) }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return ExecResult(false, e.message ?: "동영상 생성에 실패했어요.")
+                    }
                     val out = DeviceTools.saveBytesToOutbox(app, "agnes_$ts.mp4", tmp.readBytes(), "video/mp4")
                     runCatching { tmp.delete() }
                     val att = out.attachment
                     if (!out.ok || att == null) ExecResult(false, "동영상을 저장하지 못했어요: ${out.message}")
-                    else ExecResult(
-                        true,
-                        "동영상 생성 완료 (${sec}초, $aspect). 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다: ${att.name}",
-                        file = att,
-                    )
+                    else {
+                        val note = if (gen.note.isNotBlank()) " ${gen.note}" else ""
+                        ExecResult(
+                            true,
+                            "동영상 생성 완료 (${gen.engineLabel} · ${sec}초, $aspect).$note 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다: ${att.name}",
+                            file = att,
+                        )
+                    }
                 }
 
                 // ── 1.0.24 예약 능력 (ScheduleStore + ScheduleAlarm) ──

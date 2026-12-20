@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.AgnesApi
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.agent.VideoRouting
+import com.nexus.agent.agent.ZhipuVideoApi
 import com.nexus.agent.ai.CloudflareImageApi
 import com.nexus.agent.ai.ImageRouting
 import com.nexus.agent.ai.NanoBananaApi
@@ -81,6 +83,11 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     var geminiHighlight by remember { mutableStateOf(false) }
     val hasGemini = remember(keyVer) { app.secure.has(NanoBananaApi.KEY_NAME) }
     val maskedGemini = remember(keyVer) { app.secure.masked(NanoBananaApi.KEY_NAME) }
+    // 1.0.33 — Zhipu CogVideoX-Flash (무료 동영상 폴백) API 키 입력 칸
+    val zhipuFocus = remember { FocusRequester() }
+    var zhipuKey by remember { mutableStateOf("") }
+    val hasZhipu = remember(keyVer) { app.secure.has(ZhipuVideoApi.KEY_NAME) }
+    val maskedZhipu = remember(keyVer) { app.secure.masked(ZhipuVideoApi.KEY_NAME) }
     // 1.0.26 — 무료 이미지 엔진: Cloudflare Workers AI (Account ID · API Token) 입력 칸
     val cfAccFocus = remember { FocusRequester() }
     var cfAccount by remember { mutableStateOf("") }
@@ -174,6 +181,73 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AgnesApi.KEY_URL))) }
                     }, compact = true, glyph = Glyph.LINK)
                 }
+            }
+
+            // ── 1.0.33 Zhipu CogVideoX-Flash (무료 폴백) 동영상 API 키 · 동영상 엔진 선택 ──
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    .border(0.6.dp, NexusColors.Hairline, cardShape)
+                    .padding(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MonoIconBox(Glyph.VIDEO, size = 32.dp, icon = 16.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Zhipu CogVideoX-Flash (무료 폴백)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                            if (hasZhipu) Badge("연결됨 $maskedZhipu", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
+                        }
+                        Text("무료 동영상 · cogvideox-flash · Agnes 대기열 혼잡(503) 시 자동 전환", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    "Agnes 무료 대기열이 꽉 찼을 때(HTTP 503) 무료 Zhipu CogVideoX-Flash로 대신 만들어요. 키를 넣으면 자동 폴백이 켜져요.",
+                    color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.5.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = zhipuKey, onValueChange = { zhipuKey = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(zhipuFocus),
+                    singleLine = true,
+                    placeholder = { Text("Zhipu API 키 붙여넣기", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ClaudeButton("저장", {
+                        val v = zhipuKey.trim()
+                        if (v.isNotBlank()) {
+                            zhipuKey = ""
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.secure.put(ZhipuVideoApi.KEY_NAME, v) }
+                                activity.toast("Zhipu 키를 저장했어요")
+                            }
+                        }
+                    }, primary = true, glyph = Glyph.CHECK, enabled = zhipuKey.isNotBlank())
+                    if (hasZhipu) ClaudeButton("삭제", {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { app.secure.put(ZhipuVideoApi.KEY_NAME, null) }
+                            activity.toast("Zhipu 키를 삭제했어요")
+                        }
+                    }, compact = true)
+                    ClaudeButton("Zhipu 키 발급", {
+                        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ZhipuVideoApi.KEY_URL))) }
+                    }, compact = true, glyph = Glyph.LINK)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("동영상 엔진", color = NexusColors.Faint, fontSize = 11.5.sp)
+                Spacer(Modifier.height(5.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    VideoRouting.OPTIONS.forEach { o ->
+                        val on = app.settings.videoEngine == o.id
+                        SlimChip(o.label, on) { app.settings.videoEngine = o.id }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(VideoRouting.optionHint(app.settings.videoEngine), color = NexusColors.Faint, fontSize = 11.5.sp)
             }
 
             // ── Google Gemini API 키 (나노바나나 이미지 생성 · 이미지 탭에서 바로 연결하러 오는 곳) ──

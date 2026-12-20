@@ -63,6 +63,7 @@ import com.nexus.agent.agent.VideoEditMath
 import com.nexus.agent.agent.VideoEditor
 import com.nexus.agent.agent.VideoFeedback
 import com.nexus.agent.agent.VideoMode
+import com.nexus.agent.agent.VideoRouting
 import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.data.LibraryItem
 import com.nexus.agent.data.LibraryKind
@@ -83,7 +84,10 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyVer by app.secure.version.collectAsState()
-    val hasKey = remember(keyVer) { app.agnes.hasKey() }
+    val ver by app.settings.version.collectAsState()
+    val hasAgnes = remember(keyVer) { app.agnes.hasKey() }
+    val hasZhipu = remember(keyVer) { app.zhipu.hasKey() }
+    var engine by remember(ver) { mutableStateOf(app.settings.videoEngine) }
     val items by app.library.items.collectAsState()
     val videos = remember(items) { items.filter { it.kind == LibraryKind.VIDEO } }
     val scroll = rememberScrollState()
@@ -140,7 +144,7 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
         val p = prompt.trim()
         if (p.isEmpty()) { errorText = "영상 프롬프트를 먼저 적어 주세요."; return }
         if (busy) return
-        busy = true; errorText = ""; feedbackError = ""; statusText = "Agnes에 영상 작업을 요청하는 중…"
+        busy = true; errorText = ""; feedbackError = ""; statusText = "동영상 작업을 준비하는 중…"
         val dataUri = frameB64?.let { "data:image/jpeg;base64,$it" }
         val req = when (mode) {
             VideoMode.TEXT -> AgnesVideoRequest(p, seconds, aspect, VideoMode.TEXT)
@@ -148,25 +152,21 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
             VideoMode.REFERENCE -> AgnesVideoRequest(p, seconds, aspect, VideoMode.REFERENCE, images = listOfNotNull(dataUri))
         }
         scope.launch {
+            var outFile: File? = null
             runCatching {
-                val task = app.agnes.createVideo(req)
-                val vid = task.videoId.ifBlank { task.id }
-                statusText = "생성 중… 0%"
-                val done = app.agnes.waitForVideo(vid) { t ->
-                    statusText = if (t.progress > 0) "생성 중… ${t.progress}%" else "생성 중…"
-                }
-                if (AgnesApi.isFailed(done.status)) error(done.error.ifBlank { "영상 생성 실패 (${done.status})" })
-                val url = done.url.ifBlank { error("완성된 영상 주소가 없어요.") }
                 val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val file = app.library.newFile("agnes_$ts.mp4")
-                statusText = "완성된 영상을 내려받는 중…"
-                app.agnes.download(url, file)
-                val item = withContext(Dispatchers.IO) { app.library.register(file, "영상_$ts.mp4", "Agnes AI", p) } ?: error("라이브러리에 저장하지 못했어요.")
+                outFile = file
+                // 1.0.33 — Agnes 503 재시도 + 무료 Zhipu CogVideoX-Flash 자동 폴백 + 시각적 외형 묘사 확장은 VideoRouter 가 처리
+                val out = app.videoRouter.generate(req, file) { msg -> statusText = msg }
+                val item = withContext(Dispatchers.IO) { app.library.register(file, "영상_$ts.mp4", out.engineLabel, p) } ?: error("라이브러리에 저장하지 못했어요.")
                 lastVideoId = item.id
                 editId = item.id
-                statusText = "완성! 라이브러리에 저장했어요. 아래에서 자르거나 AI 피드백을 받아 보세요."
+                val note = if (out.note.isNotBlank()) " ${out.note}" else ""
+                statusText = "${out.engineLabel}로 완성!$note 라이브러리에 저장했어요. 아래에서 자르거나 AI 피드백을 받아 보세요."
             }.onFailure { e ->
                 if (e is CancellationException) throw e
+                outFile?.takeIf { it.exists() && it.length() == 0L }?.let { runCatching { it.delete() } }
                 errorText = e.message ?: "영상 생성에 실패했어요."
                 statusText = ""
             }
@@ -286,15 +286,22 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         ClaudePageHeader(
             "동영상",
-            "Agnes AI(agnes-video-2.5-flash) 하나로 4~12초 영상을 만들고, 자르기·프레임 추출·AI 피드백까지 한곳에서 해요.",
+            "Agnes AI(agnes-video-2.5-flash) 우선, 503·실패·키 없음이면 무료 Zhipu CogVideoX-Flash로 자동 폴백해 4~12초 영상을 만들고 자르기·프레임 추출·AI 피드백까지 한곳에서 해요.",
             trailing = { if (videos.isNotEmpty()) Badge("${videos.size}개", NexusColors.Dim) },
         )
         Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (!hasKey) {
+            if (!hasAgnes && !hasZhipu) {
                 AgnesKeyGuide(go, "동영상 생성·편집")
             } else {
                 ClaudeCard {
                     Text("새 영상 만들기", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("엔진", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
+                        VideoRouting.OPTIONS.forEach { o -> SlimChip(o.label, engine == o.id) { engine = o.id; app.settings.videoEngine = o.id } }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(VideoRouting.optionHint(engine), color = NexusColors.Faint, fontSize = 11.5.sp)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = prompt, onValueChange = { prompt = it },
@@ -340,7 +347,7 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ClaudeButton(if (busy) "만드는 중…" else "생성", { generate() }, primary = true, glyph = Glyph.SPARKLE, enabled = !busy && prompt.isNotBlank())
                         if (busy) SmallSpinner(NexusColors.Mist, 14.dp)
-                        Text("720P · Agnes AI", color = NexusColors.Faint, fontSize = 11.5.sp)
+                        Text("${VideoRouting.engineLabel(engine)} · 720P", color = NexusColors.Faint, fontSize = 11.5.sp)
                     }
                 }
             }

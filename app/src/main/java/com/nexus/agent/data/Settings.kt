@@ -263,6 +263,14 @@ class Settings(context: Context) {
         get() = com.nexus.agent.ai.ImageRouting.validEngine(p.getString("image_engine", com.nexus.agent.ai.ImageRouting.AUTO))
         set(v) { p.edit().putString("image_engine", com.nexus.agent.ai.ImageRouting.validEngine(v)).apply(); bump() }
 
+    /**
+     * 1.0.33 — 동영상 생성 엔진: auto | agnes | zhipu
+     * auto(기본): Agnes 우선 → 503·실패·키 없음이면 무료 Zhipu CogVideoX-Flash로 자동 폴백.
+     */
+    var videoEngine: String
+        get() = com.nexus.agent.agent.VideoRouting.validEngine(p.getString("video_engine", com.nexus.agent.agent.VideoRouting.AUTO))
+        set(v) { p.edit().putString("video_engine", com.nexus.agent.agent.VideoRouting.validEngine(v)).apply(); bump() }
+
     var speechRate: Float
         get() = p.getFloat("speech_rate", 1.05f)
         set(v) { p.edit().putFloat("speech_rate", v.coerceIn(0.5f, 2.0f)).apply(); bump() }
@@ -330,6 +338,7 @@ class Settings(context: Context) {
             fontScale = fontScale,
             fishVoiceId = fishVoiceId,
             fishModel = fishModel,
+            videoEngine = videoEngine,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
             catalogs = catalogs,
@@ -360,6 +369,7 @@ class Settings(context: Context) {
         e.putFloat("font_scale", c.fontScale)
         e.putString("fish_voice_id", c.fishVoiceId)
         e.putString("fish_model", c.fishModel)
+        e.putString("video_engine", c.videoEngine)
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }

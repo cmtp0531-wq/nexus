@@ -39,6 +39,8 @@ data class SettingsSnapshot(
     /** 1.0.32 — Fish Audio TTS Voice ID(비우면 기본 목소리) · 모델 ID(기본 s3-pro-free) */
     val fishVoiceId: String = "",
     val fishModel: String = com.nexus.agent.voice.FishTuning.DEFAULT_MODEL,
+    /** 1.0.33 — 동영상 생성 엔진(auto | agnes | zhipu) */
+    val videoEngine: String = com.nexus.agent.agent.VideoRouting.AUTO,
     val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
     val personalityCustom: String = "",
     /** 제공업체별 모델 목록 캐시 (providerId -> catalog JSON 문자열) */
@@ -70,6 +72,7 @@ data class SettingsSnapshot(
             .put("fontScale", fontScale.toDouble())
             .put("fishVoiceId", fishVoiceId)
             .put("fishModel", fishModel)
+            .put("videoEngine", videoEngine)
             .put("personalityPreset", personalityPreset)
             .put("personalityCustom", personalityCustom)
             .put("catalogs", cat)
@@ -85,6 +88,7 @@ data class SettingsSnapshot(
         fontScale = Settings.clampFontScale(fontScale),
         fishVoiceId = fishVoiceId.trim(),
         fishModel = com.nexus.agent.voice.FishTuning.effectiveModel(fishModel),
+        videoEngine = com.nexus.agent.agent.VideoRouting.validEngine(videoEngine),
         chainJson = if (isJsonArray(chainJson)) chainJson else "[]",
         customProvidersJson = if (isJsonArray(customProvidersJson)) customProvidersJson else "[]",
     )
@@ -119,6 +123,7 @@ data class SettingsSnapshot(
                 fontScale = o.optDouble("fontScale", 1.0).toFloat(),
                 fishVoiceId = o.optString("fishVoiceId", ""),
                 fishModel = com.nexus.agent.voice.FishTuning.effectiveModel(o.optString("fishModel", "")),
+                videoEngine = com.nexus.agent.agent.VideoRouting.validEngine(o.optString("videoEngine", com.nexus.agent.agent.VideoRouting.AUTO)),
                 personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
                 personalityCustom = o.optString("personalityCustom", ""),
                 catalogs = cats,

@@ -2,6 +2,7 @@ package com.nexus.agent.agent
 
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.await
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -32,8 +33,12 @@ class AgnesClient(private val app: NexusApp) {
         return k
     }
 
-    /** POST /v1/videos → 비동기 작업 생성 */
-    suspend fun createVideo(req: AgnesVideoRequest): AgnesTask {
+    /**
+     * POST /v1/videos → 비동기 작업 생성
+     * 1.0.33 — HTTP 503(video_queue_full)·429 이면 3초 → 6초 → 12초 지수 백오프로 최대 3회 재시도하고
+     * 대기 중 [onProgress] 로 "Agnes 대기열 혼잡 · N초 후 재시도 (1/3)…" 를 알린다.
+     */
+    suspend fun createVideo(req: AgnesVideoRequest, onProgress: (String) -> Unit = {}): AgnesTask {
         val k = requireKey()
         if (req.prompt.trim().isEmpty()) throw IOException("영상 프롬프트를 입력해 주세요.")
         if (req.mode == VideoMode.KEYFRAME && req.firstFrame.isNullOrBlank() && req.lastFrame.isNullOrBlank()) {
@@ -43,21 +48,27 @@ class AgnesClient(private val app: NexusApp) {
             throw IOException("참고 이미지 모드는 참고 이미지가 최소 한 장 필요해요.")
         }
         val body = AgnesApi.videoRequestJson(req)
-        val request = Request.Builder()
-            .url(AgnesApi.VIDEOS_URL)
-            .header("Authorization", "Bearer $k")
-            .post(body.toRequestBody(jsonType))
-            .build()
-        val text = try {
-            http.newCall(request).await().use { r ->
-                val t = r.body?.string().orEmpty()
-                if (!r.isSuccessful) throw IOException(AgnesApi.errorMessage(r.code, t))
-                t
+        val text = AgnesRetry.run(onProgress = onProgress) {
+            val request = Request.Builder()
+                .url(AgnesApi.VIDEOS_URL)
+                .header("Authorization", "Bearer $k")
+                .post(body.toRequestBody(jsonType))
+                .build()
+            try {
+                http.newCall(request).await().use { r ->
+                    val t = r.body?.string().orEmpty()
+                    if (!r.isSuccessful) throw AgnesHttpException(r.code, t, AgnesApi.errorMessage(r.code, t))
+                    t
+                }
+            } catch (e: AgnesHttpException) {
+                throw e
+            } catch (e: IOException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw IOException("Agnes 연결 실패: ${e.message}")
             }
-        } catch (e: IOException) {
-            throw e
-        } catch (e: Exception) {
-            throw IOException("Agnes 연결 실패: ${e.message}")
         }
         val task = AgnesApi.parseTask(text)
         if (task.videoId.isBlank() && task.id.isBlank()) throw IOException("영상 작업 ID를 받지 못했어요: ${text.take(160)}")
@@ -73,7 +84,7 @@ class AgnesClient(private val app: NexusApp) {
             .get().build()
         val text = http.newCall(request).await().use { r ->
             val t = r.body?.string().orEmpty()
-            if (!r.isSuccessful) throw IOException(AgnesApi.errorMessage(r.code, t))
+            if (!r.isSuccessful) throw AgnesHttpException(r.code, t, AgnesApi.errorMessage(r.code, t))
             t
         }
         return AgnesApi.parseTask(text)

@@ -2,6 +2,7 @@ package com.nexus.agent.agent
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
 /**
  * 1.0.25 — Agnes AI 는 동영상(agnes-video-2.5-flash)만 담당한다.
@@ -29,6 +30,12 @@ data class AgnesVideoRequest(
     /** reference 모드 참고 이미지 (최대 5장) */
     val images: List<String> = emptyList(),
 )
+
+/**
+ * 1.0.33 — Agnes HTTP 오류. 상태 코드와 본문을 함께 들고 있어 503(video_queue_full)·429
+ * 대기열 혼잡 응답을 자동 재시도 대상으로 판단한다.
+ */
+class AgnesHttpException(val code: Int, val body: String, message: String) : IOException(message)
 
 /** 생성 작업 응답/조회 응답을 통일한 형태 */
 data class AgnesTask(
@@ -147,8 +154,55 @@ object AgnesApi {
         }
     }
 
+    // ───────── 1.0.33 — 503(video_queue_full)·429 대기열 혼잡 자동 재시도 ─────────
+
+    /** 최대 재시도 횟수 (실패 후 3초 → 6초 → 12초 지수 백오프) */
+    const val RETRY_MAX_ATTEMPTS = 3
+    val RETRY_DELAYS_MS: List<Long> = listOf(3_000L, 6_000L, 12_000L)
+
+    /** HTTP 503 · 429 이거나 본문에 video_queue_full 이 있으면 재시도 대상 */
+    fun isRetryable(code: Int, body: String): Boolean =
+        code == 503 || code == 429 || body.contains("video_queue_full", ignoreCase = true)
+
+    /** attempt(1부터) 번째 재시도 대기 시간(ms): 3초 → 6초 → 12초 */
+    fun retryDelayMs(attempt: Int): Long = RETRY_DELAYS_MS.getOrElse(attempt - 1) { RETRY_DELAYS_MS.last() }
+
+    /** 재시도 대기 중 UI 에 표시할 상태 문구 */
+    fun retryProgressMessage(seconds: Long, attempt: Int, maxAttempts: Int = RETRY_MAX_ATTEMPTS): String =
+        "Agnes 대기열 혼잡 · ${seconds}초 후 재시도 (${attempt}/${maxAttempts})…"
+
+    /** 이 예외가 Agnes 대기열 혼잡(503/429/video_queue_full) 응답인지 */
+    fun isCongestion(e: Throwable): Boolean = e is AgnesHttpException && isRetryable(e.code, e.body)
+
     /** 사용자에게 보여 줄 무료 한도 안내 (2026-12 기준 문서) — Agnes 는 이제 동영상 전용 */
     const val FREE_NOTE =
         "agnes-video-2.5-flash — 무료 체험 기간에는 \$0 로 쓸 수 있어요. " +
             "동영상은 4~12초 · 720P, 하루 한도는 24시간 기준으로 초기화돼요. 이미지 생성은 나노바나나(Google Gemini)가 맡아요."
+}
+
+/**
+ * 1.0.33 — Agnes 대기열 혼잡 재시도 실행기 (Android 의존성 없는 순수 로직).
+ * HTTP 503(video_queue_full)·429 이면 [AgnesApi.RETRY_DELAYS_MS] 만큼 기다렸다가 다시 시도하고
+ * 매 대기 전에 [onProgress] 로 "Agnes 대기열 혼잡 · N초 후 재시도 (i/3)…" 를 알린다.
+ */
+object AgnesRetry {
+    suspend fun <T> run(
+        maxRetries: Int = AgnesApi.RETRY_MAX_ATTEMPTS,
+        delayMs: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+        onProgress: (String) -> Unit = {},
+        block: suspend () -> T,
+    ): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (e: AgnesHttpException) {
+                if (attempt >= maxRetries || !AgnesApi.isRetryable(e.code, e.body)) throw e
+                attempt++
+                val waitMs = AgnesApi.retryDelayMs(attempt)
+                onProgress(AgnesApi.retryProgressMessage(waitMs / 1000, attempt, maxRetries))
+                delayMs(waitMs)
+            }
+        }
+    }
 }
