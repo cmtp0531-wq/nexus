@@ -522,10 +522,14 @@ private fun LocalOnDeviceCard(activity: MainActivity) {
         }
     }
 
-    // 다운로드가 끝나면 자동으로 그 모델을 선택해 [저장]만 누르면 되게 한다
-    LaunchedEffect(dl?.status, dl?.presetId) {
-        val d = dl
-        if (d != null && d.status == LocalModelStore.STATUS_DONE) {
+    // 이 화면에서 지켜보다 다운로드가 막 끝났을 때만 자동으로 그 모델을 선택해 [저장]만 누르면 되게 한다
+    // (화면을 나갔다 들어왔을 때 예전 완료 상태로 선택을 덮어쓰지 않도록 진행 중이었던 presetId 를 기억한다)
+    var sawRunningFor by remember { mutableStateOf("") }
+    LaunchedEffect(dl?.running, dl?.status) {
+        val d = dl ?: return@LaunchedEffect
+        if (d.running) sawRunningFor = d.presetId
+        if (d.status == LocalModelStore.STATUS_DONE && sawRunningFor == d.presetId) {
+            sawRunningFor = ""
             val p = LocalModelStore.presetById(d.presetId)
             if (p != null) {
                 val f = File(app.localModels.dir, p.fileName)
