@@ -934,7 +934,7 @@ fun widgetHtml(source: String, dark: Boolean): String {
     val panel = if (dark) "#242429" else "#F2F0EB"
     val line = if (dark) "#2A2A2F" else "#E4E2DC"
     val cssVars = ":root{--nox-bg:$bg;--nox-fg:$fg;--nox-sub:$sub;--nox-accent:$accent;--nox-panel:$panel;--nox-line:$line;--nox-dark:${if (dark) 1 else 0};color-scheme:${if (dark) "dark" else "light"}}"
-    val baseCss = "html,body{margin:0;padding:10px;background:transparent;color:var(--nox-fg);" +
+    val baseCss = "html,body{margin:0;padding:10px;background:var(--nox-bg);color:var(--nox-fg);" +
         "font-family:system-ui,-apple-system,'Noto Sans KR',sans-serif;font-size:13px;box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}" +
         "*{box-sizing:border-box}" +
         "input[type=range]{accent-color:var(--nox-accent);width:100%;height:30px}" +

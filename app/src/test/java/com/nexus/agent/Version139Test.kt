@@ -216,6 +216,7 @@ class Version139Test {
         assertTrue(dark.contains("--nox-accent:#8C9EFF"))
         assertTrue(dark.contains("<div>hi</div>"))
         assertTrue(dark.contains("color-scheme:dark"))
+        assertTrue("위젯 배경도 테마 변수를 따라야 한다(크게 보기에서도 읽힘)", dark.contains("background:var(--nox-bg)"))
 
         val light = widgetHtml("<canvas></canvas><script>1</script>", dark = false)
         assertTrue(light.contains("--nox-bg:#FFFFFF"))
