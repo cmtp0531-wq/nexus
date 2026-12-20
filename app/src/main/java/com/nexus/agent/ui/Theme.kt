@@ -32,11 +32,18 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,40 +63,181 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 1.0.22 — Claude 모바일 앱처럼 중성적인 순수 다크(#131316) 바탕 + 옅은 남회색 포인트 */
-object NexusColors {
-    val Bg = Color(0xFF131316)
-    val Panel = Color(0xFF1B1B1F)
-    val Panel2 = Color(0xFF242429)
-    val Panel3 = Color(0xFF2E2E34)
-    val Line = Color(0xFF2A2A2F)
+/**
+ * 1.0.39 — 다크/라이트 동적 팔레트.
+ * 모든 색을 [NexusPalette] 한 벌에 담고, [NexusColors] 가 현재 활성 팔레트를 가리킨다.
+ * 기존 UI 파일들이 `NexusColors.Bg` 같은 프로퍼티를 직접 읽으므로,
+ * 활성 팔레트가 바뀌면 앱 전체 20여 개 화면이 한 번에 다크↔라이트로 전환된다.
+ */
+data class NexusPalette(
+    val dark: Boolean,
+    val Bg: Color,
+    val Panel: Color,
+    val Panel2: Color,
+    val Panel3: Color,
+    val Text: Color,
+    val Sub: Color,
+    val Dim: Color,
+    val Faint: Color,
+    val Line: Color,
     /** 1.0.23 — 아주 미세한 구분선 (투박한 박스 대신 면 대비만으로 구분) */
-    val Hairline = Color(0xFF26262C)
-    val Accent = Color(0xFF8C9EFF)
-    /** EMO 캐릭터·핵심 포인트에 쓰는 연한 남회색 */
-    val Mist = Color(0xFFDCE3EE)
-    val MistSoft = Color(0xFFE7ECF5)
-    val MistDeep = Color(0xFFC6D0E1)
-    val Navy = Color(0xFF1A2540)
-    val Cyan = Color(0xFF64D2FF)
-    val Violet = Color(0xFFBF5AF2)
-    val Green = Color(0xFF30D158)
-    val Amber = Color(0xFFFFD60A)
-    val Red = Color(0xFFFF453A)
-    val Text = Color(0xFFF5F5F7)
-    val Dim = Color(0xFFA0A0A8)
-    val Faint = Color(0xFF6B6B74)
+    val Hairline: Color,
+    val Accent: Color,
+    val AccentDim: Color,
+    /** 핵심 포인트·주 버튼에 쓰는 강조색 (다크: 연한 남회색 / 라이트: 딥 블루) */
+    val Mist: Color,
+    val MistSoft: Color,
+    val MistDeep: Color,
+    /** Mist 채움 위에 올라가는 글자·아이콘 색 */
+    val OnMist: Color,
+    val Navy: Color,
+    val Cyan: Color,
+    val Violet: Color,
+    val Green: Color,
+    val Amber: Color,
+    val Red: Color,
+    val UserBubble: Color,
+    val UserBubbleText: Color,
+    val CodeBg: Color,
+    val SidebarBg: Color,
+)
+
+/** 1.0.22 — Claude 모바일 앱처럼 중성적인 순수 다크(#131316) 바탕 + 옅은 남회색 포인트 (1.0.39 기본값 유지) */
+val DarkNexusPalette = NexusPalette(
+    dark = true,
+    Bg = Color(0xFF131316),
+    Panel = Color(0xFF1B1B1F),
+    Panel2 = Color(0xFF242429),
+    Panel3 = Color(0xFF2E2E34),
+    Text = Color(0xFFF5F5F7),
+    Sub = Color(0xFFC9C9D1),
+    Dim = Color(0xFFA0A0A8),
+    Faint = Color(0xFF6B6B74),
+    Line = Color(0xFF2A2A2F),
+    Hairline = Color(0xFF26262C),
+    Accent = Color(0xFF8C9EFF),
+    AccentDim = Color(0xFF5B6BB8),
+    Mist = Color(0xFFDCE3EE),
+    MistSoft = Color(0xFFE7ECF5),
+    MistDeep = Color(0xFFC6D0E1),
+    OnMist = Color(0xFF0B101A),
+    Navy = Color(0xFF1A2540),
+    Cyan = Color(0xFF64D2FF),
+    Violet = Color(0xFFBF5AF2),
+    Green = Color(0xFF30D158),
+    Amber = Color(0xFFFFD60A),
+    Red = Color(0xFFFF453A),
+    UserBubble = Color(0xFF242429),
+    UserBubbleText = Color(0xFFF5F5F7),
+    CodeBg = Color(0xFF0F1014),
+    SidebarBg = Color(0xFF0F0F12),
+)
+
+/** 1.0.39 — 클로드 앱 스타일 라이트 팔레트: 따뜻한 아이보리/화이트 · 차콜 텍스트 · 1px 헤어라인 */
+val LightNexusPalette = NexusPalette(
+    dark = false,
+    Bg = Color(0xFFFAF9F6),
+    Panel = Color(0xFFFFFFFF),
+    Panel2 = Color(0xFFF2F0EB),
+    Panel3 = Color(0xFFE8E5DE),
+    Text = Color(0xFF18181B),
+    Sub = Color(0xFF3F3F46),
+    Dim = Color(0xFF5F5F66),
+    Faint = Color(0xFF8A8A92),
+    Line = Color(0xFFD6D3CB),
+    Hairline = Color(0xFFE4E2DC),
+    Accent = Color(0xFF2563EB),
+    AccentDim = Color(0xFF93B4F5),
+    Mist = Color(0xFF2F5FE0),
+    MistSoft = Color(0xFFE8EEFC),
+    MistDeep = Color(0xFF4A5B7A),
+    OnMist = Color(0xFFFFFFFF),
+    Navy = Color(0xFFDCE6FF),
+    Cyan = Color(0xFF0891B2),
+    Violet = Color(0xFF7C3AED),
+    Green = Color(0xFF16A34A),
+    Amber = Color(0xFFB45309),
+    Red = Color(0xFFDC2626),
+    UserBubble = Color(0xFFE9E6DF),
+    UserBubbleText = Color(0xFF18181B),
+    CodeBg = Color(0xFFF4F2ED),
+    SidebarBg = Color(0xFFF3F1EC),
+)
+
+/** 두 팔레트를 [t] (0=다크, 1=라이트) 만큼 부드럽게 섞는다 — 테마 전환 애니메이션용 (순수 Kotlin) */
+fun blendPalettes(a: NexusPalette, b: NexusPalette, t: Float): NexusPalette {
+    val f = t.coerceIn(0f, 1f)
+    if (f <= 0f) return a
+    if (f >= 1f) return b
+    fun mix(x: Color, y: Color): Color = lerp(x, y, f)
+    return NexusPalette(
+        dark = f < 0.5f,
+        Bg = mix(a.Bg, b.Bg), Panel = mix(a.Panel, b.Panel), Panel2 = mix(a.Panel2, b.Panel2), Panel3 = mix(a.Panel3, b.Panel3),
+        Text = mix(a.Text, b.Text), Sub = mix(a.Sub, b.Sub), Dim = mix(a.Dim, b.Dim), Faint = mix(a.Faint, b.Faint),
+        Line = mix(a.Line, b.Line), Hairline = mix(a.Hairline, b.Hairline),
+        Accent = mix(a.Accent, b.Accent), AccentDim = mix(a.AccentDim, b.AccentDim),
+        Mist = mix(a.Mist, b.Mist), MistSoft = mix(a.MistSoft, b.MistSoft), MistDeep = mix(a.MistDeep, b.MistDeep), OnMist = mix(a.OnMist, b.OnMist),
+        Navy = mix(a.Navy, b.Navy), Cyan = mix(a.Cyan, b.Cyan), Violet = mix(a.Violet, b.Violet),
+        Green = mix(a.Green, b.Green), Amber = mix(a.Amber, b.Amber), Red = mix(a.Red, b.Red),
+        UserBubble = mix(a.UserBubble, b.UserBubble), UserBubbleText = mix(a.UserBubbleText, b.UserBubbleText),
+        CodeBg = mix(a.CodeBg, b.CodeBg), SidebarBg = mix(a.SidebarBg, b.SidebarBg),
+    )
 }
 
-/** 1.0.23 — 작고 슬림하고 쫀득하게 붙는 타이포그래피 위계 (전 화면 공통) */
+/**
+ * 1.0.39 — 현재 테마 팔레트를 읽는 전역 색상 창구.
+ * 모든 프로퍼티가 [activePalette] 를 읽으므로 Compose 가 자동으로 재구성한다.
+ */
+object NexusColors {
+    var activePalette by mutableStateOf(DarkNexusPalette)
+        private set
+
+    val isDark: Boolean get() = activePalette.dark
+
+    /** 다크/라이트 팔레트를 즉시 적용한다 */
+    fun setDark(dark: Boolean) { applyPalette(if (dark) DarkNexusPalette else LightNexusPalette) }
+
+    fun applyPalette(p: NexusPalette) {
+        if (activePalette != p) activePalette = p
+    }
+
+    val Bg: Color get() = activePalette.Bg
+    val Panel: Color get() = activePalette.Panel
+    val Panel2: Color get() = activePalette.Panel2
+    val Panel3: Color get() = activePalette.Panel3
+    val Line: Color get() = activePalette.Line
+    val Hairline: Color get() = activePalette.Hairline
+    val Accent: Color get() = activePalette.Accent
+    val AccentDim: Color get() = activePalette.AccentDim
+    val Mist: Color get() = activePalette.Mist
+    val MistSoft: Color get() = activePalette.MistSoft
+    val MistDeep: Color get() = activePalette.MistDeep
+    val OnMist: Color get() = activePalette.OnMist
+    val Navy: Color get() = activePalette.Navy
+    val Cyan: Color get() = activePalette.Cyan
+    val Violet: Color get() = activePalette.Violet
+    val Green: Color get() = activePalette.Green
+    val Amber: Color get() = activePalette.Amber
+    val Red: Color get() = activePalette.Red
+    val Text: Color get() = activePalette.Text
+    val Sub: Color get() = activePalette.Sub
+    val Dim: Color get() = activePalette.Dim
+    val Faint: Color get() = activePalette.Faint
+    val UserBubble: Color get() = activePalette.UserBubble
+    val UserBubbleText: Color get() = activePalette.UserBubbleText
+    val CodeBg: Color get() = activePalette.CodeBg
+    val SidebarBg: Color get() = activePalette.SidebarBg
+}
+
+/** 1.0.23 — 작고 슬림하고 쫀득하게 붙는 타이포그래피 위계 (전 화면 공통). 1.0.39 — 테마 전환 시 색이 바로 따라가도록 getter 로 */
 object NexusType {
-    val PageTitle = androidx.compose.ui.text.TextStyle(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp, color = NexusColors.Text)
-    val SectionTitle = androidx.compose.ui.text.TextStyle(fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp, color = NexusColors.Text)
-    val Body = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp, color = NexusColors.Text)
-    val BodySoft = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, lineHeight = 19.sp, letterSpacing = (-0.1).sp, color = NexusColors.Dim)
-    val Label = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, letterSpacing = (-0.05).sp, color = NexusColors.Dim)
-    val Small = androidx.compose.ui.text.TextStyle(fontSize = 11.5.sp, letterSpacing = 0.sp, color = NexusColors.Faint)
-    val Button = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp, color = NexusColors.Text)
+    val PageTitle get() = androidx.compose.ui.text.TextStyle(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp, color = NexusColors.Text)
+    val SectionTitle get() = androidx.compose.ui.text.TextStyle(fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp, color = NexusColors.Text)
+    val Body get() = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp, color = NexusColors.Text)
+    val BodySoft get() = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, lineHeight = 19.sp, letterSpacing = (-0.1).sp, color = NexusColors.Dim)
+    val Label get() = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, letterSpacing = (-0.05).sp, color = NexusColors.Dim)
+    val Small get() = androidx.compose.ui.text.TextStyle(fontSize = 11.5.sp, letterSpacing = 0.sp, color = NexusColors.Faint)
+    val Button get() = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp, color = NexusColors.Text)
 }
 
 /** 모든 모션 공통: 빠르게 시작해 끝에서 매끄럽게 감속하는 Ease-Out 곡선 */
@@ -115,31 +263,33 @@ object NexusMotion {
     ): SpringSpec<T> = spring(dampingRatio = 0.72f, stiffness = stiffness)
 }
 
-private val scheme = darkColorScheme(
-    primary = NexusColors.Accent,
-    onPrimary = Color(0xFF0A0B14),
-    primaryContainer = Color(0xFF1C2540),
-    onPrimaryContainer = NexusColors.Text,
-    secondary = NexusColors.Violet,
-    onSecondary = Color(0xFF14092E),
-    secondaryContainer = NexusColors.Panel3,
-    onSecondaryContainer = NexusColors.Text,
-    tertiary = NexusColors.Cyan,
-    background = NexusColors.Bg,
-    onBackground = NexusColors.Text,
-    surface = NexusColors.Bg,
-    onSurface = NexusColors.Text,
-    surfaceVariant = NexusColors.Panel2,
-    onSurfaceVariant = NexusColors.Dim,
-    surfaceContainerLowest = NexusColors.Bg,
-    surfaceContainerLow = NexusColors.Panel,
-    surfaceContainer = NexusColors.Panel,
-    surfaceContainerHigh = NexusColors.Panel2,
-    surfaceContainerHighest = NexusColors.Panel3,
-    outline = Color(0xFF46506A),
-    outlineVariant = NexusColors.Line,
-    error = NexusColors.Red,
-)
+/** 1.0.39 — 현재 팔레트(dark/light)로 Material3 색 구성표를 만든다 */
+private fun nexusScheme(dark: Boolean): ColorScheme {
+    val p = NexusColors.activePalette
+    val onPrimary = if (dark) Color(0xFF0A0B14) else Color(0xFFFFFFFF)
+    val outline = if (dark) Color(0xFF46506A) else Color(0xFFB9B5AC)
+    val primaryContainer = if (dark) Color(0xFF1C2540) else Color(0xFFE8EEFC)
+    val base = if (dark) {
+        darkColorScheme(
+            primary = p.Accent, onPrimary = onPrimary, primaryContainer = primaryContainer, onPrimaryContainer = p.Text,
+            secondary = p.Violet, onSecondary = onPrimary, secondaryContainer = p.Panel3, onSecondaryContainer = p.Text,
+            tertiary = p.Cyan, background = p.Bg, onBackground = p.Text, surface = p.Bg, onSurface = p.Text,
+            surfaceVariant = p.Panel2, onSurfaceVariant = p.Dim, surfaceContainerLowest = p.Bg,
+            surfaceContainerLow = p.Panel, surfaceContainer = p.Panel, surfaceContainerHigh = p.Panel2,
+            surfaceContainerHighest = p.Panel3, outline = outline, outlineVariant = p.Line, error = p.Red,
+        )
+    } else {
+        lightColorScheme(
+            primary = p.Accent, onPrimary = onPrimary, primaryContainer = primaryContainer, onPrimaryContainer = p.Text,
+            secondary = p.Violet, onSecondary = onPrimary, secondaryContainer = p.Panel3, onSecondaryContainer = p.Text,
+            tertiary = p.Cyan, background = p.Bg, onBackground = p.Text, surface = p.Bg, onSurface = p.Text,
+            surfaceVariant = p.Panel2, onSurfaceVariant = p.Dim, surfaceContainerLowest = p.Panel,
+            surfaceContainerLow = p.Panel, surfaceContainer = p.Panel, surfaceContainerHigh = p.Panel2,
+            surfaceContainerHighest = p.Panel3, outline = outline, outlineVariant = p.Line, error = p.Red,
+        )
+    }
+    return base
+}
 
 private val shapes = Shapes(
     extraSmall = RoundedCornerShape(12.dp),
@@ -159,6 +309,24 @@ fun NexusTheme(content: @Composable () -> Unit) {
     val fontScale = remember(settingsVer) {
         settings?.let { com.nexus.agent.data.Settings.clampFontScale(it.fontScale) } ?: 1f
     }
+    // 1.0.39 — 설정의 테마 모드(dark | light | system)를 시스템 다크 여부와 함께 해석한다
+    val themeMode = remember(settingsVer) { settings?.themeMode ?: com.nexus.agent.data.Settings.THEME_DARK }
+    val systemDark = isSystemInDarkTheme()
+    val dark = com.nexus.agent.data.Settings.resolveDark(themeMode, systemDark)
+    // 테마 전환 시 팔레트를 ease-out 으로 부드럽게 블렌딩해 앱 전체 색이 스르륵 바뀐다
+    val blend by animateFloatAsState(
+        targetValue = if (dark) 0f else 1f,
+        animationSpec = NexusMotion.easeOut(360),
+        label = "themePalette",
+    )
+    NexusColors.applyPalette(
+        when {
+            blend <= 0.001f -> DarkNexusPalette
+            blend >= 0.999f -> LightNexusPalette
+            else -> blendPalettes(DarkNexusPalette, LightNexusPalette, blend)
+        }
+    )
+    val scheme = nexusScheme(NexusColors.isDark)
     val density = LocalDensity.current
     MaterialTheme(colorScheme = scheme, shapes = shapes) {
         // 배경을 직접 칠한 카드 안에서도 글자가 흰색이 되도록 기본 글자색을 정한다
@@ -245,7 +413,7 @@ fun PillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     bg: Color = NexusColors.Text,
-    fg: Color = Color.Black,
+    fg: Color = NexusColors.Bg,
     enabled: Boolean = true,
 ) {
     Box(
@@ -305,7 +473,7 @@ fun ClaudeButton(
     val shape = RoundedCornerShape(if (compact) 9.dp else 11.dp)
     val alpha = if (enabled) 1f else 0.38f
     val bg = if (primary) NexusColors.Mist else NexusColors.Panel2
-    val fg = if (primary) Color(0xFF0B101A) else NexusColors.Text
+    val fg = if (primary) NexusColors.OnMist else NexusColors.Text
     Row(
         modifier
             .glow(NexusColors.Mist, radius = 12.dp, corner = if (compact) 9.dp else 11.dp, alpha = if (primary && enabled) 0.22f else 0f)

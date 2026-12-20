@@ -276,7 +276,7 @@ fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
                 // ── 1.0.36 — AI로 수정 입력 바: 현재 아티팩트 전체 코드를 컨텍스트로 코딩 모드(runCoding)를 즉시 실행 ──
                 Row(
                     Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
-                        .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1F1F23))
+                        .clip(RoundedCornerShape(24.dp)).background(NexusColors.Panel)
                         .border(0.8.dp, NexusColors.Hairline, RoundedCornerShape(24.dp))
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -323,7 +323,7 @@ fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
                                 }
                             },
                         contentAlignment = Alignment.Center,
-                    ) { GlyphIcon(Glyph.SEND, if (canSend) Color(0xFF0B0B0E) else NexusColors.Faint, size = 14.dp) }
+                    ) { GlyphIcon(Glyph.SEND, if (canSend) NexusColors.OnMist else NexusColors.Faint, size = 14.dp) }
                 }
             }
         }
@@ -342,7 +342,7 @@ private fun SegmentTab(text: String, selected: Boolean, enabled: Boolean, onClic
         Text(
             text,
             color = when {
-                selected -> Color(0xFF0B101A)
+                selected -> NexusColors.OnMist
                 enabled -> NexusColors.Text.copy(alpha = 0.88f)
                 else -> NexusColors.Faint
             },
@@ -374,7 +374,7 @@ private fun CodeTab(source: String) {
         val count = source.count { it == '\n' } + 1
         (1..count).joinToString("\n")
     }
-    Box(Modifier.fillMaxSize().background(Color(0xFF0A0D16)).verticalScroll(vScroll).horizontalScroll(hScroll).padding(12.dp)) {
+    Box(Modifier.fillMaxSize().background(NexusColors.CodeBg).verticalScroll(vScroll).horizontalScroll(hScroll).padding(12.dp)) {
         Row {
             SelectionContainer {
                 Text(
@@ -385,7 +385,7 @@ private fun CodeTab(source: String) {
             Spacer(Modifier.width(12.dp))
             SelectionContainer {
                 Text(
-                    source.ifEmpty { " " }, color = Color(0xFFE1E7F2), fontSize = 12.5.sp, lineHeight = 20.sp,
+                    source.ifEmpty { " " }, color = NexusColors.Text, fontSize = 12.5.sp, lineHeight = 20.sp,
                     fontFamily = FontFamily.Monospace,
                 )
             }

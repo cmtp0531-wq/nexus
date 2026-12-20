@@ -431,7 +431,7 @@ private fun CallControl(glyph: Glyph, label: String, active: Boolean, onClick: (
                 .background(if (active) NexusColors.Mist else NexusColors.Panel2)
                 .bouncyClick(onClick = onClick),
             contentAlignment = Alignment.Center,
-        ) { GlyphIcon(glyph, if (active) Color(0xFF0B0B0E) else NexusColors.Text, size = 24.dp) }
+        ) { GlyphIcon(glyph, if (active) NexusColors.OnMist else NexusColors.Text, size = 24.dp) }
         Spacer(Modifier.height(8.dp))
         Text(label, color = NexusColors.Dim, fontSize = 12.sp)
     }

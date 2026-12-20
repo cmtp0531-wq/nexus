@@ -160,11 +160,11 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
                     Text("${source.count { it == '\n' } + 1}줄", color = NexusColors.Faint, fontSize = 11.sp)
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(NexusColors.Line))
-                Box(Modifier.fillMaxWidth().height(320.dp).background(Color(0xFF0A0D16)).padding(14.dp)) {
+                Box(Modifier.fillMaxWidth().height(320.dp).background(NexusColors.CodeBg).padding(14.dp)) {
                     BasicTextField(
                         value = source, onValueChange = { source = it },
                         modifier = Modifier.fillMaxSize(),
-                        textStyle = TextStyle(color = Color(0xFFE1E7F2), fontSize = 13.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace),
+                        textStyle = TextStyle(color = NexusColors.Text, fontSize = 13.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace),
                         cursorBrush = SolidColor(NexusColors.Mist),
                     )
                 }

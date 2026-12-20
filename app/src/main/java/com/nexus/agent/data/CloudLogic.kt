@@ -49,6 +49,8 @@ data class SettingsSnapshot(
     val proactiveChat: Boolean = Settings.PROACTIVE_CHAT_DEFAULT,
     val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
     val personalityCustom: String = "",
+    /** 1.0.39 — 앱 테마 모드 (dark | light | system) */
+    val themeMode: String = Settings.THEME_DARK,
     /** 제공업체별 모델 목록 캐시 (providerId -> catalog JSON 문자열) */
     val catalogs: Map<String, String> = emptyMap(),
     /** 암호화 키 저장소의 key_* 값들 ("이름" -> 값, "" = 삭제됨) */
@@ -84,6 +86,7 @@ data class SettingsSnapshot(
             .put("proactiveChat", proactiveChat)
             .put("personalityPreset", personalityPreset)
             .put("personalityCustom", personalityCustom)
+            .put("themeMode", themeMode)
             .put("catalogs", cat)
             .toString()
     }
@@ -95,6 +98,7 @@ data class SettingsSnapshot(
         settleMs = Settings.clampSettleMs(settleMs),
         speechRate = speechRate.coerceIn(0.5f, 2.0f),
         fontScale = Settings.clampFontScale(fontScale),
+        themeMode = Settings.cleanThemeMode(themeMode),
         fishVoiceId = fishVoiceId.trim(),
         fishModel = com.nexus.agent.voice.FishTuning.effectiveModel(fishModel),
         videoEngine = com.nexus.agent.agent.VideoRouting.validEngine(videoEngine),
@@ -139,6 +143,7 @@ data class SettingsSnapshot(
                 proactiveChat = o.optBoolean("proactiveChat", Settings.PROACTIVE_CHAT_DEFAULT),
                 personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
                 personalityCustom = o.optString("personalityCustom", ""),
+                themeMode = Settings.cleanThemeMode(o.optString("themeMode", Settings.THEME_DARK)),
                 catalogs = cats,
                 keys = keys,
             ).sanitized()

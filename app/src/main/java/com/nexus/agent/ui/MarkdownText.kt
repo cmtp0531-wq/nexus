@@ -275,11 +275,40 @@ private fun buildInlineString(inline: MdInline, base: Color): AnnotatedString = 
 }
 
 /**
- * 채팅 말풍선 본문을 마크다운으로 그린다.
+ * 채팅 말풍선 본문을 마크다운 + 리치 블록으로 그린다.
+ * 1.0.39 — `{boxstart}...{boxend}` · `{quiz_mc}` · `{quiz_sa}` · `{chart}` · `{callout}` · `{steps}` · `{spoiler}` · `{widget}`
+ * 블록이 있으면 일반 마크다운 조각과 번갈아 렌더링하고, 없으면 기존처럼 마크다운만 그린다.
  * 파싱 결과는 `remember(text)` 로 캐싱해 스크롤 중 재파싱(렉)을 막는다.
  */
 @Composable
 fun MarkdownMessage(
+    text: String,
+    color: Color = NexusColors.Text,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 14.sp,
+    lineHeight: TextUnit = 21.5.sp,
+) {
+    val blocks = remember(text) { RichBlockParser.parse(text) }
+    if (blocks.size == 1 && blocks[0] is RichBlock.Text) {
+        MarkdownPlain((blocks[0] as RichBlock.Text).text, color, modifier, fontSize, lineHeight)
+        return
+    }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEachIndexed { idx, block ->
+            androidx.compose.runtime.key(idx, block) {
+                if (block is RichBlock.Text) {
+                    MarkdownPlain(block.text, color, Modifier.fillMaxWidth(), fontSize, lineHeight)
+                } else {
+                    RichBlockView(block, color, fontSize, lineHeight)
+                }
+            }
+        }
+    }
+}
+
+/** 일반 마크다운 블록만 그린다 (리치 블록 내부 본문에서도 재사용) */
+@Composable
+internal fun MarkdownPlain(
     text: String,
     color: Color = NexusColors.Text,
     modifier: Modifier = Modifier,

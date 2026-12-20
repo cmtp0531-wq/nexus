@@ -755,7 +755,7 @@ class AgentEngine(private val app: NexusApp) {
             " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. " + Prompt.EXECUTION_AGENT_LINE
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
-            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction()
+            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
         // 1.0.36 — 에이전트 역할·지침·참고 자료는 시스템 프롬프트 최우선 상단에 배치한다
@@ -1000,6 +1000,7 @@ class AgentEngine(private val app: NexusApp) {
                     if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
                     append("\n\n").append(Prompt.ttsScriptInstruction())
                     append("\n\n").append(Prompt.chatArtifactInstruction())
+                    append("\n\n").append(Prompt.RICH_FORMAT_GUIDE)
                 }.trim()
                 // 1.0.36 — 활성 에이전트(Gem) 지침은 시스템 프롬프트 최우선 상단에 배치
                 val withGem = if (gem == null) core else GemContext.promptBlock(gem) + "\n\n" + core
@@ -1075,6 +1076,7 @@ class AgentEngine(private val app: NexusApp) {
                     }
                     append("\n\n").append(Prompt.chatMoodInstruction())
                     append("\n\n").append(Prompt.ttsScriptInstruction())
+                    append("\n\n").append(Prompt.RICH_FORMAT_GUIDE)
                     if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
                 }.trim() + gemBlock() + projectSuffix()
                 val params = Prompt.ModeTuning.forMode("writing")

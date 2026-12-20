@@ -476,7 +476,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
             ModalBottomSheet(
                 onDismissRequest = { toolsOpen = false },
                 sheetState = sheetState,
-                containerColor = Color(0xFF1B1B1F),
+                containerColor = NexusColors.Panel,
                 contentColor = NexusColors.Text,
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 dragHandle = { BottomSheetDefaults.DragHandle(color = NexusColors.Line) },
@@ -667,7 +667,7 @@ private fun ChatColumn(
             ) {
                 Text("응답을 받지 못했어요", color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .bouncyClick { app.agent.regenerate() }.padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -681,7 +681,7 @@ private fun ChatColumn(
         if (codingMode) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -700,7 +700,7 @@ private fun ChatColumn(
         if (deepThink) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -720,7 +720,7 @@ private fun ChatColumn(
         if (writingMode) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -740,7 +740,7 @@ private fun ChatColumn(
             val deepMode = searchMode == "deep"
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -763,7 +763,7 @@ private fun ChatColumn(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -795,7 +795,7 @@ private fun ChatColumn(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.springSnappy()),
             ) {
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -818,7 +818,7 @@ private fun ChatColumn(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -848,7 +848,7 @@ private fun ChatColumn(
         if (projectName.isNotBlank()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429)).padding(horizontal = 11.dp, vertical = 5.dp),
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2).padding(horizontal = 11.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlyphIcon(Glyph.PROJECT, NexusColors.Mist, size = 12.dp)
@@ -905,7 +905,7 @@ private fun GemHeaderRow(
         Box {
             Row(
                 Modifier.clip(RoundedCornerShape(50))
-                    .background(if (activeGem != null) Color(0xFF242429) else Color.Transparent)
+                    .background(if (activeGem != null) NexusColors.Panel2 else Color.Transparent)
                     .bouncyClick(enabled = !running) { open = true }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -923,7 +923,7 @@ private fun GemHeaderRow(
             }
             DropdownMenu(
                 expanded = open, onDismissRequest = { open = false },
-                shape = RoundedCornerShape(16.dp), containerColor = Color(0xFF1F1F23),
+                shape = RoundedCornerShape(16.dp), containerColor = NexusColors.Panel,
             ) {
                 DropdownMenuItem(
                     text = {
@@ -1097,7 +1097,7 @@ fun Bubble(
             Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Column(
                     Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF242429))
+                        .background(NexusColors.UserBubble)
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                 ) {
                     // 1.0.35 — 사용자가 첨부한 사진을 말풍선에 바로 미리보기
@@ -1113,7 +1113,7 @@ fun Bubble(
                             Text(item.files.joinToString(", ").take(60), color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    SelectionContainer { Text(item.text, color = NexusColors.Text, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
+                    SelectionContainer { Text(item.text, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
                 }
             }
             Role.NEXUS -> {
@@ -1121,7 +1121,7 @@ fun Bubble(
                 //          히스토리를 다시 열거나 오래된 메시지는 item.time 이 오래돼 즉시 전체가 보인다.
                 val freshReply = remember(item.time) { System.currentTimeMillis() - item.time < Greetings.FRESH_REPLY_WINDOW_MS }
                 val typingEligible = allowTyping && freshReply && item.text.isNotBlank() && !item.text.contains("```") &&
-                    item.generatedFiles.isEmpty()
+                    item.generatedFiles.isEmpty() && !RichBlockParser.hasRichContent(item.text)
                 var typedChars by remember(item.time) { mutableIntStateOf(if (typingEligible) 0 else item.text.length) }
                 LaunchedEffect(item.time, typingEligible) {
                     if (typingEligible) {
@@ -1231,7 +1231,7 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
     Column(
         Modifier.fillMaxWidth().padding(top = 10.dp)
             .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.05f, radius = 14.dp, elevation = 3.dp)
-            .clip(RoundedCornerShape(14.dp)).background(Color(0xFF1B1B1F))
+            .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
             .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(14.dp)).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1328,7 +1328,7 @@ private fun SourceCard(sources: List<WebSource>) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 sources.forEach { s ->
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1B1B1F))
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(NexusColors.Panel)
                             .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.url))) } }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.Top,
@@ -1370,7 +1370,7 @@ private fun DeepOpinionCard(opinions: List<DeepOpinion>) {
                 opinions.forEach { o ->
                     var full by remember(o) { mutableStateOf(false) }
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1B1B1F))
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(NexusColors.Panel)
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1427,7 +1427,7 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
     val ok = state.lastStatus == "done"
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-            .clip(shape).background(Color(0xFF1B1B1F))
+            .clip(shape).background(NexusColors.Panel)
             .clickable { expanded = !expanded }
             .animateContentSize(NexusMotion.springBouncy())
     ) {
@@ -1629,7 +1629,7 @@ private fun InputBar(
             // 1.0.25 — 캡슐 입력창에 은은한 글로우 + 포커스 시 부드럽게 밝아지는 빛
             .glow(NexusColors.Mist, radius = 18.dp, corner = 24.dp, alpha = 0.06f + borderAlpha * 0.4f)
             .shadow(if (focused) 6.dp else 3.dp, shape, ambientColor = NexusColors.Mist.copy(alpha = 0.16f + borderAlpha), spotColor = Color.Black.copy(alpha = 0.3f))
-            .clip(shape).background(Color(0xFF1F1F23))
+            .clip(shape).background(NexusColors.Panel)
             .border(0.8.dp, NexusColors.Mist.copy(alpha = borderAlpha), shape)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1665,11 +1665,11 @@ private fun InputBar(
         // 상황별 단일 버튼: 대화형 응답 중 추가 전송 허용 · 생성 중 중지 · 글자 있음 전송 · 비어 있음 음성 통화
         when {
             running && allowSendWhileRunning && input.isNotBlank() ->
-                CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 16.dp)
-            running -> CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 13.dp)
-            input.isNotBlank() -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 16.dp)
-            listening -> CircleButton(Glyph.STOP, onStopListening, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 13.dp)
-            else -> CircleButton(Glyph.PHONE, onCall, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 15.dp)
+                CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 16.dp)
+            running -> CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 13.dp)
+            input.isNotBlank() -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 16.dp)
+            listening -> CircleButton(Glyph.STOP, onStopListening, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 13.dp)
+            else -> CircleButton(Glyph.PHONE, onCall, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 15.dp)
         }
     }
 }
@@ -1725,10 +1725,10 @@ private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
             if (snippet.isNotBlank()) {
                 Box(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF13151C)).padding(horizontal = 10.dp, vertical = 8.dp),
+                        .background(NexusColors.Panel2).padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        snippet, color = Color(0xFFB8C0D0), fontSize = 11.sp, lineHeight = 16.sp,
+                        snippet, color = NexusColors.Dim, fontSize = 11.sp, lineHeight = 16.sp,
                         fontFamily = FontFamily.Monospace, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1773,10 +1773,10 @@ private fun CardAction(text: String, glyph: Glyph? = null, primary: Boolean = fa
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (glyph != null) {
-            GlyphIcon(glyph, if (primary) Color(0xFF0B0B0E) else NexusColors.Dim, size = 13.dp)
+            GlyphIcon(glyph, if (primary) NexusColors.OnMist else NexusColors.Dim, size = 13.dp)
             Spacer(Modifier.width(5.dp))
         }
-        Text(text, color = if (primary) Color(0xFF0B0B0E) else NexusColors.Text.copy(alpha = 0.88f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, color = if (primary) NexusColors.OnMist else NexusColors.Text.copy(alpha = 0.88f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -1800,7 +1800,7 @@ private fun TypingIndicatorBubble() {
             contentAlignment = Alignment.Center,
         ) { GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 12.dp) }
         Row(
-            Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xFF1F1F23))
+            Modifier.clip(RoundedCornerShape(18.dp)).background(NexusColors.Panel)
                 .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(18.dp))
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1835,7 +1835,7 @@ fun AttachmentChipRow(attachments: List<ChatAttachment>, onRemove: (ChatAttachme
         attachments.forEach { a ->
             val isVideo = a.mime.startsWith("video/") || a.name.lowercase().let { it.endsWith(".mp4") || it.endsWith(".mov") || it.endsWith(".webm") || it.endsWith(".mkv") }
             Row(
-                Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                     .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1867,7 +1867,7 @@ private fun CompactRatioChip(text: String, selected: Boolean, onClick: () -> Uni
     val shape = RoundedCornerShape(50)
     Box(
         Modifier.clip(shape)
-            .background(if (selected) NexusColors.Mist else Color(0xFF242429))
+            .background(if (selected) NexusColors.Mist else NexusColors.Panel2)
             .border(0.6.dp, if (selected) NexusColors.Mist else NexusColors.Hairline, shape)
             .bouncyClick(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 4.dp),
@@ -1924,7 +1924,7 @@ fun MiniSwitch(on: Boolean, modifier: Modifier = Modifier) {
     Box(modifier.width(40.dp).height(24.dp).clip(RoundedCornerShape(50)).background(bg)) {
         Box(
             Modifier.offset(x = knobX, y = 2.dp).size(20.dp).clip(CircleShape)
-                .background(if (on) Color(0xFF131316) else NexusColors.Dim)
+                .background(if (on) NexusColors.Bg else NexusColors.Dim)
         )
     }
 }
@@ -1946,7 +1946,7 @@ fun ChatSidebar(
     activeScreen: Screen = Screen.HOME,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.background(Color(0xFF0F0F12))) {
+    Box(modifier.background(NexusColors.SidebarBg)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1979,7 +1979,7 @@ fun ChatSidebar(
                         val active = s.id == activeId
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
-                                .background(if (active) Color(0xFF242429) else Color.Transparent)
+                                .background(if (active) NexusColors.Panel2 else Color.Transparent)
                                 .clickable(enabled = !running) { onSelect(s) }
                                 .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2021,6 +2021,7 @@ fun ChatSidebar(
                 }
             }
             Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Hairline))
+            SidebarThemeToggle()
             Text(
                 "대화는 이 기기에 저장됩니다", color = NexusColors.Faint, fontSize = 10.5.sp,
                 modifier = Modifier.padding(start = 8.dp, top = 1.dp, bottom = 1.dp),
@@ -2030,10 +2031,39 @@ fun ChatSidebar(
 }
 
 @Composable
+private fun SidebarThemeToggle() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val app = ctx.applicationContext as? com.nexus.agent.NexusApp ?: return
+    val ver by app.settings.version.collectAsState()
+    val mode = remember(ver) { app.settings.themeMode }
+    val dark = NexusColors.isDark
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(9.dp))
+            .bouncyClick {
+                // 다크 ↔ 라이트 즉시 전환 (시스템 모드였으면 반대 테마로 고정)
+                app.settings.themeMode = if (dark) com.nexus.agent.data.Settings.THEME_LIGHT else com.nexus.agent.data.Settings.THEME_DARK
+            }
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(Glyph.SUN, NexusColors.Dim, size = 16.dp)
+        Spacer(Modifier.width(11.dp))
+        Text(
+            if (dark) "라이트 모드로 전환" else "다크 모드로 전환",
+            color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 13.sp, letterSpacing = (-0.1).sp, modifier = Modifier.weight(1f),
+        )
+        Text(
+            com.nexus.agent.data.Settings.themeLabelOf(mode),
+            color = NexusColors.Faint, fontSize = 10.5.sp,
+        )
+    }
+}
+
+@Composable
 private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, active: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
-            .background(if (active) Color(0xFF242429) else Color.Transparent)
+            .background(if (active) NexusColors.Panel2 else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2077,7 +2107,7 @@ fun ModelChip(activity: MainActivity) {
             Spacer(Modifier.width(2.dp))
             GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 13.dp)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(18.dp), containerColor = Color(0xFF1F1F23)) {
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(18.dp), containerColor = NexusColors.Panel) {
             DropdownMenuItem(
                 text = {
                     Column {

@@ -218,6 +218,10 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 ) { go(Screen.CLOUD) }
             }
 
+            // ── 1.0.39 테마 (다크 / 라이트 / 시스템) 즉시 전환 ──
+            Spacer(Modifier.height(8.dp))
+            ThemeModeCard(app.settings, ver)
+
             // ── 1.0.37 알림 감시 (NotificationListenerService) ──
             Spacer(Modifier.height(6.dp))
             Column(
@@ -773,6 +777,60 @@ private fun rememberSaveFlash(): MutableState<Boolean> {
 @Composable
 private fun SaveFlashBadge(show: Boolean) {
     if (show) Badge("저장됐어요", NexusColors.Green)
+}
+
+/** 1.0.39 — 설정 허브 맨 위 핵심 상태 카드 */
+@Composable
+private fun ThemeModeCard(settings: com.nexus.agent.data.Settings, ver: Int) {
+    val mode = remember(ver) { settings.themeMode }
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(shape).background(NexusColors.Panel)
+            .border(0.6.dp, NexusColors.Hairline, shape).padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MonoIconBox(Glyph.SUN, size = 30.dp, icon = 15.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("테마", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                Text("다크 · 라이트 · 시스템(기기 설정) 중 골라 즉시 전환해요. 사이드바 맨 아래에서도 한 번에 바꿀 수 있어요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Badge(com.nexus.agent.data.Settings.themeLabelOf(mode), NexusColors.Mist)
+        }
+        Spacer(Modifier.height(9.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf(
+                com.nexus.agent.data.Settings.THEME_DARK to "다크",
+                com.nexus.agent.data.Settings.THEME_LIGHT to "라이트",
+                com.nexus.agent.data.Settings.THEME_SYSTEM to "시스템",
+            ).forEach { (id, label) ->
+                val on = mode == id
+                val bg by androidx.compose.animation.animateColorAsState(
+                    if (on) NexusColors.Mist else NexusColors.Panel2,
+                    NexusMotion.easeOut(220), label = "themeChipBg",
+                )
+                val fg by androidx.compose.animation.animateColorAsState(
+                    if (on) NexusColors.OnMist else NexusColors.Text,
+                    NexusMotion.easeOut(220), label = "themeChipFg",
+                )
+                Row(
+                    Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).background(bg)
+                        .border(0.6.dp, if (on) Color.Transparent else NexusColors.Hairline, RoundedCornerShape(11.dp))
+                        .bouncyClick { settings.themeMode = id }
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (on) {
+                        GlyphIcon(Glyph.CHECK, fg, size = 12.dp)
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(label, color = fg, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        }
+    }
 }
 
 /** 1.0.37 — 설정 허브 맨 위 핵심 상태 카드 */

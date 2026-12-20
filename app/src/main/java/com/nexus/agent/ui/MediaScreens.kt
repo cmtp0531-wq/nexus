@@ -321,7 +321,7 @@ private fun VideoEmptyState(modifier: Modifier = Modifier, onPick: (String) -> U
             suggestions.forEach { s ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1B1B1F)).bouncyClick { onPick(s) }
+                        .background(NexusColors.Panel).bouncyClick { onPick(s) }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -552,7 +552,7 @@ private fun ImageEmptyState(modifier: Modifier = Modifier, onPick: (String) -> U
             suggestions.forEach { s ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1B1B1F)).bouncyClick { onPick(s) }
+                        .background(NexusColors.Panel).bouncyClick { onPick(s) }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -587,7 +587,7 @@ fun ImageComposer(
                 if (focused) 6.dp else 3.dp, shape,
                 ambientColor = NexusColors.Mist.copy(alpha = 0.16f + borderAlpha), spotColor = Color.Black.copy(alpha = 0.3f),
             )
-            .clip(shape).background(Color(0xFF1F1F23))
+            .clip(shape).background(NexusColors.Panel)
             .border(0.8.dp, NexusColors.Mist.copy(alpha = borderAlpha), shape)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -626,11 +626,11 @@ fun ImageComposer(
         )
         Spacer(Modifier.width(2.dp))
         when {
-            running -> CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 13.dp)
+            running -> CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 13.dp)
             else -> CircleButton(
                 Glyph.SEND, onSend, size = 34.dp,
                 bg = if (enabled) NexusColors.Mist else NexusColors.Panel3,
-                fg = if (enabled) Color(0xFF0B0B0E) else NexusColors.Faint,
+                fg = if (enabled) NexusColors.OnMist else NexusColors.Faint,
                 iconSize = 16.dp, enabled = enabled,
             )
         }
@@ -664,7 +664,7 @@ fun ImagePreview(file: File, modifier: Modifier = Modifier, crop: Boolean = fals
     if (bmp != null) {
         Image(
             bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = if (crop) ContentScale.Crop else ContentScale.Fit,
-            modifier = modifier.background(Color(0xFF0E0E12)),
+            modifier = modifier.background(NexusColors.Bg),
         )
     } else {
         Box(modifier.background(NexusColors.Panel2), contentAlignment = Alignment.Center) {
@@ -679,7 +679,7 @@ fun ImagePreviewB64(b64: String, modifier: Modifier = Modifier) {
     if (bmp != null) {
         Image(
             bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
-            modifier = modifier.background(Color(0xFF0E0E12)),
+            modifier = modifier.background(NexusColors.Bg),
         )
     } else {
         Box(modifier.background(NexusColors.Panel2), contentAlignment = Alignment.Center) {

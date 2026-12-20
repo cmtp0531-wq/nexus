@@ -350,12 +350,64 @@ object VoiceTuning {
      */
     fun stripAudioTags(text: String): String = text.replace(AUDIO_TAG, " ")
 
+    // ─────────── 1.0.39 — 리치 출력 명령어({boxstart}·퀴즈·도표·위젯) 음성 정리 ───────────
+
+    private val RICH_WIDGET_BLOCK = Regex("\\{\\s*(widget|sim)(?:\\s*:\\s*([^}]*))?\\}([\\s\\S]*?)\\{\\s*/\\s*(?:widget|sim)\\s*\\}", RegexOption.IGNORE_CASE)
+    private val RICH_BOX_BLOCK = Regex("\\{\\s*boxstart(?:\\s*:\\s*([^}]*))?\\}([\\s\\S]*?)\\{\\s*(?:boxend|/\\s*boxstart)\\s*\\}", RegexOption.IGNORE_CASE)
+    private val RICH_QUIZ_MC_BLOCK = Regex("\\{\\s*quiz_mc(?:\\s*:\\s*([^}]*))?\\}([\\s\\S]*?)\\{\\s*/\\s*quiz_mc\\s*\\}", RegexOption.IGNORE_CASE)
+    private val RICH_QUIZ_SA_BLOCK = Regex("\\{\\s*quiz_sa(?:\\s*:\\s*([^}]*))?\\}([\\s\\S]*?)\\{\\s*/\\s*quiz_sa\\s*\\}", RegexOption.IGNORE_CASE)
+    private val RICH_CHART_BLOCK = Regex("\\{\\s*chart(?:\\s*:\\s*([^}]*))?\\}([\\s\\S]*?)\\{\\s*/\\s*chart\\s*\\}", RegexOption.IGNORE_CASE)
+    private val RICH_CALLOUT_BLOCK = Regex("\\{\\s*callout(?:\\s*:\\s*([^}]*))?\\}([\\s\\S]*?)\\{\\s*/\\s*callout\\s*\\}", RegexOption.IGNORE_CASE)
+    private val RICH_STEPS_BLOCK = Regex("\\{\\s*steps(?:\\s*:\\s*([^}]*))?\\}([\\s\\S]*?)\\{\\s*/\\s*steps\\s*\\}", RegexOption.IGNORE_CASE)
+    private val RICH_SPOILER_BLOCK = Regex("\\{\\s*spoiler(?:\\s*:\\s*([^}]*))?\\}([\\s\\S]*?)\\{\\s*/\\s*spoiler\\s*\\}", RegexOption.IGNORE_CASE)
+    private val RICH_ANY_TAG = Regex("\\{\\s*/?\\s*(?:boxstart|boxend|quiz_mc|quiz_sa|chart|callout|steps|spoiler|widget|sim)(?:\\s*:[^}]*)?\\}", RegexOption.IGNORE_CASE)
+
+    private fun richFirstField(body: String): String =
+        body.replace("\r\n", "\n").split('|', '\n').map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+
+    private fun richChartSpeech(args: String, body: String): String {
+        val parts = args.split(':')
+        val title = parts.drop(1).joinToString(":").trim().ifBlank { if (parts.firstOrNull()?.trim()?.lowercase() in listOf("bar", "line", "pie")) "" else args.trim() }
+        val items = body.replace("\r\n", "\n").split('|', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+            .map { it.replace(':', ' ').replace('：', ' ').replace(Regex("\\s+"), " ").trim() }
+        val joined = items.joinToString(", ")
+        return listOf(title, joined).filter { it.isNotBlank() }.joinToString(". ")
+    }
+
+    /**
+     * 1.0.39 — 리치 블록 명령어를 음성(TTS)이 기호·태그·HTML 코드를 그대로 읽지 않도록 정리한다 (순수 Kotlin).
+     *  - `{widget}...{/widget}` / `{sim}...{/sim}` 는 내부 HTML·JS 코드를 통째로 지우고 안내 문장만 남긴다.
+     *  - `{boxstart}...{boxend}`, `{callout}`, `{spoiler}` 는 안쪽 글 내용을 살린다.
+     *  - `{quiz_mc}`, `{quiz_sa}` 는 질문만 읽고, `{chart}` 는 제목과 라벨·값을 짧게 요약한다.
+     *  - `{steps}` 는 항목을 쉼표로 이어 읽는다.
+     */
+    fun stripRichTags(text: String): String {
+        if (text.isEmpty()) return text
+        var s = text
+        s = RICH_WIDGET_BLOCK.replace(s) { m ->
+            val title = m.groupValues[2].trim()
+            if (title.isNotEmpty()) " ${title}: 화면에서 직접 조작해 볼 수 있어요. " else " 화면에서 직접 조작하는 인터랙티브 시뮬레이션이 있어요. "
+        }
+        s = RICH_BOX_BLOCK.replace(s) { m -> " " + m.groupValues[2].trim() + " " }
+        s = RICH_QUIZ_MC_BLOCK.replace(s) { m -> " " + richFirstField(m.groupValues[2]) + " " }
+        s = RICH_QUIZ_SA_BLOCK.replace(s) { m -> " " + richFirstField(m.groupValues[2]) + " " }
+        s = RICH_CHART_BLOCK.replace(s) { m -> " " + richChartSpeech(m.groupValues[1], m.groupValues[2]) + " " }
+        s = RICH_CALLOUT_BLOCK.replace(s) { m -> " " + m.groupValues[1].trim() + ". " + m.groupValues[2].trim() + " " }
+        s = RICH_STEPS_BLOCK.replace(s) { m ->
+            " " + m.groupValues[2].split('|', '\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ") + " "
+        }
+        s = RICH_SPOILER_BLOCK.replace(s) { m -> " " + m.groupValues[2].trim() + " " }
+        s = RICH_ANY_TAG.replace(s, " ")
+        return s
+    }
+
     /**
      * 1.0.36 — API 음성(Fish·ElevenLabs·Typecast)이 실패해 기기 TTS 로 폴백할 때 [laughs] 같은 오디오 태그를
      * 반드시 지우고 빈 조각을 걸러 낸다 (기계가 "레프스"라고 읽지 않게).
+     * 1.0.39 — 리치 블록 태그·HTML 코드도 함께 제거한다.
      */
     fun stripForSystemTts(chunks: List<String>): List<String> =
-        chunks.map { stripAudioTags(it).replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }
+        chunks.map { stripRichTags(stripAudioTags(it)).replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }
 
     /**
      * 1.0.31 — ElevenLabs TTS 요청 JSON 본문.
@@ -381,6 +433,8 @@ object VoiceTuning {
     fun cleanText(text: String, keepAudioTags: Boolean = false): String {
         var s = TTS_SCRIPT_OPEN.replace(text, " ")
         s = TTS_SCRIPT_CLOSE.replace(s, " ")
+        // 1.0.39 — {boxstart}·{quiz_mc}·{chart}·{widget} 같은 리치 태그와 내부 HTML 코드를 음성에서 제거
+        s = stripRichTags(s)
         s = s.replace(Regex("[*#`>_]+"), " ")
         s = s.replace(Regex("https?://\\S+"), "링크")
         if (!keepAudioTags) s = stripAudioTags(s)

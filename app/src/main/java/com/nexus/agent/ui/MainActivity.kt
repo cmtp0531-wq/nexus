@@ -299,6 +299,16 @@ fun NexusRoot(activity: MainActivity) {
     val chat by app.agent.chat.collectAsState()
     val settingsVer by app.settings.version.collectAsState()
     val agentName = remember(settingsVer) { app.settings.agentNameOr() }
+    // 1.0.39 — 라이트 모드에서는 상태·내비게이션 바 아이콘을 어둡게(밝은 배경에 맞게) 바꾼다
+    val darkTheme = NexusColors.isDark
+    LaunchedEffect(darkTheme) {
+        val light = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        val dark = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        activity.enableEdgeToEdge(
+            statusBarStyle = if (darkTheme) dark else light,
+            navigationBarStyle = if (darkTheme) dark else light,
+        )
+    }
     // 1.0.38 — 새 창·뒤로가기 스택 없이 콘텐츠만 즉시 바꾼다
     val go: (Screen) -> Unit = { target -> if (target != screen) screen = target }
     BoxWithConstraints(Modifier.fillMaxSize().background(NexusColors.Bg)) {

@@ -397,6 +397,16 @@ class Settings(context: Context) {
     /** 설정 화면에 보여 줄 현재 성격 이름 */
     fun personalityLabel(): String = personalityLabelOf(personalityPreset)
 
+    // ───────── 1.0.39: 테마 (다크 / 라이트 / 시스템) ─────────
+
+    /**
+     * 1.0.39 — 앱 테마 모드: "dark"(기본) | "light" | "system"(기기 다크 모드 설정 따름).
+     * 바꾸면 bump() 로 모든 화면이 즉시 다시 그려지고 NexusTheme 이 팔레트를 전환한다.
+     */
+    var themeMode: String
+        get() = cleanThemeMode(p.getString("theme_mode", THEME_DARK))
+        set(v) { p.edit().putString("theme_mode", cleanThemeMode(v)).apply(); bump() }
+
     /**
      * 지금 설정된 성격·말투 지침. 프롬프트의 말투·성격 섹션에 그대로 들어간다.
      * - 프리셋이 "custom"이면 직접 입력한 내용만 쓴다 (비어 있으면 기본).
@@ -441,6 +451,7 @@ class Settings(context: Context) {
             proactiveChat = proactiveChat,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
+            themeMode = themeMode,
             catalogs = catalogs,
             keys = keys,
         )
@@ -475,6 +486,7 @@ class Settings(context: Context) {
         e.putBoolean("proactive_chat", c.proactiveChat)
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
+        e.putString("theme_mode", c.themeMode)
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
         c.catalogs.forEach { (id, json) -> if (runCatching { JSONObject(json) }.isSuccess) e.putString("catalog_$id", json) }
         e.apply()
@@ -580,6 +592,31 @@ class Settings(context: Context) {
 
         /** 처음 실행했을 때의 기기 이름: 제조사 모델명 (예: SM-X810) */
         fun defaultDeviceName(): String = runCatching { Build.MODEL }.getOrNull()?.takeIf { it.isNotBlank() } ?: "내 기기"
+
+        /** 1.0.39 — 테마 모드 값 및 유틸 (순수 Kotlin) */
+        const val THEME_DARK = "dark"
+        const val THEME_LIGHT = "light"
+        const val THEME_SYSTEM = "system"
+        val THEME_MODES: List<String> = listOf(THEME_DARK, THEME_LIGHT, THEME_SYSTEM)
+
+        fun cleanThemeMode(v: String?): String = when (v?.trim()?.lowercase()) {
+            THEME_LIGHT -> THEME_LIGHT
+            THEME_SYSTEM -> THEME_SYSTEM
+            else -> THEME_DARK
+        }
+
+        fun themeLabelOf(mode: String): String = when (cleanThemeMode(mode)) {
+            THEME_LIGHT -> "라이트"
+            THEME_SYSTEM -> "시스템"
+            else -> "다크"
+        }
+
+        /** 테마 모드와 시스템 다크 여부로 실제 다크 팔레트를 쓸지 정한다 */
+        fun resolveDark(mode: String, systemDark: Boolean): Boolean = when (cleanThemeMode(mode)) {
+            THEME_LIGHT -> false
+            THEME_SYSTEM -> systemDark
+            else -> true
+        }
 
         const val PERSONALITY_DEFAULT = "default"
         const val PERSONALITY_FRIENDLY = "friendly"

@@ -279,7 +279,7 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     },
                     size = 34.dp,
                     bg = if (input.isNotBlank()) NexusColors.Mist else NexusColors.Panel2,
-                    fg = if (input.isNotBlank()) Color(0xFF0B101A) else NexusColors.Dim,
+                    fg = if (input.isNotBlank()) NexusColors.OnMist else NexusColors.Dim,
                     iconSize = 15.dp,
                 )
             }
@@ -356,7 +356,7 @@ private fun TeamMessageRow(m: TeamMessage) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Column(
                 Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF242429)).padding(horizontal = 14.dp, vertical = 9.dp),
+                    .background(NexusColors.Panel2).padding(horizontal = 14.dp, vertical = 9.dp),
             ) {
                 Text("나 → @${m.toRole}", color = NexusColors.Dim, fontSize = 11.sp, modifier = Modifier.padding(bottom = 2.dp))
                 SelectionContainer { Text(m.content, color = NexusColors.Text, fontSize = 14.sp, lineHeight = 21.sp) }
@@ -433,7 +433,7 @@ private fun TeamCodeCard(name: String, code: String, ext: String) {
     val lines = remember(code) { code.count { it == '\n' } + 1 }
     val previewable = isPreviewableExt(ext)
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF13151C))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(NexusColors.Panel2)
             .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(12.dp))
             .bouncyClick { ArtifactSheet.open(name, code, if (previewable) ViewerTab.PREVIEW else ViewerTab.CODE) }
             .padding(horizontal = 10.dp, vertical = 9.dp),
