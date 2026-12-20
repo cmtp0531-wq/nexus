@@ -54,6 +54,7 @@ import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
 import com.nexus.agent.voice.SpeechInput
+import com.nexus.agent.voice.SpeechTuning
 
 /** 화면 목록. depth 는 전환 애니메이션 방향을 정하는 데 쓴다. (1.0.23 — 12대 메뉴) */
 enum class Screen(val title: String, val depth: Int) {
@@ -105,6 +106,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var speech: SpeechInput
     private var pendingListen = false
 
+    /**
+     * 1.0.28 — 오류·발화 뒤 자동 재시작 예약.
+     * 새 startListening() · stopListening() · endVoiceCall() 때 반드시 취소해
+     * Speaker.listenRequests 와 onError 타이머가 겹쳐 마이크가 두 번 켜지는 현상을 막는다.
+     */
+    private val restartListenRunnable = Runnable { restartListeningIfAllowed() }
+
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && pendingListen) startListening()
         else if (!granted) toast("마이크 권한이 없어 음성 입력을 쓸 수 없습니다")
@@ -122,19 +130,28 @@ class MainActivity : ComponentActivity() {
             onPartial = { partial.value = it },
             onResult = { text ->
                 partial.value = ""; callNotice.value = ""
+                cancelRestartListen()
                 // 1.0.22 — 라이브 통화 중에는 짧은 구어체 답변 경로로 보낸다
                 // 1.0.24 — 통화 중 카메라가 켜져 있으면 그 순간의 고해상도 프레임을 함께 보내 비전 모델이 책·문제를 읽게 한다
                 if (callActive.value) app.agent.submitVoice(text, if (callCameraOn.value) callFrameJpegB64 else null) else app.agent.submit(text)
             },
             onListening = { listening.value = it },
-            onError = { msg ->
+            onError = { msg, code ->
                 partial.value = ""; level.floatValue = 0f
+                val silence = SpeechTuning.isSilenceError(code)
+                val fatal = SpeechTuning.isFatalBindingError(code)
                 if (callActive.value) {
-                    // 통화 중에는 채팅을 어지럽히지 않고 잠시 뒤 다시 듣는다
-                    callNotice.value = msg
-                    if (!callMuted.value && app.settings.continuousVoice) {
-                        mainHandler.postDelayed({ if (callActive.value && !callMuted.value && !listening.value) startListening() }, 900)
+                    // 1.0.28 — 치명적 바인딩 오류(ERROR_RECOGNIZER_BUSY / ERROR_CLIENT)는 인식기를 버리고(destroy → null)
+                    //           여유 있는 지연(750ms) 뒤 새로 시작한다.
+                    //           ERROR_NO_MATCH / ERROR_SPEECH_TIMEOUT 은 오류 알림 없이 조용히 다시 듣는다.
+                    if (fatal) speech.reset()
+                    callNotice.value = if (silence) "" else msg
+                    val delayMs = when {
+                        fatal -> RETRY_DELAY_FATAL_MS
+                        silence -> RETRY_DELAY_SILENCE_MS
+                        else -> RETRY_DELAY_ERROR_MS
                     }
+                    if (canAutoRestart()) scheduleRestartListen(delayMs)
                 } else app.agent.addChat(ChatItem(Role.SYSTEM, msg))
             },
             onLevel = { level.floatValue = it },
@@ -161,29 +178,58 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelRestartListen()
         speech.destroy()
         super.onDestroy()
     }
 
     fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
+    private fun cancelRestartListen() {
+        mainHandler.removeCallbacks(restartListenRunnable)
+    }
+
+    /** 1.0.28 — 자동 재시작 공통 조건: 통화 중 · 음소거 아님 · 연속 대화 · 발화 중 아님 · 에이전트 실행 중 아님 */
+    private fun canAutoRestart(): Boolean =
+        callActive.value && !callMuted.value && app.settings.continuousVoice &&
+            !app.speaker.speaking.value && !app.agent.state.value.running
+
+    private fun scheduleRestartListen(delayMs: Long) {
+        mainHandler.removeCallbacks(restartListenRunnable)
+        mainHandler.postDelayed(restartListenRunnable, delayMs)
+    }
+
+    private fun restartListeningIfAllowed() {
+        if (!canAutoRestart()) return
+        if (listening.value || speech.isListeningOrStarting) return
+        startListening()
+    }
+
     fun startListening() {
+        // 1.0.28 — 예약된 자동 재시작이 겹치지 않도록 항상 먼저 취소한다
+        cancelRestartListen()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingListen = true
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
+        // 1.0.28 — 이미 시작 중이거나 듣는 중이면 중복으로 마이크를 켜지 않는다
+        if (speech.isListeningOrStarting) return
         app.speaker.stop()
         partial.value = ""
         app.router.prewarm()
         speech.start()
     }
 
-    fun stopListening() = speech.stop()
+    fun stopListening() {
+        cancelRestartListen()
+        speech.stop()
+    }
 
     /** 1.0.22 — 라이브 음성 통화 열기: 전체 화면 전화 UI + 바로 듣기 시작 */
     fun startVoiceCall() {
-        if (listening.value) speech.stop()
+        cancelRestartListen()
+        speech.cancel()
         callActive.value = true
         callMuted.value = false
         callNotice.value = ""
@@ -195,25 +241,34 @@ class MainActivity : ComponentActivity() {
 
     /** 통화 종료: 마이크·음성 출력·카메라 프레임 모두 정리 */
     fun endVoiceCall() {
+        cancelRestartListen()
         callActive.value = false
         callMuted.value = false
         callCameraOn.value = false
         callFrameJpegB64 = null
         app.voiceCallActive = false
         callNotice.value = ""
-        runCatching { speech.stop() }
+        runCatching { speech.cancel() }
         app.speaker.stop()
     }
 
     /** 음소거 토글: 끄면 마이크를 멈추고, 켜면 다시 듣기 시작 */
     fun toggleCallMute() {
         callMuted.value = !callMuted.value
+        cancelRestartListen()
         if (callMuted.value) {
-            speech.stop()
+            speech.cancel()
         } else {
             callNotice.value = ""
             startListening()
         }
+    }
+
+    companion object {
+        /** 1.0.28 — 자동 재시작 지연: 치명적 바인딩 오류는 바인딩이 풀릴 시간을 두고 여유 있게 */
+        const val RETRY_DELAY_FATAL_MS = 750L
+        const val RETRY_DELAY_SILENCE_MS = 300L
+        const val RETRY_DELAY_ERROR_MS = 600L
     }
 }
 

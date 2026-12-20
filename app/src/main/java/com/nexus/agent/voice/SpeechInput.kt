@@ -8,81 +8,174 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 /**
- * 1.0.22 — 음성 인식 딜레이 단축 설정값.
- * 말이 끝난 뒤 인식을 확정하기까지 기다리는 침묵 시간을 1500ms → 650ms 로 줄이고,
- * '곧 끝날 것 같다'고 판단하는 시간도 550ms 로 짧게 잡아 말 끝나자마자 결과를 확정한다.
+ * 음성 인식 튜닝값.
+ *  - 1.0.22: 말 끝나자마자 확정하도록 침묵 대기를 1500ms → 650ms / 550ms 로 줄였다.
+ *  - 1.0.28: 650/550ms 는 말을 시작하기 전이나 숨 고르는 중에도 인식을 끝내 버려
+ *    `ERROR_NO_MATCH` / `ERROR_SPEECH_TIMEOUT` 이 잦았다. 1000ms / 800ms 로 살짝 완화해
+ *    성급한 침묵 종료를 줄이되 저지연 기조는 유지한다.
  */
 object SpeechTuning {
-    const val COMPLETE_SILENCE_MS = 650L
-    const val POSSIBLY_COMPLETE_SILENCE_MS = 550L
+    const val COMPLETE_SILENCE_MS = 1000L
+    const val POSSIBLY_COMPLETE_SILENCE_MS = 800L
+
+    /** 앱 내부에서만 쓰는 가상 오류 코드 (Android SpeechRecognizer 오류 코드는 모두 양수) */
+    const val ERROR_UNAVAILABLE = -1
+    const val ERROR_START_FAILED = -2
+
+    /**
+     * 1.0.28 — 단순 침묵(못 알아들음 / 말이 없었음).
+     * 통화 중에는 오류 알림을 띄우지 않고 조용히 다시 듣게 한다.
+     */
+    fun isSilenceError(code: Int): Boolean =
+        code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+
+    /**
+     * 1.0.28 — 인식기 바인딩이 깨진 치명적 오류.
+     * 이 경우에만 인식기를 destroy() 하고 새로 만든다. 나머지 오류는 같은 인스턴스를 재사용한다.
+     */
+    fun isFatalBindingError(code: Int): Boolean =
+        code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || code == SpeechRecognizer.ERROR_CLIENT
+
+    /** 사용자에게 보여 줄 오류 문구 (코드로 구분) */
+    fun errorMessage(code: Int): String = when (code) {
+        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "말소리를 알아듣지 못했습니다"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "마이크 권한이 필요합니다"
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "음성 인식 네트워크 오류"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "음성 인식기가 사용 중입니다"
+        SpeechRecognizer.ERROR_CLIENT -> "음성 인식 연결이 잠시 끊겼습니다"
+        SpeechRecognizer.ERROR_AUDIO -> "마이크 입력 오류"
+        SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "음성 인식 서버 오류"
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "음성 인식 요청이 너무 많습니다"
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "한국어 음성 인식을 지원하지 않습니다"
+        ERROR_UNAVAILABLE -> "이 기기에서 음성 인식을 쓸 수 없습니다 (Google 음성 인식 또는 Samsung 음성 입력 확인)"
+        ERROR_START_FAILED -> "음성 인식을 시작하지 못했습니다"
+        else -> "음성 인식 오류($code)"
+    }
 }
 
-/** 한국어 음성 인식 (기기 내장 음성 인식 엔진 사용, 무료). 메인 스레드에서만 호출한다. */
+/**
+ * 한국어 음성 인식 (기기 내장 음성 인식 엔진 사용, 무료). 메인 스레드에서만 호출한다.
+ *
+ * 1.0.28 — 잦은 `ERROR_RECOGNIZER_BUSY` / `ERROR_CLIENT` 수정:
+ *  - `start()` 마다 `destroy()` 후 새로 만들던 것을, 기존 인스턴스를 `cancel()` 후 재사용하도록 바꿨다.
+ *    `ERROR_RECOGNIZER_BUSY` · `ERROR_CLIENT` 같은 치명적 바인딩 오류일 때만 destroy 후 다음 시작에 새로 만든다.
+ *  - 시작 중(`starting`) / 듣는 중(`active`) 상태 가드로 중복 `start()` 호출을 무시한다.
+ *  - `onError(msg, code)` 로 오류 코드를 넘겨 단순 침묵과 실제 오류를 구분하게 했다.
+ */
 class SpeechInput(
     private val ctx: Context,
     private val onPartial: (String) -> Unit,
     private val onResult: (String) -> Unit,
     private val onListening: (Boolean) -> Unit,
-    private val onError: (String) -> Unit,
+    /** 1.0.28 — (사용자 문구, 오류 코드). SpeechTuning.isSilenceError / isFatalBindingError 로 구분 */
+    private val onError: (String, Int) -> Unit,
     /** 말소리 크기 0~1 (캐릭터 귀·물결 애니메이션용) */
     private val onLevel: (Float) -> Unit = {},
 ) {
     private var sr: SpeechRecognizer? = null
+    /** start() 호출 후 아직 onReadyForSpeech / onError / onResults 전 */
+    private var starting = false
+    /** 인식 세션이 진행 중 (onReadyForSpeech ~ onResults/onError) */
+    private var active = false
 
-    fun start() {
-        if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
-            onError("이 기기에서 음성 인식을 쓸 수 없습니다 (Google 음성 인식 또는 Samsung 음성 입력 확인)")
-            return
+    /** 1.0.28 — 중복 start() 를 막는 상태 가드. 시작 중이거나 듣는 중이면 true */
+    val isListeningOrStarting: Boolean get() = starting || active
+
+    private val listener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) { starting = false; active = true; onListening(true) }
+        override fun onBeginningOfSpeech() { starting = false }
+        override fun onRmsChanged(rmsdB: Float) { onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() { onLevel(0f); onListening(false) }
+        override fun onError(error: Int) {
+            starting = false
+            active = false
+            onListening(false)
+            // 1.0.28 — 치명적 바인딩 오류(ERROR_RECOGNIZER_BUSY / ERROR_CLIENT)만 인식기를 버린다.
+            // 침묵·네트워크 등은 같은 인스턴스를 cancel 후 재사용해 바인딩 충돌을 줄인다.
+            if (SpeechTuning.isFatalBindingError(error)) destroyRecognizer()
+            onError(SpeechTuning.errorMessage(error), error)
         }
-        sr?.destroy()
-        sr = SpeechRecognizer.createSpeechRecognizer(ctx).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { onListening(true) }
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) { onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() { onLevel(0f); onListening(false) }
-                override fun onError(error: Int) {
-                    onListening(false)
-                    val msg = when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "말소리를 알아듣지 못했습니다"
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "마이크 권한이 필요합니다"
-                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "음성 인식 네트워크 오류"
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "음성 인식기가 사용 중입니다"
-                        else -> "음성 인식 오류($error)"
-                    }
-                    onError(msg)
-                }
-                override fun onResults(results: Bundle?) {
-                    onListening(false)
-                    val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (t.isNotBlank()) onResult(t) else onError("말소리를 알아듣지 못했습니다")
-                }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(onPartial)
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
+        override fun onResults(results: Bundle?) {
+            starting = false
+            active = false
+            onListening(false)
+            val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+            if (t.isNotBlank()) onResult(t) else onError(
+                SpeechTuning.errorMessage(SpeechRecognizer.ERROR_NO_MATCH), SpeechRecognizer.ERROR_NO_MATCH,
+            )
         }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            // 1.0.22 — 말 끝나자마자 바로 확정 (1500ms → 650ms / 550ms)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.COMPLETE_SILENCE_MS)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)
+        override fun onPartialResults(partialResults: Bundle?) {
+            partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(onPartial)
         }
-        sr?.startListening(intent)
+        override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
+    private fun buildIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        // 1.0.28 — 650/550ms → 1000/800ms 로 완화 (성급한 NO_MATCH/TIMEOUT 감소)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.COMPLETE_SILENCE_MS)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)
+    }
+
+    private fun newRecognizer(): SpeechRecognizer? =
+        runCatching { SpeechRecognizer.createSpeechRecognizer(ctx) }.getOrNull()?.apply {
+            setRecognitionListener(listener)
+        }
+
+    fun start() {
+        // 1.0.28 — 시작 중이거나 이미 듣고 있으면 중복 start() 를 무시한다 (ERROR_RECOGNIZER_BUSY 방지)
+        if (starting || active) return
+        if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+            onError(SpeechTuning.errorMessage(SpeechTuning.ERROR_UNAVAILABLE), SpeechTuning.ERROR_UNAVAILABLE)
+            return
+        }
+        val recognizer = sr ?: newRecognizer()?.also { sr = it }
+        if (recognizer == null) {
+            onError(SpeechTuning.errorMessage(SpeechTuning.ERROR_START_FAILED), SpeechTuning.ERROR_START_FAILED)
+            return
+        }
+        // 1.0.28 — destroy() 대신 cancel() 로 이전 세션만 정리하고 같은 인스턴스를 재사용한다
+        runCatching { recognizer.cancel() }
+        starting = true
+        val ok = runCatching { recognizer.startListening(buildIntent()) }.isSuccess
+        if (!ok) {
+            starting = false
+            active = false
+            destroyRecognizer()
+            onError(SpeechTuning.errorMessage(SpeechTuning.ERROR_START_FAILED), SpeechTuning.ERROR_START_FAILED)
+        }
+    }
+
+    /** 듣기 정지 — 지금까지 들은 말로 결과를 확정한다 (인스턴스는 유지) */
     fun stop() {
-        sr?.stopListening()
+        starting = false
+        runCatching { sr?.stopListening() }
         onListening(false)
     }
 
-    fun destroy() {
-        sr?.destroy()
+    /** 듣던 내용을 버리고 즉시 취소 (음소거 · 통화 종료). 인스턴스는 남겨 다음에 재사용한다 */
+    fun cancel() {
+        starting = false
+        active = false
+        runCatching { sr?.cancel() }
+        onListening(false)
+    }
+
+    /** 1.0.28 — 인식기를 버린다 (destroy 후 null). 치명적 바인딩 오류 뒤 새로 만들 때 쓴다 */
+    fun reset() {
+        starting = false
+        active = false
+        destroyRecognizer()
+    }
+
+    fun destroy() = reset()
+
+    private fun destroyRecognizer() {
+        runCatching { sr?.destroy() }
         sr = null
     }
 }

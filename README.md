@@ -7,6 +7,15 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.2.0 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.28 — 음성 인식 안정화 · ElevenLabs v3 이상 모델 HTTP 400 수정
+
+- **음성 인식기 재사용 (`voice/SpeechInput.kt`)**: `start()` 마다 `destroy()` 후 `createSpeechRecognizer` 로 새로 만들던 것을, 기존 인스턴스를 `cancel()` 후 재사용하도록 바꿨다. `ERROR_RECOGNIZER_BUSY` · `ERROR_CLIENT` 같은 치명적 바인딩 오류일 때만 `destroy()` 후 다음 시작에 새로 만든다(`reset()`). `starting` / `active` 상태 가드(`isListeningOrStarting`)로 중복 `start()` 호출을 무시해 마이크가 두 번 켜지는 충돌을 막는다.
+- **침묵 타임아웃 완화 (`SpeechTuning`)**: 1.0.22 의 촉박했던 `COMPLETE_SILENCE_MS = 650L` / `POSSIBLY_COMPLETE_SILENCE_MS = 550L` 를 `1000L` / `800L` 로 살짝 완화해 말 시작 전·숨 고르기 중 성급한 `ERROR_NO_MATCH` / `ERROR_SPEECH_TIMEOUT` 를 줄였다.
+- **오류 구분 (`SpeechTuning.isSilenceError` · `isFatalBindingError` · `errorMessage`)**: `onError(msg, code)` 로 오류 코드를 넘겨 단순 침묵(`ERROR_NO_MATCH`, `ERROR_SPEECH_TIMEOUT`)과 실제 오류를 구분한다.
+- **통화 재시작 안정화 (`ui/MainActivity.kt`)**: `restartListenRunnable` 을 필드로 관리해 새 `startListening()` · `stopListening()` · `endVoiceCall()` · 음소거 토글 때 `mainHandler.removeCallbacks` 로 반드시 취소한다. `onError` 뒤 자동 재시작은 `callActive && !callMuted && continuousVoice && !speaker.speaking && !agent.state.running` 일 때만 허용한다. 통화 중 단순 침묵은 `callNotice` 알림 없이 조용히 다시 듣고(300ms), 치명적 바인딩 오류는 `speech.reset()` 후 여유 있게(750ms) 재시작한다.
+- **ElevenLabs v3 이상 400 오류 수정 (`voice/Speaker.kt`)**: `VoiceTuning.supportsStreamingLatencyParam(modelId)` 를 추가해 `eleven_v3` · `eleven_v4` · `eleven_v3_conversational` 등 v3 이상 모델에는 deprecated 된 `optimize_streaming_latency` 를 붙이지 않고 `output_format` 만 전송한다. `eleven_flash_v2_5` · `eleven_turbo_v2_5` · `eleven_multilingual_v2` 등 v2 이하는 기존 `optimize_streaming_latency=4` 유지. `elevenUrl(voiceId, outputFormat, modelId = ELEVEN_FLASH)` 로 시그니처를 확장하고 `fetchEleven` 이 실제 `modelId` 를 전달한다.
+- **테스트**: `Version128Test.kt` 추가 — v3 이상 URL 파라미터 제외 / v2 이하 유지, `SpeechTuning` 상수·침묵/치명적 오류 구분 헬퍼, `SpeechInput` · `MainActivity` 소스 불변식 검증.
+
 ## NOX 1.0.27 — 네이버 검색 API NAVER API HUB 규격 전환
 
 - **검색 클라이언트 (`agent/WebTools.kt`)**: 네이버 검색 API 를 2026-07-31 이후 신규 규격 **NAVER API HUB** 로 전환했다. 기본 호출은 `GET https://naverapihub.apigw.ntruss.com/search/v1/{webkr|news|blog}?query={URLEncoded}&display={n}&start=1[&sort=sim]&format=json` (news·blog 는 `sort=sim`), 헤더는 `X-NCP-APIGW-API-KEY-ID`(Client ID) · `X-NCP-APIGW-API-KEY`(Client Secret). 한국어 질의는 웹문서(webkr) + 뉴스(news, 4건) + 블로그(blog, 3건)를 합쳐 중복 URL 을 제거한다. HTTP **401/403** 이면 예전 키를 위해 구 개발자센터 엔드포인트(`https://openapi.naver.com/v1/search/{webkr|news|blog}.json`, 헤더 `X-Naver-Client-Id` / `X-Naver-Client-Secret`)로 **1회 자동 폴백**한다(그 외 400·429·5xx 는 폴백하지 않음). 응답 JSON 은 기존과 동일한 `items[]`(`title`·`link`·`originallink`·`description`)를 `parseNaver` 로 파싱한다.

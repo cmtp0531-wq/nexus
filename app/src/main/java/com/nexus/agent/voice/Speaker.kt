@@ -36,6 +36,7 @@ import kotlin.coroutines.resume
  *  - ElevenLabs 저지연 모델 `eleven_flash_v2_5` 를 기본으로 쓰고, 예전 기본값(`eleven_multilingual_v2`)이나
  *    빈 값이 저장돼 있으면 자동으로 flash 모델로 바꾼다.
  *  - `optimize_streaming_latency=4` 쿼리로 첫 음성 패킷 대기 시간을 줄인다.
+ *    (1.0.28 — `eleven_v3` 이상 신형 모델은 이 파라미터를 거부해 HTTP 400 을 내므로 붙이지 않는다)
  *  - 긴 답변은 마침표·줄바꿈 기준 문장 단위로 쪼개 첫 문장부터 바로 발화한다.
  */
 object VoiceTuning {
@@ -50,9 +51,36 @@ object VoiceTuning {
         return if (m.isEmpty() || m == ELEVEN_LEGACY) ELEVEN_FLASH else m
     }
 
-    /** ElevenLabs TTS 요청 주소 (저지연 스트리밍 옵션 포함) */
-    fun elevenUrl(voiceId: String, outputFormat: String = "mp3_44100_128"): String =
-        "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat&optimize_streaming_latency=$STREAMING_LATENCY"
+    /**
+     * 1.0.28 — `optimize_streaming_latency` 파라미터 지원 여부.
+     * ElevenLabs 는 v3 이상 신형 모델(`eleven_v3`, `eleven_v4`, `eleven_v3_conversational` …)에서
+     * deprecated 된 `optimize_streaming_latency` 를 거부하며 HTTP 400 을 반환한다.
+     * 주 버전이 3 이상이면 false → 파라미터를 붙이지 않고, `eleven_flash_v2_5` · `eleven_turbo_v2_5` ·
+     * `eleven_multilingual_v2` 등 v2 이하 모델에만 true 로 기존 저지연 옵션을 유지한다.
+     */
+    fun supportsStreamingLatencyParam(modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        if (m.isEmpty()) return true // 모델을 모르면 기존 기본(flash) 규격 유지
+        // 모델 이름의 `_v2_5` · `_v3` · `v4` 같은 버전 표기에서 가장 큰 주 버전을 뽑는다
+        val major = Regex("(?:_v|v)(\\d+)").findAll(m)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }
+            .maxOrNull() ?: return true
+        return major < 3
+    }
+
+    /**
+     * ElevenLabs TTS 요청 주소.
+     * 1.0.28 — [modelId] 를 받아 v3 이상 모델이면 `optimize_streaming_latency` 를 빼고 `output_format` 만 보낸다.
+     * 기존 2인자 호출(`elevenUrl(voiceId, outputFormat)`)도 기본 모델(ELEVEN_FLASH)로 그대로 호환된다.
+     */
+    fun elevenUrl(
+        voiceId: String,
+        outputFormat: String = "mp3_44100_128",
+        modelId: String = ELEVEN_FLASH,
+    ): String {
+        val base = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat"
+        return if (supportsStreamingLatencyParam(modelId)) "$base&optimize_streaming_latency=$STREAMING_LATENCY" else base
+    }
 
     /**
      * 긴 글을 문장 단위로 쪼갠다. 마침표·물음표·느낌표·줄바꿈에서 끊고,
@@ -200,7 +228,7 @@ class Speaker(private val app: NexusApp) {
     private suspend fun fetchEleven(text: String, key: String, voiceId: String, modelId: String): ByteArray {
         val body = JSONObject().put("text", text.take(2500)).put("model_id", modelId)
         val req = Request.Builder()
-            .url(VoiceTuning.elevenUrl(voiceId))
+            .url(VoiceTuning.elevenUrl(voiceId, modelId = modelId))
             .header("xi-api-key", key)
             .header("Accept", "audio/mpeg")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
