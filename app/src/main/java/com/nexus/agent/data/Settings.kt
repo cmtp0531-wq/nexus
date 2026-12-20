@@ -183,12 +183,14 @@ class Settings(context: Context) {
      * 1.0.32 — 능력 모드 상호 배타:
      * 글쓰기·코딩·깊게 생각하기·검색(빠른 검색/심층리서치)은 한 번에 하나만 켠다.
      * 하나를 켜면 나머지 모드는 자동으로 꺼진다.
+     * 1.0.35 — 제미나이식 대화형 `이미지 만들기`(image_mode)도 같은 상호 배타 그룹에 넣는다.
      */
     private fun exclusiveFlag(key: String) {
         p.edit()
             .putBoolean("writing_mode", key == "writing_mode")
             .putBoolean("coding_mode", key == "coding_mode")
             .putBoolean("deep_think", key == "deep_think")
+            .putBoolean("image_mode", key == "image_mode")
             .putString("search_mode", SEARCH_OFF)
             .apply()
     }
@@ -198,6 +200,7 @@ class Settings(context: Context) {
             .putBoolean("writing_mode", false)
             .putBoolean("coding_mode", false)
             .putBoolean("deep_think", false)
+            .putBoolean("image_mode", false)
             .putString("search_mode", cleanSearchMode(mode))
             .apply()
     }
@@ -237,6 +240,26 @@ class Settings(context: Context) {
             if (m != SEARCH_OFF) exclusiveSearch(m) else p.edit().putString("search_mode", SEARCH_OFF).apply()
             bump()
         }
+
+    /**
+     * 1.0.35 — `+` 시트의 `이미지 만들기` 능력 토글 (제미나이식 대화형 이미지 만들기).
+     * 켜 두면 다음 채팅 요청을 일반 대화처럼 받아 바로 이미지를 만들고, 이어서 수정한다.
+     * 글쓰기·코딩·깊게 생각하기·검색과 상호 배타(하나를 켜면 나머지는 자동으로 꺼짐).
+     */
+    var imageMode: Boolean
+        get() = p.getBoolean("image_mode", false)
+        set(v) {
+            if (v) exclusiveFlag("image_mode") else p.edit().putBoolean("image_mode", false).apply()
+            bump()
+        }
+
+    /**
+     * 1.0.35 — 대화형 이미지 만들기 기본 비율 (1:1 | 3:4 | 4:3 | 9:16 | 16:9, 기본 "1:1").
+     * 채팅 입력창 위 배지의 컴팩트 칩과 사이드바 `이미지` 화면의 고급 설정에서 바꾼다.
+     */
+    var imageRatio: String
+        get() = cleanImageRatio(p.getString("image_ratio", IMAGE_RATIO_DEFAULT))
+        set(v) { p.edit().putString("image_ratio", cleanImageRatio(v)).apply(); bump() }
 
     /** 1.0.32 — Fish Audio TTS Voice ID (비우면 Fish Audio 기본 목소리) */
     var fishVoiceId: String
@@ -339,6 +362,7 @@ class Settings(context: Context) {
             fishVoiceId = fishVoiceId,
             fishModel = fishModel,
             videoEngine = videoEngine,
+            imageRatio = imageRatio,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
             catalogs = catalogs,
@@ -370,6 +394,7 @@ class Settings(context: Context) {
         e.putString("fish_voice_id", c.fishVoiceId)
         e.putString("fish_model", c.fishModel)
         e.putString("video_engine", c.videoEngine)
+        e.putString("image_ratio", c.imageRatio)
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
@@ -414,6 +439,11 @@ class Settings(context: Context) {
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
     companion object {
+        /** 1.0.35 — 대화형 이미지 만들기 기본 비율과 컴팩트 비율 칩 */
+        const val IMAGE_RATIO_DEFAULT = "1:1"
+        val IMAGE_QUICK_RATIOS: List<String> = listOf("1:1", "16:9", "9:16", "4:3")
+        fun cleanImageRatio(v: String?): String = com.nexus.agent.ai.NanoBananaApi.validRatio(v)
+
         /** 1.0.32 — 검색 모드 값 */
         const val SEARCH_OFF = "off"
         const val SEARCH_QUICK = "search"

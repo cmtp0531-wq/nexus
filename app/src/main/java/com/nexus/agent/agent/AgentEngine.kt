@@ -72,6 +72,8 @@ data class ChatItem(
     val deepOpinions: List<DeepOpinion> = emptyList(),
     /** 1.0.25 — 채팅에 붙는 파일 다운로드 첨부 카드 (자동 저장 금지 → [다운로드]·[열기]·[보관함에 저장]) */
     val generatedFiles: List<GeneratedFileAttachment> = emptyList(),
+    /** 1.0.35 — 사용자가 첨부한 사진의 말풍선 미리보기(메모리 전용 · HistoryStore 저장 JSON에는 넣지 않는다) */
+    val userImageB64: String? = null,
 )
 
 data class AgentState(
@@ -455,15 +457,22 @@ class AgentEngine(private val app: NexusApp) {
     private fun start(goal: String, attachments: List<ChatAttachment> = emptyList()) {
         // 1.0.32 — 최근 5턴 원문 + 오래된 대화 롤링 요약(400자) → 최대 2,500자 컴팩트 컨텍스트 블록
         // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·도구 루프)로 전환해도 이 맥락이 이어진다
+        val imageModeOn = app.settings.imageMode
         val conversation = buildConversationContext()
-        addChat(ChatItem(Role.USER, goal, files = attachments.map { it.name }))
+        addChat(
+            ChatItem(
+                Role.USER, goal, files = attachments.map { it.name },
+                userImageB64 = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } },
+            )
+        )
         app.speaker.stop()
 
         // 1.0.25 — 활성 에이전트(Gem)의 개별 권한을 실행 단계에서 강제한다
         val gem = activeGem()
 
         // 다른 기기를 지목한 명령("휴대폰에서 유튜브 틀어줘", "SM-X810에서 …")이면 이 기기에서 실행하지 않고 원격으로 보낸다
-        val route = if (attachments.isEmpty()) app.sync.routeRemote(goal) else RemoteRoute.Local
+        // 1.0.35 — `이미지 만들기` 모드에서는 기기 이름이 섞여도 항상 이 기기에서 그린다
+        val route = if (attachments.isEmpty() && !imageModeOn) app.sync.routeRemote(goal) else RemoteRoute.Local
         when (route) {
             is RemoteRoute.Send -> {
                 if (!GemPolicy.allowsRemote(gem)) {
@@ -498,6 +507,19 @@ class AgentEngine(private val app: NexusApp) {
                 return
             }
             RemoteRoute.Local -> {}
+        }
+
+        // 1.0.35 — `+` 시트에서 켠 `이미지 만들기` 능력: 채팅처럼 말하면 바로 이미지를 만들고 이어서 수정한다 (제미나이식)
+        if (imageModeOn) {
+            lastWasTask = true
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "이미지를 그리는 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = true, stageMood = Mood.WORKING,
+            )
+            job = app.appScope.launch { runImageChat(goal, attachments, conversation, app.settings.imageRatio) }
+            return
         }
 
         // 1.0.24 — 채팅 안 예약 능력: "매일 밤 9시 반에…", "예약 목록 보여줘", "아까 예약 취소해" → 에이전트 도구
@@ -717,6 +739,56 @@ class AgentEngine(private val app: NexusApp) {
             mood = Mood.APOLOGETIC
         } finally {
             finishChat(finalText, status, model, startedAt, mood)
+        }
+    }
+
+    // ─────────── 1.0.35: 대화형 `이미지 만들기` 모드 (제미나이 스타일) ───────────
+
+    /**
+     * `+` 시트에서 `이미지 만들기` 능력을 켜고 보낸 요청을 채팅 안에서 바로 이미지로 만든다.
+     *  - 첨부 사진이나 직전 턴에 만든 이미지가 있으면 참고 이미지로 넘겨 이어서 수정한다.
+     *  - 이전 대화 맥락 + 이번 지시를 합쳐 완성된 프롬프트로 확장한다([ImageChat.followUpInput] → `ImageRouter.translatePromptIfNeeded`).
+     *  - 결과는 채팅 말풍선에 이미지 미리보기 + `[다운로드]`·`[열기]`·`[보관함에 저장]` 카드(generatedFiles)로 띄운다.
+     */
+    private suspend fun runImageChat(goal: String, attachments: List<ChatAttachment>, conversationContext: String, ratio: String) {
+        val startedAt = System.currentTimeMillis()
+        // 방금 추가한 이번 사용자 메시지 바로 전까지의 대화에서 직전 이미지 요청·파일을 찾는다
+        val history = _chat.value.let { if (it.isNotEmpty() && it.last().role == Role.USER) it.dropLast(1) else it }
+        val priorPrompt = ImageChat.lastImagePrompt(history)
+        val priorImage = ImageChat.lastImageFile(history)
+        val out = ImageChatRunner(app).run(
+            goal = goal,
+            attachments = attachments,
+            conversationContext = conversationContext,
+            ratio = ratio,
+            priorPrompt = priorPrompt,
+            priorImage = priorImage,
+            onStatus = { msg -> set { it.copy(status = msg, stageMood = Mood.WORKING) } },
+        )
+        val end = System.currentTimeMillis()
+        addChat(
+            ChatItem(
+                if (out.ok) Role.NEXUS else Role.SYSTEM,
+                out.display,
+                model = if (out.ok) out.engineLabel else "",
+                generatedFiles = listOfNotNull(out.file),
+            )
+        )
+        completeRemote(RemoteOutcome(out.ok, out.display))
+        set {
+            it.copy(
+                running = false, chatting = false, activeModel = "",
+                status = when (out.status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
+                lastStatus = out.status, finishedAt = end,
+                stageMood = null,
+                responseMood = if (out.ok) Mood.COMPLETE else Mood.APOLOGETIC, responseMoodAt = end,
+            )
+        }
+        if (out.status != "stopped" && app.settings.voiceFeedback != "off") {
+            app.speaker.say(
+                VoiceTuning.trimForSpeech(out.display, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600),
+                flush = true, onDone = { afterSpeech() },
+            )
         }
     }
 

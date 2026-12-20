@@ -8,6 +8,32 @@ import android.util.Base64
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import com.nexus.agent.NexusApp
+import com.nexus.agent.agent.ChatAttachment
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -491,204 +517,324 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
     }
 }
 
-// ─────────────────────────── 1.0.26 이미지 탭 (나노바나나 → Cloudflare FLUX → Pollinations 무료 통합 라우팅) ───────────────────────────
+// ─────────────────────────── 1.0.35 이미지 탭 (제미나이식 대화형 이미지 만들기 + 이미지 오류·폴백 보강) ───────────────────────────
 
+/**
+ * 1.0.35 — 제미나이(Gemini)처럼 생긴 평범한 채팅 화면에서 이미지를 만든다.
+ *  - 상단: 미니멀 헤더(`이미지` + 현재 엔진·비율 칩 + `고급 설정` 접이식 패널)
+ *  - 가운데: 일반 채팅과 같은 말풍선 목록(내가 친 요청 + 첨부 사진 미리보기 + AI가 만든 이미지 카드)
+ *  - 하단: 일반 채팅과 같은 캡슐 입력 바(`+` 사진 첨부 · 텍스트 입력 · 전송)
+ * 연속 대화는 [com.nexus.agent.agent.ImageChatStore] 가 [com.nexus.agent.agent.ImageChatRunner] 로 처리해
+ * "블래키 그려줘" → "이제 밤하늘 배경으로 바꿔줘" 가 자연스럽게 이어진다.
+ */
 @Composable
 fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val app = activity.app
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val store = app.imageChat
+    val messages by store.messages.collectAsState()
+    val running by store.running.collectAsState()
+    val status by store.status.collectAsState()
+    val ver by app.settings.version.collectAsState()
     val keyVer by app.secure.version.collectAsState()
     val hasKey = remember(keyVer) { app.imageRouter.hasGemini() }
     val hasCfKey = remember(keyVer) { app.imageRouter.hasCloudflare() }
-    val items by app.library.items.collectAsState()
-    val images = remember(items) { items.filter { it.kind == LibraryKind.IMAGE } }
-    val ver by app.settings.version.collectAsState()
+    val engine = remember(ver) { app.settings.imageEngine }
+    val model = remember(ver) { app.settings.imageModel }
+    val ratio = remember(ver) { app.settings.imageRatio }
+    val agentName = remember(ver) { app.settings.agentNameOr() }
+    var input by rememberSaveable { mutableStateOf("") }
+    var attachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
-    var prompt by remember { mutableStateOf("") }
-    var ratio by remember { mutableStateOf("1:1") }
-    var engine by remember(ver) { mutableStateOf(app.settings.imageEngine) }
-    var model by remember(ver) { mutableStateOf(app.settings.imageModel) }
-    var refB64 by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf("") }
-    // 1.0.25 — 만든 이미지는 보관함 탭에 자동 저장하지 않고, 다운로드 카드로 먼저 보여 준다
-    var lastFile by remember { mutableStateOf<GeneratedFileAttachment?>(null) }
-    var lastSource by remember { mutableStateOf("나노바나나") }
-    var savedToLibrary by remember { mutableStateOf(false) }
-    var savedToDownloads by remember { mutableStateOf(false) }
-
-    val pickRef = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            val b64 = uriToJpegB64(context, uri, 1024)
-            if (b64 != null) { refB64 = b64; statusText = "참고 이미지를 넣었어요. 이 사진을 바탕으로 편집해요." } else activity.toast("이미지를 읽지 못했어요")
-        }
+    fun addAttachment(uri: Uri) {
+        val att = AttachmentReader.read(context, uri)
+        if (att != null) attachments = attachments + att else activity.toast("이미지를 읽지 못했어요")
+    }
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) addAttachment(uri)
     }
 
-    fun generate() {
-        val p = prompt.trim()
-        if (p.isEmpty()) { errorText = "이미지 프롬프트를 먼저 적어 주세요."; return }
-        if (busy) return
-        busy = true; errorText = ""; statusText = "이미지 생성 중… (${ImageRouting.engineLabel(engine)})"
-        val refs = listOfNotNull(refB64)
-        scope.launch {
-            runCatching {
-                val res = app.imageRouter.generate(p, ratio, model, refs, engine)
-                statusText = "이미지를 저장하는 중…"
-                val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val bytes = Base64.decode(res.imageB64, Base64.DEFAULT)
-                val ext = if (res.mime.contains("jpeg") || res.mime.contains("jpg")) "jpg" else "png"
-                val out = withContext(Dispatchers.IO) { DeviceTools.saveBytesToOutbox(context, "${ImageRouting.filePrefix(res.engine)}_$ts.$ext", bytes, res.mime) }
-                if (!out.ok || out.attachment == null) error(out.message)
-                lastFile = out.attachment
-                lastSource = res.engineLabel
-                savedToLibrary = false; savedToDownloads = false
-                val used = "${res.engineLabel} (${res.modelUsed})"
-                val note = if (res.note.isNotBlank()) " ${res.note}" else ""
-                statusText = "${used}로 완성!$note 아래 다운로드 카드에서 [다운로드]·[열기]·[보관함에 저장]을 고를 수 있어요."
-            }.onFailure { e ->
-                if (e is CancellationException) throw e
-                errorText = e.message ?: "이미지 생성에 실패했어요."
-                statusText = ""
-            }
-            busy = false
-        }
+    fun send() {
+        val t = input.trim()
+        if (t.isEmpty() && attachments.isEmpty()) return
+        store.send(t, attachments, ratio)
+        input = ""
+        attachments = emptyList()
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
 
     Column(Modifier.fillMaxSize()) {
-        ClaudePageHeader(
-            "이미지",
-            "나노바나나(Gemini) → Cloudflare FLUX → Pollinations(키 없이 무료) 순서로 자동 폴백해 이미지를 만들어요.",
-            trailing = { if (images.isNotEmpty()) Badge("${images.size}개", NexusColors.Dim) },
-        )
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ClaudeCard {
-                Text("새 이미지 만들기", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = prompt, onValueChange = { prompt = it },
-                    modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5,
-                    placeholder = { Text("예: 안개 낀 협곡 위에 떠 있는 빛나는 도시, 일출, 시네마틱 실사 풍", fontSize = 12.5.sp) },
-                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
-                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("엔진", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
-                    ImageRouting.OPTIONS.forEach { o -> SlimChip(o.label, engine == o.id) { engine = o.id; app.settings.imageEngine = o.id } }
-                }
-                if (engine == ImageRouting.AUTO || engine == ImageRouting.NANO) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("모델", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
-                        NanoBananaApi.MODELS.forEach { m -> SlimChip(m.label, model == m.id) { model = m.id; app.settings.imageModel = m.id } }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        when {
-                            !hasKey && hasCfKey -> "Gemini 키 없음 → Cloudflare FLUX → Pollinations 자동 폴백"
-                            !hasKey && !hasCfKey -> "Gemini·Cloudflare 키 없음 → Pollinations(키 없이 무료)로 자동 생성"
-                            else -> "Gemini 한도(429)·키 없음이면 Cloudflare FLUX → Pollinations 로 자동 폴백"
-                        },
-                        color = NexusColors.Faint, fontSize = 11.5.sp,
+        // ── 미니멀 헤더: 이미지 + 현재 엔진 · 비율 칩 + 고급 설정(접이식) ──
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("이미지", color = NexusColors.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp)
+            Spacer(Modifier.width(8.dp))
+            Badge(ImageRouting.engineLabel(engine), NexusColors.Mist)
+            Spacer(Modifier.width(5.dp))
+            Badge(ratio, NexusColors.Dim)
+            Spacer(Modifier.weight(1f))
+            if (messages.isNotEmpty() && !running) {
+                CircleButton(Glyph.PLUS, { store.clear() }, size = 30.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 15.dp)
+                Spacer(Modifier.width(2.dp))
+            }
+            CircleButton(Glyph.LIBRARY, { go(Screen.LIBRARY) }, size = 30.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 15.dp)
+            Spacer(Modifier.width(2.dp))
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).bouncyClick { advanced = !advanced }.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(Glyph.GEAR, if (advanced) NexusColors.Mist else NexusColors.Dim, size = 13.dp)
+                Spacer(Modifier.width(4.dp))
+                Text("고급 설정", color = if (advanced) NexusColors.Text else NexusColors.Dim, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(2.dp))
+                GlyphIcon(Glyph.DOWN, NexusColors.Faint, size = 11.dp, modifier = Modifier.rotate(if (advanced) 180f else 0f))
+            }
+        }
+        // 고급 설정: 엔진 · 모델 · 비율 칩 (접으면 사라져 평범한 채팅 화면처럼 보인다)
+        AnimatedVisibility(
+            visible = advanced,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            ImageAdvancedPanel(app, engine, model, ratio, hasKey, hasCfKey, go)
+        }
+
+        // ── 가운데: 말풍선 리스트 (일반 채팅과 동일한 Bubble 재사용) ──
+        if (messages.isEmpty() && !running) {
+            ImageEmptyState(Modifier.weight(1f).fillMaxWidth()) { prompt -> store.send(prompt, emptyList(), ratio) }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                itemsIndexed(messages, key = { i, it -> "$i-${it.time}" }) { _, item ->
+                    Bubble(
+                        item = item,
+                        agentName = agentName,
+                        go = go,
+                        canRegenerate = false,
+                        onRegenerate = {},
                     )
-                } else if (engine == ImageRouting.CLOUDFLARE && !hasCfKey) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("Cloudflare 키가 없어 Pollinations로 대신 만들어요 · 설정에서 Account ID·API Token을 넣을 수 있어요", color = NexusColors.Faint, fontSize = 11.5.sp)
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("비율", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
-                    NanoBananaApi.ASPECT_RATIOS.forEach { r -> SlimChip(r, ratio == r) { ratio = r } }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ClaudeButton(if (refB64 == null) "참고 이미지 넣기" else "참고 이미지 바꾸기", { runCatching { pickRef.launch("image/*") } }, compact = true, glyph = Glyph.LIBRARY, enabled = !busy)
-                    if (refB64 != null) {
-                        ClaudeButton("빼기", { refB64 = null }, compact = true, enabled = !busy)
-                        Text("이 사진을 바탕으로 편집해요(나노바나나 전용)", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
-                    } else {
-                        Text("선택 입력 · 없으면 글로 새로 만들어요", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
-                    }
-                }
-                if (refB64 != null) {
-                    Spacer(Modifier.height(6.dp))
-                    ImagePreviewB64(refB64!!, Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(11.dp)))
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ClaudeButton(if (busy) "그리는 중…" else "생성", { generate() }, primary = true, glyph = Glyph.SPARKLE, enabled = !busy && prompt.isNotBlank())
-                    if (busy) SmallSpinner(NexusColors.Mist, 14.dp)
-                    Text("${ImageRouting.optionLabel(engine)} · $ratio", color = NexusColors.Faint, fontSize = 11.5.sp)
-                }
-            }
-            if (!hasKey) GeminiKeyGuide(go, "이미지 생성")
-            if (busy || statusText.isNotBlank()) HintLine(statusText)
-            if (errorText.isNotBlank()) HintLine(errorText, error = true)
-
-            lastFile?.let { att ->
-                val file = File(att.path)
-                ClaudeCard(padding = 12.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GlyphIcon(Glyph.PHOTO, NexusColors.Mist, size = 16.dp)
-                        Spacer(Modifier.width(7.dp))
-                        Text(att.name, color = NexusColors.Text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        if (savedToDownloads) Badge("저장됨", NexusColors.Green)
-                        else if (savedToLibrary) Badge("보관함 저장됨", NexusColors.Mist)
-                        else Badge(att.typeLabel(), NexusColors.Mist)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    if (file.isFile) ImagePreview(file, Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)))
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ClaudeButton("다운로드", {
-                            scope.launch {
-                                val msg = withContext(Dispatchers.IO) { DeviceTools.downloadOutbox(context, att) }
-                                savedToDownloads = msg.startsWith("다운로드")
-                                statusText = msg
-                                activity.toast(msg)
-                            }
-                        }, primary = true, compact = true, glyph = Glyph.DOWNLOAD)
-                        ClaudeButton("열기", {
-                            val (ok, msg) = DeviceTools.openOutbox(context, att)
-                            if (!ok) activity.toast(msg)
-                        }, compact = true, glyph = Glyph.PLAY)
-                        ClaudeButton("보관함에 저장", {
-                            val item = app.library.addFile(file, att.name, lastSource, prompt, att.mime)
-                            if (item != null) { savedToLibrary = true; activity.toast("보관함에 저장했어요") } else activity.toast("보관함에 저장하지 못했어요")
-                        }, compact = true, glyph = Glyph.LIBRARY, enabled = !savedToLibrary)
-                    }
-                }
-            }
-
-            val recent = images.filter {
-                it.source.startsWith("나노바나나") || it.source.startsWith("Cloudflare") ||
-                    it.source.startsWith("Pollinations") || it.source.startsWith("Agnes")
-            }.take(8)
-            if (recent.isNotEmpty()) {
-                ClaudeCard {
-                    Text("최근 만든 이미지", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
-                    Spacer(Modifier.height(8.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        recent.forEach { img ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val f = app.library.fileOf(img)
-                                ImagePreview(f, Modifier.size(64.dp).clip(RoundedCornerShape(9.dp)), crop = true)
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(img.name, color = NexusColors.Text, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(img.prompt.ifBlank { img.source }, color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
-                                    Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        ClaudeButton("공유", { if (!VideoEditor.shareFile(context, f, img.mime.ifBlank { "image/png" })) activity.toast("공유할 앱이 없어요") }, compact = true, glyph = Glyph.SHARE)
-                                        ClaudeButton("삭제", { app.library.delete(img.id) }, compact = true, glyph = Glyph.TRASH)
-                                    }
-                                }
-                            }
+                if (running) {
+                    item(key = "image-running") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SmallSpinner(NexusColors.Mist, 15.dp)
+                            Text(status.ifBlank { "이미지를 그리는 중…" }, color = NexusColors.Dim, fontSize = 12.5.sp)
                         }
                     }
                 }
             }
+        }
+
+        // 첨부한 사진 미리보기 배지
+        if (attachments.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 4.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                attachments.forEach { a ->
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                            .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlyphIcon(if (a.imageJpegB64 != null) Glyph.PHOTO else Glyph.ATTACH, NexusColors.Dim, size = 13.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            a.name.take(24) + if (a.imageJpegB64 != null) " · 사진" else "",
+                            color = NexusColors.Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            Modifier.size(22.dp).clip(RoundedCornerShape(50)).bouncyClick { attachments = attachments - a },
+                            contentAlignment = Alignment.Center,
+                        ) { GlyphIcon(Glyph.CLOSE, NexusColors.Faint, size = 11.dp) }
+                    }
+                }
+            }
+        }
+
+        // ── 하단: 일반 채팅과 동일한 캡슐 입력 바 (+ 사진 첨부 · 텍스트 · 전송) ──
+        ImageComposer(
+            input = input,
+            onInput = { input = it },
+            running = running,
+            enabled = input.isNotBlank() || attachments.isNotEmpty(),
+            onAttach = { runCatching { pickImage.launch("image/*") } },
+            onSend = { send() },
+            onStop = { store.stop() },
+        )
+    }
+}
+
+/** 1.0.35 — 이미지 화면 고급 설정(접이식): 엔진 · 모델 · 비율 칩 + 폴백 안내 */
+@Composable
+private fun ImageAdvancedPanel(
+    app: NexusApp,
+    engine: String,
+    model: String,
+    ratio: String,
+    hasKey: Boolean,
+    hasCfKey: Boolean,
+    go: (Screen) -> Unit,
+) {
+    ClaudeCard(padding = 12.dp) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("엔진", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
+            ImageRouting.OPTIONS.forEach { o -> SlimChip(o.label, engine == o.id) { app.settings.imageEngine = o.id } }
+        }
+        if (engine == ImageRouting.AUTO || engine == ImageRouting.NANO) {
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("모델", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
+                NanoBananaApi.MODELS.forEach { m -> SlimChip(m.label, model == m.id) { app.settings.imageModel = m.id } }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("비율", color = NexusColors.Faint, fontSize = 11.5.sp, modifier = Modifier.padding(end = 2.dp))
+            NanoBananaApi.ASPECT_RATIOS.forEach { r -> SlimChip(r, ratio == r) { app.settings.imageRatio = r } }
+        }
+        Spacer(Modifier.height(8.dp))
+        val hint = when {
+            !hasKey && hasCfKey -> "Gemini 키 없음 → Cloudflare FLUX → Pollinations 자동 폴백"
+            !hasKey && !hasCfKey -> "Gemini·Cloudflare 키 없음 → Pollinations(키 없이 무료)로 자동 생성"
+            else -> "Gemini 한도(429)·실패 시 Cloudflare FLUX → Pollinations 로 자동 폴백"
+        }
+        Text(hint, color = NexusColors.Faint, fontSize = 11.5.sp, lineHeight = 16.sp)
+        if (!hasKey) {
+            Spacer(Modifier.height(8.dp))
+            ClaudeButton("Gemini 키 연결해서 나노바나나 쓰기", {
+                SettingsFocus.request("gemini")
+                go(Screen.SETTINGS)
+            }, compact = true, glyph = Glyph.KEY)
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+}
+
+/** 1.0.35 — 빈 이미지 대화 화면: 무엇을 그려볼까요? + 바로 눌러 볼 그림 제안 */
+@Composable
+private fun ImageEmptyState(modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+    val suggestions = remember {
+        listOf(
+            "블래키가 밤 숲에 서 있는 모습",
+            "우주복 입은 고양이",
+            "노을 진 미래 도시",
+            "귀여운 아기 드래곤",
+        )
+    }
+    Column(
+        modifier.padding(horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel2),
+            contentAlignment = Alignment.Center,
+        ) { GlyphIcon(Glyph.PHOTO, NexusColors.Mist, size = 22.dp) }
+        Spacer(Modifier.height(12.dp))
+        Text("무엇을 그려볼까요?", color = NexusColors.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.35).sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "채팅하듯 말하면 바로 이미지를 그리고, 이어서 수정도 할 수 있어요",
+            color = NexusColors.Dim, fontSize = 12.5.sp, lineHeight = 18.sp, textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(16.dp))
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            suggestions.forEach { s ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1B1B1F)).bouncyClick { onPick(s) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.PHOTO, NexusColors.Dim, size = 14.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(s, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 13.5.sp, letterSpacing = (-0.1).sp)
+                }
+            }
+        }
+    }
+}
+
+/** 1.0.35 — 일반 채팅(InputBar)과 같은 스타일의 이미지 대화 캡슐 입력 바 */
+@Composable
+private fun ImageComposer(
+    input: String,
+    onInput: (String) -> Unit,
+    running: Boolean,
+    enabled: Boolean,
+    onAttach: () -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val borderAlpha by animateFloatAsState(if (focused) 0.30f else 0.0f, tween(260, easing = NexusMotion.EaseOut), label = "imgBorder")
+    val shape = RoundedCornerShape(24.dp)
+    Row(
+        Modifier.padding(top = 4.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 46.dp)
+            .glow(NexusColors.Mist, radius = 18.dp, corner = 24.dp, alpha = 0.06f + borderAlpha * 0.4f)
+            .shadow(
+                if (focused) 6.dp else 3.dp, shape,
+                ambientColor = NexusColors.Mist.copy(alpha = 0.16f + borderAlpha), spotColor = Color.Black.copy(alpha = 0.3f),
+            )
+            .clip(shape).background(Color(0xFF1F1F23))
+            .border(0.8.dp, NexusColors.Mist.copy(alpha = borderAlpha), shape)
+            .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircleButton(Glyph.PLUS, onAttach, size = 34.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 18.dp)
+        BasicTextField(
+            value = input,
+            onValueChange = { next ->
+                when {
+                    ComposerHelper.shouldSendOnDoubleEnter(input, next) -> {
+                        onInput(ComposerHelper.stripTrailingNewlines(next))
+                        onSend()
+                    }
+                    ComposerHelper.isBlankDoubleEnter(input, next) -> onInput(ComposerHelper.stripTrailingNewlines(next))
+                    else -> onInput(next)
+                }
+            },
+            modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 8.dp).onFocusChanged { focused = it.isFocused },
+            textStyle = TextStyle(color = NexusColors.Text, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = (-0.15).sp),
+            cursorBrush = SolidColor(NexusColors.Mist),
+            maxLines = 5,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { onSend() }),
+            decorationBox = { inner ->
+                Box {
+                    if (input.isEmpty()) {
+                        Text(
+                            "무엇을 그려볼까요? 예: 블래키가 밤하늘 아래 서 있는 모습",
+                            color = NexusColors.Faint, fontSize = 14.sp, letterSpacing = (-0.15).sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+        Spacer(Modifier.width(2.dp))
+        when {
+            running -> CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 13.dp)
+            else -> CircleButton(
+                Glyph.SEND, onSend, size = 34.dp,
+                bg = if (enabled) NexusColors.Mist else NexusColors.Panel3,
+                fg = if (enabled) Color(0xFF0B0B0E) else NexusColors.Faint,
+                iconSize = 16.dp, enabled = enabled,
+            )
         }
     }
 }
@@ -729,7 +875,7 @@ fun ImagePreview(file: File, modifier: Modifier = Modifier, crop: Boolean = fals
 }
 
 @Composable
-private fun ImagePreviewB64(b64: String, modifier: Modifier = Modifier) {
+fun ImagePreviewB64(b64: String, modifier: Modifier = Modifier) {
     val bmp = remember(b64) { runCatching { BitmapFactory.decodeByteArray(Base64.decode(b64, Base64.DEFAULT), 0, Base64.decode(b64, Base64.DEFAULT).size) }.getOrNull() }
     if (bmp != null) {
         Image(

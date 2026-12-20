@@ -3,6 +3,7 @@ package com.nexus.agent.ai
 import android.util.Base64
 import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -153,11 +154,36 @@ object PollinationsApi {
     /** 1.0.29 — 한글을 못 알아듣는 기본 모델 대신 안정적인 Flux 를 고정하고 워터마크 로고를 끈다 */
     const val MODEL = "flux"
     const val NOLOGO = "true"
+    /** 1.0.35 — URL 경로가 과해져 414·429가 나지 않도록 프롬프트를 안전하게 자르는 길이 */
+    const val MAX_PROMPT_PATH_CHARS = 360
+    /** 1.0.35 — 429/402 응답에 Retry-After 가 없을 때 1회 자동 재시도 기본 대기(초) */
+    const val RETRY_DEFAULT_SECONDS = 4L
+    /** 1.0.35 — 이 시간(초) 이하의 Retry-After 만 1회 자동 재시도한다 */
+    const val RETRY_AUTO_MAX_SECONDS = 15L
 
     val ASPECT_RATIOS: List<String> = listOf("1:1", "3:4", "4:3", "9:16", "16:9")
 
     fun validRatio(ratio: String?): String =
         ratio?.trim()?.takeIf { it in ASPECT_RATIOS } ?: "1:1"
+
+    /** 1.0.35 — 긴 프롬프트를 URL 경로에 안전한 길이로 자른다 (기본 360자) */
+    fun clipPrompt(prompt: String): String = prompt.trim().take(MAX_PROMPT_PATH_CHARS)
+
+    /**
+     * 1.0.35 — 429/402 무료 한도 응답에서 1회 자동 재시도할 대기 시간(ms).
+     *  - Retry-After 가 없으면 기본 4초
+     *  - 0..15초면 그 값(0은 1초), 그보다 길면 바로 안내하고 재시도하지 않는다(null)
+     */
+    fun autoRetryDelayMs(retryAfter: String?): Long? {
+        val sec = retryAfterSeconds(retryAfter) ?: return RETRY_DEFAULT_SECONDS * 1000L
+        return if (sec in 0..RETRY_AUTO_MAX_SECONDS) sec.coerceAtLeast(1L) * 1000L else null
+    }
+
+    /** 429 또는 402(FREE_LIMIT) 이고 대기가 짧아 1회 자동 재시도할 수 있으면 그 ms, 아니면 null */
+    fun retryDelayFor(code: Int, body: String, retryAfter: String?): Long? {
+        if (code != 429 && !isFreeLimit(code, body)) return null
+        return autoRetryDelayMs(retryAfter)
+    }
 
     /** Pollinations 비율별 크기: 1:1→768x768, 3:4→576x768, 4:3→768x576, 9:16→432x768, 16:9→768x432 */
     fun size(ratio: String?): Pair<Int, Int> = when (validRatio(ratio)) {
@@ -178,7 +204,7 @@ object PollinationsApi {
      */
     fun endpoint(prompt: String, aspectRatio: String = "1:1", seed: Long = 1L): String {
         val (w, h) = size(aspectRatio)
-        return "$BASE/${encodePrompt(prompt)}?width=$w&height=$h&seed=$seed&model=$MODEL&nologo=$NOLOGO"
+        return "$BASE/${encodePrompt(clipPrompt(prompt))}?width=$w&height=$h&seed=$seed&model=$MODEL&nologo=$NOLOGO"
     }
 
     /** 402 FREE_LIMIT 응답의 Retry-After(초 또는 HTTP-date)를 초 단위로 해석한다. */
@@ -328,12 +354,18 @@ Rules:
         "귀여운" to "cute", "멋진" to "cool", "빨간" to "red", "파란" to "blue", "초록" to "green",
         "노란" to "yellow", "검은" to "black", "하얀" to "white", "분홍" to "pink", "보라" to "purple",
         "금색" to "golden", "네온" to "neon", "미래" to "futuristic", "고대" to "ancient",
+        // 1.0.35 — 연결 동사·수식어: "우주복 입은 고양이" → "wearing spacesuit cat" 처럼 의미 관계를 살린다
+        "입은" to "wearing", "입고" to "wearing", "쓴" to "wearing", "씌워" to "wearing", "씌우" to "wearing",
+        "신은" to "wearing", "신고" to "wearing", "들고" to "holding", "타고" to "riding",
+        "모자" to "hat", "배경" to "background", "노을" to "sunset", "밤" to "night", "우산" to "umbrella",
+        "안경" to "glasses", "날개" to "wings", "리본" to "ribbon", "목도리" to "scarf", "장갑" to "gloves",
     ).sortedByDescending { it.first.length }
 
     /** 요청 문장에서 걷어 낼 말: "그려줘" · "만들어줘" 같은 부탁 표현과 "이미지/그림/사진" */
     private val REQUEST_WORDS = Regex("(그려\\s*줘|그려\\s*주세요|그려\\s*줄래|그려|만들어\\s*줘|만들어\\s*주세요|만들어\\s*줄래|만들어|생성해\\s*줘|생성해\\s*주세요|생성해|보여\\s*줘|보여줘|해\\s*줘|해줘|줄래|부탁해)")
     private val IMAGE_WORDS = Regex("(이미지|그림|사진|일러스트|짤)")
     private val HANGUL_RUN = Regex("[가-힣ㄱ-ㅎㅏ-ㅣ]+")
+    private val BRACKETS = Regex("[\\[\\]{}<>]+")
     private val SPACES = Regex("\\s+")
     private val PROMPT_PREFIX = Regex("^(english\\s+)?(image\\s+)?(prompt|translation|output)\\s*[:\\-]\\s*", RegexOption.IGNORE_CASE)
 
@@ -353,6 +385,8 @@ Rules:
         s = expandProperNouns(s)
         DICTIONARY.forEach { (ko, en) -> s = s.replace(ko, " $en ") }
         s = HANGUL_RUN.replace(s, " ")
+        // 1.0.35 — 후속 수정 블록([이전 이미지]·[수정 지시])의 괄호가 남지 않게 정리
+        s = BRACKETS.replace(s, " ")
         s = SPACES.replace(s, " ").trim()
         s = s.trim(',', '.', '!', '?', '~', '-', '_', ' ')
         if (s.isBlank() || s.none { it.isLetter() }) return if (forVideo) "$DEFAULT_PROMPT, $VIDEO_MOTION_SUFFIX" else DEFAULT_PROMPT
@@ -468,6 +502,12 @@ object ImageRouting {
 
     /** Cloudflare 실패 시 Pollinations 로 넘어갈지 — 키 없음·한도·인증·서버·네트워크·기타 모두 폴백 */
     fun shouldFallbackFromCloudflare(code: Int?): Boolean = true
+
+    /**
+     * 1.0.35 — 어떤 단계가 어떤 예외(일반 IOException·네트워크 오류 포함)로 실패해도
+     * 다음 엔진이 남아 있으면 그 엔진으로 폴백한다. 마지막 단계면 null.
+     */
+    fun nextOnFailure(plan: List<String>, index: Int): String? = plan.getOrNull(index + 1)
 }
 
 /** 통합 라우팅 결과 (어느 엔진으로 만들었는지 포함) */
@@ -539,33 +579,49 @@ class FreeImageClient(private val app: NexusApp) {
         seed: Long = Random.nextLong(1L, 1_000_000_000L),
     ): ImageGenResult {
         if (prompt.trim().isEmpty()) throw IOException("이미지 프롬프트를 입력해 주세요.")
-        val request = Request.Builder()
-            .url(PollinationsApi.endpoint(prompt, aspectRatio, seed))
-            .header("Accept", "image/*")
-            .get()
-            .build()
-        val resp = try {
-            http.newCall(request).await()
-        } catch (e: IOException) {
-            throw IOException("Pollinations 연결 실패: ${e.message}")
-        }
-        val (bytes, contentType) = resp.use { r ->
-            if (!r.isSuccessful) {
-                val t = r.body?.string().orEmpty()
-                throw IOException(PollinationsApi.errorMessage(r.code, t, r.header("Retry-After")))
+        // 1.0.35 — 프롬프트가 길면 URL 경로가 과해지므로 360자로 안전하게 자른다
+        val safePrompt = PollinationsApi.clipPrompt(prompt)
+        var attempt = 0
+        while (true) {
+            val request = Request.Builder()
+                .url(PollinationsApi.endpoint(safePrompt, aspectRatio, seed))
+                .header("Accept", "image/*")
+                .get()
+                .build()
+            val resp = try {
+                http.newCall(request).await()
+            } catch (e: IOException) {
+                throw IOException("Pollinations 연결 실패: ${e.message}")
             }
-            val b = r.body?.bytes() ?: ByteArray(0)
-            b to r.header("Content-Type")
+            if (!resp.isSuccessful) {
+                val code = resp.code
+                val retryAfter = resp.header("Retry-After")
+                val body = resp.use { r -> r.body?.string().orEmpty() }
+                // 1.0.35 — 429/402(FREE_LIMIT)는 Retry-After가 짧으면(15초 이하, 없으면 4초) 1회 자동 재시도
+                if (attempt == 0) {
+                    val waitMs = PollinationsApi.retryDelayFor(code, body, retryAfter)
+                    if (waitMs != null) {
+                        attempt++
+                        delay(waitMs)
+                        continue
+                    }
+                }
+                throw IOException(PollinationsApi.errorMessage(code, body, retryAfter))
+            }
+            val (bytes, contentType) = resp.use { r ->
+                val b = r.body?.bytes() ?: ByteArray(0)
+                b to r.header("Content-Type")
+            }
+            if (bytes.isEmpty()) throw IOException("Pollinations 이미지를 받지 못했어요: 빈 응답")
+            val mime = PollinationsApi.mimeOf(contentType, bytes)
+            return ImageGenResult(
+                imageB64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                mime = mime,
+                engine = ImageRouting.POLLINATIONS,
+                engineLabel = PollinationsApi.LABEL,
+                modelUsed = "pollinations-classic",
+            )
         }
-        if (bytes.isEmpty()) throw IOException("Pollinations 이미지를 받지 못했어요: 빈 응답")
-        val mime = PollinationsApi.mimeOf(contentType, bytes)
-        return ImageGenResult(
-            imageB64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
-            mime = mime,
-            engine = ImageRouting.POLLINATIONS,
-            engineLabel = PollinationsApi.LABEL,
-            modelUsed = "pollinations-classic",
-        )
     }
 }
 
@@ -663,7 +719,8 @@ class ImageRouter(
 
         var lastError = "이미지를 만들지 못했어요"
         for ((idx, step) in plan.withIndex()) {
-            val hasNext = idx < plan.lastIndex
+            // 1.0.35 — 다음 엔진이 남아 있으면 어떤 예외든 그 엔진으로 폴백한다
+            val next = ImageRouting.nextOnFailure(plan, idx)
             try {
                 val res: ImageGenResult = when (step) {
                     ImageRouting.NANO -> {
@@ -689,16 +746,13 @@ class ImageRouter(
                 throw e
             } catch (e: Exception) {
                 lastError = e.message ?: e.javaClass.simpleName
-                val canFallback = when (step) {
-                    ImageRouting.NANO -> e is NanoBananaException &&
-                        (e.code == null || e.code == 200 || ImageRouting.shouldFallbackFromNano(e.code, e.body))
-                    else -> hasNext
-                }
-                if (!canFallback || !hasNext) {
+                // 1.0.35 — 나노바나나가 NanoBananaException이 아닌 일반 IOException·네트워크 예외를 던져도
+                // 다음 엔진이 남아 있으면 항상 다음 엔진으로 폴백한다 (예전에는 canFallback=false 로 바로 실패했음)
+                if (next == null) {
                     throw IOException(if (plan.size > 1) "이미지를 만들지 못했어요: $lastError" else lastError)
                 }
                 notes += when (step) {
-                    ImageRouting.NANO -> "나노바나나가 실패해서(${shortReason(e)}) ${ImageRouting.engineLabel(plan[idx + 1])}로 대신 만들었어요."
+                    ImageRouting.NANO -> "나노바나나가 실패해서(${shortReason(e)}) ${ImageRouting.engineLabel(next)}로 대신 만들었어요."
                     ImageRouting.CLOUDFLARE -> "Cloudflare FLUX가 실패해서 Pollinations로 대신 만들었어요."
                     else -> ""
                 }

@@ -121,6 +121,7 @@ import com.nexus.agent.agent.WebAnswer
 import com.nexus.agent.agent.WebSource
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.ChatSession
+import com.nexus.agent.data.Settings
 import com.nexus.agent.data.StepLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -228,6 +229,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val deepThink = remember(settingsVer) { app.settings.deepThink }
     val writingMode = remember(settingsVer) { app.settings.writingMode }
     val searchMode = remember(settingsVer) { app.settings.searchMode }
+    // 1.0.35 — 제미나이식 대화형 `이미지 만들기` 능력 토글 + 비율
+    val imageMode = remember(settingsVer) { app.settings.imageMode }
+    val imageRatio = remember(settingsVer) { app.settings.imageRatio }
     var input by rememberSaveable { mutableStateOf("") }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
@@ -361,6 +365,10 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         onWritingModeOff = { app.settings.writingMode = false },
                         searchMode = searchMode,
                         onSearchModeOff = { app.settings.searchMode = "off" },
+                        imageMode = imageMode,
+                        onImageModeOff = { app.settings.imageMode = false },
+                        imageRatio = imageRatio,
+                        onImageRatioChange = { app.settings.imageRatio = it },
                         usableCount = usableCount,
                         connected = connected,
                         send = ::send,
@@ -450,8 +458,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     AbilityToggleRow(Glyph.RESEARCH, "심층리서치", "다단계 재검색 + 상위 6개 페이지 정독 → 구조화된 리서치 보고서", searchMode == "deep") { app.settings.searchMode = if (searchMode == "deep") "off" else "deep" }
                     AbilityToggleRow(Glyph.DEEP, "깊게 생각하기", "여러 AI가 병렬로 분석하고 하나로 종합해요", deepThink) { app.settings.deepThink = !deepThink }
                     AbilityToggleRow(Glyph.CODE, "코딩", "요구사항 분석 → 설계 → 코드 → 아티팩트", codingMode) { app.settings.codingMode = !codingMode }
+                    AbilityToggleRow(Glyph.PHOTO, "이미지 만들기", "채팅처럼 말하면 바로 이미지를 만들고 이어서 수정해요", imageMode) { app.settings.imageMode = !imageMode }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
-                    ToolRow(Glyph.PHOTO, "이미지 만들기", "나노바나나(Google Gemini)로 이미지 생성 · 편집") { toolsOpen = false; go(Screen.IMAGE) }
                     ToolRow(Glyph.VIDEO, "동영상 만들기", "Agnes AI로 동영상 생성 · 편집 · AI 피드백") { toolsOpen = false; go(Screen.VIDEO) }
                     ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
                 }
@@ -509,6 +517,10 @@ private fun ChatColumn(
     onWritingModeOff: () -> Unit,
     searchMode: String,
     onSearchModeOff: () -> Unit,
+    imageMode: Boolean,
+    onImageModeOff: () -> Unit,
+    imageRatio: String,
+    onImageRatioChange: (String) -> Unit,
     usableCount: Int,
     connected: Boolean,
     send: () -> Unit,
@@ -686,6 +698,39 @@ private fun ChatColumn(
             }
         }
 
+        // 1.0.35 — 이미지 만들기 활성 모드 배지 (+ 옆에 컴팩트 비율 선택 칩 1:1·16:9·9:16·4:3)
+        if (imageMode) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.PHOTO, NexusColors.Mist, size = 12.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("이미지 만들기 켜짐", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(3.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onImageModeOff() },
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
+                }
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Settings.IMAGE_QUICK_RATIOS.forEach { r ->
+                        CompactRatioChip(r, imageRatio == r) { onImageRatioChange(r) }
+                    }
+                }
+            }
+        }
+
         if (projectName.isNotBlank()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
                 Row(
@@ -731,6 +776,7 @@ private fun ChatColumn(
             onInput = onInput,
             placeholder = when {
                 state.running -> if (state.chatting) "답하는 중…" else "작업 중이에요…"
+                imageMode -> "무엇이든 그려보세요 — 예: 블래키가 밤 숲에 서 있는 모습"
                 else -> "무엇이든 물어보세요"
             },
             running = state.running,
@@ -858,7 +904,7 @@ private fun WelcomeView(modifier: Modifier = Modifier, onPick: (String) -> Unit)
 }
 
 @Composable
-private fun Bubble(
+fun Bubble(
     item: ChatItem,
     agentName: String,
     go: (Screen) -> Unit,
@@ -881,6 +927,12 @@ private fun Bubble(
                         .background(Color(0xFF242429))
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                 ) {
+                    // 1.0.35 — 사용자가 첨부한 사진을 말풍선에 바로 미리보기
+                    val previewB64 = item.userImageB64
+                    if (!previewB64.isNullOrBlank()) {
+                        ImagePreviewB64(previewB64, Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
+                        Spacer(Modifier.height(6.dp))
+                    }
                     if (item.files.isNotEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 3.dp)) {
                             GlyphIcon(Glyph.ATTACH, NexusColors.Dim, size = 11.dp)
@@ -984,6 +1036,14 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
             }
             if (savedToDownloads) Badge("저장됨", NexusColors.Green)
             else if (savedToLibrary) Badge("보관함 저장됨", NexusColors.Mist)
+        }
+        // 1.0.35 — 이미지 결과물은 카드 안에 실제 이미지 미리보기를 먼저 보여 준다
+        if (att.kind == "image") {
+            val imgFile = File(att.path)
+            if (imgFile.isFile) {
+                Spacer(Modifier.height(9.dp))
+                ImagePreview(imgFile, Modifier.fillMaxWidth().heightIn(max = 340.dp).clip(RoundedCornerShape(11.dp)))
+            }
         }
         Spacer(Modifier.height(9.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1492,6 +1552,25 @@ private fun CardAction(text: String, glyph: Glyph? = null, primary: Boolean = fa
             Spacer(Modifier.width(5.dp))
         }
         Text(text, color = if (primary) Color(0xFF0B0B0E) else NexusColors.Text.copy(alpha = 0.88f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** 1.0.35 — 이미지 만들기 배지 옆 컴팩트 비율 칩 (1:1 · 16:9 · 9:16 · 4:3) */
+@Composable
+private fun CompactRatioChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        Modifier.clip(shape)
+            .background(if (selected) NexusColors.Mist else Color(0xFF242429))
+            .border(0.6.dp, if (selected) NexusColors.Mist else NexusColors.Hairline, shape)
+            .bouncyClick(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, color = if (selected) NexusColors.Bg else NexusColors.Dim,
+            fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1,
+        )
     }
 }
 

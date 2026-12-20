@@ -41,6 +41,8 @@ data class SettingsSnapshot(
     val fishModel: String = com.nexus.agent.voice.FishTuning.DEFAULT_MODEL,
     /** 1.0.33 — 동영상 생성 엔진(auto | agnes | zhipu) */
     val videoEngine: String = com.nexus.agent.agent.VideoRouting.AUTO,
+    /** 1.0.35 — 대화형 이미지 만들기 기본 비율 (1:1 | 3:4 | 4:3 | 9:16 | 16:9) */
+    val imageRatio: String = Settings.IMAGE_RATIO_DEFAULT,
     val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
     val personalityCustom: String = "",
     /** 제공업체별 모델 목록 캐시 (providerId -> catalog JSON 문자열) */
@@ -73,6 +75,7 @@ data class SettingsSnapshot(
             .put("fishVoiceId", fishVoiceId)
             .put("fishModel", fishModel)
             .put("videoEngine", videoEngine)
+            .put("imageRatio", imageRatio)
             .put("personalityPreset", personalityPreset)
             .put("personalityCustom", personalityCustom)
             .put("catalogs", cat)
@@ -89,6 +92,7 @@ data class SettingsSnapshot(
         fishVoiceId = fishVoiceId.trim(),
         fishModel = com.nexus.agent.voice.FishTuning.effectiveModel(fishModel),
         videoEngine = com.nexus.agent.agent.VideoRouting.validEngine(videoEngine),
+        imageRatio = Settings.cleanImageRatio(imageRatio),
         chainJson = if (isJsonArray(chainJson)) chainJson else "[]",
         customProvidersJson = if (isJsonArray(customProvidersJson)) customProvidersJson else "[]",
     )
@@ -124,6 +128,7 @@ data class SettingsSnapshot(
                 fishVoiceId = o.optString("fishVoiceId", ""),
                 fishModel = com.nexus.agent.voice.FishTuning.effectiveModel(o.optString("fishModel", "")),
                 videoEngine = com.nexus.agent.agent.VideoRouting.validEngine(o.optString("videoEngine", com.nexus.agent.agent.VideoRouting.AUTO)),
+                imageRatio = Settings.cleanImageRatio(o.optString("imageRatio", Settings.IMAGE_RATIO_DEFAULT)),
                 personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
                 personalityCustom = o.optString("personalityCustom", ""),
                 catalogs = cats,

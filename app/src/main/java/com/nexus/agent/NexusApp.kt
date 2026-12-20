@@ -76,6 +76,8 @@ class NexusApp : Application() {
     lateinit var gems: GemStore; private set
     /** 1.0.34 — 자동화 멀티 에이전트 협업실 엔진 */
     lateinit var team: AgentTeamEngine; private set
+    /** 1.0.35 — 사이드바 `이미지` 화면 대화형 이미지 세션 (제미나이식) */
+    lateinit var imageChat: com.nexus.agent.agent.ImageChatStore; private set
 
     override fun onCreate() {
         super.onCreate()
@@ -98,6 +100,7 @@ class NexusApp : Application() {
         nano = NanoBananaClient(this)
         imageRouter = ImageRouter(this, nano)
         gems = GemStore(this)
+        imageChat = com.nexus.agent.agent.ImageChatStore(this)
         agent = AgentEngine(this)
         team = AgentTeamEngine(this)
         sync = FirebaseSync(this)
