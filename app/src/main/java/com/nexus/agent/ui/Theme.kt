@@ -3,6 +3,7 @@ package com.nexus.agent.ui
 import android.graphics.BlurMaskFilter
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -96,6 +97,22 @@ object NexusMotion {
     val EaseOut: CubicBezierEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
     fun <T> easeOut(duration: Int = 320, delay: Int = 0): TweenSpec<T> =
         TweenSpec(duration, delay, EaseOut)
+
+    /** 1.0.38 — 탄성 있는 스프링 모션: 크게 튀는 열기/닫기·등장 모션 */
+    fun <T> springBouncy(
+        dampingRatio: Float = Spring.DampingRatioMediumBouncy,
+        stiffness: Float = Spring.StiffnessLow,
+    ): SpringSpec<T> = spring(dampingRatio = dampingRatio, stiffness = stiffness)
+
+    /** 1.0.38 — 부드럽게 한 번 튀고 자리 잡는 스프링 (푸시 사이드바·화면 전환·말풍선) */
+    fun <T> springLowBouncy(
+        stiffness: Float = Spring.StiffnessMediumLow,
+    ): SpringSpec<T> = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = stiffness)
+
+    /** 1.0.38 — 높이 변화·작은 상태 변화용 빠르고 단단한 스프링 */
+    fun <T> springSnappy(
+        stiffness: Float = Spring.StiffnessMedium,
+    ): SpringSpec<T> = spring(dampingRatio = 0.72f, stiffness = stiffness)
 }
 
 private val scheme = darkColorScheme(
@@ -190,10 +207,11 @@ fun Modifier.softGlow(
 fun Modifier.bouncyClick(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
+    // 1.0.38 — 누를 때는 MediumBouncy, 뗄 때는 LowBouncy 로 쫀득하게 돌아온다
     val s by animateFloatAsState(
-        if (pressed) 0.95f else 1f,
-        if (pressed) spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
-        else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow),
+        if (pressed) 0.94f else 1f,
+        if (pressed) NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
+        else NexusMotion.springLowBouncy(),
         label = "press",
     )
     return this.scale(s).clickable(src, indication = null, enabled = enabled, onClick = onClick)

@@ -13,7 +13,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -31,6 +34,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -78,6 +82,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -87,12 +92,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +113,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.nexus.agent.R
 import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.AgentState
 import com.nexus.agent.agent.ChatAttachment
@@ -232,9 +241,52 @@ internal val sidebarGroups = listOf(
     SidebarGroup(SIDEBAR_GROUP_AGENT, sidebarAgentItems),
 )
 
-/** 1.0.22 — Claude 모바일 앱처럼 초미니멀한 Composer-first 홈 채팅 */
+/**
+ * 1.0.36 — 사이드바 대화 목록에서 모드 배지가 붙은 대화를 누르면 해당 화면·모드와 대화 내역을 그대로 복원해 이어서 대화한다.
+ *  - 이미지/동영상: 전용 대화형 화면(ImageScreen/VideoScreen)에 저장된 말풍선을 그대로 복원
+ *  - 자동화: 협업실 세션을 열고 AutomationScreen 으로 이동
+ *  - 코딩/학습/글쓰기/검색/심층: 메인 채팅을 복원하고 해당 모드 토글을 켠다
+ *
+ * 1.0.38 — 사이드바가 [NexusRoot] 최상위 푸시 분할 레이아웃으로 승격하면서 이 함수도 최상위로 옮겼다.
+ */
+internal fun openSessionFromList(app: NexusApp, s: ChatSession, go: (Screen) -> Unit) {
+    if (app.agent.state.value.running) return
+    when (s.mode) {
+        ChatSession.MODE_IMAGE -> {
+            if (app.agent.switchSession(s.id)) { app.imageChat.openSession(s); go(Screen.IMAGE) }
+        }
+        ChatSession.MODE_VIDEO -> {
+            if (app.agent.switchSession(s.id)) { app.videoChat.openSession(s); go(Screen.VIDEO) }
+        }
+        ChatSession.MODE_TEAM -> {
+            if (app.agent.switchSession(s.id)) {
+                app.team.sessions.value.firstOrNull { it.chatId == s.id }?.let { app.team.openSession(it.id) }
+                go(Screen.AUTOMATION)
+            }
+        }
+        else -> {
+            if (app.agent.switchSession(s.id)) {
+                val st = app.settings
+                when (s.mode) {
+                    ChatSession.MODE_CODING -> st.codingMode = true
+                    ChatSession.MODE_WRITING -> st.writingMode = true
+                    ChatSession.MODE_LEARNING -> st.learningMode = true
+                    ChatSession.MODE_SEARCH -> st.searchMode = Settings.SEARCH_QUICK
+                    ChatSession.MODE_DEEP -> st.searchMode = Settings.SEARCH_DEEP
+                    else -> {
+                        st.writingMode = false; st.codingMode = false; st.deepThink = false
+                        st.imageMode = false; st.learningMode = false; st.videoMode = false
+                        st.searchMode = Settings.SEARCH_OFF
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 1.0.22 — Claude 모바일 앱처럼 초미니멀한 Composer-first 홈 채팅. 1.0.38부터 사이드바는 [NexusRoot] 가 그린다. */
 @Composable
-fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
+fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit = {}) {
     val app = activity.app
     val context = LocalContext.current
     val state by app.agent.state.collectAsState()
@@ -271,7 +323,6 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val videoAspect = remember(settingsVer) { app.settings.videoAspect }
     val videoEngine = remember(settingsVer) { app.settings.videoEngine }
     var input by rememberSaveable { mutableStateOf("") }
-    var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
     var attachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
 
@@ -346,82 +397,24 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     }
 
     fun openCall() {
-        drawerOpen = false
         toolsOpen = false
         activity.startVoiceCall()
     }
 
-    /** 사이드바 작업공간 열기 — `</> 코딩`은 편집기 화면 대신 코딩 능력이 켜진 새 일반 채팅을 연다 (1.0.24) */
-    fun openWorkspace(target: Screen) {
-        drawerOpen = false
-        toolsOpen = false
-        if (target == Screen.CODE) {
-            app.settings.codingMode = true
-            if (!state.running && chat.any { it.role == Role.USER }) app.agent.newSession()
-            return
-        }
-        go(target)
-    }
-
     // 새 대화: 이미 빈 새 대화 화면이면 대화방을 또 만들지 않고 닫기만 한다
     fun startNewChat() {
-        drawerOpen = false
         if (state.running) return
         if (chat.none { it.role == Role.USER }) return
         app.agent.newSession()
     }
 
-    /**
-     * 1.0.36 — 사이드바 대화 목록에서 모드 배지가 붙은 대화를 누르면 해당 화면·모드와 대화 내역을 그대로 복원해 이어서 대화한다.
-     *  - 이미지/동영상: 전용 대화형 화면(ImageScreen/VideoScreen)에 저장된 말풍선을 그대로 복원
-     *  - 자동화: 협업실 세션을 열고 AutomationScreen 으로 이동
-     *  - 코딩/학습/글쓰기/검색/심층: 메인 채팅을 복원하고 해당 모드 토글을 켠다
-     */
-    fun openSessionFromList(s: ChatSession) {
-        if (state.running) return
-        drawerOpen = false
-        when (s.mode) {
-            ChatSession.MODE_IMAGE -> {
-                if (app.agent.switchSession(s.id)) { app.imageChat.openSession(s); go(Screen.IMAGE) }
-            }
-            ChatSession.MODE_VIDEO -> {
-                if (app.agent.switchSession(s.id)) { app.videoChat.openSession(s); go(Screen.VIDEO) }
-            }
-            ChatSession.MODE_TEAM -> {
-                if (app.agent.switchSession(s.id)) {
-                    app.team.sessions.value.firstOrNull { it.chatId == s.id }?.let { app.team.openSession(it.id) }
-                    go(Screen.AUTOMATION)
-                }
-            }
-            else -> {
-                if (app.agent.switchSession(s.id)) {
-                    val st = app.settings
-                    when (s.mode) {
-                        ChatSession.MODE_CODING -> st.codingMode = true
-                        ChatSession.MODE_WRITING -> st.writingMode = true
-                        ChatSession.MODE_LEARNING -> st.learningMode = true
-                        ChatSession.MODE_SEARCH -> st.searchMode = Settings.SEARCH_QUICK
-                        ChatSession.MODE_DEEP -> st.searchMode = Settings.SEARCH_DEEP
-                        else -> {
-                            st.writingMode = false; st.codingMode = false; st.deepThink = false
-                            st.imageMode = false; st.learningMode = false; st.videoMode = false
-                            st.searchMode = Settings.SEARCH_OFF
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    BackHandler(enabled = drawerOpen) { drawerOpen = false }
-
-    BoxWithConstraints(Modifier.fillMaxSize().background(NexusColors.Bg)) {
-        val drawerWidth = minOf(320.dp, maxWidth * 0.86f)
+    // 1.0.38 — 사이드바는 [NexusRoot] 최상위 푸시 분할 레이아웃이 그린다. 홈은 자기 콘텐츠만 채운다.
+    Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             TopBar(
                 activity,
                 newEnabled = !state.running,
-                onMenu = { drawerOpen = true },
+                onMenu = onMenu,
                 onNew = { startNewChat() },
             )
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
@@ -475,50 +468,6 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     )
                 }
             }
-        }
-
-        // ── 왼쪽 대화 목록 사이드바 ──
-        val scrim by animateFloatAsState(if (drawerOpen) 1f else 0f, NexusMotion.easeOut(240), label = "scrim")
-        val drawerOffset by animateDpAsState(if (drawerOpen) 0.dp else -drawerWidth, NexusMotion.easeOut(320), label = "drawer")
-        if (drawerOpen || scrim > 0.01f) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.5f * scrim))
-                    .clickable(enabled = drawerOpen) { drawerOpen = false }
-            )
-        }
-        ChatSidebar(
-            sessions = sessions,
-            activeId = activeSessionId,
-            agentName = agentName,
-            running = state.running,
-            onClose = { drawerOpen = false },
-            onNew = { startNewChat() },
-            onSearch = { drawerOpen = false; go(Screen.SEARCH) },
-            onSelect = { session -> openSessionFromList(session) },
-            onDelete = { id -> app.agent.deleteSession(id) },
-            onOpen = { target -> openWorkspace(target) },
-            onCall = { openCall() },
-            modifier = Modifier.align(Alignment.CenterStart).fillMaxHeight().width(drawerWidth)
-                .offset { IntOffset(drawerOffset.roundToPx(), 0) },
-        )
-        // 왼쪽 가장자리에서 오른쪽으로 스와이프하면 사이드바 열기
-        if (!drawerOpen) {
-            var dragAcc by remember { mutableFloatStateOf(0f) }
-            Box(
-                Modifier.align(Alignment.CenterStart).fillMaxHeight().width(22.dp)
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragAcc = 0f },
-                            onHorizontalDrag = { _, dragAmount ->
-                                dragAcc += dragAmount
-                                if (dragAcc > 54f) { drawerOpen = true; dragAcc = 0f }
-                            },
-                            onDragEnd = { dragAcc = 0f },
-                            onDragCancel = { dragAcc = 0f },
-                        )
-                    }
-            )
         }
 
         // ── 입력창 `＋` 도구 시트 ──
@@ -640,8 +589,9 @@ private fun ChatColumn(
         // 세션 전환·재진입: 애니메이션 없이 즉시 현재 대화 위치(맨 아래)로 점프
         if (chat.isNotEmpty()) listState.scrollToItem(chat.lastIndex)
     }
-    LaunchedEffect(chat.size) {
-        // 새 메시지가 도착할 때만 부드럽게 내려간다
+    // 1.0.38 — 새 메시지 도착은 물론, 마지막 메시지에 이미지/동영상 같은 generatedFiles 가 붙어도 바로 맨 아래로 내려간다
+    val lastGeneratedCount = chat.lastOrNull()?.generatedFiles?.size ?: 0
+    LaunchedEffect(chat.size, lastGeneratedCount) {
         if (chat.isNotEmpty()) listState.animateScrollToItem(chat.lastIndex)
     }
 
@@ -649,7 +599,7 @@ private fun ChatColumn(
         // 1.0.25 — 채팅 상단 헤더: 현재 활성 에이전트 이름 배지 (클릭하면 전환·해제)
         GemHeaderRow(gems = gems, activeGem = activeGem, running = state.running, onSelect = onSelectGem, onManage = { go(Screen.AGENT) })
         if (!started) {
-            WelcomeView(Modifier.weight(1f).fillMaxWidth()) { prompt -> app.agent.submit(prompt) }
+            WelcomeView(Modifier.weight(1f).fillMaxWidth())
         } else {
             LazyColumn(
                 state = listState,
@@ -665,6 +615,7 @@ private fun ChatColumn(
                             go = go,
                             canRegenerate = !state.running && idx == chat.lastIndex && item.role == Role.NEXUS,
                             onRegenerate = { app.agent.regenerate() },
+                            allowTyping = idx == chat.lastIndex,
                         )
                     }
                 }
@@ -702,8 +653,8 @@ private fun ChatColumn(
         val showTaskCard = showDepth || showCoding || (!state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank()))
         AnimatedVisibility(
             visible = showTaskCard,
-            enter = fadeIn(NexusMotion.easeOut(240)) + expandVertically(NexusMotion.easeOut(320)),
-            exit = fadeOut(NexusMotion.easeOut(160)) + shrinkVertically(NexusMotion.easeOut(260)),
+            enter = fadeIn(NexusMotion.easeOut(240)) + expandVertically(NexusMotion.springLowBouncy()),
+            exit = fadeOut(NexusMotion.easeOut(160)) + shrinkVertically(NexusMotion.springSnappy()),
         ) {
             TaskProgressCard(state, activeModel) { app.agent.stop() }
         }
@@ -808,7 +759,7 @@ private fun ChatColumn(
         // 1.0.35 — 이미지 만들기 활성 모드 배지 (+ 옆에 컴팩트 비율 선택 칩 1:1·16:9·9:16·4:3)
         if (imageMode) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.easeOut(220)),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.springSnappy()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -841,7 +792,7 @@ private fun ChatColumn(
         // 1.0.36 — 학습(Guided Learning) 활성 모드 배지
         if (learningMode) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.easeOut(220)),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.springSnappy()),
             ) {
                 Row(
                     Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
@@ -863,7 +814,7 @@ private fun ChatColumn(
         // 1.0.36 — 동영상 만들기 활성 모드 배지 + 컴팩트 비율/엔진 안내
         if (videoMode) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.easeOut(220)),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.springSnappy()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -1014,38 +965,112 @@ private fun GemHeaderRow(
     }
 }
 
-/** 빈 화면: 시간대별 인사 + 바로 눌러 볼 실전 제안 (1.0.23 — 작고 날렵한 칩) */
+/**
+ * 1.0.38 — 클로드 스타일 빈 채팅 화면.
+ * NOX 로고가 회전 + 탄성 스프링으로 굴러 들어오고, 시간대별 무작위 인사말이 타자 치듯 나타난다.
+ * 추천 프롬프트/예시 샘플 칩은 모두 제거했다.
+ */
 @Composable
-private fun WelcomeView(modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+private fun WelcomeView(modifier: Modifier = Modifier) {
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+    val greeting = remember(hour) { Greetings.pickRandom(hour) }
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    // NOX 로고: 굴러 들어오며(회전 -140° → 0°) MediumBouncy 스프링으로 톡 튀어 오른다
+    val logoRot by animateFloatAsState(
+        if (entered) 0f else -140f,
+        NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow),
+        label = "logoRot",
+    )
+    val logoScale by animateFloatAsState(
+        if (entered) 1f else 0.52f,
+        NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow),
+        label = "logoScale",
+    )
+    val logoGlow by animateFloatAsState(if (entered) 1f else 0f, tween(420, easing = NexusMotion.EaseOut), label = "logoGlow")
+    // 인사말 타자 모션
+    var typed by remember(greeting) { mutableIntStateOf(0) }
+    LaunchedEffect(greeting) {
+        typed = 0
+        delay(240)
+        while (typed < greeting.length) {
+            typed++
+            delay(Greetings.TYPEWRITER_INTERVAL_MS)
+        }
+    }
     Column(
         modifier.padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(118.dp).glow(
+                    NexusColors.Mist, radius = 40.dp, corner = 59.dp, alpha = 0.16f * logoGlow,
+                )
+            )
+            Box(
+                Modifier.size(132.dp).graphicsLayer {
+                    rotationZ = logoRot
+                    scaleX = logoScale
+                    scaleY = logoScale
+                    alpha = if (entered) 1f else 0f
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                NoxLogoMark(Modifier.fillMaxSize(), tint = NexusColors.Mist)
+            }
+        }
+        Spacer(Modifier.height(24.dp))
         Text(
-            greetingForHour(hour),
+            greeting.take(typed) + if (typed < greeting.length) "▍" else "",
             color = NexusColors.Text,
-            fontSize = 20.sp,
+            fontSize = 19.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             letterSpacing = (-0.4).sp,
+            lineHeight = 27.sp,
+            modifier = Modifier.widthIn(max = 470.dp),
         )
-        Spacer(Modifier.height(22.dp))
-        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            chatSuggestions.forEach { s ->
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1B1B1F)).bouncyClick { onPick(s.text) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(s.glyph, NexusColors.Dim, size = 15.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(s.text, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 13.5.sp, letterSpacing = (-0.1).sp)
-                }
+    }
+}
+
+/** 1.0.38 — NOX 로고 마크 (런처 아이콘 전경의 둥근 육각 심볼) */
+@Composable
+fun NoxLogoMark(modifier: Modifier = Modifier, tint: Color = NexusColors.Mist) {
+    Image(
+        painter = painterResource(R.drawable.ic_launcher_foreground),
+        contentDescription = "NOX",
+        colorFilter = ColorFilter.tint(tint),
+        modifier = modifier,
+    )
+}
+
+/**
+ * 1.0.38 — AI 답변 헤더의 NOX 로고.
+ * 답변이 타자로 찍히는 동안(typing=true) 부드럽게 계속 굴러가고, 끝나면 가까운 한 바퀴로 매끄럽게 멈춘다.
+ */
+@Composable
+fun NoxTypingLogo(typing: Boolean, modifier: Modifier = Modifier, size: Dp = 16.dp) {
+    val spin = remember { Animatable(0f) }
+    LaunchedEffect(typing) {
+        if (typing) {
+            spin.snapTo(0f)
+            while (true) {
+                spin.animateTo(360f, tween(720, easing = LinearEasing))
+                spin.snapTo(0f)
             }
+        } else if (spin.value > 0f) {
+            // 진행 중이던 회전을 한 바퀴 마저 돌려 제자리(360° ≡ 0°)에서 부드럽게 멈춘다
+            spin.animateTo(360f, tween(240, easing = NexusMotion.EaseOut))
+            spin.snapTo(0f)
         }
+    }
+    Box(
+        modifier.size(size).graphicsLayer { rotationZ = spin.value },
+        contentAlignment = Alignment.Center,
+    ) {
+        NoxLogoMark(Modifier.fillMaxSize(), tint = if (typing) NexusColors.Mist else NexusColors.Faint)
     }
 }
 
@@ -1056,15 +1081,17 @@ fun Bubble(
     go: (Screen) -> Unit,
     canRegenerate: Boolean,
     onRegenerate: () -> Unit,
+    allowTyping: Boolean = true,
 ) {
     val fresh = remember { System.currentTimeMillis() - item.time < 2500 }
     val vis = remember { MutableTransitionState(!fresh).apply { targetState = true } }
     val context = LocalContext.current
     AnimatedVisibility(
         visibleState = vis,
-        enter = fadeIn(NexusMotion.easeOut(320)) +
-            slideInVertically(NexusMotion.easeOut(360)) { it / 4 } +
-            scaleIn(NexusMotion.easeOut(320), initialScale = 0.96f, transformOrigin = TransformOrigin(if (item.role == Role.USER) 1f else 0f, 1f)),
+        // 1.0.38 — 말풍선 등장도 탄성 스프링(MediumBouncy)으로 톡 튀어 오르게
+        enter = fadeIn(NexusMotion.easeOut(260)) +
+            slideInVertically(NexusMotion.springLowBouncy()) { it / 3 } +
+            scaleIn(NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow), initialScale = 0.9f, transformOrigin = TransformOrigin(if (item.role == Role.USER) 1f else 0f, 1f)),
     ) {
         when (item.role) {
             Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1089,50 +1116,87 @@ fun Bubble(
                     SelectionContainer { Text(item.text, color = NexusColors.Text, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
                 }
             }
-            Role.NEXUS -> Column(Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(agentName, color = NexusColors.Faint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp, maxLines = 1)
-                    if (item.model.isNotBlank()) {
-                        Text("  ${item.model}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Role.NEXUS -> {
+                // 1.0.38 — 방금 생성된 최신 AI 응답에만 2000타/분(30ms 간격) 타자 모션을 적용한다.
+                //          히스토리를 다시 열거나 오래된 메시지는 item.time 이 오래돼 즉시 전체가 보인다.
+                val freshReply = remember(item.time) { System.currentTimeMillis() - item.time < Greetings.FRESH_REPLY_WINDOW_MS }
+                val typingEligible = allowTyping && freshReply && item.text.isNotBlank() && !item.text.contains("```") &&
+                    item.generatedFiles.isEmpty()
+                var typedChars by remember(item.time) { mutableIntStateOf(if (typingEligible) 0 else item.text.length) }
+                LaunchedEffect(item.time, typingEligible) {
+                    if (typingEligible) {
+                        typedChars = 0
+                        while (typedChars < item.text.length) {
+                            delay(Greetings.REPLY_TYPING_INTERVAL_MS)
+                            typedChars = (typedChars + 1).coerceAtMost(item.text.length)
+                        }
+                    } else if (typedChars < item.text.length) {
+                        typedChars = item.text.length
                     }
                 }
-                Spacer(Modifier.height(5.dp))
-                val parts = remember(item.text) { splitMessage(item.text) }
-                var codeNo = 0
-                parts.forEachIndexed { idx, part ->
-                    when (part) {
-                        is MessagePart.Text -> {
-                            val t = part.text.trim()
-                            if (t.isNotEmpty()) {
-                                if (idx > 0) Spacer(Modifier.height(8.dp))
-                                SelectionContainer {
-                                    // 1.0.30 — 제목·구분선·인용 박스·표·목록·인라인 스타일을 마크다운으로 렌더링
-                                    MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f))
+                val typingActive = typingEligible && typedChars < item.text.length
+                val shownText = if (typingActive) item.text.take(typedChars) else item.text
+                Column(Modifier.fillMaxWidth().animateContentSize(NexusMotion.springBouncy())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 타자 모션 동안 NOX 로고가 계속 굴러가고, 완료되면 부드럽게 제자리로 멈춘다
+                        NoxTypingLogo(typing = typingActive, size = 15.dp)
+                        Spacer(Modifier.width(5.dp))
+                        Text(agentName, color = NexusColors.Faint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp, maxLines = 1)
+                        if (item.model.isNotBlank()) {
+                            Text("  ${item.model}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    if (typingActive) {
+                        // 타자 중에는 부분 마크다운이 깨지지 않게 일반 텍스트 + 커서로 바로 그린다
+                        SelectionContainer {
+                            Text(
+                                shownText + "▍",
+                                color = NexusColors.Text.copy(alpha = 0.95f),
+                                fontSize = 14.sp,
+                                lineHeight = 21.5.sp,
+                                letterSpacing = (-0.15).sp,
+                            )
+                        }
+                    } else {
+                        val parts = remember(item.text) { splitMessage(item.text) }
+                        var codeNo = 0
+                        parts.forEachIndexed { idx, part ->
+                            when (part) {
+                                is MessagePart.Text -> {
+                                    val t = part.text.trim()
+                                    if (t.isNotEmpty()) {
+                                        if (idx > 0) Spacer(Modifier.height(8.dp))
+                                        SelectionContainer {
+                                            // 1.0.30 — 제목·구분선·인용 박스·표·목록·인라인 스타일을 마크다운으로 렌더링
+                                            MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f))
+                                        }
+                                    }
+                                }
+                                is MessagePart.Code -> {
+                                    if (part.block.code.isNotBlank()) {
+                                        if (idx > 0) Spacer(Modifier.height(10.dp))
+                                        ChatCodeCard(part.block, codeNo, go)
+                                        codeNo++
+                                    }
                                 }
                             }
                         }
-                        is MessagePart.Code -> {
-                            if (part.block.code.isNotBlank()) {
-                                if (idx > 0) Spacer(Modifier.height(10.dp))
-                                ChatCodeCard(part.block, codeNo, go)
-                                codeNo++
+                    }
+                    if (item.sources.isNotEmpty()) SourceCard(item.sources)
+                    if (item.deepOpinions.isNotEmpty()) DeepOpinionCard(item.deepOpinions)
+                    // 1.0.25 — 생성된 문서·이미지·파일은 보관함에 자동 저장하지 않고 채팅에 다운로드 카드로 띄운다
+                    item.generatedFiles.forEach { att -> GeneratedFileCard(att) }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        MiniAction(Glyph.COPY, "복사") {
+                            runCatching {
+                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText("NOX", item.text))
                             }
                         }
+                        if (canRegenerate) MiniAction(Glyph.REFRESH, "다시 생성") { onRegenerate() }
                     }
-                }
-                if (item.sources.isNotEmpty()) SourceCard(item.sources)
-                if (item.deepOpinions.isNotEmpty()) DeepOpinionCard(item.deepOpinions)
-                // 1.0.25 — 생성된 문서·이미지·파일은 보관함에 자동 저장하지 않고 채팅에 다운로드 카드로 띄운다
-                item.generatedFiles.forEach { att -> GeneratedFileCard(att) }
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    MiniAction(Glyph.COPY, "복사") {
-                        runCatching {
-                            val cm = context.getSystemService(ClipboardManager::class.java)
-                            cm?.setPrimaryClip(ClipData.newPlainText("NOX", item.text))
-                        }
-                    }
-                    if (canRegenerate) MiniAction(Glyph.REFRESH, "다시 생성") { onRegenerate() }
                 }
             }
             Role.SYSTEM -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1188,7 +1252,9 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
             val imgFile = File(att.path)
             if (imgFile.isFile) {
                 Spacer(Modifier.height(9.dp))
-                ImagePreview(imgFile, Modifier.fillMaxWidth().heightIn(max = 340.dp).clip(RoundedCornerShape(11.dp)))
+                androidx.compose.runtime.key(imgFile.absolutePath, imgFile.length(), imgFile.lastModified()) {
+                    ImagePreview(imgFile, Modifier.fillMaxWidth().heightIn(max = 340.dp).clip(RoundedCornerShape(11.dp)))
+                }
             }
         }
         // 1.0.36 — 동영상 결과물은 카드 안에서 바로 재생해 볼 수 있는 미리보기를 보여 준다
@@ -1363,7 +1429,7 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
             .clip(shape).background(Color(0xFF1B1B1F))
             .clickable { expanded = !expanded }
-            .animateContentSize(NexusMotion.easeOut(300))
+            .animateContentSize(NexusMotion.springBouncy())
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = if (expanded) 4.dp else 14.dp),
@@ -1558,6 +1624,8 @@ private fun InputBar(
     val shape = RoundedCornerShape(24.dp)
     Row(
         Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 46.dp)
+            // 1.0.38 — 입력창 높이 변화(여러 줄)도 탄성 스프링으로 부드럽게 늘어난다
+            .animateContentSize(NexusMotion.springBouncy())
             // 1.0.25 — 캡슐 입력창에 은은한 글로우 + 포커스 시 부드럽게 밝아지는 빛
             .glow(NexusColors.Mist, radius = 18.dp, corner = 24.dp, alpha = 0.06f + borderAlpha * 0.4f)
             .shadow(if (focused) 6.dp else 3.dp, shape, ambientColor = NexusColors.Mist.copy(alpha = 0.16f + borderAlpha), spotColor = Color.Black.copy(alpha = 0.3f))
@@ -1863,7 +1931,7 @@ fun MiniSwitch(on: Boolean, modifier: Modifier = Modifier) {
 
 /** Claude식 왼쪽 사이드바: 새 대화 · 채팅 검색 · 음성 통화 · 작업공간 12대 메뉴 · 대화 목록 · 설정 (1.0.23) */
 @Composable
-private fun ChatSidebar(
+fun ChatSidebar(
     sessions: List<ChatSession>,
     activeId: Long?,
     agentName: String,
@@ -1875,6 +1943,7 @@ private fun ChatSidebar(
     onDelete: (Long) -> Unit,
     onOpen: (Screen) -> Unit,
     onCall: () -> Unit,
+    activeScreen: Screen = Screen.HOME,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.background(Color(0xFF0F0F12))) {
@@ -1947,7 +2016,7 @@ private fun ChatSidebar(
                         SectionLabel(group.title)
                     }
                     items(group.items, key = { "nav-" + it.screen.name }) { item ->
-                        SidebarRow(item.glyph, item.title) { onOpen(item.screen) }
+                        SidebarRow(item.glyph, item.title, active = activeScreen == item.screen) { onOpen(item.screen) }
                     }
                 }
             }
@@ -1961,18 +2030,19 @@ private fun ChatSidebar(
 }
 
 @Composable
-private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, active: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
+            .background(if (active) Color(0xFF242429) else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlyphIcon(glyph, if (enabled) NexusColors.Dim else NexusColors.Faint, size = 17.dp)
+        GlyphIcon(glyph, if (active) NexusColors.Text else if (enabled) NexusColors.Dim else NexusColors.Faint, size = 17.dp)
         Spacer(Modifier.width(11.dp))
         Text(
-            title, color = if (enabled) NexusColors.Text.copy(alpha = 0.9f) else NexusColors.Faint,
-            fontSize = 13.5.sp, letterSpacing = (-0.1).sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f),
+            title, color = if (active) NexusColors.Text else if (enabled) NexusColors.Text.copy(alpha = 0.9f) else NexusColors.Faint,
+            fontSize = 13.5.sp, letterSpacing = (-0.1).sp, fontWeight = if (active) FontWeight.Medium else FontWeight.Normal, modifier = Modifier.weight(1f),
         )
     }
 }

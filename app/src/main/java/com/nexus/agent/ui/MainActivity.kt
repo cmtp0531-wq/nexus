@@ -9,15 +9,22 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +38,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -274,67 +282,112 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** 1.0.38 — 이 폭 이상(태블릿·가로 화면)에서는 사이드바가 콘텐츠를 밀어내는 푸시 분할로 열린다 */
+const val PUSH_SIDEBAR_MIN_WIDTH_DP = 600
+
 @Composable
 fun NexusRoot(activity: MainActivity) {
+    val app = activity.app
     var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
-    // 어디서 왔는지 — 사이드바에서 홈 → 원격 조종으로 바로 들어온 경우 뒤로 가면 홈으로 돌아간다 (1.0.21)
-    var prev by rememberSaveable { mutableStateOf(Screen.HOME) }
-    val go: (Screen) -> Unit = { target ->
-        if (target != screen) {
-            prev = screen
-            screen = target
+    val configuration = LocalConfiguration.current
+    // 1.0.38 — 넓은 화면(태블릿)은 사이드바 기본 열림, 좁은 폰 세로 화면은 기본 닫힘
+    var sidebarOpen by rememberSaveable { mutableStateOf(configuration.screenWidthDp >= PUSH_SIDEBAR_MIN_WIDTH_DP) }
+    val sessions by app.sessionStore.sessions.collectAsState()
+    val activeId by app.agent.activeSessionId.collectAsState()
+    val state by app.agent.state.collectAsState()
+    val chat by app.agent.chat.collectAsState()
+    val settingsVer by app.settings.version.collectAsState()
+    val agentName = remember(settingsVer) { app.settings.agentNameOr() }
+    // 1.0.38 — 새 창·뒤로가기 스택 없이 콘텐츠만 즉시 바꾼다
+    val go: (Screen) -> Unit = { target -> if (target != screen) screen = target }
+    BoxWithConstraints(Modifier.fillMaxSize().background(NexusColors.Bg)) {
+        val wide = maxWidth >= PUSH_SIDEBAR_MIN_WIDTH_DP.dp
+        val sidebarWidth = minOf(312.dp, maxWidth * 0.84f)
+        // 화면 폭이 바뀌면(회전·분할) 넓은 화면은 열림, 좁은 화면은 닫힘으로 맞춘다
+        LaunchedEffect(wide) { sidebarOpen = wide }
+        // 시스템 뒤로가기: 2차 상세 → 부모(설정), 1차(비-HOME) → HOME, 좁은 화면 사이드바 열림 → 닫기
+        BackHandler(enabled = screen.depth >= 2 || screen != Screen.HOME || (wide.not() && sidebarOpen)) {
+            when {
+                screen.depth >= 2 -> screen = screen.parent
+                screen != Screen.HOME -> screen = Screen.HOME
+                else -> sidebarOpen = false
+            }
         }
-    }
-    val back: () -> Unit = {
-        val target = if (prev != screen) prev else screen.parent
-        prev = Screen.HOME
-        screen = target
-    }
-    BackHandler(enabled = screen != Screen.HOME) { back() }
-    Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
-        AnimatedContent(
-            targetState = screen,
-            transitionSpec = {
-                val forward = targetState.depth > initialState.depth
-                val slide = NexusMotion.easeOut<IntOffset>(360)
-                val fadeInSpec = tween<Float>(280, easing = NexusMotion.EaseOut)
-                val fadeOutSpec = tween<Float>(200, easing = NexusMotion.EaseOut)
-                val scaleSpec = tween<Float>(320, easing = NexusMotion.EaseOut)
-                if (forward) {
-                    (slideInHorizontally(slide) { it / 3 } + fadeIn(fadeInSpec)) togetherWith
-                        (slideOutHorizontally(slide) { -it / 10 } + fadeOut(fadeOutSpec) + scaleOut(scaleSpec, 0.96f))
-                } else {
-                    (slideInHorizontally(slide) { -it / 10 } + fadeIn(fadeInSpec) + scaleIn(scaleSpec, 0.96f)) togetherWith
-                        (slideOutHorizontally(slide) { it / 3 } + fadeOut(fadeOutSpec))
+        val closeIfNarrow: () -> Unit = { if (!wide) sidebarOpen = false }
+        val sidebar: @Composable () -> Unit = {
+            ChatSidebar(
+                sessions = sessions,
+                activeId = activeId,
+                agentName = agentName,
+                running = state.running,
+                onClose = { sidebarOpen = false },
+                onNew = {
+                    closeIfNarrow()
+                    if (!state.running && chat.any { it.role == Role.USER }) app.agent.newSession()
+                    screen = Screen.HOME
+                },
+                onSearch = { closeIfNarrow(); go(Screen.SEARCH) },
+                onSelect = { session ->
+                    closeIfNarrow()
+                    openSessionFromList(app, session, go)
+                },
+                onDelete = { id -> app.agent.deleteSession(id) },
+                onOpen = { target ->
+                    closeIfNarrow()
+                    if (target == Screen.CODE) {
+                        // `</> 코딩` — 편집기 화면 대신 코딩 능력이 켜진 새 일반 채팅을 연다 (1.0.24)
+                        app.settings.codingMode = true
+                        if (!state.running && chat.any { it.role == Role.USER }) app.agent.newSession()
+                        screen = Screen.HOME
+                    } else go(target)
+                },
+                onCall = {
+                    closeIfNarrow()
+                    screen = Screen.HOME
+                    activity.startVoiceCall()
+                },
+                activeScreen = screen,
+                modifier = Modifier.width(sidebarWidth).fillMaxHeight(),
+            )
+        }
+        val content: @Composable () -> Unit = {
+            // 1.0.38 — 다른 AI 앱처럼 새 창 슬라이드 대신 콘텐츠만 부드럽게 페이드 전환한다
+            Crossfade(targetState = screen, animationSpec = NexusMotion.springLowBouncy(), label = "screen") { s ->
+                when {
+                    s == Screen.HOME -> HomeScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
+                    s.depth >= 2 -> SubPage(s, s.parent, onBack = { go(s.parent) }) { ScreenBody(activity, s, go) }
+                    else -> TopLevelPage(s, onMenu = { sidebarOpen = !sidebarOpen }) { ScreenBody(activity, s, go) }
                 }
-            },
-            label = "nav",
-        ) { s ->
-            val parent = if (prev != s) prev else s.parent
-            if (s == Screen.HOME) HomeScreen(activity, go)
-            else SubPage(s, parent, onBack = back) {
-                when (s) {
-                    Screen.SETTINGS -> SettingsHub(activity, go)
-                    Screen.MODELS -> ModelsScreen(activity)
-                    Screen.DEVICE -> DeviceScreen(activity)
-                    Screen.PREFS -> SettingsScreen(activity)
-                    Screen.MEMORY -> MemoryScreen(activity)
-                    Screen.HISTORY -> HistoryScreen(activity, go)
-                    Screen.TASKS -> TasksScreen(activity)
-                    Screen.CLOUD -> CloudScreen(activity)
-                    Screen.CODE -> StudioScreen(activity, s, go)
-                    Screen.ARTIFACTS -> StudioScreen(activity, s, go)
-                    Screen.SEARCH -> SearchScreen(activity, go)
-                    Screen.PROJECTS -> ProjectsScreen(activity, go)
-                    Screen.LIBRARY -> LibraryScreen(activity, go)
-                    Screen.VIDEO -> VideoScreen(activity, go)
-                    Screen.IMAGE -> ImageScreen(activity, go)
-                    Screen.AGENT -> AgentScreen(activity, go)
-                    Screen.SCHEDULES -> SchedulesScreen(activity, go)
-                    Screen.PLUGINS -> PluginsScreen(activity, go)
-                    Screen.AUTOMATION -> AutomationScreen(activity, go)
-                    Screen.HOME -> {}
+            }
+        }
+        if (wide) {
+            // 1.0.38 — 태블릿·넓은 화면: 푸시(분할) 사이드바
+            // 사이드바를 열면 오른쪽 콘텐츠 폭이 자연스럽게 줄고, 닫으면 콘텐츠가 전체 폭으로 넓어진다 (플로팅으로 덮지 않는다)
+            Row(Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = sidebarOpen,
+                    enter = expandHorizontally(NexusMotion.springLowBouncy()) + fadeIn(NexusMotion.springBouncy<Float>()),
+                    exit = shrinkHorizontally(NexusMotion.springSnappy()) + fadeOut(tween(160, easing = NexusMotion.EaseOut)),
+                ) { sidebar() }
+                Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+            }
+        } else {
+            // 좁은 폰 세로 화면에서만 슬라이드 오버레이 드로어를 허용한다
+            Box(Modifier.fillMaxSize()) {
+                content()
+                val scrim by animateFloatAsState(if (sidebarOpen) 1f else 0f, NexusMotion.springSnappy(), label = "scrim")
+                if (sidebarOpen || scrim > 0.01f) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.5f * scrim))
+                            .clickable(enabled = sidebarOpen) { sidebarOpen = false }
+                    )
                 }
+                AnimatedVisibility(
+                    visible = sidebarOpen,
+                    enter = slideInHorizontally(NexusMotion.springLowBouncy()) { -it } + fadeIn(tween(160)),
+                    exit = slideOutHorizontally(NexusMotion.springSnappy()) { -it } + fadeOut(tween(140)),
+                ) { sidebar() }
             }
         }
         // 1.0.34 — 클로드 스타일 전체화면 아티팩트 뷰어 (어느 화면 위에도 바로 덮는다 — 화면 이동 없음)
@@ -343,15 +396,58 @@ fun NexusRoot(activity: MainActivity) {
         }
         // 1.0.36 — 뷰어의 [AI로 수정] 으로 코딩 모드가 시작되면 홈 채팅으로 이동해 진행 상황을 보여 준다
         LaunchedEffect(ArtifactSheet.goHomeSignal) {
-            if (ArtifactSheet.goHomeSignal > 0 && screen != Screen.HOME) {
-                prev = Screen.HOME
-                screen = Screen.HOME
-            }
+            if (ArtifactSheet.goHomeSignal > 0) screen = Screen.HOME
         }
     }
 }
 
-/** 하위 화면 틀: 왼쪽 위 둥근 뒤로 가기 + 가운데 정렬된 본문 */
+/** 1.0.38 — 1차(톱레벨) 화면 본문 분기 */
+@Composable
+private fun ScreenBody(activity: MainActivity, s: Screen, go: (Screen) -> Unit) {
+    when (s) {
+        Screen.SETTINGS -> SettingsHub(activity, go)
+        Screen.MODELS -> ModelsScreen(activity)
+        Screen.DEVICE -> DeviceScreen(activity)
+        Screen.PREFS -> SettingsScreen(activity)
+        Screen.MEMORY -> MemoryScreen(activity)
+        Screen.HISTORY -> HistoryScreen(activity, go)
+        Screen.TASKS -> TasksScreen(activity)
+        Screen.CLOUD -> CloudScreen(activity)
+        Screen.CODE -> StudioScreen(activity, s, go)
+        Screen.ARTIFACTS -> StudioScreen(activity, s, go)
+        Screen.SEARCH -> SearchScreen(activity, go)
+        Screen.PROJECTS -> ProjectsScreen(activity, go)
+        Screen.LIBRARY -> LibraryScreen(activity, go)
+        Screen.VIDEO -> VideoScreen(activity, go)
+        Screen.IMAGE -> ImageScreen(activity, go)
+        Screen.AGENT -> AgentScreen(activity, go)
+        Screen.SCHEDULES -> SchedulesScreen(activity, go)
+        Screen.PLUGINS -> PluginsScreen(activity, go)
+        Screen.AUTOMATION -> AutomationScreen(activity, go)
+        Screen.HOME -> {}
+    }
+}
+
+/**
+ * 1.0.38 — 1차(톱레벨) 화면 틀.
+ * `< 뒤로가기` 대신 사이드바 토글(`☰`)만 두고, 콘텐츠는 [NexusRoot] 오른쪽 메인 영역에 그대로 전환된다.
+ */
+@Composable
+private fun TopLevelPage(screen: Screen, onMenu: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 8.dp, top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircleButton(Glyph.MENU, onMenu, size = 36.dp, bg = Color.Transparent, fg = NexusColors.Text, iconSize = 18.dp)
+        }
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.widthIn(max = 880.dp).fillMaxSize().padding(horizontal = 20.dp)) { content() }
+        }
+    }
+}
+
+/** 2차 상세 화면 틀: 왼쪽 위 `< 설정` 뒤로 가기 + 가운데 정렬된 본문 */
 @Composable
 fun SubPage(screen: Screen, parent: Screen, onBack: () -> Unit, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {

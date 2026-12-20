@@ -478,9 +478,10 @@ class Version137Test {
     // ─────────── 8. 버전 37 ───────────
 
     @Test fun versionBumpedTo137() {
+        // 1.0.38 — 현재 버전은 38 이라 README 이력과 "37 이상"만 확인한다 (계획에 따라 완화)
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=37"))
-        assertTrue(props.contains("versionName=1.0.37"))
+        val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        assertTrue("versionCode 는 37 이상이어야 합니다", code >= 37)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.37"))
         assertTrue(readme.contains("## NOX 1.0.36"))

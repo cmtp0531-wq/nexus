@@ -659,7 +659,8 @@ fun VideoPlayer(file: File, modifier: Modifier = Modifier) {
 
 @Composable
 fun ImagePreview(file: File, modifier: Modifier = Modifier, crop: Boolean = false) {
-    val bmp = remember(file.absolutePath, file.lastModified()) { VideoEditor.decodeBitmap(file, 1200) }
+    // 1.0.38 — 방금 저장된 파일도 길이·수정시각까지 키에 넣어 캐시된 null/빈 화면이 남지 않고 즉시 디코딩·표시되게 한다
+    val bmp = remember(file.absolutePath, file.length(), file.lastModified()) { VideoEditor.decodeBitmap(file, 1200) }
     if (bmp != null) {
         Image(
             bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = if (crop) ContentScale.Crop else ContentScale.Fit,
