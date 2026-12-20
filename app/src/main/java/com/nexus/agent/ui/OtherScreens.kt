@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -427,6 +429,7 @@ fun SettingsScreen(activity: MainActivity) {
                         elevenKey = ""
                         // 1.0.29 — Keystore 암호화 저장은 IO 스레드에서 (버튼 클릭 렉 방지)
                         scope.launch { withContext(Dispatchers.IO) { app.secure.put("key_elevenlabs", v) } }
+                        activity.toast("저장됐어요")
                     }
                 }) { Text("저장") }
             }
@@ -462,7 +465,7 @@ fun SettingsScreen(activity: MainActivity) {
                         typecastKey = ""
                         scope.launch {
                             withContext(Dispatchers.IO) { app.secure.put(TypecastTuning.KEY_NAME, v) }
-                            activity.toast("Typecast API 키 저장")
+                            activity.toast("저장됐어요")
                         }
                     }
                 }) { Text("저장") }
@@ -548,7 +551,7 @@ fun SettingsScreen(activity: MainActivity) {
                         fishKey = ""
                         scope.launch {
                             withContext(Dispatchers.IO) { app.secure.put(FishTuning.KEY_NAME, v) }
-                            activity.toast("Fish Audio API 키 저장")
+                            activity.toast("저장됐어요")
                         }
                     }
                 }) { Text("저장") }
@@ -730,7 +733,10 @@ fun SettingsScreen(activity: MainActivity) {
 @Composable
 private fun AgentNameField(s: AgentSettings) {
     val defaultName = AgentSettings.AGENT_NAME_DEFAULT
+    val context = LocalContext.current
     var draft by remember { mutableStateOf(s.agentName) }
+    var saved by remember { mutableStateOf(false) }
+    LaunchedEffect(saved) { if (saved) { delay(2400); saved = false } }
     val latest by rememberUpdatedState(draft)
     DisposableEffect(Unit) {
         onDispose {
@@ -751,16 +757,30 @@ private fun AgentNameField(s: AgentSettings) {
         label = { Text("에이전트 이름") },
         placeholder = { Text("NOX") },
     )
+    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 1.0.37 — 무엇이든 수정해 저장하는 화면에는 명시적 [저장] 버튼 + "저장됐어요" 토스트 + 초록 배지
+        Button(onClick = {
+            val v = draft.take(24).trim().ifBlank { defaultName }
+            s.agentName = v
+            draft = s.agentName
+            saved = true
+            Toast.makeText(context, "저장됐어요", Toast.LENGTH_SHORT).show()
+        }) { Text("저장") }
+        if (saved) Badge("저장됐어요", NexusColors.Green)
+    }
     Text(
         "지금 이름: ${s.agentNameOr()} · 홈 상단과 실행 중 배지, AI 응답에 바로 반영됩니다.",
         fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
     )
 }
 
-/** 성격·말투 직접 입력 — 입력이 멈추면 0.32초 뒤 저장. */
+/** 성격·말투 직접 입력 — 입력이 멈추면 0.32초 뒤 저장 + 명시적 [저장] 버튼. */
 @Composable
 private fun PersonalityCustomField(s: AgentSettings) {
+    val context = LocalContext.current
     var draft by remember { mutableStateOf(s.personalityCustom) }
+    var saved by remember { mutableStateOf(false) }
+    LaunchedEffect(saved) { if (saved) { delay(2400); saved = false } }
     val latest by rememberUpdatedState(draft)
     DisposableEffect(Unit) {
         onDispose { if (latest != s.personalityCustom) s.personalityCustom = latest }
@@ -777,6 +797,14 @@ private fun PersonalityCustomField(s: AgentSettings) {
         minLines = 2,
         maxLines = 4,
     )
+    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = {
+            s.personalityCustom = draft
+            saved = true
+            Toast.makeText(context, "저장됐어요", Toast.LENGTH_SHORT).show()
+        }) { Text("저장") }
+        if (saved) Badge("저장됐어요", NexusColors.Green)
+    }
 }
 
 /** 최대 단계 슬라이더 — 끄는 동안은 로컬 값만 바꾸고 손을 뗐을 때 한 번 저장한다. */

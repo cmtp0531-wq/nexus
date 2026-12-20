@@ -3,4 +3,5 @@
     <string name="app_name">NOX</string>
     <string name="accessibility_label">NOX 화면 제어</string>
     <string name="accessibility_desc">NOX AI가 사용자의 명령을 수행하기 위해 화면의 내용을 읽고, 버튼 누르기·스크롤·글자 입력 같은 조작을 대신합니다. 작업 중에는 화면 가장자리 빛과 상단에 작은 NOX 표정 배지·중지 버튼이 표시됩니다. 중간에 승인을 묻지 않고 시킨 일을 바로 실행합니다.</string>
+    <string name="notification_listener_label">NOX 알림 감시</string>
 </resources>

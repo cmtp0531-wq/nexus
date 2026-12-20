@@ -68,6 +68,8 @@ fun CloudScreen(activity: MainActivity) {
     var signInMsg by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var name by remember(account?.uid) { mutableStateOf(s.deviceName) }
+    var nameSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(nameSaved) { if (nameSaved) { kotlinx.coroutines.delay(2400); nameSaved = false } }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var prompt by remember { mutableStateOf("") }
     var cmdMsg by remember { mutableStateOf("") }
@@ -146,9 +148,11 @@ fun CloudScreen(activity: MainActivity) {
                     scope.launch {
                         app.sync.updateDeviceName(name.trim())
                         name = s.deviceName
-                        activity.toast("기기 이름을 저장했어요")
+                        nameSaved = true
+                        activity.toast("저장됐어요")
                     }
                 }, enabled = name.isNotBlank() && name.trim() != s.deviceName, primary = true)
+                if (nameSaved) Badge("저장됐어요", NexusColors.Green)
             }
             Spacer(Modifier.height(6.dp))
             Text(

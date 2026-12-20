@@ -137,6 +137,19 @@ class Settings(context: Context) {
         get() = p.getBoolean("return_to_app", false)
         set(v) { p.edit().putBoolean("return_to_app", v).apply(); bump() }
 
+    /**
+     * 1.0.37 — 선택적 원격 헤드리스 브라우저 서버 URL (비우면 기기 안 숨겨진 WebView 만 사용).
+     * 값이 있으면 BackgroundWebEngine 이 POST {url}/run 으로 넘기고, 실패하면 로컬 숨겨진 WebView 로 폴백한다.
+     */
+    var remoteBrowserUrl: String
+        get() = p.getString("remote_browser_url", "") ?: ""
+        set(v) { p.edit().putString("remote_browser_url", cleanRemoteBrowserUrl(v)).apply(); bump() }
+
+    /** 1.0.37 — 안드로이드 알림 감시: 중요 알림(메일·일정·메시지·GitHub 등)이 오면 앱 내 브리핑/채팅으로 알려 준다 */
+    var notificationWatch: Boolean
+        get() = p.getBoolean("notification_watch", NOTIFICATION_WATCH_DEFAULT)
+        set(v) { p.edit().putBoolean("notification_watch", v).apply(); bump() }
+
     // ───────── 음성 ─────────
 
     /** "off" | "final" (결과만) | "progress" (진행 상황도) */
@@ -511,6 +524,13 @@ class Settings(context: Context) {
         const val SMART_ROUTING_DEFAULT = true
         /** 1.0.36 — 먼저 말 걸기(혼잣말) 기본 켜짐 */
         const val PROACTIVE_CHAT_DEFAULT = true
+
+        /** 1.0.37 — 알림 감시 브리핑 기본 켜짐 */
+        const val NOTIFICATION_WATCH_DEFAULT = true
+        fun cleanRemoteBrowserUrl(v: String?): String {
+            val t = v.orEmpty().trim().take(200)
+            return if (t.startsWith("http://") || t.startsWith("https://")) t else ""
+        }
 
         /** 1.0.36 — 대화형 동영상 만들기 기본 비율·길이 */
         const val VIDEO_ASPECT_DEFAULT = "16:9"

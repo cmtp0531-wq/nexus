@@ -202,6 +202,36 @@ internal val workspaceItems = listOf(
     WorkspaceItem(Screen.PLUGINS, "플러그인", "기본 능력·확장 도구 켜고 끄기", Glyph.PLUGIN),
 )
 
+/**
+ * 1.0.37 — 사이드바 3그룹 대개편: `대화` · `스튜디오` · `에이전트 & 설정`.
+ * 기존 [workspaceItems](10종)는 화면 이동·테스트 호환을 위해 그대로 두고, 사이드바는 쓰기 쉬운 3그룹으로 다시 묶는다.
+ */
+internal const val SIDEBAR_GROUP_CHAT = "대화"
+internal const val SIDEBAR_GROUP_STUDIO = "스튜디오"
+internal const val SIDEBAR_GROUP_AGENT = "에이전트 & 설정"
+
+internal val sidebarStudioItems = listOf(
+    WorkspaceItem(Screen.AUTOMATION, "자동화", "여러 AI가 역할을 나눠 협업", Glyph.TEAM),
+    WorkspaceItem(Screen.IMAGE, "이미지", "나노바나나(Google Gemini) 이미지 생성 · 편집", Glyph.PHOTO),
+    WorkspaceItem(Screen.VIDEO, "동영상", "Agnes AI 생성 · 편집 · AI 피드백", Glyph.VIDEO),
+    WorkspaceItem(Screen.ARTIFACTS, "아티팩트", "코딩 결과물 미리보기·편집", Glyph.ARTIFACT),
+    WorkspaceItem(Screen.LIBRARY, "자료실", "자료·이미지·동영상·문서 보관", Glyph.LIBRARY),
+)
+
+internal val sidebarAgentItems = listOf(
+    WorkspaceItem(Screen.AGENT, "에이전트(Gem)", "제미나이 Gem처럼 역할·성격·참고자료·권한", Glyph.AGENT),
+    WorkspaceItem(Screen.PLUGINS, "플러그인", "기본 능력·확장 도구 켜고 끄기", Glyph.PLUGIN),
+    WorkspaceItem(Screen.SCHEDULES, "예약", "매일·한 번 예약 작업", Glyph.SCHEDULE),
+    WorkspaceItem(Screen.SETTINGS, "설정", "API 키 · 계정 · 금고 · 알림", Glyph.GEAR),
+)
+
+internal data class SidebarGroup(val title: String, val items: List<WorkspaceItem>)
+
+internal val sidebarGroups = listOf(
+    SidebarGroup(SIDEBAR_GROUP_STUDIO, sidebarStudioItems),
+    SidebarGroup(SIDEBAR_GROUP_AGENT, sidebarAgentItems),
+)
+
 /** 1.0.22 — Claude 모바일 앱처럼 초미니멀한 Composer-first 홈 채팅 */
 @Composable
 fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
@@ -1857,22 +1887,19 @@ private fun ChatSidebar(
                 CircleButton(Glyph.CLOSE, onClose, size = 30.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 15.dp)
             }
             Spacer(Modifier.height(6.dp))
-            SidebarRow(Glyph.PLUS, "새 대화", enabled = !running, onClick = onNew)
-            SidebarRow(Glyph.SEARCH, "채팅 검색", onClick = onSearch)
-            SidebarRow(Glyph.PHONE, "음성 통화", onClick = onCall)
-            Spacer(Modifier.height(6.dp))
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
                 contentPadding = PaddingValues(bottom = 6.dp),
             ) {
-                item(key = "ws-label") { SectionLabel("작업공간") }
-                items(workspaceItems, key = { "ws-" + it.screen.name }) { item ->
-                    SidebarRow(item.glyph, item.title) { onOpen(item.screen) }
-                }
+                // ── 그룹 1: 대화 (새 대화 + 최근 대화 목록 — 모드 배지) ──
+                item(key = "group-chat") { SectionLabel(SIDEBAR_GROUP_CHAT) }
+                item(key = "chat-new") { SidebarRow(Glyph.PLUS, "새 대화", enabled = !running, onClick = onNew) }
+                item(key = "chat-search") { SidebarRow(Glyph.SEARCH, "채팅 검색", onClick = onSearch) }
+                item(key = "chat-call") { SidebarRow(Glyph.PHONE, "음성 통화", onClick = onCall) }
                 item(key = "chat-label") {
-                    Spacer(Modifier.height(6.dp))
-                    SectionLabel("대화 목록 · ${sessions.size}")
+                    Spacer(Modifier.height(4.dp))
+                    SectionLabel("최근 대화 · ${sessions.size}")
                 }
                 if (sessions.isEmpty()) {
                     item(key = "chat-empty") {
@@ -1912,9 +1939,19 @@ private fun ChatSidebar(
                         }
                     }
                 }
+
+                // ── 그룹 2: 스튜디오 · 그룹 3: 에이전트 & 설정 ──
+                sidebarGroups.forEach { group ->
+                    item(key = "group-${group.title}") {
+                        Spacer(Modifier.height(8.dp))
+                        SectionLabel(group.title)
+                    }
+                    items(group.items, key = { "nav-" + it.screen.name }) { item ->
+                        SidebarRow(item.glyph, item.title) { onOpen(item.screen) }
+                    }
+                }
             }
             Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Hairline))
-            SidebarRow(Glyph.GEAR, "설정") { onOpen(Screen.SETTINGS) }
             Text(
                 "대화는 이 기기에 저장됩니다", color = NexusColors.Faint, fontSize = 10.5.sp,
                 modifier = Modifier.padding(start = 8.dp, top = 1.dp, bottom = 1.dp),

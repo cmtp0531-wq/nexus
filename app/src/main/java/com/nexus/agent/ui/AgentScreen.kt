@@ -218,6 +218,8 @@ private fun GemEditor(
     var newTitle by remember(gem.id) { mutableStateOf("") }
     var newText by remember(gem.id) { mutableStateOf("") }
     var status by remember(gem.id) { mutableStateOf("") }
+    // 1.0.37 — 명시적 [저장] 피드백: 누르면 "저장됐어요" 토스트 + 초록 배지
+    var saved by remember(gem.id) { mutableStateOf(false) }
 
     fun save(silent: Boolean = false) {
         val updated = gem.copy(
@@ -229,7 +231,7 @@ private fun GemEditor(
         )
         app.gems.save(updated)
         name = updated.name
-        if (!silent) { activity.toast("'${updated.name}' 에이전트를 저장했어요"); onBack() }
+        if (!silent) { saved = true; status = "저장됐어요"; activity.toast("저장됐어요") }
     }
 
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -403,6 +405,7 @@ private fun GemEditor(
                     onStart()
                 }, glyph = Glyph.SPARKLE)
                 ClaudeButton("취소", { onBack() }, compact = true)
+                if (saved) Badge("저장됐어요", NexusColors.Green)
             }
 
             DeviceAdvancedCard(activity, go)

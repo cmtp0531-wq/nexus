@@ -4,6 +4,7 @@ import android.app.Application
 import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.AgentTeamEngine
 import com.nexus.agent.agent.AgnesClient
+import com.nexus.agent.agent.BackgroundWebEngine
 import com.nexus.agent.agent.VideoRouter
 import com.nexus.agent.agent.ZhipuVideoClient
 import com.nexus.agent.ai.ImageRouter
@@ -20,12 +21,15 @@ import com.nexus.agent.data.ProjectStore
 import com.nexus.agent.data.ScheduleStore
 import com.nexus.agent.data.SecureStore
 import com.nexus.agent.data.Settings
+import com.nexus.agent.data.VaultStore
+import com.nexus.agent.device.NoxNotificationListener
 import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.sync.FirebaseSync
 import com.nexus.agent.voice.Speaker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -52,6 +56,10 @@ class NexusApp : Application() {
 
     lateinit var settings: Settings; private set
     lateinit var secure: SecureStore; private set
+    /** 1.0.37 — 피클식 암호화 로그인 금고 (SecureStore AES-GCM) */
+    lateinit var vault: VaultStore; private set
+    /** 1.0.37 — 숨겨진 백그라운드 웹 자동화 엔진 (화면 방해 없는 WebView) */
+    lateinit var backgroundWeb: BackgroundWebEngine; private set
     lateinit var history: HistoryStore; private set
     lateinit var sessionStore: ChatSessionStore; private set
     lateinit var memory: MemoryStore; private set
@@ -89,6 +97,7 @@ class NexusApp : Application() {
         instance = this
         settings = Settings(this)
         secure = SecureStore(this)
+        vault = VaultStore(secure)
         history = HistoryStore(this)
         sessionStore = ChatSessionStore(this)
         memory = MemoryStore(this)
@@ -108,6 +117,7 @@ class NexusApp : Application() {
         imageChat = com.nexus.agent.agent.ImageChatStore(this)
         videoChat = com.nexus.agent.agent.VideoChatStore(this)
         agent = AgentEngine(this)
+        backgroundWeb = BackgroundWebEngine(this, http) { settings.remoteBrowserUrl }
         team = AgentTeamEngine(this)
         sync = FirebaseSync(this)
         // 설정·API 키가 바뀔 때마다 같은 계정의 다른 기기로 자동 동기화 (로그인 전이면 로컬에만 반영)
@@ -117,6 +127,12 @@ class NexusApp : Application() {
         // 예약 알림 채널 + 켜진 예약 알람 다시 걸기 (앱 업데이트·강제 종료 후 알람이 사라지는 것 대비)
         runCatching { ScheduleAlarm.ensureChannel(this) }
         runCatching { ScheduleAlarm.rescheduleAll(this, schedules) }
+        // 1.0.37 — 알림 감시: 중요 알림이 오면 앱 내 브리핑/채팅에 띄운다 (설정 토글 notificationWatch)
+        appScope.launch {
+            NoxNotificationListener.importantFlow.collect { n ->
+                if (settings.notificationWatch) runCatching { agent.onImportantNotification(n) }
+            }
+        }
     }
 
     companion object {

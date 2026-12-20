@@ -186,12 +186,14 @@ class NexusAccessibilityService : AccessibilityService() {
      *   3) 클립보드에 넣고 ACTION_PASTE 로 붙여넣는 폴백을 자동으로 실행한다.
      * [submit] 이 true 면 ACTION_IME_ENTER 로 제출하고, 실패하면 화면의 검색·전송 버튼을 누른다.
      */
-    suspend fun smartType(el: UiElement?, text: String, append: Boolean, submit: Boolean): Pair<Boolean, String> {
+    suspend fun smartType(el: UiElement?, text: String, append: Boolean, submit: Boolean, vaultSecret: Boolean = false): Pair<Boolean, String> {
         var target: AccessibilityNodeInfo = el?.node
             ?: runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
             ?: return false to "글을 넣을 입력창을 찾지 못함. 먼저 입력창을 눌러라."
+        // 1.0.37 — 비밀번호 입력창에는 금고(VaultStore)에서 내부 복호화한 값(vaultSecret=true)만 넣는다.
+        // 평문으로 비밀번호를 넣으려는 호출은 그대로 차단한다.
         if (el?.password == true || runCatching { target.isPassword }.getOrDefault(false)) {
-            return false to "비밀번호 입력창에는 입력하지 않는다. 사용자에게 직접 입력하도록 안내하라."
+            if (!vaultSecret) return false to "비밀번호 입력창에는 입력하지 않는다. 사용자에게 직접 입력하도록 안내하라."
         }
 
         // 1) 포커스 확보
@@ -253,7 +255,8 @@ class NexusAccessibilityService : AccessibilityService() {
 
         // 4) 제출 (엔터 → 실패 시 검색·전송 버튼)
         var msg = when {
-            ok -> "$how: \"${text.take(60)}\""
+            // 1.0.37 — 금고 값은 실제 비밀번호를 돌려주지 않고 •••• 로만 기록한다
+            ok -> "$how: \"" + (if (vaultSecret) ScreenReader.PASSWORD_MASK else text.take(60)) + "\""
             else -> "입력 실패 (이 입력창은 직접 입력을 막을 수 있음)"
         }
         if (ok && submit) {

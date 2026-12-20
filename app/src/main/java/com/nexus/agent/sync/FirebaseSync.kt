@@ -16,6 +16,7 @@ import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
 import com.nexus.agent.data.AuthCodeUtil
 import com.nexus.agent.data.DeviceInfo
+import com.nexus.agent.data.PluginRegistry
 import com.nexus.agent.data.RemoteCommandInfo
 import com.nexus.agent.data.RemoteRoute
 import com.nexus.agent.data.RemoteRouter
@@ -180,13 +181,25 @@ class FirebaseSync(private val app: NexusApp) {
         _syncing.value = false
         _remoteTrusted.value = app.settings.remoteTrusted
         runCatching { app.secure.put("google_oauth_token", null) }
-        prefs.edit().remove("oauth_expiry").apply()
+        // 1.0.37 — 플러그인 공용 Google 토큰도 함께 해제
+        runCatching { app.secure.put(PluginRegistry.KEY_GOOGLE, null) }
+        prefs.edit().remove("oauth_expiry").remove("google_plugins_linked").remove("google_plugins_email").apply()
     }
 
     // ─────────────────────────── 구글 로그인 ───────────────────────────
 
     private fun googleProvider(): OAuthProvider = OAuthProvider.newBuilder("google.com")
-        .setScopes(listOf("email", "profile", "https://www.googleapis.com/auth/gmail.send"))
+        .setScopes(
+            listOf(
+                "email", "profile",
+                // 1.0.37 — 한 번 Google 로그인하면 Gmail·Docs·Drive·Sheets 플러그인이 같은 토큰을 자동 갱신하며 이어 쓴다
+                "https://www.googleapis.com/auth/gmail.send",
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/drive.file",
+                "https://www.googleapis.com/auth/documents",
+                "https://www.googleapis.com/auth/spreadsheets",
+            )
+        )
         .build()
 
     /** 구글 로그인 (Gmail 발송 권한 포함). 성공하면 계정과 OAuth 토큰을 저장하고 동기화를 시작한다. */
@@ -213,8 +226,48 @@ class FirebaseSync(private val app: NexusApp) {
 
     private fun saveOAuthToken(token: String) {
         app.secure.put("google_oauth_token", token)
-        prefs.edit().putLong("oauth_expiry", System.currentTimeMillis() + 3300_000L).apply()
+        // 1.0.37 — 플러그인(Gmail·Docs·Drive)도 같은 토큰을 바로 쓸 수 있게 key_google 로 공유한다
+        app.secure.put(PluginRegistry.KEY_GOOGLE, token)
+        prefs.edit()
+            .putLong("oauth_expiry", System.currentTimeMillis() + 3300_000L)
+            .putBoolean("google_plugins_linked", true)
+            .apply()
     }
+
+    /** 1.0.37 — 지금 유효한 Google 액세스 토큰 (플러그인 공용) — 만료 전이면 자동으로 이어 쓴다 */
+    fun currentGoogleToken(): String? =
+        validAccessToken()
+            ?: app.secure.get("google_oauth_token")?.takeIf { it.isNotBlank() }
+            ?: app.secure.get(PluginRegistry.KEY_GOOGLE)?.takeIf { it.isNotBlank() }
+
+    fun isGoogleLinked(): Boolean = !currentGoogleToken().isNullOrBlank()
+
+    /**
+     * 1.0.37 — 플러그인 카드의 [인앱 로그인 연결]: 한 번 Google 로그인해 두면 Gmail·Docs·Drive·Calendar 플러그인이
+     * 매번 재로그인을 요구하지 않고 같은 토큰/세션을 자동 갱신하며 이어 쓴다.
+     */
+    suspend fun connectGoogleForPlugins(activity: Activity): String {
+        val acc = _account.value ?: signIn(activity)
+        val token = validAccessToken()
+            ?: runCatching { refreshOAuthToken(activity) }.getOrNull()
+            ?: app.secure.get("google_oauth_token").orEmpty()
+        if (token.isNotBlank()) {
+            app.secure.put(PluginRegistry.KEY_GOOGLE, token)
+            prefs.edit()
+                .putBoolean("google_plugins_linked", true)
+                .putString("google_plugins_email", acc.email)
+                .apply()
+        }
+        return acc.email
+    }
+
+    /** 1.0.37 — 토큰이 만료됐을 때 조용히 재로그인해 갱신하고 key_google 에도 반영한다 */
+    suspend fun refreshGoogleForPlugins(activity: Activity): String? =
+        runCatching {
+            val t = refreshOAuthToken(activity)
+            app.secure.put(PluginRegistry.KEY_GOOGLE, t)
+            t
+        }.getOrNull()
 
     private fun validAccessToken(): String? {
         val exp = prefs.getLong("oauth_expiry", 0L)

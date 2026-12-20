@@ -29,7 +29,9 @@ enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH
     // 1.0.32 — 심층리서치(돋보기 + 문서 줄)
     RESEARCH,
     // 1.0.34 — 자동화 멀티 에이전트 협업실(세 에이전트 팀)
-    TEAM }
+    TEAM,
+    // 1.0.37 — 알림 감시
+    BELL }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -55,6 +57,18 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             line(0.76f, 0.44f, 0.5f, 0.18f)
         }
         Glyph.STOP -> drawRoundRect(color, Offset(w * 0.3f, h * 0.3f), Size(w * 0.4f, h * 0.4f), CornerRadius(w * 0.08f))
+        Glyph.BELL -> {
+            val p = Path()
+            p.moveTo(w * 0.22f, h * 0.68f)
+            p.lineTo(w * 0.22f, h * 0.46f)
+            p.quadraticTo(w * 0.22f, h * 0.2f, w * 0.5f, h * 0.2f)
+            p.quadraticTo(w * 0.78f, h * 0.2f, w * 0.78f, h * 0.46f)
+            p.lineTo(w * 0.78f, h * 0.68f)
+            p.close()
+            drawPath(p, color, style = st)
+            line(0.5f, 0.12f, 0.5f, 0.2f)
+            drawArc(color, 0f, 180f, false, Offset(w * 0.38f, h * 0.66f), Size(w * 0.24f, h * 0.2f), style = st)
+        }
         Glyph.BACK -> { line(0.62f, 0.18f, 0.32f, 0.5f); line(0.32f, 0.5f, 0.62f, 0.82f) }
         Glyph.CHEVRON -> { line(0.4f, 0.22f, 0.64f, 0.5f); line(0.64f, 0.5f, 0.4f, 0.78f) }
         Glyph.PLUS -> { line(0.5f, 0.2f, 0.5f, 0.8f); line(0.2f, 0.5f, 0.8f, 0.5f) }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import com.nexus.agent.data.PluginDef
 import com.nexus.agent.data.PluginGroup
 import com.nexus.agent.data.PluginRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -179,11 +181,31 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
     val context = LocalContext.current
     val states by app.plugins.states.collectAsState()
     val keyVer by app.secure.version.collectAsState()
+    val vaultVer by app.vault.version.collectAsState()
+    val account by app.sync.account.collectAsState()
     val enabled = states[def.id] ?: def.defaultOn
     val hasKey = remember(keyVer, def.id) { def.keyName?.let { app.secure.has(it) } ?: true }
     val masked = remember(keyVer, def.id) { def.keyName?.let { app.secure.masked(it) }.orEmpty() }
     var keyInput by remember(def.id) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    // 1.0.37 — 명시적 [저장] 피드백 + 금고 로그인 저장 + 인앱 Google 로그인 연결
+    var keySaved by remember(def.id) { mutableStateOf(false) }
+    var vaultSaved by remember(def.id) { mutableStateOf(false) }
+    var vaultOpen by remember(def.id) { mutableStateOf(false) }
+    val defaultSite = remember(def.id) {
+        def.url.removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore('/').ifBlank { def.id }
+    }
+    var vaultSite by remember(def.id) { mutableStateOf(defaultSite) }
+    var vaultUser by remember(def.id) { mutableStateOf("") }
+    var vaultPass by remember(def.id) { mutableStateOf("") }
+    var vaultNote by remember(def.id) { mutableStateOf("") }
+    val isGoogleService = remember(def.id) {
+        def.id in setOf("gmail", "google_docs", "google_drive", "google_sheets", "google_slides", "google_calendar")
+    }
+    val googleLinked = remember(keyVer, account, vaultVer) { app.sync.isGoogleLinked() }
+    val hasVaultLogin = remember(vaultVer, def.id, defaultSite) { app.vault.find(defaultSite) != null }
+    LaunchedEffect(keySaved) { if (keySaved) { delay(2400); keySaved = false } }
+    LaunchedEffect(vaultSaved) { if (vaultSaved) { delay(2400); vaultSaved = false } }
 
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(NexusColors.Panel)
@@ -258,10 +280,12 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
                             scope.launch {
                                 withContext(Dispatchers.IO) { app.secure.put(kn, v) }
                                 keyInput = ""
-                                activity.toast("${def.keyLabel.ifBlank { def.name }} 저장했어요")
+                                keySaved = true
+                                activity.toast("저장됐어요")
                             }
                         }
                     }, compact = true, primary = true, enabled = keyInput.isNotBlank())
+                    if (keySaved) { Spacer(Modifier.width(4.dp)); Badge("저장됐어요", NexusColors.Green) }
                     // 1.0.29 — hasKey 는 keyVer 기준으로 이미 계산해 둔 값이다 (재그리기마다 SecureStore 를 다시 읽지 않는다)
                     if (hasKey) {
                         Spacer(Modifier.width(4.dp))
@@ -295,6 +319,91 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
                 "토큰 없이 켜기만 하면 에이전트가 이 앱·웹으로 바로 들어가 화면을 보며 직접 편집·실행해요.",
                 color = NexusColors.Faint, fontSize = 11.sp, lineHeight = 15.5.sp,
             )
+        }
+
+        // ── 1.0.37 로그인 통합: 금고 저장 / 인앱 로그인 연결 / Google 한 번 로그인으로 Gmail·Docs·Drive 자동 갱신 ──
+        if (def.group == PluginGroup.EXTENDED) {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ClaudeButton("로그인 정보 저장(금고)", { vaultOpen = !vaultOpen }, compact = true, primary = !hasVaultLogin, glyph = Glyph.KEY)
+                ClaudeButton("인앱 로그인 연결", {
+                    if (isGoogleService) {
+                        scope.launch {
+                            runCatching { app.sync.connectGoogleForPlugins(activity) }
+                                .onSuccess { email ->
+                                    vaultSaved = true
+                                    activity.toast("저장됐어요 · Google 연결(${email.substringBefore('@')}) — 지메일·독스·드라이브 자동 갱신")
+                                }
+                                .onFailure { e -> activity.toast("Google 연결 실패: ${e.message?.take(80)}") }
+                        }
+                    } else {
+                        vaultOpen = true
+                        activity.toast("앱·웹 로그인 정보를 금고에 저장해 두면 자동 입력돼요")
+                    }
+                }, compact = true, glyph = Glyph.LINK)
+                if (isGoogleService && googleLinked) Badge("Google 연결됨", NexusColors.Green)
+                if (hasVaultLogin) Badge("금고 저장됨", NexusColors.Green)
+                if (vaultSaved) Badge("저장됐어요", NexusColors.Green)
+            }
+            if (isGoogleService) {
+                Text(
+                    "한 번 Google 로그인해 두면 지메일·독스·드라이브·시트가 매번 재로그인을 요구하지 않고 같은 토큰을 자동 갱신하며 이어 써요.",
+                    color = NexusColors.Faint, fontSize = 11.sp, lineHeight = 15.5.sp, modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (vaultOpen) {
+                Spacer(Modifier.height(7.dp))
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(NexusColors.Panel2).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("암호화 금고에 로그인 저장", color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = vaultSite, onValueChange = { vaultSite = it.take(40) }, modifier = Modifier.weight(1f), singleLine = true,
+                            placeholder = { Text("사이트", fontSize = 11.5.sp) },
+                            textStyle = NexusType.BodySoft.copy(color = NexusColors.Text, fontSize = 12.sp),
+                            shape = RoundedCornerShape(10.dp), colors = claudeFieldColors(),
+                        )
+                        OutlinedTextField(
+                            value = vaultUser, onValueChange = { vaultUser = it.take(120) }, modifier = Modifier.weight(1f), singleLine = true,
+                            placeholder = { Text("아이디·이메일", fontSize = 11.5.sp) },
+                            textStyle = NexusType.BodySoft.copy(color = NexusColors.Text, fontSize = 12.sp),
+                            shape = RoundedCornerShape(10.dp), colors = claudeFieldColors(),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = vaultPass, onValueChange = { vaultPass = it.take(200) }, modifier = Modifier.weight(1f), singleLine = true,
+                            placeholder = { Text("비밀번호", fontSize = 11.5.sp) },
+                            textStyle = NexusType.BodySoft.copy(color = NexusColors.Text, fontSize = 12.sp),
+                            visualTransformation = PasswordVisualTransformation(),
+                            shape = RoundedCornerShape(10.dp), colors = claudeFieldColors(),
+                        )
+                        OutlinedTextField(
+                            value = vaultNote, onValueChange = { vaultNote = it.take(200) }, modifier = Modifier.weight(1f), singleLine = true,
+                            placeholder = { Text("메모 (선택)", fontSize = 11.5.sp) },
+                            textStyle = NexusType.BodySoft.copy(color = NexusColors.Text, fontSize = 12.sp),
+                            shape = RoundedCornerShape(10.dp), colors = claudeFieldColors(),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ClaudeButton("저장", {
+                            val site = vaultSite.trim()
+                            if (site.isNotBlank()) {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { app.vault.save(site, vaultUser, vaultPass, vaultNote) }
+                                    vaultPass = ""; vaultUser = ""; vaultNote = ""
+                                    vaultSaved = true
+                                    activity.toast("저장됐어요")
+                                }
+                            }
+                        }, primary = true, glyph = Glyph.CHECK, compact = true, enabled = vaultSite.isNotBlank())
+                        ClaudeButton("닫기", { vaultOpen = false }, compact = true)
+                        Text("AES-GCM 암호화 · AI에는 자리표시자만", color = NexusColors.Faint, fontSize = 10.5.sp, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
         }
 
         // 기기 권한이 필요한 내장 플러그인은 바로 권한을 요청할 수 있게 한다

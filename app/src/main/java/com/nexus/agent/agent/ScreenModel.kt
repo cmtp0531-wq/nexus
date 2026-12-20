@@ -39,6 +39,9 @@ class ScreenSnapshot(
  */
 object ScreenReader {
 
+    /** 1.0.37 — 비밀번호 입력창(isPassword)의 글자는 AI에게 보내기 전에 항상 이 값으로 가린다 */
+    const val PASSWORD_MASK = "••••"
+
     private const val MAX_ELEMENTS = 160
     private const val MAX_TEXT = 70
 
@@ -104,7 +107,10 @@ object ScreenReader {
         val r = Rect(); n.getBoundsInScreen(r)
         if (r.width() <= 1 || r.height() <= 1) return
 
-        val text = labelOf(n)
+        val rawText = labelOf(n)
+        // 1.0.37 — 비밀번호 필드(isPassword)의 실제 텍스트는 AI 스냅샷·시그니처로 절대 보내지 않는다
+        val password = n.isPassword
+        val text = if (password) PASSWORD_MASK else rawText
         val clickable = n.isClickable || n.isLongClickable
         val editable = n.isEditable
         val scrollable = n.isScrollable
@@ -113,7 +119,7 @@ object ScreenReader {
 
         // 글자 없는 클릭 영역 안에 글자가 있는 자식이 있으면, 자식의 글자를 빌려 한 줄로 합친다.
         if (interesting) {
-            val shownText = if (text.isEmpty() && clickable) childText(n) else text
+            val shownText = if (password) PASSWORD_MASK else if (text.isEmpty() && clickable) childText(n) else text
             out += UiElement(
                 index = out.size,
                 node = n,
@@ -125,7 +131,7 @@ object ScreenReader {
                 scrollable = scrollable,
                 checked = if (checkable) n.isChecked else null,
                 focused = n.isFocused,
-                password = n.isPassword,
+                password = password,
                 pkg = pkg,
                 viewId = shortIdOf(n),
             )

@@ -24,10 +24,15 @@ import com.nexus.agent.data.ScheduleMath
 import com.nexus.agent.data.Settings
 import com.nexus.agent.data.StepLog
 import com.nexus.agent.data.TaskRecord
+import com.nexus.agent.data.VaultEntry
+import com.nexus.agent.data.VaultStore
+import com.nexus.agent.device.NoxNotice
+import com.nexus.agent.device.NoxNotificationListener
 import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.ui.MainActivity
 import com.nexus.agent.voice.VoiceTuning
 import com.nexus.agent.ui.Mood
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -198,6 +203,18 @@ class AgentEngine(private val app: NexusApp) {
     fun addChat(item: ChatItem) {
         _chat.value = (_chat.value + item).takeLast(200)
         persistCurrentSession()
+    }
+
+    /** 1.0.37 — 암호화 금고 자리표시자 안내를 시스템 프롬프트 끝에 붙일 문자열 (항목이 없으면 빈 문자열) */
+    private fun vaultPromptSuffix(): String =
+        app.vault.promptSection().let { if (it.isBlank()) "" else "\n\n" + it }
+
+    /** 1.0.37 — 알림 감시: 중요 알림이 오면 채팅에 브리핑으로 띄운다 (NexusApp 이 notificationWatch 일 때 호출) */
+    @Volatile var lastNotificationBriefing: String = ""
+    fun onImportantNotification(n: NoxNotice) {
+        val line = "[${n.appLabel}] ${n.title.ifBlank { "(제목 없음)" }}" + if (n.text.isNotBlank()) " — ${n.text.take(120)}" else ""
+        lastNotificationBriefing = line
+        addChat(ChatItem(Role.SYSTEM, "🔔 알림 브리핑 · $line"))
     }
 
     /** + 새 대화: 빈 대화방을 만들어 연다. (작업 중에는 바꾸지 않는다). [projectId] 를 주면 그 프로젝트 대화로, [gemId] 를 주면 그 에이전트 대화로 만든다. */
@@ -617,9 +634,14 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.32 — `+` 시트에서 직접 켠 능력 모드(글쓰기 · 검색/심층리서치). 설정에서는 서로 배타적으로 켜진다.
         val writingIntent = attachments.isEmpty() && !scheduleIntent && app.settings.writingMode
         val selectedSearch = app.settings.searchMode
+        // 1.0.37 — "수정해 놔/찾아 놔/확인해 놔/처리해 놔" 또는 웹 서비스(독스·캔바·노션·지메일·깃허브 등) 작업인데
+        //          화면에 띄우라는 말이 없으면 숨겨진 백그라운드 웹(background_web)으로 처리한다
+        val backgroundWeb = attachments.isEmpty() && !scheduleIntent && BackgroundWebPolicy.shouldUseBackground(goal)
         // 1.0.36 — 앱/웹 열기·조작 요청("열어", "들어가", "접속", "띄워", "실행", "켜")은 검색·일반 채팅으로 새지 않고 반드시 run() 도구 루프로 보낸다
         val openIntent = attachments.isEmpty() && !scheduleIntent && Prompt.isOpenRequest(goal)
-        val explicitSearch = attachments.isEmpty() && !scheduleIntent && !writingIntent && !openIntent &&
+        // 1.0.37 — 백그라운드 웹 요청도 검색·일반 대화로 새지 않고 도구 루프(run)로 보낸다
+        val openOrBg = openIntent || backgroundWeb
+        val explicitSearch = attachments.isEmpty() && !scheduleIntent && !writingIntent && !openIntent && !backgroundWeb &&
             (selectedSearch == Settings.SEARCH_QUICK || selectedSearch == Settings.SEARCH_DEEP) &&
             GemPolicy.allowsWebSearch(gem)
 
@@ -652,11 +674,11 @@ class AgentEngine(private val app: NexusApp) {
         }
 
         // 1.0.24 — 깊게 생각하기: 켜져 있고 질문이면 여러 AI 병렬 분석 → 종합 (예약·코딩·최신정보 검색·열기 요청은 제외)
-        val deepIntent = attachments.isEmpty() && !scheduleIntent && !writingIntent && !explicitSearch && !openIntent &&
+        val deepIntent = attachments.isEmpty() && !scheduleIntent && !writingIntent && !explicitSearch && !openOrBg &&
             app.settings.deepThink && !CodingFlow.isCodingRequest(goal) && !WebAnswer.needsSearch(goal) && DeepThink.isQuestion(goal)
 
         // 1.0.22/1.0.36 — 채팅 안 코딩 능력: 코딩 모드 토글(기존 아티팩트 수정 포함) 또는 자연어 코딩 요청 자동 감지
-        val coding = attachments.isEmpty() && !scheduleIntent && !deepIntent && !writingIntent && !explicitSearch && !openIntent &&
+        val coding = attachments.isEmpty() && !scheduleIntent && !deepIntent && !writingIntent && !explicitSearch && !openOrBg &&
             (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && (!isPureChat(goal) || lastArtifactCode.isNotBlank() || CodingFlow.looksLikeArtifactEdit(goal))))
         if (coding) {
             lastWasTask = true
@@ -689,7 +711,7 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.25 — 활성 에이전트의 웹 검색 권한이 꺼져 있으면 검색하지 않고 일반 경로로 보낸다 (execute 에서도 search_web 차단)
         // 1.0.32 — 자동 감지는 기본 "search"(빠른 검색), 명확한 심층 조사("비교 분석"·"보고서"·"자세히 조사")일 때 "deep"
         // 1.0.36 — 열기·조작 요청(openIntent)은 검색으로 새지 않는다
-        if (attachments.isEmpty() && !scheduleIntent && !openIntent && GemPolicy.allowsWebSearch(gem) && WebAnswer.needsSearch(goal)) {
+        if (attachments.isEmpty() && !scheduleIntent && !openOrBg && GemPolicy.allowsWebSearch(gem) && WebAnswer.needsSearch(goal)) {
             val deep = WebAnswer.autoMode(goal) == Settings.SEARCH_DEEP
             lastWasTask = true
             val now = System.currentTimeMillis()
@@ -704,7 +726,7 @@ class AgentEngine(private val app: NexusApp) {
 
         // 순수 대화(인사·잡담·일반 지식)는 화면 읽기·스크린샷·에이전트 프롬프트를 전혀 타지 않고 바로 대화 경로로
         // 사진·파일 첨부가 있으면 화면 조작이 아닌 대화(분석) 경로로 보낸다 (예약·열기 요청은 항상 에이전트 도구로)
-        val pure = !scheduleIntent && !openIntent && (isPureChat(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
+        val pure = !scheduleIntent && !openOrBg && (isPureChat(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
         lastWasTask = !pure
         if (pure) {
             _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
@@ -717,7 +739,7 @@ class AgentEngine(private val app: NexusApp) {
             running = true, goal = goal, maxSteps = maxSteps, status = "명령을 분석하는 중",
             startedAt = System.currentTimeMillis(), requestSummary = summary, stageMood = Mood.THINKING,
         )
-        job = app.appScope.launch { run(goal, conversation, maxSteps) }
+        job = app.appScope.launch { run(goal, conversation, maxSteps, backgroundHint = backgroundWeb) }
     }
 
     // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
@@ -730,7 +752,7 @@ class AgentEngine(private val app: NexusApp) {
         val access = if (gem != null && !gem.permissions.deviceControl) {
             " 이 에이전트는 화면 조작 권한이 꺼져 있어 화면·기기를 직접 조작할 수 없다. 화면 조작이 필요한 요청은 권한이 꺼져 있다고 알려 준다."
         } else {
-            " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라."
+            " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. " + Prompt.EXECUTION_AGENT_LINE
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
             Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction()
@@ -738,8 +760,11 @@ class AgentEngine(private val app: NexusApp) {
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
         // 1.0.36 — 에이전트 역할·지침·참고 자료는 시스템 프롬프트 최우선 상단에 배치한다
         val withGem = if (gem == null) withPlugins else GemContext.promptBlock(gem) + "\n\n" + withPlugins
+        // 1.0.37 — 암호화 금고 자리표시자 안내(실제 비밀번호는 넣지 않는다)
+        val vaultSec = app.vault.promptSection()
+        val withVault = if (vaultSec.isBlank()) withGem else withGem + "\n\n" + vaultSec
         val proj = projectSuffix()
-        val withProject = if (proj.isBlank()) withGem else withGem + proj
+        val withProject = if (proj.isBlank()) withVault else withVault + proj
         val personality = app.settings.personalityInstruction().trim()
         if (personality.isEmpty()) return withProject
         return withProject + "\n\n# 말투·성격\n" + personality +
@@ -2103,9 +2128,11 @@ class AgentEngine(private val app: NexusApp) {
         return Fast(answer, StepLog(1, "간단한 명령이라 AI 없이 바로 처리", name, cmd.toString(), msg, "빠른 처리", System.currentTimeMillis() - t0, true))
     }
 
-    private suspend fun run(goal: String, conversationContext: String, maxSteps: Int) {
+    private suspend fun run(goal: String, conversationContext: String, maxSteps: Int, backgroundHint: Boolean = false) {
         val steps = mutableListOf<StepLog>()
         val warnings = mutableListOf<String>()
+        // 1.0.37 — 백그라운드 웹 작업 힌트 (화면에 띄우지 말고 background_web 도구로)
+        if (backgroundHint) warnings += BackgroundWebPolicy.PROMPT_HINT
         var finalText = ""
         var status = "failed"
         var parseFails = 0
@@ -2227,7 +2254,7 @@ class AgentEngine(private val app: NexusApp) {
                             shot
                         } else null
                         LlmRequest(
-                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + projectSuffix(),
+                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + projectSuffix() + vaultPromptSuffix(),
                             user = if (img != null) userPrompt.replace(
                                 "\n다음 행동을 JSON 으로 출력하라.",
                                 "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."
@@ -2385,7 +2412,9 @@ class AgentEngine(private val app: NexusApp) {
                             }
                         }
 
-                        val log = StepLog(logN, VoiceTuning.stripAudioTags(action.thought).trim(), action.name, action.args.toString(), obs, modelLabel, if (i == 0) replyMs else 0L, result.ok)
+                        // 1.0.37 — type/background_web 인자에 금고 비밀번호 평문이 섞여도 기록에는 •••• 로만 남긴다
+                        val logArgs = if (action.name in setOf("type", "background_web")) app.vault.scrub(action.args.toString()) else action.args.toString()
+                        val log = StepLog(logN, VoiceTuning.stripAudioTags(action.thought).trim(), action.name, logArgs, app.vault.scrub(obs), modelLabel, if (i == 0) replyMs else 0L, result.ok)
                         steps += log
                         publishSteps(steps)
                         if (!result.ok && !result.terminal) set { it.copy(stageMood = Mood.CAUTIOUS) }
@@ -2519,8 +2548,10 @@ class AgentEngine(private val app: NexusApp) {
     ) {
         val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
         val parts = VoiceTuning.splitDisplayAndScript(clean)
-        val answer = parts.displayText.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+        // 1.0.37 — 답변에 금고 비밀번호 평문이 섞이면 •••• 로 정화
+        val answer = app.vault.scrub(parts.displayText).ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
         val speech = parts.ttsScript.ifBlank { answer }
+        val safeSpeech = app.vault.scrub(speech)
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다
         summarizeActions(steps).takeIf { it.isNotBlank() }?.let { recentActions = it }
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty(), generatedFiles = files.toList()))
@@ -2546,7 +2577,7 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            app.speaker.say(VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
+            app.speaker.say(VoiceTuning.trimForSpeech(safeSpeech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
         }
         if (app.settings.returnToAppWhenDone && !ownFront && status != "stopped" && !leftApp) {
             runCatching {
@@ -2806,7 +2837,8 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 "gmail_search" -> {
                     if (!app.plugins.isEnabled("gmail")) return ExecResult(false, "Gmail 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
-                    val token = app.secure.get(PluginRegistry.KEY_GOOGLE).orEmpty().trim()
+                    // 1.0.37 — 한 번 Google 로그인해 두면 Gmail·Docs·Drive 가 같은 토큰을 자동으로 이어 쓴다
+                    val token = app.secure.get(PluginRegistry.KEY_GOOGLE).orEmpty().trim().ifBlank { app.sync.currentGoogleToken().orEmpty() }
                     if (token.isBlank()) return ExecResult(false, "Gmail 은 Google OAuth 토큰이 필요해요. 플러그인 → Gmail에서 토큰을 연결해 주세요.")
                     val q = strArg("query", "q", "text")
                     set { it.copy(status = "Gmail 검색 중") }
@@ -2816,7 +2848,7 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 "gmail_send" -> {
                     if (!app.plugins.isEnabled("gmail")) return ExecResult(false, "Gmail 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")
-                    val token = app.secure.get(PluginRegistry.KEY_GOOGLE).orEmpty().trim()
+                    val token = app.secure.get(PluginRegistry.KEY_GOOGLE).orEmpty().trim().ifBlank { app.sync.currentGoogleToken().orEmpty() }
                     if (token.isBlank()) return ExecResult(false, "Gmail 발송은 Google OAuth 토큰이 필요해요. 플러그인 → Gmail에서 토큰을 연결해 주세요.")
                     val to = strArg("to", "email", "address")
                     val subject = strArg("subject", "title")
@@ -2960,6 +2992,50 @@ class AgentEngine(private val app: NexusApp) {
                     ExecResult(true, "예약 취소 완료 — #${target.id} \"${target.title}\" (${ScheduleMath.timeText(target)} · ${target.repeat.label}). 사용자에게 취소됐다고 알려 주고 done 으로 마무리하라.")
                 }
 
+                // ── 1.0.37 숨겨진 백그라운드 웹 자동화 (화면 방해 없음) ──
+                "background_web" -> {
+                    val url = strArg("url", "link", "address")
+                    val req0 = BackgroundWebEngine.parseRequest(url, args.optJSONArray("steps"))
+                    if (req0.url.isBlank()) return ExecResult(false, "background_web 에는 열 주소(url)가 필요해요.")
+                    val entries = app.vault.entries()
+                    // 단계 안의 금고 자리표시자는 앱 내부에서만 복호화하고, 없으면 먼저 저장하라고 알려 준다
+                    val missing = req0.steps.flatMap { VaultStore.missingSites(it.text, entries) }.distinct()
+                    if (missing.isNotEmpty()) {
+                        return ExecResult(false, "금고에 '${missing.joinToString(", ")}' 로그인 정보가 없어요. 설정 → 암호화 금고에서 먼저 저장해 주세요.")
+                    }
+                    val resolvedSteps = req0.steps.map { s ->
+                        if (VaultStore.hasPlaceholder(s.text)) s.copy(text = VaultStore.resolveText(s.text, entries)) else s
+                    }
+                    val req = req0.copy(
+                        steps = resolvedSteps,
+                        maxChars = (intArg("max_chars", "maxChars") ?: 5000).coerceIn(500, 12_000),
+                    )
+                    set { it.copy(status = "백그라운드 웹: ${req.url.take(60)}") }
+                    val report = runCatching { app.backgroundWeb.run(req) }.getOrElse { e ->
+                        return ExecResult(false, "백그라운드 웹 실패: ${e.message?.take(200)}")
+                    }
+                    // 도구 로그에는 금고 비밀번호를 절대 남기지 않는다
+                    val safe = app.vault.scrub(report)
+                    val ok = !safe.startsWith("실패:")
+                    ExecResult(ok, "백그라운드 웹 결과 (화면에 띄우지 않음):\n" + safe.take(6000))
+                }
+
+                // ── 1.0.37 알림 감시 브리핑 ──
+                "read_notifications" -> {
+                    if (!NoxNotificationListener.isPermissionEnabled(app)) {
+                        return ExecResult(false, "알림 접근 권한이 꺼져 있어요. 설정 → 알림 감시에서 켜 주세요.")
+                    }
+                    val io = args.opt("important_only")
+                    val importantOnly = when (io) {
+                        is Boolean -> io
+                        is String -> io.equals("true", true) || io.equals("1")
+                        else -> true
+                    }
+                    val limit = (intArg("limit") ?: 12).coerceIn(1, 30)
+                    val digest = NoxNotificationListener.digest(importantOnly, limit)
+                    ExecResult(true, "최근 알림 (${if (importantOnly) "중요" else "전체"}):\n$digest")
+                }
+
                 // ── 화면 조작 ──
                 "click", "long_click" -> {
                     needSvc()?.let { return it }
@@ -2984,10 +3060,23 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 "type" -> {
                     needSvc()?.let { return it }
-                    val text = args.optString("text")
+                    val rawText = args.optString("text")
+                    val entries = app.vault.entries()
+                    val hasVault = VaultStore.hasPlaceholder(rawText)
+                    // 1.0.37 — AI 가 금고 비밀번호를 평문으로 직접 쓰려 하면 차단 (자리표시자만 허용)
+                    if (!hasVault && VaultStore.containsPlainSecret(rawText, entries)) {
+                        return ExecResult(false, "금고 비밀번호를 평문으로 다룰 수 없어요. type 의 text 에 {{VAULT:사이트:PASSWORD}} 자리표시자로 넣어 주세요.")
+                    }
+                    val missing = if (hasVault) VaultStore.missingSites(rawText, entries) else emptyList()
+                    if (missing.isNotEmpty()) {
+                        return ExecResult(false, "금고에 '${missing.joinToString(", ")}' 로그인 정보가 없어요. 설정 → 암호화 금고에서 먼저 저장해 주세요.")
+                    }
+                    // 앱 내부에서만 복호화해 실제 입력란에 넣는다 (프롬프트·로그에는 자리표시자/•••• 만 남음)
+                    val effectiveText = if (hasVault) VaultStore.resolveText(rawText, entries) else rawText
                     // id 가 없으면 화면에서 편집 가능한 입력창을 찾아 쓴다
                     val el = elementAt(snap, intArg("id", "index")) ?: snap?.elements?.firstOrNull { it.editable }
-                    val (ok, msg) = svc!!.smartType(el, text, args.optBoolean("append"), args.optBoolean("submit"))
+                    val (ok, msg0) = svc!!.smartType(el, effectiveText, args.optBoolean("append"), args.optBoolean("submit"), vaultSecret = hasVault)
+                    val msg = if (hasVault) app.vault.scrub(msg0) + " (금고 자리표시자 " + VaultStore.maskText(rawText).take(80) + " → ••••)" else msg0
                     ExecResult(ok, msg, uiAction = true)
                 }
                 "scroll" -> {

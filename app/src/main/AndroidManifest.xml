@@ -82,6 +82,20 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- 1.0.37 — 알림 감시: 카톡·Gmail·클래스룸·GitHub 등 주요 알림을 메모리 안 최근 50건까지 받아 브리핑한다 -->
+        <service
+            android:name=".device.NoxNotificationListener"
+            android:exported="true"
+            android:label="@string/notification_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="conversations|alerting" />
+        </service>
+
         <!-- 1.0.23 — 예약 작업: 시각이 되면 깨워 백그라운드에서 실행하고 알림을 띄운다 -->
         <receiver
             android:name=".schedule.ScheduleReceiver"

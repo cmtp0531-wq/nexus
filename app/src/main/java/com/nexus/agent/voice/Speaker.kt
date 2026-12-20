@@ -77,6 +77,74 @@ object VoiceTuning {
     /** 1.0.29 — API 음성 재생에 넣을 재생 속도를 안전 범위로 제한 */
     fun clampSpeed(speed: Float): Float = speed.coerceIn(SPEECH_RATE_MIN, SPEECH_RATE_MAX)
 
+    /**
+     * 1.0.37 — 첫 소리 지연(TTFA) 단축을 위한 첫 문장 최대 글자 수.
+     * 클라우드 TTS(ElevenLabs · Typecast · Fish Audio)에서 맨 첫 조각만 짧게 잘라 즉시 요청해 1~2초 안에 첫 소리가 나오게 한다.
+     */
+    const val FIRST_FAST_MAX_CHARS = 70
+
+    private val FAST_CUT_PUNCT = ".!?。！？…,、;:"
+
+    /**
+     * 1.0.37 — 첫 문장 프리패치 분할 (순수 Kotlin).
+     *  - 맨 첫 조각이 [FIRST_FAST_MAX_CHARS] 자보다 길면 마침표·쉼표 같은 경계에서 빠르게 잘라
+     *    "짧은 첫 문장 + 나머지"로 나눠 첫 요청을 바로 보낼 수 있게 한다.
+     *  - 나머지 조각은 그대로 뒤에 붙여, 첫 소리가 나오는 동안 백그라운드 async 로 미리 내려받는다.
+     *  - ElevenLabs v3 오디오 태그(`[laughs]`, `[excited]` …)가 첫 문장 안에서 반토막 나지 않도록
+     *    자를 위치가 태그 내부이면 태그 경계로 옮긴다.
+     */
+    fun splitFirstFast(chunks: List<String>): List<String> {
+        val list = chunks.map { it.trim() }.filter { it.isNotEmpty() }
+        if (list.isEmpty()) return emptyList()
+        val first = list[0]
+        if (first.length <= FIRST_FAST_MAX_CHARS) return list
+        val max = FIRST_FAST_MAX_CHARS
+        val window = first.substring(0, max)
+        // 1.0.37 — 짧은 첫 문장(쉼표·마침표)이라도 빠르게 자를 수 있게 경계 하한을 낮춘다 (약 17자)
+        val minBoundary = (max / 4).coerceAtLeast(12)
+        val punct = window.indexOfLast { it in FAST_CUT_PUNCT }
+        var cut = if (punct >= minBoundary) punct + 1 else {
+            val space = window.lastIndexOf(' ')
+            if (space >= minBoundary) space else max
+        }
+        cut = adjustCutForAudioTag(first, cut, max)
+        if (cut <= 0) cut = max
+        val head = first.substring(0, cut).trim()
+        val tail = first.substring(cut).trim()
+        if (head.isEmpty()) return list
+        return buildList {
+            add(head)
+            if (tail.isNotEmpty()) add(tail)
+            for (i in 1 until list.size) add(list[i])
+        }
+    }
+
+    /** [cut] 이 `[laughs]` 같은 오디오 태그 내부면 태그 경계로 옮긴다 (태그가 반토막 나지 않게) */
+    private fun adjustCutForAudioTag(text: String, cut0: Int, max: Int): Int {
+        var cut = cut0
+        var i = 0
+        while (i < text.length) {
+            val open = text.indexOf('[', i)
+            if (open < 0) break
+            val close = text.indexOf(']', open + 1)
+            if (close < 0) break
+            if (cut > open && cut <= close) {
+                if (open > 0) {
+                    cut = open
+                } else {
+                    // 첫 태그 자체가 경계를 넘는 경우: 태그를 통째로 넣고 바로 뒤 경계까지
+                    var c = close + 1
+                    while (c < text.length && text[c] == ' ') c++
+                    val nextPunct = text.indexOfAny(charArrayOf('.', '!', '?', ',', '\n'), c)
+                    cut = if (nextPunct in c until max) nextPunct + 1 else c
+                }
+                break
+            }
+            i = close + 1
+        }
+        return cut.coerceIn(1, text.length)
+    }
+
     private const val SENTENCE_TERMINATORS = ".!?。！？…\n"
 
     /**
@@ -457,7 +525,12 @@ class Speaker(private val app: NexusApp) {
             ).ifEmpty { listOf(t) }
         }
         when {
-            useEleven -> speakEleven(chunks, key!!, s.elevenVoiceId, model, onDone)
+            useEleven -> {
+                // 1.0.37 — 첫 문장 프리패치: 첫 조각을 70자 안팎으로 짧게 잘라 1~2초 안에 첫 소리가 나오게 하고
+                //           나머지는 재생되는 동안 백그라운드 async 로 미리 내려받는다
+                val fastChunks = VoiceTuning.splitFirstFast(chunks)
+                speakEleven(fastChunks, key!!, s.elevenVoiceId, model, onDone)
+            }
             s.ttsEngine == "fish" -> {
                 if (!fishKey.isNullOrBlank()) {
                     speakFish(chunks, fishKey, s.fishVoiceId, fishModel, onDone)
@@ -578,7 +651,9 @@ class Speaker(private val app: NexusApp) {
     }
 
     /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
-    private fun speakTypecast(chunks: List<String>, key: String, onDone: (() -> Unit)?) {
+    private fun speakTypecast(chunksIn: List<String>, key: String, onDone: (() -> Unit)?) {
+        // 1.0.37 — 첫 문장 프리패치
+        val chunks = VoiceTuning.splitFirstFast(chunksIn)
         val s = app.settings
         val voiceId = s.typecastVoiceId
         val model = s.typecastModel
@@ -642,7 +717,9 @@ class Speaker(private val app: NexusApp) {
     }
 
     /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
-    private fun speakFish(chunks: List<String>, key: String, voiceId: String, model: String, onDone: (() -> Unit)?) {
+    private fun speakFish(chunksIn: List<String>, key: String, voiceId: String, model: String, onDone: (() -> Unit)?) {
+        // 1.0.37 — 첫 문장 프리패치: 맨 첫 조각을 짧게 잘라 즉시 요청하고 나머지는 재생 중 async 로 미리 내려받는다
+        val chunks = VoiceTuning.splitFirstFast(chunksIn)
         val job = app.appScope.launch {
             val files = mutableListOf<File>()
             try {
