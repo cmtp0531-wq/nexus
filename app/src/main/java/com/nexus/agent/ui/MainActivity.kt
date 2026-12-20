@@ -76,10 +76,12 @@ enum class Screen(val title: String, val depth: Int) {
     IMAGE("이미지", 1),
     AGENT("에이전트", 1),
     SCHEDULES("예약", 1),
-    PLUGINS("플러그인", 1);
+    PLUGINS("플러그인", 1),
+    // 1.0.34 — 젠스파크식 멀티 에이전트 협업실
+    AUTOMATION("자동화", 1);
 
     val parent: Screen get() = when (this) {
-        HOME, SETTINGS, CODE, ARTIFACTS, SEARCH, PROJECTS, LIBRARY, VIDEO, IMAGE, AGENT, SCHEDULES, PLUGINS -> HOME
+        HOME, SETTINGS, CODE, ARTIFACTS, SEARCH, PROJECTS, LIBRARY, VIDEO, IMAGE, AGENT, SCHEDULES, PLUGINS, AUTOMATION -> HOME
         else -> SETTINGS
     }
 }
@@ -330,9 +332,14 @@ fun NexusRoot(activity: MainActivity) {
                     Screen.AGENT -> AgentScreen(activity, go)
                     Screen.SCHEDULES -> SchedulesScreen(activity, go)
                     Screen.PLUGINS -> PluginsScreen(activity, go)
+                    Screen.AUTOMATION -> AutomationScreen(activity, go)
                     Screen.HOME -> {}
                 }
             }
+        }
+        // 1.0.34 — 클로드 스타일 전체화면 아티팩트 뷰어 (어느 화면 위에도 바로 덮는다 — 화면 이동 없음)
+        ArtifactSheet.request?.let { req ->
+            ArtifactViewerOverlay(req) { ArtifactSheet.close() }
         }
     }
 }

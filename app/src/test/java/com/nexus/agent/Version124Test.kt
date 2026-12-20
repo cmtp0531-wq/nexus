@@ -249,6 +249,8 @@ class Version124Test {
         assertTrue(workspaceItems.none { it.screen == Screen.SCHEDULES })
         // 라이브 카메라는 전화(음성 통화) 화면으로 통합 → 사이드바 메뉴에서 제거
         assertFalse(titles.contains("라이브 카메라"))
-        assertEquals(9, workspaceItems.size)
+        // 1.0.34 에서 `자동화`(멀티 에이전트 협업실) 메뉴가 추가돼 9 → 10개
+        assertTrue(titles.contains("자동화"))
+        assertEquals(10, workspaceItems.size)
     }
 }

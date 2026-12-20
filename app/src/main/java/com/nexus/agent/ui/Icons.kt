@@ -27,7 +27,9 @@ enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH
     // 1.0.24 — 깊게 생각하기(다중 AI 병렬 종합)
     DEEP,
     // 1.0.32 — 심층리서치(돋보기 + 문서 줄)
-    RESEARCH }
+    RESEARCH,
+    // 1.0.34 — 자동화 멀티 에이전트 협업실(세 에이전트 팀)
+    TEAM }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -348,6 +350,18 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             line(0.32f, 0.36f, 0.50f, 0.36f)
             line(0.32f, 0.45f, 0.47f, 0.45f)
             line(0.32f, 0.54f, 0.42f, 0.54f)
+        }
+        Glyph.TEAM -> {
+            // 1.0.34 — 멀티 에이전트 협업실: 세 에이전트(머리 + 어깨)가 나란히 모인 팀
+            drawCircle(color, w * 0.095f, Offset(w * 0.50f, h * 0.24f), style = st)
+            drawArc(color, 0f, 180f, false, Offset(w * 0.34f, h * 0.36f), Size(w * 0.32f, h * 0.36f), style = st)
+            drawCircle(color, w * 0.075f, Offset(w * 0.20f, h * 0.42f), style = st)
+            drawCircle(color, w * 0.075f, Offset(w * 0.80f, h * 0.42f), style = st)
+            drawArc(color, 0f, 180f, false, Offset(w * 0.07f, h * 0.52f), Size(w * 0.26f, h * 0.28f), style = st)
+            drawArc(color, 0f, 180f, false, Offset(w * 0.67f, h * 0.52f), Size(w * 0.26f, h * 0.28f), style = st)
+            // 가운데 에이전트와 양쪽을 잇는 연결선
+            line(0.36f, 0.52f, 0.24f, 0.60f)
+            line(0.64f, 0.52f, 0.76f, 0.60f)
         }
     }
 }

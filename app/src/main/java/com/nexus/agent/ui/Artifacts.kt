@@ -64,7 +64,10 @@ fun splitMessage(text: String): List<MessagePart> {
 private val codeExtMap = mapOf(
     "html" to "html", "htm" to "html", "xhtml" to "html",
     "svg" to "svg",
-    "js" to "js", "javascript" to "js", "jsx" to "js", "mjs" to "js",
+    // 1.0.34 — JSX/TSX 는 이제 React 아티팩트로 실제 실행한다 (js 로 뭉개지 않는다)
+    "js" to "js", "javascript" to "js", "mjs" to "js",
+    "jsx" to "jsx", "react" to "jsx",
+    "tsx" to "tsx", "react-ts" to "tsx",
     "css" to "css",
     "json" to "json",
     "kotlin" to "kt", "kt" to "kt", "kts" to "kt",
@@ -84,13 +87,16 @@ fun codeExtension(lang: String, code: String): String {
     return "txt"
 }
 
-/** 앱 안에서 바로 실행(미리보기)할 수 있는 아티팩트 종류인지 */
-fun isPreviewableExt(ext: String): Boolean = ext == "html" || ext == "svg" || ext == "js" || ext == "css"
+/** 앱 안에서 바로 실행(미리보기)할 수 있는 아티팩트 종류인지 (1.0.34 — jsx/tsx React 추가) */
+fun isPreviewableExt(ext: String): Boolean =
+    ext == "html" || ext == "svg" || ext == "js" || ext == "css" || ext == "jsx" || ext == "tsx"
 
 fun artifactKind(lang: String, code: String): String = when (codeExtension(lang, code)) {
     "html" -> "HTML"
     "svg" -> "SVG"
     "js" -> "JavaScript"
+    "jsx" -> "React (JSX)"
+    "tsx" -> "React (TSX)"
     "css" -> "CSS"
     "json" -> "JSON"
     "kt" -> "Kotlin"
@@ -152,6 +158,41 @@ fun saveArtifact(context: Context, rawName: String, source: String): String {
     val name = safeArtifactName(rawName)
     runCatching { File(artifactsDir(context), name).writeText(source) }
     return name
+}
+
+/**
+ * 1.0.34 — 코드 결과물은 아티팩트 보관함으로, 문서 같은 비코딩 결과물은 라이브러리로.
+ * 채팅 카드·아티팩트 뷰어·자동화 협업실 모두 이 한 곳을 쓴다.
+ */
+fun saveArtifactAuto(context: Context, rawName: String, source: String): String {
+    val name = safeArtifactName(rawName)
+    if (com.nexus.agent.data.LibraryCodec.isCodeArtifact(name)) {
+        saveArtifact(context, name, source)
+    } else {
+        runCatching {
+            (context.applicationContext as? com.nexus.agent.NexusApp)?.library
+                ?.addBytes(source.toByteArray(Charsets.UTF_8), name, "NOX 문서")
+        }
+    }
+    return name
+}
+
+/**
+ * 1.0.34 — React / JSX / TSX 코드인지 판별한다 (순수 로직, 단위 테스트 대상).
+ * 확장자가 jsx/tsx 이거나, import React · ReactDOM · export default · JSX 태그 문법이 보이면 React 로 본다.
+ */
+fun isReactArtifact(name: String, code: String): Boolean {
+    val lowerName = name.trim().lowercase()
+    if (lowerName.endsWith(".jsx") || lowerName.endsWith(".tsx") || lowerName.endsWith(".react")) return true
+    val c = code
+    if (Regex("""(?:import|from)\s*['\"]react(?:-dom)?(?:/client)?['\"]""").containsMatchIn(c)) return true
+    if (c.contains("ReactDOM") || c.contains("React.createElement") || c.contains("createRoot(")) return true
+    if (Regex("""\bexport\s+default\s+(?:async\s+)?(?:function|class|const|let|var|\(|[A-Za-z_$])""").containsMatchIn(c)) return true
+    // return ( <div ... ) 같은 JSX 반환
+    if (Regex("""return\s*\(?\s*<[A-Za-z][\w.]*[\s>/]""").containsMatchIn(c)) return true
+    // 컴포넌트 함수 + 대문자/닫힘 태그 조합
+    if (Regex("""<[A-Z][A-Za-z0-9]*[\s>]""").containsMatchIn(c) && Regex("""\bfunction\s+[A-Z]\w*\s*\(""").containsMatchIn(c)) return true
+    return false
 }
 
 fun formatBytes(bytes: Long): String = when {

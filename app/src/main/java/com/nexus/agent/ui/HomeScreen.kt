@@ -93,6 +93,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -183,6 +184,8 @@ object ComposerHelper {
 internal data class WorkspaceItem(val screen: Screen, val title: String, val subtitle: String, val glyph: Glyph)
 
 internal val workspaceItems = listOf(
+    // 1.0.34 — 젠스파크식 멀티 에이전트 협업실
+    WorkspaceItem(Screen.AUTOMATION, "자동화", "여러 AI가 역할을 나눠 협업", Glyph.TEAM),
     WorkspaceItem(Screen.PROJECTS, "프로젝트", "주제별 지시사항과 참고 자료", Glyph.PROJECT),
     WorkspaceItem(Screen.LIBRARY, "라이브러리", "자료·이미지·동영상·문서 보관", Glyph.LIBRARY),
     WorkspaceItem(Screen.ARTIFACTS, "아티팩트 보관함", "코딩 결과물 미리보기·편집", Glyph.ARTIFACT),
@@ -1386,7 +1389,11 @@ private fun InputBar(
     }
 }
 
-/** 채팅 안의 코드/아티팩트 카드 — Claude Artifact 카드처럼 미리보기·편집기로 바로 이어진다 */
+/**
+ * 1.0.34 — 클로드(Claude) 스타일 아티팩트 카드.
+ * 카드 본체나 `열기`를 누르면 **화면 이동 없이** 채팅 위를 덮는 전체화면 아티팩트 뷰어([ArtifactSheet])가 바로 열린다.
+ * `편집`은 기존 코드 편집기(Screen.CODE)로 이어진다.
+ */
 @Composable
 private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
     val context = LocalContext.current
@@ -1394,27 +1401,53 @@ private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
     val artifact = remember(ext) { isPreviewableExt(ext) }
     val name = remember(block, index) { artifactFileName(block, index) }
     val lines = remember(block.code) { block.code.count { it == '\n' } + 1 }
-    val shape = RoundedCornerShape(14.dp)
+    val snippet = remember(block.code) { block.code.lineSequence().take(3).joinToString("\n").take(180) }
+    val shape = RoundedCornerShape(16.dp)
     fun save() {
         // 1.0.23 — 코딩 결과물은 아티팩트 보관함으로, 문서 같은 비코딩 결과물은 라이브러리로
-        if (com.nexus.agent.data.LibraryCodec.isCodeArtifact(name)) saveArtifact(context, name, block.code)
-        else runCatching {
-            (context.applicationContext as? com.nexus.agent.NexusApp)?.library?.addBytes(block.code.toByteArray(Charsets.UTF_8), name, "NOX 문서")
-        }
+        saveArtifactAuto(context, name, block.code)
     }
-    Column(Modifier.fillMaxWidth().clip(shape).background(Color(0xFF1B1B1F))) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphIcon(if (artifact) Glyph.ARTIFACT else Glyph.CODE, NexusColors.Mist, size = 16.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    name, color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    "${if (artifact) "아티팩트" else "코드"} · ${artifactKind(block.lang, block.code)} · ${lines}줄",
-                    color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 1.dp),
-                )
+    fun openViewer() {
+        ArtifactSheet.open(name, block.code, if (artifact) ViewerTab.PREVIEW else ViewerTab.CODE)
+    }
+    Column(
+        Modifier.fillMaxWidth()
+            .softGlow(corner = 16.dp, color = NexusColors.Mist, alpha = 0.05f, radius = 14.dp, elevation = 3.dp)
+            .clip(shape).background(NexusColors.Panel)
+            .border(0.6.dp, NexusColors.Hairline, shape)
+    ) {
+        // 카드 본체 — 누르면 전체화면 아티팩트 뷰어
+        Column(Modifier.fillMaxWidth().bouncyClick { openViewer() }) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 11.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (artifact) NexusColors.Cyan.copy(alpha = 0.14f) else NexusColors.Panel2),
+                    contentAlignment = Alignment.Center,
+                ) { GlyphIcon(if (artifact) Glyph.ARTIFACT else Glyph.CODE, if (artifact) NexusColors.Cyan else NexusColors.Mist, size = 17.dp) }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        name, color = NexusColors.Text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Badge(artifactKind(block.lang, block.code), if (artifact) NexusColors.Cyan else NexusColors.Mist)
+                        Text("${if (artifact) "아티팩트" else "코드"} · ${lines}줄", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+                GlyphIcon(Glyph.CHEVRON, NexusColors.Faint, size = 14.dp)
+            }
+            if (snippet.isNotBlank()) {
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF13151C)).padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        snippet, color = Color(0xFFB8C0D0), fontSize = 11.sp, lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
             }
         }
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.7f)))
@@ -1430,17 +1463,15 @@ private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
                     go(Screen.CODE)
                 }
                 Spacer(Modifier.width(6.dp))
-                CardAction("미리보기", glyph = Glyph.SPARKLE, primary = true) {
-                    save()
-                    StudioHandoff.put(StudioDraft(name, block.code, preview = true))
-                    go(Screen.ARTIFACTS)
-                }
+                CardAction("열기", glyph = Glyph.SPARKLE, primary = true) { openViewer() }
             } else {
                 CardAction("편집기에서 열기", glyph = Glyph.CODE) {
                     save()
                     StudioHandoff.put(StudioDraft(name, block.code, preview = false))
                     go(Screen.CODE)
                 }
+                Spacer(Modifier.width(6.dp))
+                CardAction("열기", glyph = Glyph.ARTIFACT, primary = true) { openViewer() }
             }
         }
     }

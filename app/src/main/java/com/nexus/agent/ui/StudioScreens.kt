@@ -1,8 +1,6 @@
 package com.nexus.agent.ui
 
 import android.net.Uri
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -43,7 +41,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,12 +85,11 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
         go(Screen.CODE)
     }
 
+    /** 1.0.34 — 보관함 카드·미리보기 버튼은 화면 이동 없이 클로드 스타일 전체화면 뷰어로 연다 */
     fun openPreview(f: File) {
         val text = runCatching { f.readText() }.getOrNull() ?: return
-        artifactName = f.name
-        source = text
-        preview = true
-        status = "${f.name} 미리보기"
+        val ext = f.extension.lowercase()
+        ArtifactSheet.open(f.name, text, if (isPreviewableExt(ext)) ViewerTab.PREVIEW else ViewerTab.CODE)
     }
 
     fun deleteArtifact(f: File) {
@@ -183,10 +179,14 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
                         GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 15.dp)
                         Spacer(Modifier.width(8.dp))
                         Text("실행 결과", color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        ClaudeButton("전체화면", {
+                            ArtifactSheet.open(artifactName.ifBlank { "untitled.html" }, source, ViewerTab.PREVIEW)
+                        }, primary = false, compact = true, glyph = Glyph.ARTIFACT)
+                        Spacer(Modifier.width(6.dp))
                         ClaudeButton("닫기", { preview = false }, primary = false, compact = true)
                     }
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, NexusColors.Line, RoundedCornerShape(12.dp))) {
-                        WebPreview(previewHtml(source, artifactName), Modifier.fillMaxWidth().height(420.dp))
+                        WebPreview(previewHtml(source, artifactName.ifBlank { "untitled.html" }), Modifier.fillMaxWidth().height(420.dp))
                     }
                 }
             }
@@ -221,28 +221,6 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
                 trailing = { if (artifacts.isNotEmpty()) Badge("${artifacts.size}개", NexusColors.Accent) },
             )
 
-            if (preview && artifactName.isNotBlank() && source.isNotBlank()) {
-                ClaudeCard(padding = 12.dp) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlyphIcon(Glyph.ARTIFACT, NexusColors.Cyan, size = 15.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            artifactName, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                        )
-                        ClaudeButton("편집", { openDraftInEditor() }, primary = false, compact = true, glyph = Glyph.CODE)
-                        Spacer(Modifier.width(6.dp))
-                        ClaudeButton("닫기", { preview = false }, primary = false, compact = true)
-                    }
-                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, NexusColors.Line, RoundedCornerShape(12.dp))) {
-                        WebPreview(previewHtml(source, artifactName), Modifier.fillMaxWidth().height(420.dp))
-                    }
-                }
-            }
-
             if (artifacts.isEmpty()) {
                 ClaudeCard {
                     Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -271,7 +249,7 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
                     artifacts.forEach { f ->
                         val ext = f.extension.lowercase()
                         val canPreview = isPreviewableExt(ext)
-                        ClaudeCard(padding = 14.dp) {
+                        ClaudeCard(modifier = Modifier.bouncyClick { openPreview(f) }, padding = 14.dp) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
                                     Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).background(NexusColors.Cyan.copy(alpha = 0.14f)),
@@ -288,10 +266,9 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
                                         color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
                                     )
                                 }
-                                if (canPreview) {
-                                    ClaudeButton("미리보기", { openPreview(f) }, primary = true, compact = true)
-                                    Spacer(Modifier.width(6.dp))
-                                }
+                                // 1.0.34 — 카드 본체·열기 모두 클로드 스타일 전체화면 뷰어로, 편집은 기존 코드 편집기로
+                                ClaudeButton("열기", { openPreview(f) }, primary = true, compact = true, glyph = Glyph.ARTIFACT)
+                                Spacer(Modifier.width(6.dp))
                                 ClaudeButton("편집", { openFileInEditor(f) }, primary = false, compact = true)
                                 Spacer(Modifier.width(4.dp))
                                 CircleButton(Glyph.TRASH, { deleteArtifact(f) }, size = 34.dp, bg = NexusColors.Panel2, fg = NexusColors.Dim, iconSize = 15.dp)
@@ -306,28 +283,6 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
     }
 }
 
-@Composable
-private fun WebPreview(html: String, modifier: Modifier = Modifier) {
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.useWideViewPort = true
-                webViewClient = WebViewClient()
-            }
-        },
-        update = { view ->
-            // 같은 HTML 이면 다시 그리지 않는다 (입력할 때마다 새로고침하던 문제 방지)
-            if (view.tag != html) {
-                view.tag = html
-                view.loadDataWithBaseURL("https://nexus.local/", html, "text/html", "UTF-8", null)
-            }
-        },
-    )
-}
-
 private fun dateLabel(ms: Long): String = SimpleDateFormat("MM-dd HH:mm", Locale.KOREAN).format(Date(ms))
 
 private fun defaultSource(screen: Screen): String = when (screen) {
@@ -340,18 +295,3 @@ private fun defaultSource(screen: Screen): String = when (screen) {
     else -> ""
 }
 
-private fun previewHtml(src: String, name: String): String {
-    val lower = src.trimStart().lowercase()
-    return when {
-        name.endsWith(".html", true) || name.endsWith(".htm", true) ||
-            lower.startsWith("<!doctype", true) || lower.startsWith("<html", true) -> src
-        name.endsWith(".svg", true) || lower.startsWith("<svg", true) ->
-            """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#0b0e17}svg{max-width:96vw;max-height:92vh}</style></head><body>$src</body></html>"""
-        name.endsWith(".css", true) ->
-            """<!doctype html><html><head><meta charset="utf-8"><style>$src</style></head><body style="font-family:system-ui;background:#10131c;color:#f5f5f7;padding:24px"><h1>CSS 미리보기</h1><p>스타일시트가 적용되었습니다.</p><button>버튼</button></body></html>"""
-        else -> """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:monospace;padding:16px;background:#0b0e17;color:#f5f5f7"><pre id="out"></pre><script>
-try { ${src} ; document.getElementById('out').textContent += '\n\n[JavaScript 실행 완료]'; }
-catch(e) { document.getElementById('out').textContent = e.stack || String(e); }
-</script></body></html>"""
-    }
-}

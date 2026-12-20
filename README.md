@@ -7,6 +7,19 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.2.0 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.34 — 자동화 멀티 에이전트 협업실 · 클로드식 아티팩트 뷰어 · React/JSX 실행 수리
+
+- **사이드바 `자동화` — 젠스파크식 멀티 에이전트 협업실 (`agent/AgentTeamEngine.kt`, `ui/AutomationScreen.kt` 신규 · `ui/MainActivity.kt`, `ui/HomeScreen.kt`, `ui/Icons.kt`)**: 목표 하나만 주면 여러 전문 AI 에이전트(**총괄 기획자 · 자료 조사원 · 작성/개발자 · 검증 비평가**)가 **같은 채팅방 안에서** 역할을 나눠 `fromRole → toRole` 멘션·역할 배지·색상으로 서로 질문·피드백·수정 요청·결과를 주고받으며 최종 결과물을 완성한다. 사이드바 드로어에 단색 벡터 아이콘(`Glyph.TEAM` — 세 에이전트가 모인 팀) **`자동화`** 항목을 추가하고 `Screen.AUTOMATION` 으로 이어진다.
+  - **1단계 역할 분담(Plan)**: 프리셋 `리서치 팀` · `개발/제작 팀` · `글쓰기/발표 팀` · `자유 자동화` 중 고르면 총괄 기획자 LLM이 3~4명의 역할·담당 임무·실행 순서를 JSON으로 설계한다(`TeamFlow.PLAN_SYSTEM`, `parsePlan` — 실패 시 프리셋 기본 역할로 폴백, 항상 총괄 기획자가 맨 앞·3~4명 유지).
+  - **2단계 협업 채팅 루프(Collaborate)**: 기획자 지시 → **자료 조사원이 `WebTools.searchSmart`(Naver HUB·Tavily·Serper·SerpApi·Brave→DDG)로 실제 웹 검색 + 상위 페이지 발췌 정독** → 작성/개발자 초안·코드 작성 → 검증 비평가 피드백 → 작성자 수정 반영 → 기획자 최종 종합. 코드/HTML 산출물은 코드 펜스에서 뽑아 **아티팩트 카드**로 표시하고 누르면 클로드식 뷰어로 바로 열린다.
+  - **사용자 중간 개입**: 협업 중이거나 끝난 뒤에 입력창으로 피드백·추가 지시를 보내면 `submitUser`가 즉시 팀 대화에 `나 → @전체` 메시지로 합류시키고 다음 라운드(수정본·최종 종합)에 반영한다(실행 중이면 `pendingInputs` → 다음 LLM 프롬프트에 `[사용자 추가 지시]`로 주입, 완료 후면 새 라운드 시작).
+  - **중지·기록**: 실행 중 언제든 `중지` 버튼(`stop()`)으로 멈추고 `STOPPED` 상태와 중지 메시지를 남긴다. 최근 자동화 세션(최대 20개, `nexus_team_sessions.json`)을 유지하고 기록 목록에서 다시 열거나 삭제할 수 있다.
+- **클로드(Claude) 앱 스타일 아티팩트 뷰어 (`ui/ArtifactViewer.kt` 신규 · `ui/HomeScreen.kt`, `ui/StudioScreens.kt`, `ui/MainActivity.kt`, `ui/Artifacts.kt`)**:
+  - 채팅 말풍선 `ChatCodeCard`를 클로드 스타일 카드(제목 · 종류 배지 · 줄 수 · 코드 미리보기 스니펫)로 다듬고, **카드 본체나 `열기`를 누르면 다른 화면으로 튕기지 않고** `ArtifactSheet` 전역 시트로 채팅 위를 덮는 **전체화면 아티팩트 뷰어**(`ArtifactViewerOverlay`)가 바로 열린다. 상단 바: **제목 + 파일 종류 배지 · `미리보기 | 코드` 세그먼트 탭 · `복사` · `보관함 저장` · `새로고침` · `닫기(✕)`**, `코드` 탭은 줄 번호 모노스페이스 뷰+원클릭 복사, `미리보기` 탭은 전체 높이 WebPreview. 아티팩트 보관함에서도 카드 본체·`열기`가 같은 뷰어를 열고 기존 `편집`(Screen.CODE 코드 편집기) 동선은 그대로 유지한다.
+  - **React / JSX / TSX / HTML / SVG / CSS / JS 실행 지원 (`previewHtml` 개선)**: `jsx`/`tsx` 확장자이거나 코드에 React·`export default`·JSX 문법이 있으면(`isReactArtifact`, `codeExtension` jsx/tsx 매핑) **React 18 UMD + ReactDOM 18 UMD + Babel Standalone**(unpkg → jsdelivr 폴백, 오프라인 안내 배너)으로 `normalizeJsxSource`(import 제거 → 훅 구조 분해, `export default` → `__NoxDefault`) 변환 후 실제로 `ReactDOM.createRoot` 에 마운트한다. JSX를 일반 `<script>`에 날로 넣어 백지가 되던 문제를 고쳤다.
+  - **WebView 터치·JS 오류 표시 (`WebPreview` 개선)**: `setOnTouchListener`에서 `requestDisallowInterceptTouchEvent(true)` 로 부모 스크롤 컨테이너의 터치 가로채기를 막고(웹앱·게임·캔버스 조작 수리), `WebChromeClient.onConsoleMessage` + `window.onerror`/`unhandledrejection` JS 브리지(`NoxBridge`)로 런타임 오류를 하단 배너로 보여 준다.
+- **테스트**: `Version134Test.kt` 추가 — `AgentTeamEngine` 프리셋·기본 역할·`parsePlan`(JSON/폴백/3~4명 보정)·플랜 프롬프트, 가짜 LLM·검색으로 전체 협업 라운드(PLAN→DIRECTIVE→RESEARCH→DRAFT→FEEDBACK→REVISION→FINAL, `fromRole`/`toRole`, 출처·산출물 추출), 실행 중 사용자 개입·완료 후 추가 라운드, 중지, 세션 기록·직렬화, `previewHtml` HTML/SVG/CSS/JS 및 React/JSX/TSX 래핑, `normalizeJsxSource`, `isReactArtifact`, `codeExtension` jsx/tsx, 클로드식 뷰어·`WebPreview` 터치/오류 처리·사이드바 `자동화` 소스 불변식, 버전 34 확인.
+
 ## NOX 1.0.33 — Agnes 503 자동 재시도 · Zhipu CogVideoX-Flash 무료 동영상 폴백 · 시각적 외형 묘사 프롬프트 확장
 
 - **Agnes AI 503 자동 재시도 (`agent/AgnesApi.kt`, `agent/AgnesClient.kt`)**: Agnes 무료 모델(`agnes-video-2.5-flash`)이 공용 무료 대기열 포화로 `HTTP 503 video_queue_full`·`429`를 반환하면 바로 실패하지 않고 **3초 → 6초 → 12초 지수 백오프로 최대 3회 자동 재시도**한다(`AgnesRetry.run`, `AgnesApi.isRetryable`/`retryDelayMs`/`retryProgressMessage`). 대기 중에는 `onProgress("Agnes 대기열 혼잡 · N초 후 재시도 (1/3)…")`로 동영상 탭·채팅 도구 상태 줄에 진행 상황을 보여 준다. HTTP 오류는 상태 코드·본문을 가진 `AgnesHttpException`으로 던져 재시도 여부를 판단하며, 기존 URL/요청 포맷(`POST https://apihub.agnes-ai.com/v1/videos`, `GET /agnesapi?video_id=…&model_name=agnes-video-2.5-flash`)은 그대로 유지한다.

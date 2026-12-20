@@ -2,6 +2,7 @@ package com.nexus.agent
 
 import android.app.Application
 import com.nexus.agent.agent.AgentEngine
+import com.nexus.agent.agent.AgentTeamEngine
 import com.nexus.agent.agent.AgnesClient
 import com.nexus.agent.agent.VideoRouter
 import com.nexus.agent.agent.ZhipuVideoClient
@@ -73,6 +74,8 @@ class NexusApp : Application() {
     lateinit var imageRouter: ImageRouter; private set
     /** 1.0.25 — 제미나이 Gem 스타일 커스텀 에이전트 저장소 */
     lateinit var gems: GemStore; private set
+    /** 1.0.34 — 자동화 멀티 에이전트 협업실 엔진 */
+    lateinit var team: AgentTeamEngine; private set
 
     override fun onCreate() {
         super.onCreate()
@@ -96,6 +99,7 @@ class NexusApp : Application() {
         imageRouter = ImageRouter(this, nano)
         gems = GemStore(this)
         agent = AgentEngine(this)
+        team = AgentTeamEngine(this)
         sync = FirebaseSync(this)
         // 설정·API 키가 바뀔 때마다 같은 계정의 다른 기기로 자동 동기화 (로그인 전이면 로컬에만 반영)
         settings.onChange = { sync.scheduleUpload() }

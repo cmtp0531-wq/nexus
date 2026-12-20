@@ -1,0 +1,522 @@
+package com.nexus.agent.ui
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.view.MotionEvent
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+
+/**
+ * 1.0.34 — 클로드(Claude) 앱 스타일 아티팩트 뷰어.
+ *
+ * 채팅의 아티팩트 카드·아티팩트 보관함·자동화 협업실에서 [ArtifactSheet.open] 을 부르면
+ * 화면 이동 없이 이 전체화면 뷰어가 현재 화면 위에 바로 덮인다.
+ * 상단 바: 제목 + 파일 종류 배지 · `미리보기 | 코드` 세그먼트 · 복사 · 보관함 저장 · 새로고침 · 닫기(✕)
+ */
+enum class ViewerTab { PREVIEW, CODE }
+
+data class ArtifactRequest(
+    val name: String,
+    val source: String,
+    val startTab: ViewerTab = ViewerTab.PREVIEW,
+)
+
+/** 전역 한 장짜리 요청 — 어느 화면에서든 [open] 하면 NexusRoot 가 오버레이를 띄운다. */
+object ArtifactSheet {
+    var request by mutableStateOf<ArtifactRequest?>(null)
+
+    fun open(name: String, source: String, startTab: ViewerTab = ViewerTab.PREVIEW) {
+        request = ArtifactRequest(name, source, startTab)
+    }
+
+    fun close() { request = null }
+}
+
+/** 1.0.34 — 클로드 스타일 아티팩트 뷰어 오버레이 (전체화면) */
+@Composable
+fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val ext = remember(request.name, request.source) { codeExtension(request.name.substringAfterLast('.', ""), request.source) }
+    val canPreview = remember(ext) { isPreviewableExt(ext) }
+    var tab by remember(request.name, request.source) {
+        mutableStateOf(if (request.startTab == ViewerTab.PREVIEW && canPreview) ViewerTab.PREVIEW else ViewerTab.CODE)
+    }
+    var refreshKey by remember { mutableIntStateOf(0) }
+    var saved by remember(request.name, request.source) { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    val lines = remember(request.source) { request.source.count { it == '\n' } + 1 }
+
+    BackHandler(onBack = onClose)
+
+    Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            // ── 상단 바 ──
+            Row(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(NexusColors.Cyan.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) { GlyphIcon(if (canPreview) Glyph.ARTIFACT else Glyph.CODE, NexusColors.Cyan, size = 17.dp) }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        request.name, color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Badge(artifactKind(request.name.substringAfterLast('.', ""), request.source), NexusColors.Mist)
+                        Text("${lines}줄", color = NexusColors.Faint, fontSize = 11.sp)
+                        if (saved) Badge("보관함 저장됨", NexusColors.Green)
+                        if (copied) Badge("복사됨", NexusColors.Green)
+                    }
+                }
+                // 미리보기 | 코드 세그먼트
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+                        .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(50)).padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SegmentTab("미리보기", selected = tab == ViewerTab.PREVIEW, enabled = canPreview) { tab = ViewerTab.PREVIEW }
+                    SegmentTab("코드", selected = tab == ViewerTab.CODE, enabled = true) { tab = ViewerTab.CODE }
+                }
+            }
+            // ── 도구 줄 ──
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ViewerChip(Glyph.COPY, "복사") {
+                    runCatching {
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText(request.name, request.source))
+                    }
+                    copied = true
+                    Toast.makeText(context, "코드를 복사했어요", Toast.LENGTH_SHORT).show()
+                }
+                ViewerChip(Glyph.LIBRARY, "보관함 저장") {
+                    saveArtifactAuto(context, request.name, request.source)
+                    saved = true
+                    Toast.makeText(context, "보관함에 저장했어요", Toast.LENGTH_SHORT).show()
+                }
+                if (tab == ViewerTab.PREVIEW && canPreview) {
+                    ViewerChip(Glyph.REFRESH, "새로고침") { refreshKey++ }
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(NexusColors.Panel2).bouncyClick(onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) { GlyphIcon(Glyph.CLOSE, NexusColors.Text, size = 15.dp) }
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth().height(0.6.dp).background(NexusColors.Hairline))
+            // ── 본문 ──
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when {
+                    tab == ViewerTab.PREVIEW && canPreview -> {
+                        WebPreview(
+                            html = previewHtml(request.source, request.name),
+                            modifier = Modifier.fillMaxSize(),
+                            refreshKey = refreshKey,
+                        )
+                    }
+                    else -> CodeTab(request.source)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SegmentTab(text: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(if (selected) NexusColors.Mist else Color.Transparent)
+            .bouncyClick(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = when {
+                selected -> Color(0xFF0B101A)
+                enabled -> NexusColors.Text.copy(alpha = 0.88f)
+                else -> NexusColors.Faint
+            },
+            fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ViewerChip(glyph: Glyph, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(9.dp)).background(NexusColors.Panel2)
+            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(9.dp))
+            .bouncyClick(onClick = onClick).padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(glyph, NexusColors.Mist, size = 12.dp)
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** 줄 번호 + 모노스페이스 코드 뷰 (가로 스크롤 · 선택 복사) */
+@Composable
+private fun CodeTab(source: String) {
+    val vScroll = rememberScrollState()
+    val hScroll = rememberScrollState()
+    val lineNumbers = remember(source) {
+        val count = source.count { it == '\n' } + 1
+        (1..count).joinToString("\n")
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xFF0A0D16)).verticalScroll(vScroll).horizontalScroll(hScroll).padding(12.dp)) {
+        Row {
+            SelectionContainer {
+                Text(
+                    lineNumbers, color = NexusColors.Faint, fontSize = 12.5.sp, lineHeight = 20.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            SelectionContainer {
+                Text(
+                    source.ifEmpty { " " }, color = Color(0xFFE1E7F2), fontSize = 12.5.sp, lineHeight = 20.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 1.0.34 — WebView 미리보기 (개선판).
+ *  - 스크롤 컨테이너 안에서도 터치·드래그가 먹도록 `requestDisallowInterceptTouchEvent(true)` 적용
+ *  - `WebChromeClient.onConsoleMessage` + window.onerror 브리지로 JS 런타임 오류를 하단 배너로 표시
+ *  - [refreshKey] 가 바뀌면 같은 HTML 이라도 새로 불러온다
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun WebPreview(html: String, modifier: Modifier = Modifier, refreshKey: Int = 0) {
+    var jsError by remember { mutableStateOf("") }
+    val main = remember { Handler(Looper.getMainLooper()) }
+    fun reportError(msg: String) {
+        val clean = msg.trim().take(260)
+        if (clean.isNotEmpty()) main.post { jsError = clean }
+    }
+    Box(modifier) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.parseColor("#0B0E17"))
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    settings.setSupportZoom(true)
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.allowFileAccess = true
+                    addJavascriptInterface(JsErrorBridge { reportError(it) }, "NoxBridge")
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            view?.evaluateJavascript(
+                                "(function(){if(window.__noxErrHooked)return;window.__noxErrHooked=true;" +
+                                    "window.addEventListener('error',function(e){try{if(window.NoxBridge)NoxBridge.report('JS 오류: '+(e.message||e.error)+' (line '+(e.lineno||'?')+')');}catch(_){}});" +
+                                    "window.addEventListener('unhandledrejection',function(e){try{if(window.NoxBridge)NoxBridge.report('Promise 오류: '+String((e.reason&&e.reason.message)||e.reason||''));}catch(_){}});" +
+                                    "})();",
+                                null,
+                            )
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                            val msg = consoleMessage?.message().orEmpty()
+                            val level = consoleMessage?.messageLevel()
+                            if (level == ConsoleMessage.MessageLevel.ERROR || msg.contains("Uncaught", ignoreCase = true)) {
+                                reportError(msg)
+                            }
+                            return super.onConsoleMessage(consoleMessage)
+                        }
+                    }
+                    // 1.0.34 — 부모 스크롤 컨테이너가 터치를 가로채지 못하게 (웹앱·게임·캔버스 조작 수리)
+                    setOnTouchListener { v, ev ->
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                        false
+                    }
+                }
+            },
+            update = { view ->
+                val key = "$refreshKey::$html"
+                if (view.tag != key) {
+                    view.tag = key
+                    view.loadDataWithBaseURL("https://nexus.local/", html, "text/html", "UTF-8", null)
+                }
+            },
+        )
+        AnimatedVisibility(
+            visible = jsError.isNotBlank(),
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF3A1F24)).border(0.6.dp, NexusColors.Red.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    jsError, color = Color(0xFFFFD7D7), fontSize = 11.5.sp, lineHeight = 16.sp,
+                    fontFamily = FontFamily.Monospace, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape).clickable { jsError = "" },
+                    contentAlignment = Alignment.Center,
+                ) { GlyphIcon(Glyph.CLOSE, Color(0xFFFFD7D7), size = 12.dp) }
+            }
+        }
+    }
+}
+
+/** JS 다리 — window.onerror / unhandledrejection 을 Kotlin 으로 전달 */
+private class JsErrorBridge(private val onError: (String) -> Unit) {
+    @JavascriptInterface
+    fun report(message: String?) {
+        if (!message.isNullOrBlank()) onError(message)
+    }
+}
+
+// ─────────────────────────── 1.0.34 — previewHtml (HTML/SVG/CSS/JS + React/JSX/TSX) ───────────────────────────
+
+const val REACT_CDN = "https://unpkg.com/react@18/umd/react.production.min.js"
+const val REACT_DOM_CDN = "https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"
+const val BABEL_CDN = "https://unpkg.com/@babel/standalone@7/babel.min.js"
+const val REACT_CDN_FALLBACK = "https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"
+const val REACT_DOM_CDN_FALLBACK = "https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"
+const val BABEL_CDN_FALLBACK = "https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js"
+
+/**
+ * 미리보기용 HTML 문서를 만든다 (순수 Kotlin, 단위 테스트 대상).
+ *  - HTML: 원문 그대로
+ *  - SVG · CSS: 감싸서 렌더링
+ *  - React/JSX/TSX (확장자 jsx/tsx 또는 코드에 React·export default·JSX 문법): React 18 UMD + Babel Standalone 으로 변환·마운트
+ *  - 그 외 JS: `<pre id="out">` + try/catch 실행
+ */
+fun previewHtml(src: String, name: String): String {
+    val lower = src.trimStart().lowercase()
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when {
+        ext == "html" || ext == "htm" || ext == "xhtml" ||
+            lower.startsWith("<!doctype", true) || lower.startsWith("<html", true) -> src
+        ext == "svg" || lower.startsWith("<svg", true) ->
+            """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#0b0e17}svg{max-width:96vw;max-height:92vh}</style></head><body>$src</body></html>"""
+        ext == "css" ->
+            """<!doctype html><html><head><meta charset="utf-8"><style>$src</style></head><body style="font-family:system-ui;background:#10131c;color:#f5f5f7;padding:24px"><h1>CSS 미리보기</h1><p>스타일시트가 적용되었습니다.</p><button>버튼</button></body></html>"""
+        isReactArtifact(name, src) -> reactPreviewHtml(src, name)
+        else -> """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:monospace;padding:16px;background:#0b0e17;color:#f5f5f7"><pre id="out" style="white-space:pre-wrap"></pre><script>
+try { ${src} ; document.getElementById('out').textContent += '\n\n[JavaScript 실행 완료]'; }
+catch(e) { document.getElementById('out').textContent = e.stack || String(e); }
+</script></body></html>"""
+    }
+}
+
+/**
+ * JSX/TSX 모듈 문법을 그대로 실행할 수 있는 스크립트 형태로 바꾼다 (순수 로직).
+ * - `import ... from 'react'` → `const { 훅들 } = React;` (import 줄 제거)
+ * - `export default function App` → `function App` + 끝에 `const __NoxDefault = App;`
+ * - `export default (...) => ...` → `const __NoxDefault = ...`
+ * - `export const/function` → `export` 키워드만 제거
+ */
+fun normalizeJsxSource(src: String): String {
+    val out = StringBuilder()
+    val defaults = mutableListOf<String>()
+    val lines = src.replace("\r\n", "\n").split("\n")
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val trimmed = line.trim()
+        if (trimmed.startsWith("import ") || trimmed.startsWith("import{")) {
+            // side-effect import (import './style.css';) 는 그 줄만 건너뛴다
+            if (Regex("""^import\s*['"][^'"]+['"];?\s*""").matches(trimmed)) { i++; continue }
+            // 여러 줄 import 를 한 덩어리로 모은다
+            val buf = StringBuilder(trimmed)
+            var j = i
+            while (!Regex("""from\s+['"][^'"]+['"]""").containsMatchIn(buf.toString()) && j + 1 < lines.size && j - i < 6) {
+                j++
+                buf.append(' ').append(lines[j].trim())
+            }
+            val m = Regex("""^import\s+(.*?)\s+from\s+['"]([^'"]+)['"]""").find(buf.toString())
+            if (m == null) {
+                // from 이 없는 주석 같은 줄은 그 줄만 버린다 (다음 코드를 삼키지 않게)
+                i++
+                continue
+            }
+            val what = m.groupValues[1].trim()
+            val module = m.groupValues[2]
+            if (module == "react" || module.startsWith("react/")) {
+                val named = Regex("""\{([^}]*)\}""").find(what)?.groupValues?.get(1).orEmpty()
+                val names = named.split(",").map { it.trim().substringBefore(" as ").trim() }.filter { it.isNotEmpty() && it != "React" }
+                if (names.isNotEmpty()) out.append("const { ${names.joinToString(", ")} } = React;\n")
+            } else if (module == "react-dom" || module == "react-dom/client") {
+                // ReactDOM 은 전역으로 이미 존재한다
+                out.append("// (react-dom is global)\n")
+            }
+            i = j + 1
+            continue
+        }
+        var l = line
+        // export default function/class Name
+        Regex("""^(\s*)export\s+default\s+(async\s+)?function\s+([A-Za-z_$][\w$]*)""").find(l)?.let { m ->
+            val name = m.groupValues[3]
+            defaults += name
+            l = l.replace(m.value, "${m.groupValues[1]}${m.groupValues[2]}function $name")
+        }
+        Regex("""^(\s*)export\s+default\s+class\s+([A-Za-z_$][\w$]*)""").find(l)?.let { m ->
+            val name = m.groupValues[2]
+            defaults += name
+            l = l.replace(m.value, "${m.groupValues[1]}class $name")
+        }
+        // export default <표현식/화살표 함수>
+        l = Regex("""^(\s*)export\s+default\s+""").replace(l) { m -> "${m.groupValues[1]}const __NoxDefault = " }
+        // export const/let/var/function/class/async
+        l = Regex("""^(\s*)export\s+(?=(?:const|let|var|function|class|async)\b)""").replace(l) { m -> m.groupValues[1] }
+        out.append(l).append('\n')
+        i++
+    }
+    if (defaults.isNotEmpty()) {
+        out.append(defaults.joinToString("\n") { "const __NoxDefault = $it;" }).append('\n')
+    }
+    return out.toString().trimEnd()
+}
+
+private fun escapeForScriptTag(src: String): String =
+    src.replace(Regex("(?i)</script"), "<\\/script").replace("<!--", "<\\!--")
+
+private fun reactPreviewHtml(src: String, name: String): String {
+    val tsx = name.trim().lowercase().endsWith(".tsx") || name.contains("tsx", true)
+    val normalized = normalizeJsxSource(src)
+    val safe = escapeForScriptTag(normalized)
+    val filename = if (tsx) "component.tsx" else "component.jsx"
+    val presets = "[['react'], ['typescript', { isTSX: true, allExtensions: true }]]"
+    return """<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;min-height:100%;background:#0b0e17;color:#eef2fa;font-family:system-ui,-apple-system,'Noto Sans KR',sans-serif}
+#root{min-height:100vh}
+#nox-banner{position:fixed;left:10px;right:10px;bottom:10px;padding:10px 12px;border-radius:12px;background:#3a1f24;color:#ffd7d7;font:12px/1.5 monospace;white-space:pre-wrap;z-index:9999;display:none}
+.nox-offline{padding:24px;font:14px/1.6 system-ui;color:#a0a0a8}
+</style></head><body>
+<div id="root"></div>
+<div id="nox-banner"></div>
+<script type="text/plain" id="nox-source">$safe</script>
+<script>
+(function(){
+  function banner(msg){ var b=document.getElementById('nox-banner'); b.style.display='block'; b.textContent=msg; }
+  function loadOne(urls, idx, done){
+    if (idx >= urls.length) { done(false); return; }
+    var s = document.createElement('script');
+    s.src = urls[idx];
+    s.onload = function(){ done(true); };
+    s.onerror = function(){ s.remove(); loadOne(urls, idx + 1, done); };
+    document.head.appendChild(s);
+  }
+  function showOffline(){
+    banner('React 미리보기를 실행하려면 인터넷으로 React 18 CDN(unpkg / jsdelivr)을 한 번 불러와야 해요. 오프라인이라면 코드 탭에서 코드를 복사해 쓰세요.');
+    var r = document.getElementById('root');
+    if (r) r.innerHTML = '<div class="nox-offline">React 라이브러리를 불러오지 못했어요. 새로고침을 눌러 다시 시도하거나 코드 탭에서 복사하세요.</div>';
+  }
+  loadOne(['$REACT_CDN', '$REACT_CDN_FALLBACK'], 0, function(ok1){
+    if (!ok1) { showOffline(); return; }
+    loadOne(['$REACT_DOM_CDN', '$REACT_DOM_CDN_FALLBACK'], 0, function(ok2){
+      if (!ok2) { showOffline(); return; }
+      loadOne(['$BABEL_CDN', '$BABEL_CDN_FALLBACK'], 0, function(ok3){
+        if (!ok3) { showOffline(); return; }
+        runApp();
+      });
+    });
+  });
+  function runApp(){
+    try {
+      var src = document.getElementById('nox-source').textContent;
+      var out = Babel.transform(src, { presets: $presets, filename: '$filename' }).code;
+      out += '\n;(function(){ var C = (typeof __NoxDefault !== "undefined") ? __NoxDefault : (typeof App !== "undefined") ? App : null; if (!C) { throw new Error("내보낼 React 컴포넌트를 찾지 못했어요 (export default 또는 App 필요)"); } var el = document.getElementById("root"); ReactDOM.createRoot(el).render(React.createElement(C)); })();';
+      var s = document.createElement('script');
+      s.textContent = out;
+      document.body.appendChild(s);
+    } catch (e) {
+      banner('React 변환 오류: ' + (e && e.message ? e.message : e));
+      document.getElementById('root').innerHTML = '<div class="nox-offline">코드를 실행하지 못했어요. 코드 탭에서 확인하세요.</div>';
+    }
+  }
+  window.addEventListener('error', function(e){ if (e && e.message) banner('JS 오류: ' + e.message); });
+})();
+</script>
+</body></html>"""
+}
