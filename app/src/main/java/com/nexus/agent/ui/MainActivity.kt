@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
+import com.nexus.agent.data.ChatSession
 import com.nexus.agent.voice.SpeechInput
 import com.nexus.agent.voice.SpeechTuning
 
@@ -330,6 +331,10 @@ fun NexusRoot(activity: MainActivity) {
                 onSelect = { session ->
                     closeIfNarrow()
                     openSessionFromList(app, session, go)
+                    // 일반·코딩·학습 등 홈 채팅 세션은 어느 화면에서 눌러도 바로 홈 채팅으로 전환해 보여 준다
+                    if (session.mode != ChatSession.MODE_IMAGE && session.mode != ChatSession.MODE_VIDEO && session.mode != ChatSession.MODE_TEAM) {
+                        screen = Screen.HOME
+                    }
                 },
                 onDelete = { id -> app.agent.deleteSession(id) },
                 onOpen = { target ->
