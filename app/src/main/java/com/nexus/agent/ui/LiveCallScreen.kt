@@ -97,6 +97,8 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
     val partial by activity.partial
     val level by activity.level
     val speaking by app.speaker.speaking.collectAsState()
+    // 1.0.31 — ElevenLabs 호출이 실패해 기기 기본 TTS 로 폴백되면 통화 화면 상태 줄에 원인을 바로 보여 준다
+    val speakerError by app.speaker.lastError.collectAsState()
     val muted by activity.callMuted
     val notice by activity.callNotice
     var cameraOn by remember { mutableStateOf(false) }
@@ -358,6 +360,18 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth().heightIn(min = if (cameraActive) 0.dp else 54.dp),
+                )
+            }
+            if (speakerError.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    speakerError,
+                    color = NexusColors.Amber,
+                    fontSize = 11.5.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (cameraNotice.isNotBlank()) {

@@ -48,6 +48,15 @@ object VoiceTuning {
     const val MAX_CHUNK_CHARS = 220
 
     /**
+     * 1.0.31 — ElevenLabs v3 이상에서 오디오 태그([laughs]·[sighs]·[excited] …)의 감정 맥락이
+     * 문장마다 끊기지 않도록 크게 묶어 요청·재생하는 최대 글자 수.
+     */
+    const val AUDIO_TAG_CHUNK_CHARS = 1500
+
+    /** 1.0.31 — ElevenLabs v3 이상 요청의 `voice_settings.stability` (0.0 = Creative/Expressive, 오디오 태그 최대 반영) */
+    const val ELEVEN_V3_STABILITY = 0.0
+
+    /**
      * 1.0.29 — 마지막 문장 재생이 끝난 뒤 마이크·오디오 포커스가 바로 덮치지 않도록 기다리는 여유 시간.
      * ElevenLabs/Typecast 재생 완료 → onDone → afterSpeech → 재듣기 전환 사이에 이만큼 두어
      * 끝 음절(약 0.2초)이 잘리지 않게 한다.
@@ -128,7 +137,7 @@ object VoiceTuning {
      * 긴 글을 문장 단위로 쪼갠다. 마침표·물음표·느낌표·줄바꿈에서 끊고,
      * 한 덩어리가 [maxLen] 을 넘으면 공백/경계에서 더 나눈다.
      */
-    fun splitSentences(text: String, maxLen: Int = MAX_CHUNK_CHARS): List<String> {
+    fun splitSentences(text: String, maxLen: Int = MAX_CHUNK_CHARS, merge: Boolean = false): List<String> {
         val t = text.trim()
         if (t.isEmpty()) return emptyList()
         val pieces = mutableListOf<String>()
@@ -145,6 +154,29 @@ object VoiceTuning {
         }
         if (cur.isNotBlank()) pieces += cur.toString().trim()
         val out = mutableListOf<String>()
+        if (merge) {
+            // 1.0.31 — v3 오디오 태그 감정 맥락 유지를 위해 문장을 maxLen 안에서 다시 크게 묶는다
+            val joined = StringBuilder()
+            fun flush() {
+                if (joined.isNotBlank()) out += joined.toString().trim()
+                joined.clear()
+            }
+            for (p in pieces) {
+                var rest = p
+                while (rest.length > maxLen) {
+                    flush()
+                    val cut = rest.lastIndexOf(' ', maxLen).takeIf { it > maxLen / 3 } ?: maxLen
+                    out += rest.substring(0, cut).trim()
+                    rest = rest.substring(cut).trim()
+                }
+                if (rest.isEmpty()) continue
+                if (joined.isNotEmpty() && joined.length + 1 + rest.length > maxLen) flush()
+                if (joined.isNotEmpty()) joined.append(' ')
+                joined.append(rest)
+            }
+            flush()
+            return out.filter { it.isNotBlank() }
+        }
         for (p in pieces) {
             var rest = p
             while (rest.length > maxLen) {
@@ -168,41 +200,57 @@ object VoiceTuning {
     )
     private val TTS_SCRIPT_OPEN = Regex("\\[\\s*tts_script\\s*\\]", RegexOption.IGNORE_CASE)
     private val TTS_SCRIPT_CLOSE = Regex("\\[\\s*/\\s*tts_script\\s*\\]", RegexOption.IGNORE_CASE)
-    private val AUDIO_TAG = Regex("\\[[^\\[\\]]*\\]")
+
+    /**
+     * 1.0.31 — 오디오 태그는 영문 소문자·밑줄 3~20자(`[laughs]`, `[sighs]`, `[excited]`, `[curious]`, `[whispers]` …)만.
+     * `[1]`·`[2]` 숫자 출처나 `[독서감상문]` 한글 대괄호, `[Note]` 같은 대문자 토큰은 절대 건드리지 않는다.
+     */
+    private val AUDIO_TAG = Regex("\\[[ \\t]*[a-z_]{3,20}[ \\t]*\\]")
+
+    private fun tidyText(s: String): String = s
+        .replace(Regex("[ \\t]+"), " ")
+        .replace(Regex(" ?\\n ?"), "\n")
+        .replace(Regex("\\n{3,}"), "\n\n")
+        .trim()
 
     /**
      * 1.0.29 — AI 응답을 화면용 본문([displayText])과 음성 읽기용 대본([ttsScript])으로 분리한다.
      *  - `[tts_script]...[/tts_script]` 블록은 본문에서 완전히 제거한다(채팅에 절대 노출하지 않는다).
      *  - 닫는 태그가 없거나 `[/tts_script]` 가 잘린 미완성 블록도 여는 태그 뒤 전부를 대본으로 본다.
      *  - 블록이 없으면 본문을 그대로 돌려주고, 대본은 본문으로 폴백한다.
+     *  - 1.0.31 — 모델이 본문에 직접 쓴 `[laughs]`·`[curious]` 같은 오디오 태그는 화면 표시용
+     *    [displayText] 에서 **무조건 제거**한다(단 `[1]`·`[2]` 출처와 `[독서감상문]` 한글 대괄호는 유지).
+     *    반대로 [ttsScript] 에서는 `[tts_script]` 안의 태그든 본문에 있던 태그든 그대로 살려
+     *    ElevenLabs v3 감정 연기가 먹히게 한다(v2 이하·기기 TTS 는 Speaker.say 의 cleanText 가 지운다).
      */
     fun splitDisplayAndScript(rawText: String): DisplayAndSpeech {
         val raw = rawText ?: ""
         val scripts = mutableListOf<String>()
         // 1) 닫힌 블록을 모두 걷어 내고 내부 대본을 모은다
-        var display = TTS_SCRIPT_BLOCK.replace(raw) { m ->
+        var body = TTS_SCRIPT_BLOCK.replace(raw) { m ->
             val body = m.groupValues[1].trim()
             if (body.isNotEmpty()) scripts += body
             " "
         }
         // 2) 닫는 태그가 없는 미완성(스트리밍·잘림) 블록: 여는 태그 뒤 전부를 대본으로 본다
-        TTS_SCRIPT_OPEN.find(display)?.let { m ->
-            val rest = display.substring(m.range.last + 1)
-            val body = TTS_SCRIPT_CLOSE.replace(rest, " ").trim()
-            if (body.isNotEmpty()) scripts += body
-            display = display.substring(0, m.range.first)
+        TTS_SCRIPT_OPEN.find(body)?.let { m ->
+            val rest = body.substring(m.range.last + 1)
+            val tail = TTS_SCRIPT_CLOSE.replace(rest, " ").trim()
+            if (tail.isNotEmpty()) scripts += tail
+            body = body.substring(0, m.range.first)
         }
         // 3) 짝 없는 닫는 태그·남은 태그 표시 제거 + 빈 줄 정리
-        display = TTS_SCRIPT_CLOSE.replace(display, " ")
-        display = TTS_SCRIPT_OPEN.replace(display, " ")
-        display = display
-            .replace(Regex("[ \\t]+"), " ")
-            .replace(Regex(" ?\\n ?"), "\n")
-            .replace(Regex("\\n{3,}"), "\n\n")
-            .trim()
+        body = TTS_SCRIPT_CLOSE.replace(body, " ")
+        body = TTS_SCRIPT_OPEN.replace(body, " ")
+        body = tidyText(body)
         var script = scripts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        // 대본이 비면 본문을 대본으로 폴백하되, 이때도 본문에 있던 오디오 태그는 살려 둔다
+        if (script.isEmpty()) script = body
+        var display = body
+        // 대본 블록만 있고 본문이 비면 대본으로 빈 말풍선을 막는다
         if (display.isEmpty() && script.isNotEmpty()) display = script
-        if (script.isEmpty()) script = display
+        // 1.0.31 — 화면 표시용 본문에서만 오디오 태그를 모두 지운다([1]·[독서감상문] 등은 유지)
+        display = tidyText(stripAudioTags(display))
         return DisplayAndSpeech(display, script)
     }
 
@@ -221,8 +269,26 @@ object VoiceTuning {
         return major >= 3
     }
 
-    /** `[laughs]` 같은 대괄호 오디오 태그를 모두 지운다 */
+    /**
+     * 1.0.31 — `[laughs]`·`[sighs]`·`[excited]`·`[curious]`·`[whispers]`·`[warmly]`·`[chuckles]`·`[gasp]` 같은
+     * 영문 소문자 오디오 태그만 지운다. `[1]`·`[2]` 숫자 출처, `[독서감상문]` 한글 대괄호, `[Note]` 대문자 토큰은 그대로 둔다.
+     */
     fun stripAudioTags(text: String): String = text.replace(AUDIO_TAG, " ")
+
+    /**
+     * 1.0.31 — ElevenLabs TTS 요청 JSON 본문.
+     *  - v3 이상([supportsAudioTags] true)이면 `voice_settings: {"stability": 0.0}`(Creative/Expressive 모드)만 넣어
+     *    `[laughs]`·`[sighs]`·`[excited]` 같은 오디오 태그가 강하게 살아나게 한다.
+     *    ElevenLabs v3 는 `voice_settings` 에 `stability` 외 필드(style·similarity_boost 등)를 넣으면 400 오류를 낸다.
+     *  - v2 이하 모델에는 `voice_settings` 를 넣지 않는다.
+     */
+    fun elevenRequestBody(text: String, modelId: String): JSONObject {
+        val body = JSONObject().put("text", text.take(2500)).put("model_id", modelId)
+        if (supportsAudioTags("elevenlabs", modelId)) {
+            body.put("voice_settings", JSONObject().put("stability", ELEVEN_V3_STABILITY))
+        }
+        return body
+    }
 
     /**
      * 1.0.29 — 읽을 글 정리.
@@ -308,7 +374,13 @@ class Speaker(private val app: NexusApp) {
         val t = VoiceTuning.cleanText(text, keepAudioTags)
         if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
         if (flush) stop()
-        val chunks = VoiceTuning.splitSentences(t).ifEmpty { listOf(t) }
+        // 1.0.31 — v3 이상(keepAudioTags)일 때는 문장마다 쪼개지 않고 maxLen=1500 으로 크게 묶어
+        // [laughs]·[sighs] 같은 감정 태그의 맥락이 문장 사이에서 끊기지 않게 한 흐름으로 생성·재생한다
+        val chunks = VoiceTuning.splitSentences(
+            t,
+            maxLen = if (keepAudioTags) VoiceTuning.AUDIO_TAG_CHUNK_CHARS else VoiceTuning.MAX_CHUNK_CHARS,
+            merge = keepAudioTags,
+        ).ifEmpty { listOf(t) }
         when {
             useEleven -> speakEleven(chunks, key!!, s.elevenVoiceId, model, onDone)
             s.ttsEngine == "typecast" -> {
@@ -350,7 +422,8 @@ class Speaker(private val app: NexusApp) {
     }
 
     private suspend fun fetchEleven(text: String, key: String, voiceId: String, modelId: String): ByteArray {
-        val body = JSONObject().put("text", text.take(2500)).put("model_id", modelId)
+        // 1.0.31 — v3 이상이면 voice_settings.stability=0.0(Creative/Expressive)을 함께 보내 오디오 태그가 강하게 살아나게 한다
+        val body = VoiceTuning.elevenRequestBody(text, modelId)
         val req = Request.Builder()
             .url(VoiceTuning.elevenUrl(voiceId, modelId = modelId))
             .header("xi-api-key", key)
@@ -494,12 +567,13 @@ class Speaker(private val app: NexusApp) {
                         true
                     }
                     prepare()
-                    // 1.0.29 — ElevenLabs 등 API 음성에도 설정 속도를 반영 (기기 호환성 보호를 위해 runCatching)
+                    _speaking.value = true
+                    start()
+                    // 1.0.31 — 일부 삼성/안드로이드 기기에서는 prepare() 뒤 start() 전에 playbackParams 를 넣으면
+                    // 무시되거나 IllegalStateException 이 나므로 start() 직후에 적용한다 (기기 호환성 보호를 위해 runCatching)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(speed - 1f) > 0.01f) {
                         runCatching { playbackParams = playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
                     }
-                    _speaking.value = true
-                    start()
                 }
             }.onFailure {
                 finishRunnable?.let { main.removeCallbacks(it) }

@@ -1543,18 +1543,21 @@ class AgentEngine(private val app: NexusApp) {
                     parseFails = 0
                     warnings.clear()
                     val head = actions.first()
-                    if (head.progress.isNotBlank()) progress = head.progress
-                    if (head.summary.isNotBlank()) requestSummary = head.summary.take(160)
+                    // 1.0.31 — 모델이 thought·progress·summary 에 오디오 태그([laughs] 등)를 써도 화면에는 노출하지 않는다
+                    fun plainUi(s: String): String = VoiceTuning.stripAudioTags(s).replace(Regex("\\s+"), " ").trim()
+                    if (head.progress.isNotBlank()) progress = plainUi(head.progress)
+                    if (head.summary.isNotBlank()) requestSummary = plainUi(head.summary).take(160)
                     val headMood = Prompt.moodOf(head.mood)
+                    val headThought = plainUi(head.thought)
                     set {
                         it.copy(
-                            status = head.thought.ifBlank { head.name }.take(160), progress = progress,
-                            thought = head.thought.take(240), requestSummary = requestSummary,
+                            status = headThought.ifBlank { head.name }.take(160), progress = progress,
+                            thought = headThought.take(240), requestSummary = requestSummary,
                             stageMood = headMood ?: Mood.FOCUSED,
                         )
                     }
-                    if (app.settings.voiceFeedback == "progress" && head.thought.isNotBlank() && head.name !in setOf("done", "fail")) {
-                        app.speaker.say(head.thought.take(60), flush = true)
+                    if (app.settings.voiceFeedback == "progress" && headThought.isNotBlank() && head.name !in setOf("done", "fail")) {
+                        app.speaker.say(headThought.take(60), flush = true)
                     }
 
                     // 4) 실행 — 묶음이면 순서대로. 실패·종료·큰 화면 변화가 있으면 남은 묶음은 멈추고 새 화면을 다시 묻는다.
@@ -1616,7 +1619,7 @@ class AgentEngine(private val app: NexusApp) {
                             }
                         }
 
-                        val log = StepLog(logN, action.thought, action.name, action.args.toString(), obs, modelLabel, if (i == 0) reply.ms else 0L, result.ok)
+                        val log = StepLog(logN, VoiceTuning.stripAudioTags(action.thought).trim(), action.name, action.args.toString(), obs, modelLabel, if (i == 0) reply.ms else 0L, result.ok)
                         steps += log
                         publishSteps(steps)
                         if (!result.ok && !result.terminal) set { it.copy(stageMood = Mood.CAUTIOUS) }
