@@ -8,6 +8,7 @@ import com.nexus.agent.agent.BackgroundWebEngine
 import com.nexus.agent.agent.VideoRouter
 import com.nexus.agent.agent.ZhipuVideoClient
 import com.nexus.agent.ai.ImageRouter
+import com.nexus.agent.ai.LocalLlmClient
 import com.nexus.agent.ai.ModelCatalog
 import com.nexus.agent.ai.ModelRouter
 import com.nexus.agent.ai.NanoBananaClient
@@ -15,6 +16,7 @@ import com.nexus.agent.data.ChatSessionStore
 import com.nexus.agent.data.GemStore
 import com.nexus.agent.data.HistoryStore
 import com.nexus.agent.data.LibraryStore
+import com.nexus.agent.data.LocalModelStore
 import com.nexus.agent.data.MemoryStore
 import com.nexus.agent.data.PluginStore
 import com.nexus.agent.data.ProjectStore
@@ -65,6 +67,10 @@ class NexusApp : Application() {
     lateinit var memory: MemoryStore; private set
     lateinit var catalog: ModelCatalog; private set
     lateinit var router: ModelRouter; private set
+    /** 1.0.40 — 온디바이스 로컬 AI 모델 저장소(filesDir/local_models) */
+    lateinit var localModels: LocalModelStore; private set
+    /** 1.0.40 — 온디바이스 로컬 AI 추론 클라이언트 (MediaPipe tasks-genai) */
+    lateinit var localLlm: LocalLlmClient; private set
     lateinit var speaker: Speaker; private set
     lateinit var agent: AgentEngine; private set
     lateinit var sync: FirebaseSync; private set
@@ -101,6 +107,8 @@ class NexusApp : Application() {
         history = HistoryStore(this)
         sessionStore = ChatSessionStore(this)
         memory = MemoryStore(this)
+        localModels = LocalModelStore(this)
+        localLlm = LocalLlmClient(this)
         catalog = ModelCatalog(this)
         router = ModelRouter(this)
         speaker = Speaker(this)

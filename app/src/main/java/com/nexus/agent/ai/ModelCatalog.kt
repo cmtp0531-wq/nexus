@@ -10,12 +10,18 @@ class ModelCatalog(private val app: NexusApp) {
     private val gemini by lazy { GeminiClient(app.http) }
     private val openai by lazy { OpenAiClient(app.http) }
 
-    fun clientFor(p: Provider): LlmClient = if (p.kind == ApiKind.GEMINI) gemini else openai
+    fun clientFor(p: Provider): LlmClient = when {
+        // 1.0.40 — 온디바이스 로컬 AI 는 MediaPipe tasks-genai 로 직접 추론한다
+        p.id == Providers.LOCAL_ONDEVICE_ID -> app.localLlm
+        p.kind == ApiKind.GEMINI -> gemini
+        else -> openai
+    }
 
     // 1.0.19 — 성능: 제공업체 목록·모델 목록·라벨을 화면을 다시 그릴 때마다 새로 만들거나 JSON 파싱하지 않도록 캐시한다.
     @Volatile private var providersCache: List<Provider>? = null
     @Volatile private var providersCustomKey: List<CustomProvider>? = null
     @Volatile private var providersAccount: String = "\u0000"
+    @Volatile private var providersLocalVersion: Int = -1
     private val providerById = HashMap<String, Provider>()
     private val modelsCache = HashMap<String, List<ModelInfo>>()
     @Volatile private var modelsVersion: Int = -1
@@ -24,12 +30,17 @@ class ModelCatalog(private val app: NexusApp) {
     fun allProviders(): List<Provider> {
         val custom = app.settings.customProviders
         val acc = runCatching { accountId() }.getOrDefault("")
+        val localVer = app.localModels.version.value
         val c = providersCache
-        if (c != null && custom == providersCustomKey && acc == providersAccount) return c
-        val list = Providers.presets.map { resolvePlaceholders(it) } + custom.map { it.toProvider() }
+        if (c != null && custom == providersCustomKey && acc == providersAccount && localVer == providersLocalVersion) return c
+        // 1.0.40 — 온디바이스 로컬 AI 는 설치된 모델이 없어도 항상 목록에 보여 주고(카드에서 설치 안내),
+        // 실제 라우팅 가능 여부는 hasKey() 가 모델 파일 존재로 판단한다.
+        val list = listOf(Providers.localOnDeviceProvider(app.localModels.modelInfos())) +
+            Providers.presets.map { resolvePlaceholders(it) } + custom.map { it.toProvider() }
         providersCache = list
         providersCustomKey = custom
         providersAccount = acc
+        providersLocalVersion = localVer
         synchronized(providerById) {
             providerById.clear()
             list.forEach { providerById[it.id] = it }
@@ -60,7 +71,10 @@ class ModelCatalog(private val app: NexusApp) {
 
     fun setAccountId(id: String?) = app.secure.put(CF_ACCOUNT_KEY, id)
 
-    fun hasKey(p: Provider): Boolean = !p.needsKey || app.secure.has("key_${p.id}")
+    fun hasKey(p: Provider): Boolean = if (p.id == Providers.LOCAL_ONDEVICE_ID) {
+        // 1.0.40 — 온디바이스는 API 키 대신 "실행할 모델 파일이 준비됐는지"로 사용 가능을 판단한다
+        app.localModels.resolveReadyFile(app.settings.localModelPath, app.settings.localModelName) != null
+    } else !p.needsKey || app.secure.has("key_${p.id}")
 
     /** 설정(카탈로그)이 바뀌면 모델·라벨 캐시를 한 번만 비운다. */
     private fun ensureModelsFresh() {
@@ -73,6 +87,8 @@ class ModelCatalog(private val app: NexusApp) {
     /** 화면에 보여 줄 모델 목록: 불러온 목록이 있으면 그것, 없으면 기본 목록 */
     fun models(providerId: String): List<ModelInfo> {
         val p = provider(providerId) ?: return emptyList()
+        // 1.0.40 — 온디바이스 로컬 모델은 지금 기기에 설치된 파일을 매번 새로 읽는다
+        if (providerId == Providers.LOCAL_ONDEVICE_ID) return app.localModels.modelInfos()
         ensureModelsFresh()
         synchronized(modelsCache) {
             modelsCache[providerId]?.let { return it }
@@ -96,6 +112,7 @@ class ModelCatalog(private val app: NexusApp) {
     /** 제공업체 API 에서 최신 모델 목록을 받아 저장한다. */
     suspend fun refresh(providerId: String): List<ModelInfo> {
         val p = provider(providerId) ?: throw IllegalArgumentException("알 수 없는 제공업체")
+        if (providerId == Providers.LOCAL_ONDEVICE_ID) return app.localModels.modelInfos()
         if (p.baseUrl.contains(Providers.CLOUDFLARE_ACCOUNT_PLACEHOLDER)) {
             throw IllegalArgumentException("Cloudflare 계정 ID를 먼저 입력해야 최신 목록을 불러올 수 있습니다")
         }

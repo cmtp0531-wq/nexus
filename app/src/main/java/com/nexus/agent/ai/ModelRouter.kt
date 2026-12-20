@@ -155,9 +155,11 @@ class ModelRouter(private val app: NexusApp) {
         val p = app.catalog.provider(item.providerId) ?: return Attempt.Fail("${item.modelId}: 제공업체 없음")
         _active.value = app.catalog.labelFor(item)
         val t0 = System.currentTimeMillis()
+        // 1.0.40 — 온디바이스 로컬 AI 는 첫 모델 로드·생성이 느려서 타임아웃을 넉넉히 준다
+        val effTimeoutMs = if (item.providerId == Providers.LOCAL_ONDEVICE_ID) LocalLlmClient.localTimeout(timeoutMs) else timeoutMs
         return try {
             val req = build(item)
-            val text = withTimeout(timeoutMs) {
+            val text = withTimeout(effTimeoutMs) {
                 app.catalog.clientFor(p).complete(p, app.catalog.keyFor(p.id), item.modelId, req)
             }
             val ms = System.currentTimeMillis() - t0
@@ -167,7 +169,7 @@ class ModelRouter(private val app: NexusApp) {
         } catch (e: TimeoutCancellationException) {
             // 바깥 작업 자체가 끝난 경우라면 그대로 취소를 전달한다
             currentCoroutineContext().ensureActive()
-            val msg = "응답이 ${timeoutMs / 1000}초 넘게 없음"
+            val msg = "응답이 ${effTimeoutMs / 1000}초 넘게 없음"
             markFail(item, ErrType.NETWORK, msg, 20_000L)
             Attempt.Fail("${item.modelId}: $msg")
         } catch (e: CancellationException) {
@@ -301,7 +303,8 @@ class ModelRouter(private val app: NexusApp) {
      * 실제 요청에서 0.2~0.8초쯤 줄어든다.
      */
     fun prewarm() {
-        val hosts = candidates().take(2).mapNotNull { app.catalog.provider(it.providerId)?.baseUrl }.distinct()
+        val hosts = candidates().take(2).mapNotNull { app.catalog.provider(it.providerId)?.baseUrl }
+            .filter { it.startsWith("http") }.distinct()
         if (hosts.isEmpty()) return
         app.appScope.launch(Dispatchers.IO) {
             hosts.forEach { url ->

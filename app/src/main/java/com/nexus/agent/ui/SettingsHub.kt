@@ -90,6 +90,13 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             else -> "자동 · ${n}개"
         }
     }
+    // 1.0.40 — 로컬 AI(온디바이스 모델 · PC Ollama/LM Studio) 요약
+    val localModelVer by app.localModels.version.collectAsState()
+    val localSummary = remember(ver, keyVer, localModelVer) {
+        val on = app.settings.localModelName.trim().takeIf { it.isNotEmpty() }?.take(14) ?: "미설치"
+        val pc = app.settings.customProviders.count { it.name.startsWith("PC ") }
+        "온디바이스 $on" + if (pc > 0) " · PC ${pc}개" else " · PC 없음"
+    }
     val voiceSummary = remember(ver) {
         when (app.settings.ttsEngine) {
             "elevenlabs" -> "ElevenLabs"
@@ -730,6 +737,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             GroupBox {
                 GroupRow(Glyph.WAVE, NexusColors.Amber, "에이전트 이름·성격·음성", "${app.settings.agentNameOr()} · ${app.settings.personalityLabel()}") { go(Screen.PREFS) }
                 GroupRow(Glyph.SPARKLE, NexusColors.Accent, "AI 엔진", engine) { go(Screen.MODELS) }
+                GroupRow(Glyph.DOWNLOAD, NexusColors.Cyan, "로컬 AI (온디바이스 · PC)", localSummary) { go(Screen.MODELS) }
                 GroupRow(Glyph.CLOUD, NexusColors.Cyan, "구글 계정 · 동기화 · 원격 제어",
                     when {
                         account == null -> "로그인 필요"

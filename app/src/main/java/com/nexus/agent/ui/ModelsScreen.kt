@@ -2,6 +2,8 @@ package com.nexus.agent.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +33,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -57,16 +60,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.ai.ChainItem
 import com.nexus.agent.ai.CustomProvider
+import com.nexus.agent.ai.LocalAiPresets
 import com.nexus.agent.ai.ModelInfo
 import com.nexus.agent.ai.ModelSkills
 import com.nexus.agent.ai.ModelStatus
 import com.nexus.agent.ai.Provider
 import com.nexus.agent.ai.Providers
+import com.nexus.agent.data.LocalModelStore
 import com.nexus.agent.data.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * 1.0.19 — 설정(모델) 화면 렉 제거:
@@ -90,7 +96,8 @@ fun ModelsScreen(activity: MainActivity) {
     val routingMode = remember(ver) { s.routingMode }
     val singleModelKey = remember(ver) { s.singleModelKey }
     val chain = remember(ver, routingMode, singleModelKey) { s.chain }
-    val providers = remember(ver, keyVer) { app.catalog.allProviders() }
+    // 1.0.40 — 온디바이스 로컬 AI 는 아래 전용 카드에서 다루므로 일반 API 키 카드 목록에서는 뺀다
+    val providers = remember(ver, keyVer) { app.catalog.allProviders().filter { it.id != Providers.LOCAL_ONDEVICE_ID } }
     val labels = remember(ver, keyVer, chain, routingMode, singleModelKey) { chain.associate { it.key to app.catalog.labelFor(it) } }
     val providerHasKey = remember(providers, ver, keyVer) { providers.associate { it.id to app.catalog.hasKey(it) } }
     val usage = remember(ver, chain) { chain.associate { it.key to s.usageToday(it.key) } }
@@ -100,6 +107,8 @@ fun ModelsScreen(activity: MainActivity) {
         item(key = "title") {
             ScreenTitle("AI 엔진", "여러 무료 AI 를 묶어서 씁니다. 한 곳이 한도에 걸리면 이어서 다음 모델이 맡습니다.")
         }
+        item(key = "local-ondevice") { LocalOnDeviceCard(activity) }
+        item(key = "pc-local-ai") { PcLocalAiCard(activity) }
         item(key = "info") { FreeInfoCard() }
         item(key = "mode") {
             SectionCard("작동 방식") {
@@ -468,6 +477,303 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
             )
             Spacer(Modifier.width(8.dp))
             OutlinedButton(enabled = manual.isNotBlank(), onClick = { onAddManual(manual.trim()); manual = "" }) { Text("순서에 추가") }
+        }
+    }
+}
+
+/**
+ * 1.0.40 — 온디바이스 로컬 AI 카드.
+ *  - 기기 안의 .task/.litertlm/.bin 모델을 [파일 선택](SAF)으로 가져오거나 추천 모델을 원클릭 다운로드
+ *  - 다운로드 진행률 % 바 · [취소] · [삭제]
+ *  - 고른 모델은 [저장]을 눌러야 settings.localModelPath/localModelName 과 모델 순서(체인)에 반영된다
+ */
+@Composable
+private fun LocalOnDeviceCard(activity: MainActivity) {
+    val app = activity.app
+    val scope = rememberCoroutineScope()
+    val ver by app.settings.version.collectAsState()
+    val modelVer by app.localModels.version.collectAsState()
+    val dl by app.localModels.download.collectAsState()
+
+    val savedPath = remember(ver) { app.settings.localModelPath }
+    val savedName = remember(ver) { app.settings.localModelName }
+    val installed = remember(modelVer, ver) { app.localModels.installedFiles() }
+    var selectedPath by remember(savedPath, modelVer) { mutableStateOf(savedPath) }
+    var selectedName by remember(savedName, modelVer) { mutableStateOf(savedName) }
+    var saveFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(saveFlash) {
+        if (saveFlash) { delay(2600); saveFlash = false }
+    }
+
+    // [파일 선택] — SAF 로 기기 어디서든 모델 파일을 골라 앱 내부 local_models/ 로 복사한다
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                activity.toast("파일을 복사하는 중…")
+                val f = app.localModels.importFromUri(uri)
+                if (f != null) {
+                    selectedPath = f.absolutePath
+                    selectedName = app.localModels.labelFor(f)
+                    activity.toast("모델 파일을 불러왔어요. [저장]을 눌러 적용하세요.")
+                } else {
+                    activity.toast("불러오지 못했어요. .task / .litertlm / .bin 파일인지, 크기가 1MB 이상인지 확인하세요.")
+                }
+            }
+        }
+    }
+
+    // 다운로드가 끝나면 자동으로 그 모델을 선택해 [저장]만 누르면 되게 한다
+    LaunchedEffect(dl?.status, dl?.presetId) {
+        val d = dl
+        if (d != null && d.status == LocalModelStore.STATUS_DONE) {
+            val p = LocalModelStore.presetById(d.presetId)
+            if (p != null) {
+                val f = File(app.localModels.dir, p.fileName)
+                if (f.exists()) {
+                    selectedPath = f.absolutePath
+                    selectedName = p.label
+                    activity.toast("${p.label} 다운로드 완료 — [저장]을 눌러 적용하세요.")
+                }
+            }
+        }
+    }
+
+    SectionCard(
+        "온디바이스 로컬 AI",
+        "인터넷·API 키 없이 태블릿 안에서만 모델을 실행합니다(100% 오프라인). MediaPipe LLM Inference용 .task(또는 .litertlm/.bin) 모델을 씁니다. 큰 모델일수록 RAM·저장공간을 많이 쓰고 첫 응답이 느립니다.",
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                savedPath.isNotBlank() && File(savedPath).exists() -> Badge("현재: $savedName · 저장됨", NexusColors.Green)
+                installed.isNotEmpty() -> Badge("설치된 모델 ${installed.size}개 · 아직 저장 안 됨", NexusColors.Amber)
+                else -> Badge("모델 미설치", NexusColors.Dim)
+            }
+            if (saveFlash) Badge("저장됐어요", NexusColors.Green)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ClaudeButton("파일 선택", { picker.launch(arrayOf("*/*")) }, glyph = Glyph.ATTACH, compact = true)
+            ClaudeButton("저장", {
+                if (selectedPath.isNotBlank()) {
+                    val f = File(selectedPath)
+                    val name = selectedName.ifBlank { f.name }
+                    app.settings.localModelPath = f.absolutePath
+                    app.settings.localModelName = name
+                    LocalModelStore.registerChainModel(app.settings, f.name)
+                    app.router.resetCooldowns()
+                    saveFlash = true
+                    activity.toast("저장됐어요")
+                }
+            }, enabled = selectedPath.isNotBlank(), primary = true, glyph = Glyph.CHECK, compact = true)
+            Text(
+                "선택: ${if (selectedPath.isBlank()) "없음" else selectedName.ifBlank { File(selectedPath).name }}",
+                fontSize = 12.sp, color = if (selectedPath.isBlank()) NexusColors.Dim else NexusColors.Cyan, maxLines = 1,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text("추천 경량 모델 (원클릭 다운로드)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text)
+        Spacer(Modifier.height(4.dp))
+        LocalModelStore.CATALOG.forEach { p ->
+            key(p.id) {
+                val target = File(app.localModels.dir, p.fileName)
+                val isInstalled = remember(modelVer, ver) { target.isFile && target.length() >= LocalModelStore.MIN_MODEL_BYTES }
+                val active = dl?.presetId == p.id
+                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(p.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text, modifier = Modifier.weight(1f, fill = false))
+                        if (p.recommended) Badge("추천", NexusColors.Cyan)
+                        if (isInstalled) Badge("다운로드됨", NexusColors.Green)
+                    }
+                    Text(p.note, fontSize = 11.5.sp, color = NexusColors.Dim, lineHeight = 16.sp)
+                    Spacer(Modifier.height(3.dp))
+                    if (p.gated || p.url.isBlank()) {
+                        OutlinedButton(onClick = {
+                            runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.pageUrl))) }
+                        }) { Text("공식 페이지 열기 (로그인 후 다운로드 → 파일 선택)") }
+                    } else if (active && dl?.running == true) {
+                        val d = dl!!
+                        val frac = d.percent / 100f
+                        LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(6.dp))
+                        Spacer(Modifier.height(3.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("${d.percent}% · ${LocalModelStore.formatMb(d.bytes)} / ${LocalModelStore.formatMb(d.total)}", fontSize = 12.sp, color = NexusColors.Cyan)
+                            ClaudeButton("취소", { app.localModels.cancelDownload() }, compact = true, glyph = Glyph.CLOSE)
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ClaudeButton(if (isInstalled) "다시 받기" else "다운로드", {
+                                scope.launch { app.localModels.download(p) }
+                            }, glyph = Glyph.DOWNLOAD, compact = true)
+                            if (isInstalled) {
+                                ClaudeButton("선택", {
+                                    selectedPath = target.absolutePath
+                                    selectedName = p.label
+                                }, compact = true)
+                                ClaudeButton("삭제", {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { app.localModels.delete(p.fileName, app.settings) }
+                                        if (selectedPath == target.absolutePath) { selectedPath = ""; selectedName = "" }
+                                        activity.toast("삭제했어요")
+                                    }
+                                }, compact = true)
+                            }
+                        }
+                        if (active && dl?.status == LocalModelStore.STATUS_ERROR) {
+                            Text("다운로드 실패: ${dl?.error.orEmpty()}", fontSize = 12.sp, color = NexusColors.Red, lineHeight = 16.sp)
+                        } else if (active && dl?.status == LocalModelStore.STATUS_CANCELLED) {
+                            Text("다운로드를 취소했어요.", fontSize = 12.sp, color = NexusColors.Amber)
+                        }
+                    }
+                }
+                HorizontalDivider(color = NexusColors.Line)
+            }
+        }
+
+        if (installed.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("내 기기에 있는 모델", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text)
+            installed.forEach { f ->
+                key(f.absolutePath) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(app.localModels.labelFor(f), fontSize = 13.sp, color = NexusColors.Text, maxLines = 1)
+                            Text("${f.name} · ${LocalModelStore.formatMb(f.length())}", fontSize = 11.5.sp, color = NexusColors.Dim, maxLines = 1)
+                        }
+                        ClaudeButton("사용", {
+                            selectedPath = f.absolutePath
+                            selectedName = app.localModels.labelFor(f)
+                        }, compact = true, primary = selectedPath == f.absolutePath)
+                        ClaudeButton("삭제", {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.localModels.delete(f.name, app.settings) }
+                                if (selectedPath == f.absolutePath) { selectedPath = ""; selectedName = "" }
+                                activity.toast("삭제했어요")
+                            }
+                        }, compact = true)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "모델은 앱 내부 저장소(filesDir/local_models)에만 저장되고 바깥으로 나가지 않습니다. [저장]을 누르면 AI 엔진의 모델 순서에 '온디바이스 로컬 AI'가 추가됩니다 (자동 모드에서는 다른 모델이 실패할 때 이어서 시도하고, '모델 하나만'에서 고르면 로컬만 사용합니다).",
+            fontSize = 11.5.sp, color = NexusColors.Dim, lineHeight = 16.sp,
+        )
+    }
+}
+
+/**
+ * 1.0.40 — PC 로컬 AI (Ollama · LM Studio) 원터치 연동 카드.
+ * 프리셋 칩 → IP/주소 입력 → [연결 테스트 & 모델 불러오기](/v1/models 조회해 모델 자동 등록) → [저장] → 완료 배지.
+ */
+@Composable
+private fun PcLocalAiCard(activity: MainActivity) {
+    val app = activity.app
+    val scope = rememberCoroutineScope()
+    val ver by app.settings.version.collectAsState()
+    var preset by remember { mutableStateOf(LocalAiPresets.OLLAMA) }
+    var address by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var statusOk by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var fetched by remember { mutableStateOf<List<String>>(emptyList()) }
+    var saveFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(saveFlash) {
+        if (saveFlash) { delay(2600); saveFlash = false }
+    }
+    val baseUrl = LocalAiPresets.resolveBaseUrl(address, preset)
+    val savedProvider = remember(ver, baseUrl) { app.settings.customProviders.firstOrNull { it.baseUrl == baseUrl } }
+    val savedChainCount = remember(ver, savedProvider?.id) {
+        val pid = savedProvider?.id ?: return@remember 0
+        app.settings.chain.count { it.providerId == pid }
+    }
+
+    fun register(base: String, ids: List<String>) {
+        if (base.isBlank()) return
+        val id = LocalAiPresets.providerIdFor(base)
+        val name = LocalAiPresets.displayName(preset, base)
+        val cur = app.settings.customProviders
+        val cp = CustomProvider(id, name, base)
+        app.settings.customProviders = if (cur.any { it.id == id }) cur.map { if (it.id == id) cp else it } else cur + cp
+        var chain = app.settings.chain
+        ids.forEach { mid ->
+            if (chain.none { it.providerId == id && it.modelId == mid }) chain = chain + ChainItem(id, mid, Providers.guessVision(id, mid))
+        }
+        app.settings.chain = chain
+        app.router.resetCooldowns()
+    }
+
+    SectionCard(
+        "PC 로컬 AI (Ollama · LM Studio)",
+        "같은 Wi‑Fi 에 있는 PC 의 로컬 AI 서버를 원터치로 연결합니다. 프리셋을 고르고 PC 주소를 넣은 뒤 [연결 테스트 & 모델 불러오기] → 모델 자동 등록 → [저장]. API 키는 필요 없습니다.",
+    ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LocalAiPresets.presets.forEach { pr ->
+                FilterChip(
+                    selected = preset == pr.id,
+                    onClick = { preset = pr.id; status = ""; statusOk = false; fetched = emptyList(); saveFlash = false },
+                    label = { Text(pr.label) },
+                )
+            }
+            FilterChip(
+                selected = preset == LocalAiPresets.CUSTOM,
+                onClick = { preset = LocalAiPresets.CUSTOM; status = ""; statusOk = false; fetched = emptyList(); saveFlash = false },
+                label = { Text("직접 입력") },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it; status = ""; statusOk = false; saveFlash = false },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+            placeholder = { Text(if (preset == LocalAiPresets.CUSTOM) "http://192.168.0.10:8000/v1" else "PC IP 주소 (예: 192.168.0.10) — 포트는 자동") },
+        )
+        if (baseUrl.isNotBlank()) Text("주소: $baseUrl", fontSize = 12.sp, color = NexusColors.Cyan)
+        Text(LocalAiPresets.hintFor(preset), fontSize = 11.5.sp, color = NexusColors.Dim, lineHeight = 16.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ClaudeButton("연결 테스트 & 모델 불러오기", {
+                val base = LocalAiPresets.resolveBaseUrl(address, preset)
+                if (base.isNotBlank()) {
+                    loading = true; status = "연결 확인 중…"; statusOk = false; fetched = emptyList(); saveFlash = false
+                    scope.launch {
+                        try {
+                            val ids = LocalAiPresets.fetchModels(app.http, base)
+                            fetched = ids
+                            register(base, ids) // 조회한 모델을 바로 모델 순서에 자동 등록
+                            statusOk = true
+                            status = "연결 성공 · 모델 ${ids.size}개 자동 등록됨: ${ids.take(5).joinToString(", ")}${if (ids.size > 5) " …" else ""} — [저장]을 눌러 주세요"
+                        } catch (e: Exception) {
+                            statusOk = false
+                            status = LocalAiPresets.failureHint(preset) + " (${e.message ?: e.javaClass.simpleName})"
+                        } finally {
+                            loading = false
+                        }
+                    }
+                }
+            }, enabled = address.isNotBlank() && !loading, primary = true, glyph = Glyph.REFRESH, compact = true)
+            if (loading) CircularProgressIndicator(Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
+            ClaudeButton("저장", {
+                val base = LocalAiPresets.resolveBaseUrl(address, preset)
+                if (base.isNotBlank()) {
+                    register(base, fetched)
+                    saveFlash = true
+                    activity.toast("저장됐어요")
+                }
+            }, enabled = address.isNotBlank(), glyph = Glyph.CHECK, compact = true)
+            if (saveFlash) Badge("저장됐어요", NexusColors.Green)
+        }
+        if (status.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(status, fontSize = 12.sp, color = if (statusOk) NexusColors.Green else NexusColors.Amber, lineHeight = 16.sp)
+        }
+        if (savedProvider != null) {
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Badge("연결됨 · ${savedProvider.name} · 모델 ${savedChainCount}개", NexusColors.Green)
+                Text(savedProvider.baseUrl, fontSize = 11.5.sp, color = NexusColors.Dim)
+            }
         }
     }
 }

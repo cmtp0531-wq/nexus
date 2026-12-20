@@ -81,6 +81,25 @@ object Providers {
     /** Cloudflare Workers AI 주소의 계정 자리표시자 — ModelCatalog 가 사용자 계정 ID 로 바꿔 준다 */
     const val CLOUDFLARE_ACCOUNT_PLACEHOLDER = "{account_id}"
 
+    /** 1.0.40 — 태블릿 온디바이스 로컬 AI 제공업체 ID (API 키 없음 · 모델 파일이 있으면 사용 가능) */
+    const val LOCAL_ONDEVICE_ID = "local-ondevice"
+
+    /**
+     * 1.0.40 — 온디바이스 로컬 AI 제공업체. [models] 는 기기에 설치된 로컬 모델 파일 목록.
+     * ModelCatalog 가 항상 맨 앞에 붙이고, LocalLlmClient 가 실제 추론을 맡는다.
+     */
+    fun localOnDeviceProvider(models: List<ModelInfo>): Provider = Provider(
+        id = LOCAL_ONDEVICE_ID,
+        name = "온디바이스 로컬 AI",
+        kind = ApiKind.OPENAI,
+        baseUrl = "local://ondevice",
+        keyUrl = "",
+        freeNote = "인터넷이나 API 키 없이 태블릿 안에서만 모델을 실행합니다. 'AI 엔진' 화면의 '온디바이스 로컬 AI' 카드에서 .task 모델을 내려받거나 [파일 선택]으로 불러오세요.",
+        defaultModels = models,
+        needsKey = false,
+        custom = false,
+    )
+
     val presets: List<Provider> = listOf(
         Provider(
             id = "gemini",
@@ -498,6 +517,7 @@ object Providers {
 
     /** 이름으로 비전 지원 여부를 추정 (목록 API 가 알려 주지 않을 때) */
     fun guessVision(providerId: String, modelId: String): Boolean {
+        if (providerId == LOCAL_ONDEVICE_ID) return false
         val m = modelId.lowercase()
         if (providerId == "gemini") return m.startsWith("gemini") || m.contains("gemma-3") || m.contains("gemma-4")
         if (m == "openrouter/free") return true

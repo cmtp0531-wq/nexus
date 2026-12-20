@@ -115,6 +115,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // 1.0.40 — 온디바이스 로컬 AI (MediaPipe LLM Inference · .task 모델을 API 키·인터넷 없이 실행)
+    implementation("com.google.mediapipe:tasks-genai:0.10.35")
+
     // 구글 로그인 + 설정·키 동기화 + 기기 간 원격 제어 (Firebase remix-nexus-personal)
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-auth-ktx")

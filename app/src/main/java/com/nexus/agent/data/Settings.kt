@@ -105,6 +105,21 @@ class Settings(context: Context) {
             bump()
         }
 
+    // ───────── 1.0.40: 온디바이스 로컬 AI 모델 ─────────
+
+    /**
+     * 1.0.40 — 태블릿 안에서 돌릴 로컬 모델 파일의 절대 경로 (보통 filesDir/local_models/…task).
+     * 파일 자체는 기기 안에만 있으므로 클라우드 동기화하지 않고 기기별 값으로 둔다.
+     */
+    var localModelPath: String
+        get() = p.getString("local_model_path", "") ?: ""
+        set(v) { p.edit().putString("local_model_path", v.trim()).apply(); bump() }
+
+    /** 1.0.40 — 화면·모델 라벨에 보여 줄 로컬 모델 이름 (추천 모델이면 친근한 이름, 아니면 파일 이름) */
+    var localModelName: String
+        get() = p.getString("local_model_name", "") ?: ""
+        set(v) { p.edit().putString("local_model_name", v.trim().take(120)).apply(); bump() }
+
     // ───────── 에이전트 ─────────
 
     /** AI 에이전트 이름 (기본 "NOX"). 비어 있으면 "NOX" 로 폴백한다. */
