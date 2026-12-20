@@ -34,6 +34,8 @@ data class SettingsSnapshot(
     val elevenVoiceId: String = "",
     val elevenModelId: String = "eleven_flash_v2_5",
     val speechRate: Float = 1.05f,
+    /** 1.0.29 — 앱 전체 글씨 크기 배율 (0.85~1.45) */
+    val fontScale: Float = 1.0f,
     val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
     val personalityCustom: String = "",
     /** 제공업체별 모델 목록 캐시 (providerId -> catalog JSON 문자열) */
@@ -62,6 +64,7 @@ data class SettingsSnapshot(
             .put("elevenVoiceId", elevenVoiceId)
             .put("elevenModelId", elevenModelId)
             .put("speechRate", speechRate.toDouble())
+            .put("fontScale", fontScale.toDouble())
             .put("personalityPreset", personalityPreset)
             .put("personalityCustom", personalityCustom)
             .put("catalogs", cat)
@@ -74,6 +77,7 @@ data class SettingsSnapshot(
         maxSteps = Settings.clampMaxSteps(maxSteps),
         settleMs = Settings.clampSettleMs(settleMs),
         speechRate = speechRate.coerceIn(0.5f, 2.0f),
+        fontScale = Settings.clampFontScale(fontScale),
         chainJson = if (isJsonArray(chainJson)) chainJson else "[]",
         customProvidersJson = if (isJsonArray(customProvidersJson)) customProvidersJson else "[]",
     )
@@ -105,6 +109,7 @@ data class SettingsSnapshot(
                 elevenVoiceId = o.optString("elevenVoiceId", ""),
                 elevenModelId = com.nexus.agent.voice.VoiceTuning.effectiveModel(o.optString("elevenModelId", "")),
                 speechRate = o.optDouble("speechRate", 1.05).toFloat(),
+                fontScale = o.optDouble("fontScale", 1.0).toFloat(),
                 personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
                 personalityCustom = o.optString("personalityCustom", ""),
                 catalogs = cats,

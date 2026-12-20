@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -46,7 +47,10 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -130,9 +134,22 @@ private val shapes = Shapes(
 
 @Composable
 fun NexusTheme(content: @Composable () -> Unit) {
+    // 1.0.29 — 설정의 글씨 크기(fontScale, 0.85~1.45x)를 LocalDensity.fontScale 에 곱해
+    // 채팅·제목·입력창·사이드바·설정·보관함 등 sp 단위 글씨 전체에 즉시 적용한다.
+    val app = LocalContext.current.applicationContext as? com.nexus.agent.NexusApp
+    val settings = app?.settings
+    val settingsVer by (settings?.version ?: kotlinx.coroutines.flow.MutableStateFlow(0)).collectAsState()
+    val fontScale = remember(settingsVer) {
+        settings?.let { com.nexus.agent.data.Settings.clampFontScale(it.fontScale) } ?: 1f
+    }
+    val density = LocalDensity.current
     MaterialTheme(colorScheme = scheme, shapes = shapes) {
         // 배경을 직접 칠한 카드 안에서도 글자가 흰색이 되도록 기본 글자색을 정한다
-        CompositionLocalProvider(LocalContentColor provides NexusColors.Text, content = content)
+        CompositionLocalProvider(
+            LocalContentColor provides NexusColors.Text,
+            LocalDensity provides Density(density.density, density.fontScale * fontScale),
+            content = content,
+        )
     }
 }
 

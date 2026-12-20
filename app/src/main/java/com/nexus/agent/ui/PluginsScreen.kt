@@ -262,7 +262,8 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
                             }
                         }
                     }, compact = true, primary = true, enabled = keyInput.isNotBlank())
-                    if (hasKey && app.secure.has(kn)) {
+                    // 1.0.29 — hasKey 는 keyVer 기준으로 이미 계산해 둔 값이다 (재그리기마다 SecureStore 를 다시 읽지 않는다)
+                    if (hasKey) {
                         Spacer(Modifier.width(4.dp))
                         ClaudeButton("삭제", {
                             scope.launch {

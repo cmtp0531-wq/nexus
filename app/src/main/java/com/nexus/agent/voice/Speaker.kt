@@ -2,6 +2,7 @@ package com.nexus.agent.voice
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -30,6 +31,7 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 /**
  * 1.0.22 — 음성 딜레이 단축 튜닝값 (순수 Kotlin, 단위 테스트 대상).
@@ -44,6 +46,46 @@ object VoiceTuning {
     const val ELEVEN_LEGACY = "eleven_multilingual_v2"
     const val STREAMING_LATENCY = 4
     const val MAX_CHUNK_CHARS = 220
+
+    /**
+     * 1.0.29 — 마지막 문장 재생이 끝난 뒤 마이크·오디오 포커스가 바로 덮치지 않도록 기다리는 여유 시간.
+     * ElevenLabs/Typecast 재생 완료 → onDone → afterSpeech → 재듣기 전환 사이에 이만큼 두어
+     * 끝 음절(약 0.2초)이 잘리지 않게 한다.
+     */
+    const val TAIL_DELAY_MS = 220L
+
+    /** 1.0.29 — API 음성 재생 속도(MediaPlayer playbackParams) 허용 범위 */
+    const val SPEECH_RATE_MIN = 0.6f
+    const val SPEECH_RATE_MAX = 1.8f
+
+    /** 1.0.29 — 통화 중 답변을 말로 읽을 때 최대 글자 수 (문장 경계에서 자른다) */
+    const val VOICE_CALL_MAX_CHARS = 550
+
+    /** 1.0.29 — API 음성 재생에 넣을 재생 속도를 안전 범위로 제한 */
+    fun clampSpeed(speed: Float): Float = speed.coerceIn(SPEECH_RATE_MIN, SPEECH_RATE_MAX)
+
+    private const val SENTENCE_TERMINATORS = ".!?。！？…\n"
+
+    /**
+     * 1.0.29 — 말로 읽을 글을 최대 글자 수 안에서 자연스럽게 자른다.
+     *  - 최대 글자 수 안에 마침표·물음표·느낌표·줄바꿈 같은 문장 끝 경계가 있으면 그 마지막 경계까지만 자른다.
+     *  - 첫 문장부터 너무 길어 경계가 없으면 최대 글자 수 근처의 마지막 공백에서 자른다.
+     *  - 공백조차 없으면 최대 글자 수에서 그대로 자른다.
+     * 원래 [maxChars] 이하이면 앞뒤 공백만 다듬어 그대로 돌려준다.
+     */
+    fun trimForSpeech(text: String, maxChars: Int = VOICE_CALL_MAX_CHARS): String {
+        val t = text.trim()
+        val limit = maxChars.coerceAtLeast(1)
+        if (t.length <= limit) return t
+        val window = t.substring(0, limit)
+        // 너무 앞에서 끊어 짧은 토막만 남기지 않도록, 최대 글자 수의 2/3 이후 경계만 인정한다
+        val minBoundary = (limit * 2) / 3
+        val boundary = window.indexOfLast { it in SENTENCE_TERMINATORS }
+        if (boundary >= minBoundary) return window.substring(0, boundary + 1).trim()
+        val space = window.lastIndexOf(' ')
+        if (space >= minBoundary) return window.substring(0, space).trim()
+        return window.trimEnd()
+    }
 
     /** 설정 모델이 비어 있거나 구형 `eleven_multilingual_v2` 면 저지연 flash 모델로 */
     fun effectiveModel(configured: String): String {
@@ -114,6 +156,88 @@ object VoiceTuning {
         }
         return out.filter { it.isNotBlank() }
     }
+
+    // ─────────── 1.0.29 — 화면용 본문 · 숨은 음성 대본(tts_script) · 오디오 태그 ───────────
+
+    /** [splitDisplayAndScript] 결과: 화면에 보여 줄 본문과 음성으로 읽을 대본 */
+    data class DisplayAndSpeech(val displayText: String, val ttsScript: String)
+
+    private val TTS_SCRIPT_BLOCK = Regex(
+        "\\[\\s*tts_script\\s*\\](.*?)\\[\\s*/\\s*tts_script\\s*\\]",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val TTS_SCRIPT_OPEN = Regex("\\[\\s*tts_script\\s*\\]", RegexOption.IGNORE_CASE)
+    private val TTS_SCRIPT_CLOSE = Regex("\\[\\s*/\\s*tts_script\\s*\\]", RegexOption.IGNORE_CASE)
+    private val AUDIO_TAG = Regex("\\[[^\\[\\]]*\\]")
+
+    /**
+     * 1.0.29 — AI 응답을 화면용 본문([displayText])과 음성 읽기용 대본([ttsScript])으로 분리한다.
+     *  - `[tts_script]...[/tts_script]` 블록은 본문에서 완전히 제거한다(채팅에 절대 노출하지 않는다).
+     *  - 닫는 태그가 없거나 `[/tts_script]` 가 잘린 미완성 블록도 여는 태그 뒤 전부를 대본으로 본다.
+     *  - 블록이 없으면 본문을 그대로 돌려주고, 대본은 본문으로 폴백한다.
+     */
+    fun splitDisplayAndScript(rawText: String): DisplayAndSpeech {
+        val raw = rawText ?: ""
+        val scripts = mutableListOf<String>()
+        // 1) 닫힌 블록을 모두 걷어 내고 내부 대본을 모은다
+        var display = TTS_SCRIPT_BLOCK.replace(raw) { m ->
+            val body = m.groupValues[1].trim()
+            if (body.isNotEmpty()) scripts += body
+            " "
+        }
+        // 2) 닫는 태그가 없는 미완성(스트리밍·잘림) 블록: 여는 태그 뒤 전부를 대본으로 본다
+        TTS_SCRIPT_OPEN.find(display)?.let { m ->
+            val rest = display.substring(m.range.last + 1)
+            val body = TTS_SCRIPT_CLOSE.replace(rest, " ").trim()
+            if (body.isNotEmpty()) scripts += body
+            display = display.substring(0, m.range.first)
+        }
+        // 3) 짝 없는 닫는 태그·남은 태그 표시 제거 + 빈 줄 정리
+        display = TTS_SCRIPT_CLOSE.replace(display, " ")
+        display = TTS_SCRIPT_OPEN.replace(display, " ")
+        display = display
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex(" ?\\n ?"), "\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+        var script = scripts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        if (display.isEmpty() && script.isNotEmpty()) display = script
+        if (script.isEmpty()) script = display
+        return DisplayAndSpeech(display, script)
+    }
+
+    /**
+     * 1.0.29 — 오디오 태그(`[laughs]`, `[sighs]`, `[excited]` …)를 살려서 보낼 수 있는 엔진·모델인지.
+     * ElevenLabs 의 v3 이상 모델(eleven_v3, eleven_v4, eleven_v3_conversational …)에서만 true.
+     * 기기 TTS · Typecast · ElevenLabs v2 이하(flash 등)에서는 false → 태그를 벗겨 내고 읽는다.
+     */
+    fun supportsAudioTags(ttsEngine: String, modelId: String): Boolean {
+        if (ttsEngine.trim().lowercase() != "elevenlabs") return false
+        val m = modelId.trim().lowercase()
+        if (m.isEmpty()) return false
+        val major = Regex("(?:_v|v)(\\d+)").findAll(m)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }
+            .maxOrNull() ?: return false
+        return major >= 3
+    }
+
+    /** `[laughs]` 같은 대괄호 오디오 태그를 모두 지운다 */
+    fun stripAudioTags(text: String): String = text.replace(AUDIO_TAG, " ")
+
+    /**
+     * 1.0.29 — 읽을 글 정리.
+     *  - `[tts_script]` 표시는 어떤 엔진에서도 읽지 않는다.
+     *  - [keepAudioTags] 가 true(ElevenLabs v3 이상)일 때만 `[laughs]` 같은 오디오 태그를 살리고,
+     *    아니면 [stripAudioTags] 로 지워 기계가 "레프스"라고 읽지 않게 한다.
+     */
+    fun cleanText(text: String, keepAudioTags: Boolean = false): String {
+        var s = TTS_SCRIPT_OPEN.replace(text, " ")
+        s = TTS_SCRIPT_CLOSE.replace(s, " ")
+        s = s.replace(Regex("[*#`>_]+"), " ")
+        s = s.replace(Regex("https?://\\S+"), "링크")
+        if (!keepAudioTags) s = stripAudioTags(s)
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
 }
 
 /**
@@ -174,19 +298,19 @@ class Speaker(private val app: NexusApp) {
         id?.let { callbacks.remove(it) }?.let { cb -> main.post { cb() } }
     }
 
-    private fun cleanText(text: String): String =
-        text.replace(Regex("[*#`>_]+"), " ").replace(Regex("https?://\\S+"), "링크").replace(Regex("\\s+"), " ").trim()
-
     fun say(text: String, flush: Boolean = true, onDone: (() -> Unit)? = null) {
-        val t = cleanText(text)
-        if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
-        if (flush) stop()
         val s = app.settings
         val key = app.secure.get("key_elevenlabs")
+        val model = VoiceTuning.effectiveModel(s.elevenModelId)
+        val useEleven = s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank()
+        // 1.0.29 — 오디오 태그는 ElevenLabs v3 이상에서만 살리고, 기기 TTS·Typecast·v2 이하는 벗겨 낸다
+        val keepAudioTags = useEleven && VoiceTuning.supportsAudioTags("elevenlabs", model)
+        val t = VoiceTuning.cleanText(text, keepAudioTags)
+        if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
+        if (flush) stop()
         val chunks = VoiceTuning.splitSentences(t).ifEmpty { listOf(t) }
         when {
-            s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank() ->
-                speakEleven(chunks, key, s.elevenVoiceId, VoiceTuning.effectiveModel(s.elevenModelId), onDone)
+            useEleven -> speakEleven(chunks, key!!, s.elevenVoiceId, model, onDone)
             s.ttsEngine == "typecast" -> {
                 val tKey = app.secure.get(TypecastTuning.KEY_NAME)
                 if (!tKey.isNullOrBlank() && s.typecastVoiceId.isNotBlank()) {
@@ -254,7 +378,8 @@ class Speaker(private val app: NexusApp) {
                         val f = File(app.cacheDir, "tts_${System.currentTimeMillis()}_$i.mp3")
                         f.writeBytes(bytes)
                         files += f
-                        playFile(f, isLast = i == chunks.lastIndex)
+                        // 1.0.29 — 설정의 말하기 속도를 API 음성(ElevenLabs)에도 그대로 적용한다
+                        playFile(f, isLast = i == chunks.lastIndex, speed = app.settings.speechRate)
                         played++
                         if (i == chunks.lastIndex) _speaking.value = false
                     }
@@ -315,7 +440,8 @@ class Speaker(private val app: NexusApp) {
                         val f = File(app.cacheDir, "tts_tc_${System.currentTimeMillis()}_$i.$ext")
                         f.writeBytes(bytes)
                         files += f
-                        playFile(f, isLast = i == chunks.lastIndex)
+                        // Typecast 는 API 요청의 tempo 로 속도를 조절하므로 재생은 1배속 유지(이중 가속 방지)
+                        playFile(f, isLast = i == chunks.lastIndex, speed = 1f)
                         played++
                         if (i == chunks.lastIndex) _speaking.value = false
                     }
@@ -335,7 +461,25 @@ class Speaker(private val app: NexusApp) {
         cloudJob = job
     }
 
-    private suspend fun playFile(f: File, isLast: Boolean) = suspendCancellableCoroutine<Unit> { cont ->
+    /**
+     * 1.0.29 — API 음성(MP3/WAV) 재생.
+     *  - [speed] 가 1 이 아니면 MediaPlayer.playbackParams 로 재생 속도를 바꾼다(API 23+, 범위 0.6~1.8).
+     *  - 마지막 조각([isLast])은 재생이 끝나도 곧바로 깨우지 않고 [VoiceTuning.TAIL_DELAY_MS] 만큼
+     *    기다렸다가 speaking=false · resume 한다. 재생 완료 직후 재듣기로 넘어가며 오디오 포커스 전환·
+     *    마이크 비프음이 끝 음절을 덮어 잘리는 문제를 막는다.
+     */
+    private suspend fun playFile(f: File, isLast: Boolean, speed: Float = 1f) = suspendCancellableCoroutine<Unit> { cont ->
+        var finishRunnable: Runnable? = null
+        // 재생 완료 → (마지막 조각이면 여유 대기) → speaking=false 및 다음 단계 resume
+        fun finish() {
+            val done = Runnable {
+                finishRunnable = null
+                if (isLast) _speaking.value = false
+                if (cont.isActive) cont.resume(Unit)
+            }
+            finishRunnable = done
+            if (isLast) main.postDelayed(done, VoiceTuning.TAIL_DELAY_MS) else main.post(done)
+        }
         main.post {
             if (!cont.isActive) { cont.resume(Unit); return@post }
             runCatching {
@@ -343,26 +487,32 @@ class Speaker(private val app: NexusApp) {
                 player = MediaPlayer().apply {
                     setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     setDataSource(f.absolutePath)
-                    setOnCompletionListener {
-                        if (isLast) _speaking.value = false
-                        if (cont.isActive) cont.resume(Unit)
-                    }
+                    setOnCompletionListener { finish() }
                     setOnErrorListener { _, _, _ ->
                         if (isLast) _speaking.value = false
                         if (cont.isActive) cont.resume(Unit)
                         true
                     }
                     prepare()
+                    // 1.0.29 — ElevenLabs 등 API 음성에도 설정 속도를 반영 (기기 호환성 보호를 위해 runCatching)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(speed - 1f) > 0.01f) {
+                        runCatching { playbackParams = playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
+                    }
                     _speaking.value = true
                     start()
                 }
             }.onFailure {
+                finishRunnable?.let { main.removeCallbacks(it) }
+                finishRunnable = null
                 _speaking.value = false
                 if (cont.isActive) cont.resume(Unit)
             }
         }
         cont.invokeOnCancellation {
             main.post {
+                // 예약해 둔 마지막 조각 여유 대기 콜백도 함께 정리한다
+                finishRunnable?.let { main.removeCallbacks(it) }
+                finishRunnable = null
                 runCatching { player?.stop(); player?.release() }
                 player = null
                 _speaking.value = false

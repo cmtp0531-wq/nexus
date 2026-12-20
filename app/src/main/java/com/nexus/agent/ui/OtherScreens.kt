@@ -61,8 +61,10 @@ import com.nexus.agent.data.Settings as AgentSettings
 import com.nexus.agent.data.StepLog
 import com.nexus.agent.voice.TypecastTuning
 import com.nexus.agent.voice.TypecastVoice
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -329,6 +331,10 @@ fun SettingsScreen(activity: MainActivity) {
             AgentNameField(s)
         }
 
+        SectionCard("글씨 크기", "채팅·제목·입력창·사이드바·설정·보관함 등 앱 전체 글씨를 한눈에 읽기 좋게 키우거나 줄입니다.") {
+            FontScaleControl(s)
+        }
+
         SectionCard("성격 · 말투", "대화할 때와 결과를 보고할 때의 말투입니다.") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
@@ -402,7 +408,14 @@ fun SettingsScreen(activity: MainActivity) {
                 OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it }, singleLine = true, modifier = Modifier.weight(1f),
                     visualTransformation = PasswordVisualTransformation(), placeholder = { Text("ElevenLabs API 키") })
                 Spacer(Modifier.width(8.dp))
-                Button(enabled = elevenKey.isNotBlank(), onClick = { app.secure.put("key_elevenlabs", elevenKey.trim()); elevenKey = "" }) { Text("저장") }
+                Button(enabled = elevenKey.isNotBlank(), onClick = {
+                    val v = elevenKey.trim()
+                    if (v.isNotBlank()) {
+                        elevenKey = ""
+                        // 1.0.29 — Keystore 암호화 저장은 IO 스레드에서 (버튼 클릭 렉 방지)
+                        scope.launch { withContext(Dispatchers.IO) { app.secure.put("key_elevenlabs", v) } }
+                    }
+                }) { Text("저장") }
             }
             ElevenFields(s)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
@@ -431,12 +444,24 @@ fun SettingsScreen(activity: MainActivity) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(enabled = typecastKey.isNotBlank(), onClick = {
-                    app.secure.put(TypecastTuning.KEY_NAME, typecastKey.trim()); typecastKey = ""; activity.toast("Typecast API 키 저장")
+                    val v = typecastKey.trim()
+                    if (v.isNotBlank()) {
+                        typecastKey = ""
+                        scope.launch {
+                            withContext(Dispatchers.IO) { app.secure.put(TypecastTuning.KEY_NAME, v) }
+                            activity.toast("Typecast API 키 저장")
+                        }
+                    }
                 }) { Text("저장") }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                 OutlinedButton(onClick = { runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TypecastTuning.KEY_URL))) } }) { Text("키 발급 페이지") }
-                if (typecastHas) TextButton(onClick = { app.secure.put(TypecastTuning.KEY_NAME, null); activity.toast("Typecast API 키 삭제했어요") }) { Text("키 삭제", color = NexusColors.Red) }
+                if (typecastHas) TextButton(onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.secure.put(TypecastTuning.KEY_NAME, null) }
+                        activity.toast("Typecast API 키 삭제했어요")
+                    }
+                }) { Text("키 삭제", color = NexusColors.Red) }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -668,14 +693,64 @@ private fun SettleControl(s: AgentSettings) {
 /** 말하기 속도 슬라이더 — 손을 뗐을 때 한 번 저장. */
 @Composable
 private fun SpeechRateControl(s: AgentSettings) {
-    var draft by remember { mutableFloatStateOf(s.speechRate) }
-    LaunchedEffect(s.speechRate) { if (kotlin.math.abs(draft - s.speechRate) > 0.02f) draft = s.speechRate }
+    // 1.0.29 — 다른 기기에서 동기화된 값(0.5~2.0)이 슬라이더 범위(0.6~1.8)를 벗어나도 안전하게 맞춘다
+    var draft by remember { mutableFloatStateOf(s.speechRate.coerceIn(0.6f, 1.8f)) }
+    LaunchedEffect(s.speechRate) {
+        val clamped = s.speechRate.coerceIn(0.6f, 1.8f)
+        if (kotlin.math.abs(draft - clamped) > 0.02f) draft = clamped
+    }
     Text("말하기 속도: ${"%.2f".format(draft)}", fontSize = 14.sp)
     Slider(
         value = draft,
         onValueChange = { v -> draft = (v * 20f).toInt() / 20f },
         valueRange = 0.6f..1.8f,
         onValueChangeFinished = { s.speechRate = draft },
+    )
+}
+
+/**
+ * 1.0.29 — 앱 전체 글씨 크기 조절 (0.85x~1.45x).
+ *  - 프리셋 칩 4종(작게 0.9x · 보통 1.0x · 크게 1.2x · 아주 크게 1.4x) + 슬라이더
+ *  - 끄는 동안은 미리보기 문장만 초안 비율로 커지고, 손을 뗐을 때(onValueChangeFinished) 한 번만 저장한다.
+ */
+@Composable
+private fun FontScaleControl(s: AgentSettings) {
+    val minScale = AgentSettings.FONT_SCALE_MIN
+    val maxScale = AgentSettings.FONT_SCALE_MAX
+    var draft by remember { mutableFloatStateOf(s.fontScale.coerceIn(minScale, maxScale)) }
+    LaunchedEffect(s.fontScale) { if (kotlin.math.abs(draft - s.fontScale) > 0.01f) draft = s.fontScale }
+    Text("글씨 크기: ${(draft * 100).toInt()}%  (${String.format(java.util.Locale.US, "%.2f", draft)}x)", fontSize = 14.sp)
+    Slider(
+        value = draft,
+        onValueChange = { v -> draft = ((v * 20f).toInt() / 20f).coerceIn(minScale, maxScale) },
+        valueRange = minScale..maxScale,
+        onValueChangeFinished = { s.fontScale = draft },
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+        listOf(
+            0.9f to "작게 0.9x",
+            1.0f to "보통 1.0x",
+            1.2f to "크게 1.2x",
+            1.4f to "아주 크게 1.4x",
+        ).forEach { (v, label) ->
+            FilterChip(
+                selected = kotlin.math.abs(draft - v) < 0.01f,
+                onClick = { draft = v; s.fontScale = v },
+                label = { Text(label) },
+            )
+        }
+    }
+    // 미리보기: 끄는 동안(draft)에도 실제 적용 비율로 보이도록 현재 전역 배율을 나눠 계산한다
+    val previewScale = (15f * draft / s.fontScale.coerceAtLeast(0.01f)).coerceIn(11f, 30f)
+    Text(
+        "이 크기로 화면 글씨가 보여요",
+        fontSize = previewScale.sp,
+        color = NexusColors.Text,
+        modifier = Modifier.padding(top = 10.dp),
+    )
+    Text(
+        "채팅·제목·입력창·사이드바·설정·보관함 등 앱 전체 글씨에 바로 적용됩니다.",
+        fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 4.dp),
     )
 }
 

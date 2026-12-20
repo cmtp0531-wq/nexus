@@ -24,6 +24,7 @@ import com.nexus.agent.data.StepLog
 import com.nexus.agent.data.TaskRecord
 import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.ui.MainActivity
+import com.nexus.agent.voice.VoiceTuning
 import com.nexus.agent.ui.Mood
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
@@ -510,7 +511,7 @@ class AgentEngine(private val app: NexusApp) {
             " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라."
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
-            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction()
+            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction()
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
         val withGem = if (gem == null) withPlugins else withPlugins + "\n\n" + GemContext.promptBlock(gem)
@@ -705,8 +706,8 @@ class AgentEngine(private val app: NexusApp) {
                 sources = allHits.values.mapIndexed { i, h -> WebSource(i + 1, h.title, h.url, h.snippet) }
                 val pages: List<Pair<WebSource, String>> = sources.mapNotNull { s -> pageText[s.url]?.let { s to it } }
                 set { it.copy(status = "심층 보고서를 작성하는 중…", stageMood = Mood.THINKING) }
-                val sys = (if (sources.isEmpty()) chatSystem(voice) else WebAnswer.searchSystem(app.settings.agentNameOr(), app.settings.personalityInstruction()) +
-                    if (voice) "\n\n" + Prompt.voiceCallInstruction() else "").trim() + gemBlock() + projectSuffix()
+                val sys = ((if (sources.isEmpty()) chatSystem(voice) else WebAnswer.searchSystem(app.settings.agentNameOr(), app.settings.personalityInstruction()) +
+                    if (voice) "\n\n" + Prompt.voiceCallInstruction() else "") + "\n\n" + Prompt.ttsScriptInstruction()).trim() + gemBlock() + projectSuffix()
                 val user = if (sources.isEmpty()) buildChatUser(goal, conversation) else WebAnswer.searchUser(goal, sources, pages)
                 val reply = app.router.complete(
                     hedgeAfterMs = 12_000L,
@@ -845,10 +846,13 @@ class AgentEngine(private val app: NexusApp) {
 
     private fun finishCoding(text: String, status: String, model: String, startedAt: Long, mood: Mood?) {
         val clean = Prompt.extractMoodTag(text).first
-            .ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
+        // 1.0.29 — 화면 표시용 본문과 숨은 음성 대본([tts_script])을 분리한다
+        val parts = VoiceTuning.splitDisplayAndScript(clean)
+        val display = parts.displayText.ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
+        val speech = parts.ttsScript.ifBlank { display }
         val endMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC
         val now = System.currentTimeMillis()
-        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, clean, model = model))
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model))
         set {
             it.copy(
                 running = false, chatting = false, activeModel = "",
@@ -858,8 +862,8 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            val speech = if (status == "done") "코드 완성했어. 아래 아티팩트 카드에서 바로 열어 봐." else clean.take(240)
-            app.speaker.say(speech, flush = true, onDone = { afterSpeech() })
+            val spoken = if (status == "done") "코드 완성했어. 아래 아티팩트 카드에서 바로 열어 봐." else speech.take(240)
+            app.speaker.say(spoken, flush = true, onDone = { afterSpeech() })
         }
     }
 
@@ -946,7 +950,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = DeepThink.synthSystem(agentName) + gemBlock() + projectSuffix(),
+                        system = DeepThink.synthSystem(agentName) + "\n\n" + Prompt.ttsScriptInstruction() + gemBlock() + projectSuffix(),
                         user = DeepThink.synthUser(goal, opinions),
                         temperature = 0.45,
                         maxTokens = 8192,
@@ -984,11 +988,14 @@ class AgentEngine(private val app: NexusApp) {
         text: String, status: String, model: String, startedAt: Long, mood: Mood?, opinions: List<DeepOpinion>,
     ) {
         val clean = Prompt.extractMoodTag(text).first
-            .ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
+        // 1.0.29 — 채팅에는 화면용 본문(displayText)만, 음성은 숨은 대본(ttsScript)으로 읽는다
+        val parts = VoiceTuning.splitDisplayAndScript(clean)
+        val display = parts.displayText.ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
+        val speech = parts.ttsScript.ifBlank { display }
         val endMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC
         val now = System.currentTimeMillis()
-        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, clean, model = model, deepOpinions = opinions))
-        completeRemote(RemoteOutcome(status == "done", clean))
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, deepOpinions = opinions))
+        completeRemote(RemoteOutcome(status == "done", display))
         set {
             it.copy(
                 running = false, chatting = false, activeModel = "",
@@ -998,7 +1005,8 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            app.speaker.say(clean.take(if (app.voiceCallActive) 400 else 600), flush = true, onDone = { afterSpeech() })
+            // 1.0.29 — 통화 중에는 550자 안에서 문장 경계로 자연스럽게 잘라 말한 중간에 뚝 끊기지 않게 한다
+            app.speaker.say(VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
         }
     }
 
@@ -1008,14 +1016,18 @@ class AgentEngine(private val app: NexusApp) {
     ) {
         val clean = Prompt.extractMoodTag(text).first
             .ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
+        // 1.0.29 — 채팅에는 화면용 본문만 저장·표시하고, 음성은 [tts_script] 대본을 읽는다
+        val parts = VoiceTuning.splitDisplayAndScript(clean)
+        val display = parts.displayText.ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
+        val speech = parts.ttsScript.ifBlank { display }
         val endMood = mood ?: when (status) {
             "failed" -> Mood.APOLOGETIC
             "stopped" -> Mood.PAUSED
             else -> null
         }
         val now = System.currentTimeMillis()
-        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, clean, model = model, sources = sources))
-        completeRemote(RemoteOutcome(status == "done", clean))
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources))
+        completeRemote(RemoteOutcome(status == "done", display))
         set {
             it.copy(
                 running = false, chatting = false, activeModel = "",
@@ -1025,7 +1037,7 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            app.speaker.say(clean.take(if (app.voiceCallActive) 400 else 600), flush = true, onDone = { afterSpeech() })
+            app.speaker.say(VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
         }
     }
 
@@ -1089,7 +1101,7 @@ class AgentEngine(private val app: NexusApp) {
         } catch (e: Exception) {
             answer = "원격 명령 전송 실패: ${e.message?.take(200)}"
         } finally {
-            val text = answer.ifBlank { "원격 명령 결과가 없습니다." }
+            val text = VoiceTuning.splitDisplayAndScript(answer.ifBlank { "원격 명령 결과가 없습니다." }).displayText
             addChat(ChatItem(if (ok) Role.NEXUS else Role.SYSTEM, "원격 · ${target.deviceName}: $text", model = label))
             val end = System.currentTimeMillis()
             runCatching {
@@ -1190,18 +1202,19 @@ class AgentEngine(private val app: NexusApp) {
         } catch (e: Exception) {
             answer = "실패: ${e.javaClass.simpleName} ${e.message.orEmpty()}".take(300)
         }
+        val display = VoiceTuning.splitDisplayAndScript(answer).displayText.ifBlank { "예약 작업을 실행했어요." }
         val timeLabel = ScheduleMath.timeText(s)
         runCatching {
             app.sessionStore.createBackground(
                 listOf(
                     ChatItem(Role.USER, goal, time = now, files = listOf("예약 $timeLabel")),
-                    ChatItem(Role.NEXUS, answer, time = now + 1, model = modelLabel, sources = sources),
+                    ChatItem(Role.NEXUS, display, time = now + 1, model = modelLabel, sources = sources),
                 ),
                 title = "예약 · ${s.title}".take(60),
                 now = now,
             )
         }
-        return answer
+        return display
     }
 
     companion object {
@@ -1474,16 +1487,18 @@ class AgentEngine(private val app: NexusApp) {
                     if (actions.isEmpty()) {
                         val (cleanReply, tagMood) = Prompt.extractMoodTag(reply.text)
                         val plain = cleanReply
+                        // 1.0.29 — 단계 기록에는 [tts_script] 를 뺀 화면용 본문만 남기고, finalText 는 finish() 에서 본문/대본을 나눈다
+                        val plainDisplay = VoiceTuning.splitDisplayAndScript(plain).displayText
                         val hadWork = steps.any { it.action !in setOf("형식오류", "거절") }
-                        val noBraces = !plain.contains('{') && !plain.contains('}')
-                        val refusal = Prompt.looksLikeRefusal(plain)
+                        val noBraces = !plainDisplay.contains('{') && !plainDisplay.contains('}')
+                        val refusal = Prompt.looksLikeRefusal(plainDisplay)
                         // JSON 대신 일반 텍스트로 답한 경우: 첫 턴(!hadWork)에는 절대 완료로 받지 않는다.
                         // 이미 작업을 한 뒤에만, 형식오류로 되물었거나 최종 답처럼 보이면 그대로 답으로 쓴다.
                         // 'AI라서 화면을 조작할 수 없다'는 거절은 어떤 경우에도 완료로 받지 않는다.
-                        val softAccept = !refusal && noBraces && plain.length > 1 && !Prompt.looksLikeIntentOnly(plain) &&
-                            hadWork && (parseFails >= 1 || Prompt.looksLikeFinalAnswer(plain))
+                        val softAccept = !refusal && noBraces && plainDisplay.length > 1 && !Prompt.looksLikeIntentOnly(plainDisplay) &&
+                            hadWork && (parseFails >= 1 || Prompt.looksLikeFinalAnswer(plainDisplay))
                         if (softAccept) {
-                            steps += StepLog(n, "", "답변", "", plain.take(200), modelLabel, reply.ms, true)
+                            steps += StepLog(n, "", "답변", "", plainDisplay.take(200), modelLabel, reply.ms, true)
                             publishSteps(steps)
                             finalText = plain
                             finalMood = tagMood ?: Mood.COMPLETE
@@ -1494,7 +1509,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 'AI라서 화면을 조작할 수 없다'는 거절은 어떤 경우에도 완료로 받지 않고 경고를 넣어 재시도
                             refusalCount++
                             set { it.copy(stageMood = Mood.CAUTIOUS) }
-                            steps += StepLog(n, "", "거절", "", "거절·변명 응답(실행 안 함): " + plain.take(200), modelLabel, reply.ms, false)
+                            steps += StepLog(n, "", "거절", "", "거절·변명 응답(실행 안 함): " + plainDisplay.take(200), modelLabel, reply.ms, false)
                             publishSteps(steps)
                             warnings.clear()
                             warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
@@ -1502,8 +1517,8 @@ class AgentEngine(private val app: NexusApp) {
                             continue
                         }
                         // 모델이 승인·대안을 묻는 질문으로 멈추려 하면, 단계를 태우지 않고 그대로 답으로 마무리한다.
-                        if (Prompt.looksLikeQuestionOrProposal(plain)) {
-                            steps += StepLog(n, "", "답변", "", plain.take(200), modelLabel, reply.ms, true)
+                        if (Prompt.looksLikeQuestionOrProposal(plainDisplay)) {
+                            steps += StepLog(n, "", "답변", "", plainDisplay.take(200), modelLabel, reply.ms, true)
                             publishSteps(steps)
                             finalText = plain
                             finalMood = tagMood ?: Mood.INTERESTED
@@ -1511,13 +1526,13 @@ class AgentEngine(private val app: NexusApp) {
                             return@withTimeout
                         }
                         parseFails++
-                        steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${reply.text.take(200)}", modelLabel, reply.ms, false)
+                        steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${plainDisplay.take(200)}", modelLabel, reply.ms, false)
                         publishSteps(steps)
                         warnings.clear()
                         warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"summary\":...,\"thought\":...,\"action\":...,\"args\":{...}} JSON 하나만 출력하라."
                         if (parseFails >= 3) {
                             // 대화형 답을 JSON 없이 준 경우라면 그대로 답으로 쓴다
-                            if (steps.size <= 3 && plain.length > 2) { finalText = plain; finalMood = tagMood ?: Mood.PONDERING; status = "done"; return@withTimeout }
+                            if (steps.size <= 3 && plainDisplay.length > 2) { finalText = plain; finalMood = tagMood ?: Mood.PONDERING; status = "done"; return@withTimeout }
                             finalText = "모델 응답을 해석하지 못해 작업을 멈췄습니다."
                             finalMood = Mood.APOLOGETIC
                             return@withTimeout
@@ -1700,7 +1715,9 @@ class AgentEngine(private val app: NexusApp) {
         goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long,
         leftApp: Boolean = false, mood: Mood? = null, files: List<GeneratedFileAttachment> = emptyList(),
     ) {
-        val answer = Prompt.extractMoodTag(text).first.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+        val parts = VoiceTuning.splitDisplayAndScript(Prompt.extractMoodTag(text).first)
+        val answer = parts.displayText.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+        val speech = parts.ttsScript.ifBlank { answer }
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다
         summarizeActions(steps).takeIf { it.isNotBlank() }?.let { recentActions = it }
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty(), generatedFiles = files.toList()))
@@ -1726,7 +1743,7 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            app.speaker.say(answer.take(if (app.voiceCallActive) 400 else 600), flush = true, onDone = { afterSpeech() })
+            app.speaker.say(VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
         }
         if (app.settings.returnToAppWhenDone && !ownFront && status != "stopped" && !leftApp) {
             runCatching {

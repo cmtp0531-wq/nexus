@@ -137,6 +137,48 @@ object CameraCapture {
     fun tempFileName(timestamp: String): String = "camera_capture_$timestamp.jpg"
 }
 
+/**
+ * 1.0.29 — 채팅 입력창 도우미 (순수 Kotlin, 단위 테스트 대상).
+ *
+ * 안드로이드 소프트 키보드(IME)의 엔터는 `ImeAction.Send` 이벤트가 아니라 줄바꿈 문자(`\n`)로
+ * 들어오는 경우가 많아, 입력 글자가 바뀔 때(`onValueChange`) 끝이 두 줄바꿈(`\n\n` / `\r\n\r\n`)으로
+ * 바뀌었는지를 비교해 엔터 두 번을 감지한다.
+ */
+object ComposerHelper {
+    /** 비교용으로 CRLF 를 LF 로 맞춘다 */
+    private fun normalize(text: String): String = text.replace("\r\n", "\n")
+
+    /** 끝에 붙은 줄바꿈·공백을 모두 걷어 낸다 ("고양이\n\n" → "고양이") */
+    fun stripTrailingNewlines(text: String): String = text.trimEnd('\n', '\r', ' ', '\t')
+
+    /**
+     * 엔터를 두 번 연속 눌러 전송해야 하는지.
+     *  - 새 글[next]가 `\n\n` 또는 `\r\n\r\n` 으로 끝나고
+     *  - 이전 글[prev]에 새 내용이 추가된 것이 아니라 줄바꿈만 붙었으며
+     *  - 앞쪽 실제 내용(`trimEnd()`)이 비어 있지 않을 때 true.
+     * 엔터만 두 번(내용 없음)이면 false — 전송하지 않는다.
+     */
+    fun shouldSendOnDoubleEnter(prev: String, next: String): Boolean {
+        if (next == prev) return false
+        val n = normalize(next)
+        if (!n.endsWith("\n\n")) return false
+        val content = stripTrailingNewlines(n)
+        if (content.isBlank()) return false
+        // 줄바꿈만 새로 붙었는지: 이전 글의 내용과 같아야 한다(다른 글이 붙여넣어진 경우는 제외)
+        return content == stripTrailingNewlines(normalize(prev))
+    }
+
+    /**
+     * 내용 없이 엔터만 두 번 눌러 빈 줄이 쌓인 경우 — 전송하지 않고 줄바꿈만 정리한다.
+     */
+    fun isBlankDoubleEnter(prev: String, next: String): Boolean {
+        if (next == prev) return false
+        val n = normalize(next)
+        if (!n.endsWith("\n\n")) return false
+        return stripTrailingNewlines(n).isBlank()
+    }
+}
+
 /** 왼쪽 사이드바에 나오는 작업공간 (1.0.24 — 예약은 채팅 능력으로, 라이브 카메라는 통화 화면으로 통합) */
 internal data class WorkspaceItem(val screen: Screen, val title: String, val subtitle: String, val glyph: Glyph)
 
@@ -1255,7 +1297,17 @@ private fun InputBar(
         CircleButton(Glyph.PLUS, onTools, size = 34.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 18.dp)
         BasicTextField(
             value = input,
-            onValueChange = onInput,
+            // 1.0.29 — 엔터 두 번(끝이 \n\n / \r\n\r\n)이면 즉시 전송. 내용 없는 엔터 두 번은 공백만 정리.
+            onValueChange = { next ->
+                when {
+                    ComposerHelper.shouldSendOnDoubleEnter(input, next) -> {
+                        onInput(ComposerHelper.stripTrailingNewlines(next))
+                        onSend()
+                    }
+                    ComposerHelper.isBlankDoubleEnter(input, next) -> onInput(ComposerHelper.stripTrailingNewlines(next))
+                    else -> onInput(next)
+                }
+            },
             modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 8.dp).onFocusChanged { focused = it.isFocused },
             textStyle = TextStyle(color = NexusColors.Text, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = (-0.15).sp),
             cursorBrush = SolidColor(NexusColors.Mist),

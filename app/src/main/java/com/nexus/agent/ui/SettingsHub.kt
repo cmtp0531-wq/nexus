@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,12 +44,16 @@ import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.ai.CloudflareImageApi
 import com.nexus.agent.ai.ImageRouting
 import com.nexus.agent.ai.NanoBananaApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 1.0.23 — 설정 첫 화면: 맨 위 Agnes API 키(연결하기 직행 대상) + 계정·작업공간·에이전트 설정 */
 @Composable
 fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     val app = activity.app
+    val scope = rememberCoroutineScope()
     val connected by NexusAccessibilityService.connected.collectAsState()
     val ver by app.settings.version.collectAsState()
     val keyVer by app.secure.version.collectAsState()
@@ -150,9 +155,21 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ClaudeButton("저장", {
                         val v = agnesKey.trim()
-                        if (v.isNotBlank()) { app.secure.put(AgnesApi.KEY_NAME, v); agnesKey = ""; activity.toast("Agnes AI 키를 저장했어요") }
+                        if (v.isNotBlank()) {
+                            // 1.0.29 — Keystore 암호화 저장은 IO 스레드에서 (버튼 클릭 렉 방지)
+                            agnesKey = ""
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.secure.put(AgnesApi.KEY_NAME, v) }
+                                activity.toast("Agnes AI 키를 저장했어요")
+                            }
+                        }
                     }, primary = true, glyph = Glyph.CHECK, enabled = agnesKey.isNotBlank())
-                    if (hasAgnes) ClaudeButton("삭제", { app.secure.put(AgnesApi.KEY_NAME, null); activity.toast("Agnes 키를 삭제했어요") }, compact = true)
+                    if (hasAgnes) ClaudeButton("삭제", {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { app.secure.put(AgnesApi.KEY_NAME, null) }
+                            activity.toast("Agnes 키를 삭제했어요")
+                        }
+                    }, compact = true)
                     ClaudeButton("발급 페이지", {
                         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AgnesApi.KEY_URL))) }
                     }, compact = true, glyph = Glyph.LINK)
@@ -192,9 +209,21 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ClaudeButton("저장", {
                         val v = geminiKey.trim()
-                        if (v.isNotBlank()) { app.secure.put(NanoBananaApi.KEY_NAME, v); geminiKey = ""; app.router.resetCooldowns(); activity.toast("Google Gemini 키를 저장했어요") }
+                        if (v.isNotBlank()) {
+                            geminiKey = ""
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.secure.put(NanoBananaApi.KEY_NAME, v) }
+                                app.router.resetCooldowns()
+                                activity.toast("Google Gemini 키를 저장했어요")
+                            }
+                        }
                     }, primary = true, glyph = Glyph.CHECK, enabled = geminiKey.isNotBlank())
-                    if (hasGemini) ClaudeButton("삭제", { app.secure.put(NanoBananaApi.KEY_NAME, null); activity.toast("Google Gemini 키를 삭제했어요") }, compact = true)
+                    if (hasGemini) ClaudeButton("삭제", {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { app.secure.put(NanoBananaApi.KEY_NAME, null) }
+                            activity.toast("Google Gemini 키를 삭제했어요")
+                        }
+                    }, compact = true)
                     ClaudeButton("발급 페이지", {
                         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(NanoBananaApi.KEY_URL))) }
                     }, compact = true, glyph = Glyph.LINK)
@@ -252,17 +281,25 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                     ClaudeButton("저장", {
                         val acc = cfAccount.trim()
                         val tok = cfToken.trim()
-                        if (acc.isNotEmpty()) app.secure.put(CloudflareImageApi.KEY_ACCOUNT, acc)
-                        if (tok.isNotEmpty()) app.secure.put(CloudflareImageApi.KEY_TOKEN, tok)
                         if (acc.isNotEmpty() || tok.isNotEmpty()) {
                             cfAccount = ""; cfToken = ""
-                            activity.toast("Cloudflare Workers AI 키를 저장했어요")
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    if (acc.isNotEmpty()) app.secure.put(CloudflareImageApi.KEY_ACCOUNT, acc)
+                                    if (tok.isNotEmpty()) app.secure.put(CloudflareImageApi.KEY_TOKEN, tok)
+                                }
+                                activity.toast("Cloudflare Workers AI 키를 저장했어요")
+                            }
                         }
                     }, primary = true, glyph = Glyph.CHECK, enabled = cfAccount.isNotBlank() || cfToken.isNotBlank())
                     if (hasCfAccount || hasCfToken) ClaudeButton("삭제", {
-                        app.secure.put(CloudflareImageApi.KEY_ACCOUNT, null)
-                        app.secure.put(CloudflareImageApi.KEY_TOKEN, null)
-                        activity.toast("Cloudflare 키를 삭제했어요")
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                app.secure.put(CloudflareImageApi.KEY_ACCOUNT, null)
+                                app.secure.put(CloudflareImageApi.KEY_TOKEN, null)
+                            }
+                            activity.toast("Cloudflare 키를 삭제했어요")
+                        }
                     }, compact = true)
                     ClaudeButton("발급 페이지", {
                         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CloudflareImageApi.KEY_URL))) }

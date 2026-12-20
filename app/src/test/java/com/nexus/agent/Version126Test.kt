@@ -123,13 +123,14 @@ class Version126Test {
 
     @Test fun pollinationsEndpointEncodesPromptAndUsesRatioSizeAndSeed() {
         val url = PollinationsApi.endpoint("우주복 입은 고양이", "9:16", 42L)
+        // 1.0.29 — model=flux&nologo=true 로 안정적인 Flux 모델 고정 + 워터마크 제거
         assertEquals(
-            "https://image.pollinations.ai/prompt/%EC%9A%B0%EC%A3%BC%EB%B3%B5%20%EC%9E%85%EC%9D%80%20%EA%B3%A0%EC%96%91%EC%9D%B4?width=432&height=768&seed=42",
+            "https://image.pollinations.ai/prompt/%EC%9A%B0%EC%A3%BC%EB%B3%B5%20%EC%9E%85%EC%9D%80%20%EA%B3%A0%EC%96%91%EC%9D%B4?width=432&height=768&seed=42&model=flux&nologo=true",
             url,
         )
         assertFalse(url.contains(" "))
         assertFalse(url.contains("+"))
-        assertTrue(PollinationsApi.endpoint("a/b?c", "1:1", 7L).contains("a%2Fb%3Fc?width=768&height=768&seed=7"))
+        assertTrue(PollinationsApi.endpoint("a/b?c", "1:1", 7L).contains("a%2Fb%3Fc?width=768&height=768&seed=7&model=flux&nologo=true"))
     }
 
     @Test fun pollinationsRatioSizesMatchBrief() {
@@ -139,7 +140,7 @@ class Version126Test {
             assertEquals(wh.first, w)
             assertEquals(wh.second, h)
             val url = PollinationsApi.endpoint("test", ratio, 1L)
-            assertTrue(url.endsWith("?width=${wh.first}&height=${wh.second}&seed=1"))
+            assertTrue(url.endsWith("?width=${wh.first}&height=${wh.second}&seed=1&model=flux&nologo=true"))
         }
         // 모르는 비율은 1:1
         assertEquals(768 to 768, PollinationsApi.size("21:9"))

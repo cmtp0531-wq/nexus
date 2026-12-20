@@ -208,6 +208,16 @@ class Settings(context: Context) {
         get() = p.getFloat("speech_rate", 1.05f)
         set(v) { p.edit().putFloat("speech_rate", v.coerceIn(0.5f, 2.0f)).apply(); bump() }
 
+    // ───────── 화면 글씨 크기 ─────────
+
+    /**
+     * 1.0.29 — 앱 전체 글씨 크기 배율 (기본 1.0, 0.85~1.45).
+     * NexusTheme 이 LocalDensity.fontScale 에 곱해 sp 단위 글씨 전체를 비율대로 키우고 줄인다.
+     */
+    var fontScale: Float
+        get() = clampFontScale(p.getFloat("font_scale", FONT_SCALE_DEFAULT))
+        set(v) { p.edit().putFloat("font_scale", clampFontScale(v)).apply(); bump() }
+
     // ───────── 성격·말투 ─────────
 
     /** "default" | "friendly" | "tsundere" | "concise" | "custom" */
@@ -258,6 +268,7 @@ class Settings(context: Context) {
             elevenVoiceId = elevenVoiceId,
             elevenModelId = elevenModelId,
             speechRate = speechRate,
+            fontScale = fontScale,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
             catalogs = catalogs,
@@ -285,6 +296,7 @@ class Settings(context: Context) {
         e.putString("eleven_voice", c.elevenVoiceId)
         e.putString("eleven_model", c.elevenModelId)
         e.putFloat("speech_rate", c.speechRate)
+        e.putFloat("font_scale", c.fontScale)
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
@@ -340,6 +352,12 @@ class Settings(context: Context) {
         const val SETTLE_MS_MIN = 50
         const val SETTLE_MS_MAX = 5000
         fun clampSettleMs(v: Int): Int = v.coerceIn(SETTLE_MS_MIN, SETTLE_MS_MAX)
+
+        /** 1.0.29 — 앱 전체 글씨 크기 배율 (기본 1.0, 0.85~1.45) */
+        const val FONT_SCALE_DEFAULT = 1.0f
+        const val FONT_SCALE_MIN = 0.85f
+        const val FONT_SCALE_MAX = 1.45f
+        fun clampFontScale(v: Float): Float = if (v.isNaN() || v.isInfinite()) FONT_SCALE_DEFAULT else v.coerceIn(FONT_SCALE_MIN, FONT_SCALE_MAX)
 
         /** 기본 에이전트·앱 표시 이름 */
         const val AGENT_NAME_DEFAULT = "NOX"

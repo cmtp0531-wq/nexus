@@ -3,6 +3,7 @@ package com.nexus.agent.ai
 import android.util.Base64
 import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -149,6 +150,9 @@ object PollinationsApi {
     const val BASE = "https://image.pollinations.ai/prompt"
     const val LABEL = "Pollinations"
     const val FREE_LIMIT = "FREE_LIMIT"
+    /** 1.0.29 — 한글을 못 알아듣는 기본 모델 대신 안정적인 Flux 를 고정하고 워터마크 로고를 끈다 */
+    const val MODEL = "flux"
+    const val NOLOGO = "true"
 
     val ASPECT_RATIOS: List<String> = listOf("1:1", "3:4", "4:3", "9:16", "16:9")
 
@@ -168,10 +172,13 @@ object PollinationsApi {
     fun encodePrompt(prompt: String): String =
         URLEncoder.encode(prompt.trim(), "UTF-8").replace("+", "%20")
 
-    /** GET https://image.pollinations.ai/prompt/{URLEncodedPrompt}?width={w}&height={h}&seed={randomSeed} */
+    /**
+     * GET https://image.pollinations.ai/prompt/{URLEncodedPrompt}?width={w}&height={h}&seed={randomSeed}&model=flux&nologo=true
+     * 1.0.29 — `model=flux&nologo=true` 를 붙여 안정적인 Flux 모델로 고정하고 로고 워터마크를 없앤다.
+     */
     fun endpoint(prompt: String, aspectRatio: String = "1:1", seed: Long = 1L): String {
         val (w, h) = size(aspectRatio)
-        return "$BASE/${encodePrompt(prompt)}?width=$w&height=$h&seed=$seed"
+        return "$BASE/${encodePrompt(prompt)}?width=$w&height=$h&seed=$seed&model=$MODEL&nologo=$NOLOGO"
     }
 
     /** 402 FREE_LIMIT 응답의 Retry-After(초 또는 HTTP-date)를 초 단위로 해석한다. */
@@ -219,6 +226,110 @@ object PollinationsApi {
         if (bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) return "image/png"
         if (bytes.size >= 4 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "RIFF") return "image/webp"
         return "image/jpeg"
+    }
+}
+
+// ─────────────────────────── 1.0.29 — 한글 이미지 프롬프트 → 영어 프롬프트 ───────────────────────────
+
+/**
+ * 1.0.29 — 이미지 프롬프트 번역 도우미.
+ *
+ * Cloudflare FLUX · Pollinations 는 영어 전용 이미지 모델이라 "고양이 그려줘" 같은 한글을 그대로
+ * 보내면 토큰을 못 알아듣고 엉뚱한 그림(사람 등)이 나온다.
+ *  - [needsTranslation]: 한글 음절(가-힣) · 자모(ㄱ-ㅎ, ㅏ-ㅣ)가 섞여 있으면 true
+ *  - [TRANSLATE_SYSTEM]: 채팅 AI 로 1줄짜리 정확한 영어 이미지 프롬프트를 만들 때 쓰는 시스템 지시문
+ *  - [cleanLlmPrompt]/[usableTranslation]: AI 응답에서 머리말·따옴표·코드블록을 걷어 내고 쓸 수 있는지 판별
+ *  - [fallbackTranslate]: 채팅 AI 호출이 실패하거나 키가 없을 때의 기본 한글→영어 단어 치환 폴백
+ */
+object ImagePromptHelper {
+    const val QUALITY_SUFFIX = "clear subject, detailed, natural lighting, high quality"
+    const val DEFAULT_PROMPT = "a beautiful detailed illustration, $QUALITY_SUFFIX"
+    const val MAX_PROMPT_CHARS = 400
+
+    const val TRANSLATE_SYSTEM = """You are an expert text-to-image prompt translator. Convert the user's Korean (or mixed Korean/English) request into ONE line of vivid, accurate English text-to-image prompt. Keep the main subject exactly as requested and preserve every detail (number, color, style, mood, background, composition). Never replace the subject with something else. Output ONLY the English prompt on a single line — no quotes, no explanation, no Korean, no prefix like "Prompt:".
+Example: 고양이 그려줘 -> a cute cat, clear subject, detailed fur, natural lighting, high quality
+Example: 우주복 입은 고양이 그려줘 -> a cat wearing a white astronaut spacesuit floating in outer space, detailed fur, cinematic lighting, high quality"""
+
+    /** 한글 음절/자모 포함 여부 */
+    fun needsTranslation(prompt: String): Boolean = prompt.any { ch ->
+        ch in '가'..'힣' || ch in 'ㄱ'..'ㅎ' || ch in 'ㅏ'..'ㅣ'
+    }
+
+    /**
+     * 채팅 AI 번역이 안 될 때 쓰는 기본 한글→영어 단어 치환표.
+     * 긴 단어가 먼저 바뀌도록 길이 내림차순으로 정리한다(예: 우주복 → spacesuit 가 우주 → space 보다 먼저).
+     */
+    val DICTIONARY: List<Pair<String, String>> = listOf(
+        "블래키" to "umbreon pokemon", "포켓몬" to "pokemon", "피카츄" to "pikachu",
+        "우주복" to "spacesuit", "우주인" to "astronaut", "우주" to "outer space",
+        "고양이" to "cat", "강아지" to "dog", "드래곤" to "dragon", "공룡" to "dinosaur",
+        "자동차" to "car", "비행기" to "airplane", "오토바이" to "motorcycle", "자전거" to "bicycle",
+        "로봇" to "robot", "사람" to "person", "여자" to "woman", "남자" to "man",
+        "소녀" to "girl", "소년" to "boy", "기사" to "knight", "공주" to "princess",
+        "마법사" to "wizard", "외계인" to "alien", "유령" to "ghost", "좀비" to "zombie",
+        "해적" to "pirate", "닌자" to "ninja", "사무라이" to "samurai", "왕" to "king",
+        "바다" to "ocean", "산" to "mountain", "숲" to "forest", "도시" to "city",
+        "하늘" to "sky", "구름" to "cloud", "별" to "stars", "달" to "moon", "해" to "sun",
+        "꽃" to "flower", "나무" to "tree", "집" to "house", "성" to "castle", "학교" to "school",
+        "고래" to "whale", "상어" to "shark", "사자" to "lion", "호랑이" to "tiger", "곰" to "bear",
+        "토끼" to "rabbit", "여우" to "fox", "늑대" to "wolf", "판다" to "panda", "펭귄" to "penguin",
+        "새" to "bird", "물고기" to "fish", "거북이" to "turtle", "뱀" to "snake",
+        "말" to "horse", "돼지" to "pig", "양" to "sheep", "원숭이" to "monkey", "햄스터" to "hamster",
+        "개" to "dog", "용" to "dragon", "음식" to "food", "피자" to "pizza", "케이크" to "cake",
+        "커피" to "coffee", "물" to "water", "불" to "fire", "얼음" to "ice", "눈" to "snow",
+        "비" to "rain", "기차" to "train", "배" to "ship", "비행" to "flight", "탱크" to "tank",
+        "검" to "sword", "방패" to "shield", "왕관" to "crown", "책" to "book",
+        "컴퓨터" to "computer", "핸드폰" to "smartphone", "음악" to "music", "피아노" to "piano",
+        "기타" to "guitar", "축구" to "soccer", "농구" to "basketball", "야구" to "baseball",
+        "귀여운" to "cute", "멋진" to "cool", "빨간" to "red", "파란" to "blue", "초록" to "green",
+        "노란" to "yellow", "검은" to "black", "하얀" to "white", "분홍" to "pink", "보라" to "purple",
+        "금색" to "golden", "네온" to "neon", "미래" to "futuristic", "고대" to "ancient",
+    ).sortedByDescending { it.first.length }
+
+    /** 요청 문장에서 걷어 낼 말: "그려줘" · "만들어줘" 같은 부탁 표현과 "이미지/그림/사진" */
+    private val REQUEST_WORDS = Regex("(그려\\s*줘|그려\\s*주세요|그려\\s*줄래|그려|만들어\\s*줘|만들어\\s*주세요|만들어\\s*줄래|만들어|생성해\\s*줘|생성해\\s*주세요|생성해|보여\\s*줘|보여줘|해\\s*줘|해줘|줄래|부탁해)")
+    private val IMAGE_WORDS = Regex("(이미지|그림|사진|일러스트|짤)")
+    private val HANGUL_RUN = Regex("[가-힣ㄱ-ㅎㅏ-ㅣ]+")
+    private val SPACES = Regex("\\s+")
+    private val PROMPT_PREFIX = Regex("^(english\\s+)?(image\\s+)?(prompt|translation|output)\\s*[:\\-]\\s*", RegexOption.IGNORE_CASE)
+
+    /**
+     * 채팅 AI 호출이 실패했거나 키가 없을 때의 폴백 정리.
+     *  1) "그려줘/만들어줘/이미지/그림" 같은 요청 표현 제거
+     *  2) 기본 단어 치환표로 고양이→cat, 강아지→dog 등 치환
+     *  3) 아직 남은 한글은 영어 전용 모델에 방해만 되므로 제거
+     *  결과가 비면 기본 영어 프롬프트를 돌려준다.
+     */
+    fun fallbackTranslate(prompt: String): String {
+        val raw = prompt.trim()
+        if (raw.isEmpty()) return DEFAULT_PROMPT
+        var s = REQUEST_WORDS.replace(raw, " ")
+        s = IMAGE_WORDS.replace(s, " ")
+        DICTIONARY.forEach { (ko, en) -> s = s.replace(ko, " $en ") }
+        s = HANGUL_RUN.replace(s, " ")
+        s = SPACES.replace(s, " ").trim()
+        s = s.trim(',', '.', '!', '?', '~', '-', '_', ' ')
+        if (s.isBlank() || s.none { it.isLetter() }) return DEFAULT_PROMPT
+        return "$s, $QUALITY_SUFFIX"
+    }
+
+    /** AI 응답 한 줄에서 코드블록·머리말·따옴표를 걷어 낸다 */
+    fun cleanLlmPrompt(raw: String): String {
+        var s = raw.trim()
+        if (s.isEmpty()) return ""
+        s = s.replace("```", " ")
+        val firstLine = s.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        s = PROMPT_PREFIX.replace(firstLine, "").trim()
+        s = s.trim('"', '\'', '“', '”', '‘', '’', '`').trim()
+        s = SPACES.replace(s, " ").trim()
+        if (s.length > MAX_PROMPT_CHARS) s = s.substring(0, MAX_PROMPT_CHARS).trim()
+        return s
+    }
+
+    /** AI 응답을 이미지 프롬프트로 쓸 수 있으면 정리한 값을, 아니면 null 을 돌려준다 */
+    fun usableTranslation(raw: String): String? {
+        val c = cleanLlmPrompt(raw)
+        return c.takeIf { it.isNotBlank() && !needsTranslation(it) && it.any { ch -> ch.isLetter() } }
     }
 }
 
@@ -425,11 +536,50 @@ class ImageRouter(
 ) {
     private val free = FreeImageClient(app)
 
+    companion object {
+        /** 1.0.29 — 한글 프롬프트 번역을 기다리는 최대 시간. 넘기면 기본 단어 치환 폴백으로 바로 간다. */
+        const val TRANSLATE_TIMEOUT_MS = 7_000L
+    }
+
     fun hasGemini(): Boolean = nano.hasKey()
     fun hasCloudflare(): Boolean = free.hasCloudflare()
 
     /** 어떤 키도 없이도 Pollinations 로 만들 수 있으니 항상 사용 가능 */
     fun available(): Boolean = true
+
+    /**
+     * 1.0.29 — 한글이 섞인 이미지 프롬프트를 영어 이미지 생성 프롬프트로 바꾼다.
+     *  - 한글이 없으면 그대로 돌려준다.
+     *  - 한글이 있으면 현재 설정된 채팅 AI 모델(app.router)로 1줄짜리 구체적 영어 프롬프트로 번역한다.
+     *  - 호출이 실패하거나 키가 없거나 시간이 넘으면 기본 한글→영어 단어 치환 폴백을 쓴다.
+     */
+    suspend fun translatePromptIfNeeded(prompt: String): String {
+        val p = prompt.trim()
+        if (p.isEmpty() || !ImagePromptHelper.needsTranslation(p)) return p
+        return translateWithChatAi(p) ?: ImagePromptHelper.fallbackTranslate(p)
+    }
+
+    /** 채팅 AI 로 영어 이미지 프롬프트를 만든다. 실패하면 null (취소는 그대로 전파) */
+    private suspend fun translateWithChatAi(prompt: String): String? {
+        return try {
+            val raw = withTimeoutOrNull(TRANSLATE_TIMEOUT_MS) {
+                app.router.complete(attemptTimeoutMs = TRANSLATE_TIMEOUT_MS) { _ ->
+                    LlmRequest(
+                        system = ImagePromptHelper.TRANSLATE_SYSTEM,
+                        user = prompt,
+                        json = false,
+                        temperature = 0.2,
+                        maxTokens = 160,
+                    )
+                }.text
+            }
+            raw?.let { ImagePromptHelper.usableTranslation(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     suspend fun generate(
         prompt: String,
@@ -439,6 +589,8 @@ class ImageRouter(
         engine: String = runCatching { app.settings.imageEngine }.getOrDefault(ImageRouting.AUTO),
     ): ImageGenResult {
         if (prompt.trim().isEmpty()) throw IOException("이미지 프롬프트를 입력해 주세요.")
+        // 1.0.29 — 한글이 섞여 있으면 엔진 호출 전에 영어 프롬프트로 바꾼다 (고양이 → cat)
+        val effectivePrompt = translatePromptIfNeeded(prompt)
         val chosen = ImageRouting.validEngine(engine)
         val plan = ImageRouting.plan(chosen, hasGemini(), hasCloudflare())
         val notes = mutableListOf<String>()
@@ -456,7 +608,7 @@ class ImageRouter(
             try {
                 val res: ImageGenResult = when (step) {
                     ImageRouting.NANO -> {
-                        val r = nano.generateImage(prompt, aspectRatio, model, refImages)
+                        val r = nano.generateImage(effectivePrompt, aspectRatio, model, refImages)
                         ImageGenResult(
                             imageB64 = r.imageB64,
                             mime = r.mime,
@@ -466,8 +618,8 @@ class ImageRouter(
                             text = r.text,
                         )
                     }
-                    ImageRouting.CLOUDFLARE -> free.generateCloudflare(prompt, aspectRatio)
-                    else -> free.generatePollinations(prompt, aspectRatio)
+                    ImageRouting.CLOUDFLARE -> free.generateCloudflare(effectivePrompt, aspectRatio)
+                    else -> free.generatePollinations(effectivePrompt, aspectRatio)
                 }
                 var note = notes.joinToString(" ")
                 if (refImages.isNotEmpty() && step != ImageRouting.NANO) {
