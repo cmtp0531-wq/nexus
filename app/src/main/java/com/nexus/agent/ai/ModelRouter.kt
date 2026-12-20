@@ -60,8 +60,17 @@ class ModelRouter(private val app: NexusApp) {
     }
 
     /** 지금 설정에서 실제로 시도할 모델 순서. [coding] 이면 Claude 우선 → 무료 코딩 특화 → 일반 체인 순. */
-    fun candidates(coding: Boolean = false): List<ChainItem> {
+    fun candidates(coding: Boolean = false): List<ChainItem> = candidates(TaskDomain.GENERAL, coding)
+
+    /**
+     * 1.0.36 — 분야별 AI 강점 프로필 기반 스마트 모델 자동 배정.
+     * [Settings.smartRouting] 이 켜져 있으면 등록된 모델 목록을 [domain] 에 맞춰 강점 순으로 동적 정렬한다.
+     *  - CODING: codingCandidates(코딩 특화·폴백 보충) → 강점 순
+     *  - WRITING / LEARNING / FAST / CRITIC: 등록된 모델을 분야 점수순으로 정렬
+     */
+    fun candidates(domain: TaskDomain, coding: Boolean = false): List<ChainItem> {
         val s = app.settings
+        val effDomain = if (coding) TaskDomain.CODING else domain
         val chain = s.chain
         val usable = chain.filter { item ->
             val p = app.catalog.provider(item.providerId)
@@ -74,8 +83,9 @@ class ModelRouter(private val app: NexusApp) {
             return listOfNotNull(one)
         }
         val enabled = usable.filter { it.enabled }
-        if (!coding) return enabled
-        return codingCandidates(enabled)
+        val base = if (effDomain == TaskDomain.CODING) codingCandidates(enabled) else enabled
+        if (s.smartRouting) return ModelSkills.order(base, effDomain)
+        return base
     }
 
     /**
@@ -205,10 +215,13 @@ class ModelRouter(private val app: NexusApp) {
         hedgeAfterMs: Long = 0L,
         attemptTimeoutMs: Long = 60_000L,
         coding: Boolean = false,
+        domain: TaskDomain = TaskDomain.GENERAL,
+        onPick: (String) -> Unit = {},
         onSwitch: (String) -> Unit = {},
         build: suspend (ChainItem) -> LlmRequest,
     ): RouterReply {
-        var cands = candidates(coding)
+        val effDomain = if (coding) TaskDomain.CODING else domain
+        var cands = candidates(effDomain, coding)
         if (requireVision) cands = cands.filter { it.vision }
         if (cands.isEmpty()) {
             throw LlmException(
@@ -221,6 +234,8 @@ class ModelRouter(private val app: NexusApp) {
             val i = cands.indexOfFirst { it.key == prefer }
             if (i > 0) cands = listOf(cands[i]) + cands.filterIndexed { j, _ -> j != i }
         }
+        // 1.0.36 — 스마트 모델 배정: 고른 모델과 이유를 상태 줄에 바로 알린다 (예: "코딩 특화 모델(codestral) 선택")
+        runCatching { onPick(ModelSkills.selectionReason(effDomain, cands.first())) }
         val skipped = mutableListOf<String>()
         val started = System.currentTimeMillis()
         var rounds = 0
@@ -238,6 +253,7 @@ class ModelRouter(private val app: NexusApp) {
                     val results = if (backup != null) race(item, backup, hedgeAfterMs, attemptTimeoutMs, onSwitch, build)
                     else listOf(attempt(item, attemptTimeoutMs, build))
                     results.filterIsInstance<Attempt.Ok>().firstOrNull()?.let { ok ->
+                        runCatching { onPick(ModelSkills.selectionReason(effDomain, ok.item)) }
                         return RouterReply(ok.text, ok.item, ok.ms, skipped)
                     }
                     results.filterIsInstance<Attempt.Fail>().forEach { f ->

@@ -143,7 +143,7 @@ class Version125Test {
         val presets = GemPresets.defaults(1000L)
         assertEquals(4, presets.size)
         val names = presets.map { it.name }
-        assertTrue(names.containsAll(listOf("심층 리서처", "코딩 파트너", "학습 튜터")))
+        assertTrue(names.containsAll(listOf("글쓰기 도우미", "코딩 파트너", "학습 코치", "비서")))
         assertEquals(4, presets.map { it.id }.distinct().size)
         val researcher = presets.first { it.id == GemPresets.RESEARCHER }
         assertTrue(researcher.permissions.webSearch)
@@ -275,7 +275,7 @@ class Version125Test {
         assertTrue(sys.contains("심층 조사 전문 에이전트"))
         assertTrue(sys.contains("항상 출처 번호를 붙여 길게 보고한다"))
         assertTrue(sys.contains("1차 자료를 우선한다"))
-        assertTrue(sys.contains("심층 리서처"))
+        assertTrue(sys.contains("글쓰기 도우미"))
         assertTrue(sys.contains("# 말투·성격"))
         assertTrue(sys.contains("JSON 출력 형식"))
         assertFalse(sys.contains("click{"))

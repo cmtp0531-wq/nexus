@@ -341,6 +341,13 @@ fun NexusRoot(activity: MainActivity) {
         ArtifactSheet.request?.let { req ->
             ArtifactViewerOverlay(req) { ArtifactSheet.close() }
         }
+        // 1.0.36 — 뷰어의 [AI로 수정] 으로 코딩 모드가 시작되면 홈 채팅으로 이동해 진행 상황을 보여 준다
+        LaunchedEffect(ArtifactSheet.goHomeSignal) {
+            if (ArtifactSheet.goHomeSignal > 0 && screen != Screen.HOME) {
+                prev = Screen.HOME
+                screen = Screen.HOME
+            }
+        }
     }
 }
 

@@ -2,6 +2,7 @@ package com.nexus.agent.agent
 
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.LlmRequest
+import com.nexus.agent.ai.TaskDomain
 import com.nexus.agent.ai.cleanModelText
 import com.nexus.agent.ui.MessagePart
 import com.nexus.agent.ui.artifactFileName
@@ -118,6 +119,8 @@ data class TeamSession(
     val status: TeamStatus = TeamStatus.RUNNING,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    /** 1.0.36 — 같은 대화 목록(ChatSessionStore)에 동기화된 ChatSession id (mode="team") */
+    val chatId: Long = 0L,
 )
 
 data class TeamUiState(
@@ -175,16 +178,50 @@ object TeamFlow {
 - 근거는 출처 번호 [1], [2] 로 표시한다. 검색 결과에 없는 내용은 지어내지 않는다.
 - 다음 작성자가 바로 쓸 수 있게 500~900자로 간결하게. 마지막에 '핵심 포인트' 1~2줄."""
 
-    const val CRITIC_SYSTEM = """너는 'NOX 자동화 협업실'의 검증·비평가다. 동료가 만든 초안을 목표·사용자 지시·조사 근거와 대조해 비평한다.
-형식: 잘한 점 1줄 → 문제점 번호 목록(각각 구체적인 수정 방법 포함) → 치명적 오류 여부.
-- 사소한 취향보다 정확성·빠진 요구사항·실행 오류·오타를 우선한다. 500자 내외.
-- 고칠 것이 없으면 '수정 없음'이라고 분명히 쓴다."""
+    const val CRITIC_SYSTEM = """너는 'NOX 자동화 협업실'의 검증·비평가다. 동료가 만든 초안을 목표·사용자 지시·조사 근거와 대조해 무조건 비판적 시선으로 검수한다.
+- 대충 '좋아요'로 통과시키지 마라. 실제 버그, 미정의 변수/함수, DOM 초기화 오류, 모바일 터치/화면 넘침, 빈 버튼/미완성 기능, 촌스러운 디자인, 엣지 케이스 중 **최소 3가지 결함**을 반드시 찾아내어 구체적 수정 지시를 내려라.
+- 정말 바로 웹사이트/게임으로 배포 가능한 수준일 때만 PASS 판정을 내려라.
+형식: `판정: FAIL` (또는 `판정: PASS`) → 잘한 점 1줄 → 번호 목록(각각 구체적인 수정 방법 포함). 500자 내외.
+- 사소한 취향보다 정확성·빠진 요구사항·실행 오류·오타를 우선한다."""
 
     const val FINAL_SYSTEM = """너는 'NOX 자동화 협업실'의 총괄 기획자다. 팀이 조사·작성·비평·수정한 내용을 종합해 사용자에게 전달할 최종 결과물을 완성한다.
 - 결론부터 제시하고, 마크다운 제목·목록·표로 읽기 쉽게 정리한다.
 - 최종 산출물(코드·문서)은 생략 없이 완전한 형태로 포함한다. 코드는 ```lang 펜스 하나로.
 - 마지막에 '팀 요약' 1~2줄로 어떤 역할이 무엇을 했는지 적는다.
 - 팀 자료에 없는 사실은 지어내지 않는다."""
+
+    /**
+     * 1.0.36 — 역할별 강점 모델 자동 배정:
+     *  - 기획 → LEARNING(추론·계획), 조사 → FAST(빠른 검색·요약), 비평·QA → CRITIC
+     *  - 작성/개발 → 개발/제작 팀은 CODING, 그 외는 WRITING
+     */
+    fun domainFor(kind: TeamRoleKind, preset: TeamPreset): TaskDomain = when (kind) {
+        TeamRoleKind.PLANNER -> TaskDomain.LEARNING
+        TeamRoleKind.RESEARCHER -> TaskDomain.FAST
+        TeamRoleKind.CREATOR -> if (preset == TeamPreset.BUILD) TaskDomain.CODING else TaskDomain.WRITING
+        TeamRoleKind.CRITIC -> TaskDomain.CRITIC
+    }
+
+    /** 최종 종합 역할의 분야 (개발/제작 팀은 CODING, 나머지는 WRITING) */
+    fun finalDomain(preset: TeamPreset): TaskDomain = if (preset == TeamPreset.BUILD) TaskDomain.CODING else TaskDomain.WRITING
+
+    /** 자동화 세션을 같은 대화 목록(ChatSession)에 넣을 ChatItem 목록으로 변환한다 (mode="team"). */
+    fun toChatItems(session: TeamSession, agentName: String = "NOX"): List<ChatItem> {
+        val out = mutableListOf<ChatItem>()
+        session.messages.forEach { m ->
+            val tag = if (m.toRole.isNotBlank() && m.toRole != BROADCAST && m.toRole != FINAL_TARGET) "${m.fromRole} → @${m.toRole}" else m.fromRole
+            when (m.kind) {
+                TeamMsgKind.USER -> out += ChatItem(Role.USER, m.content, time = m.time)
+                TeamMsgKind.STATUS, TeamMsgKind.ERROR -> out += ChatItem(Role.SYSTEM, m.content, time = m.time)
+                TeamMsgKind.FINAL -> out += ChatItem(Role.NEXUS, m.content, time = m.time, model = tag, sources = m.sources)
+                else -> out += ChatItem(Role.NEXUS, "[$tag] ${m.content}", time = m.time, sources = m.sources)
+            }
+        }
+        return out
+    }
+
+    /** 대화 목록 제목: "자동화 · 목표" 짧게 */
+    fun chatTitle(goal: String): String = ("자동화 · " + goal.trim().replace(Regex("\\s+"), " ")).take(com.nexus.agent.data.ChatSession.MAX_TITLE)
 
     fun defaultRoles(preset: TeamPreset): List<TeamRole> = when (preset) {
         TeamPreset.RESEARCH -> listOf(
@@ -412,6 +449,7 @@ object TeamFlow {
             o.put("status", s.status.name)
             o.put("createdAt", s.createdAt)
             o.put("updatedAt", s.updatedAt)
+            if (s.chatId > 0L) o.put("chatId", s.chatId)
             s.plan?.let { p ->
                 o.put("plan", JSONObject().apply {
                     put("goal", p.goal)
@@ -518,6 +556,7 @@ object TeamFlow {
                 status = if (status == TeamStatus.RUNNING) TeamStatus.STOPPED else status,
                 createdAt = o.optLong("createdAt"),
                 updatedAt = o.optLong("updatedAt"),
+                chatId = o.optLong("chatId", 0L),
             )
         }
         out.sortedByDescending { it.updatedAt }
@@ -533,14 +572,20 @@ class AgentTeamEngine(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val storage: TeamStorage? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    /** 1.0.36 — 역할 분야별 강점 모델 호출 (없으면 [llm] 사용) */
+    private val llmForDomain: (suspend (TaskDomain, String, String, Int) -> String)? = null,
+    /** 1.0.36 — 자동화 대화를 같은 대화 목록(ChatSessionStore)에 동기화하는 콜백. 반환값은 저장된 ChatSession id */
+    private val historySync: ((TeamSession, Long?) -> Long)? = null,
 ) {
-    /** 앱 실제 연결: 모델 라우터 · WebTools 검색 · 파일 저장 */
+    /** 앱 실제 연결: 모델 라우터 · WebTools 검색 · 파일 저장 · 대화 목록 동기화 */
     constructor(app: NexusApp) : this(
-        llm = { system, user, maxTokens -> appTeamLlm(app, system, user, maxTokens) },
+        llm = { system, user, maxTokens -> appTeamLlm(app, system, user, maxTokens, TaskDomain.GENERAL) },
         search = { query -> appTeamSearch(app, query) },
         fetchPage = { url -> appTeamFetch(app, url) },
         scope = app.appScope,
         storage = TeamFileStorage(File(app.filesDir, "nexus_team_sessions.json")),
+        llmForDomain = { domain, system, user, maxTokens -> appTeamLlm(app, system, user, maxTokens, domain) },
+        historySync = { session, existingId -> appTeamHistorySync(app, session, existingId) },
     )
 
     private val lock = Any()
@@ -548,6 +593,7 @@ class AgentTeamEngine(
     private val msgIds = AtomicLong(1)
     private val pendingInputs = ConcurrentLinkedQueue<String>()
     private val recentInputs = ArrayDeque<String>()
+    private val chatIds = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     @Volatile private var stopRequested = false
     @Volatile private var job: Job? = null
@@ -577,7 +623,17 @@ class AgentTeamEngine(
     private fun updateSession(f: (TeamSession) -> TeamSession) {
         synchronized(lock) {
             val cur = _state.value.session ?: return
-            val next = f(cur).copy(updatedAt = clock())
+            var next = f(cur).copy(updatedAt = clock())
+            // 1.0.36 — 모든 모드 대화 목록 통합: 자동화 대화도 같은 ChatSessionStore 에 mode="team" 으로 동기화
+            val sync = historySync
+            if (sync != null) {
+                val prevChatId = chatIds[next.id] ?: next.chatId.takeIf { it > 0L }
+                val newId = runCatching { sync(next, prevChatId) }.getOrNull()
+                if (newId != null && newId > 0L) {
+                    chatIds[next.id] = newId
+                    next = next.copy(chatId = newId)
+                }
+            }
             _state.value = _state.value.copy(session = next)
             _sessions.value = (_sessions.value.filter { it.id != next.id } + next)
                 .sortedByDescending { it.updatedAt }.take(TeamFlow.MAX_SESSIONS)
@@ -634,8 +690,9 @@ class AgentTeamEngine(
         currentCoroutineContext().ensureActive()
     }
 
-    private suspend fun safeLlm(system: String, user: String, maxTokens: Int): String? = try {
-        cleanModelText(llm(system, user, maxTokens)).takeIf { it.isNotBlank() }
+    private suspend fun safeLlm(domain: TaskDomain, system: String, user: String, maxTokens: Int): String? = try {
+        val raw = llmForDomain?.invoke(domain, system, user, maxTokens) ?: llm(system, user, maxTokens)
+        cleanModelText(raw).takeIf { it.isNotBlank() }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -761,7 +818,7 @@ class AgentTeamEngine(
             // ── 1단계: 역할 분담 (Plan) ──
             if (plan == null) {
                 setProgress("총괄 기획자", "역할을 나누는 중…")
-                val raw = safeLlm(TeamFlow.PLAN_SYSTEM, TeamFlow.planUser(goal, initial.preset, currentInputs()), 1500)
+                val raw = safeLlm(TeamFlow.domainFor(TeamRoleKind.PLANNER, initial.preset), TeamFlow.PLAN_SYSTEM, TeamFlow.planUser(goal, initial.preset, currentInputs()), 1500)
                 plan = if (raw != null) TeamFlow.parsePlan(raw, goal, initial.preset) else TeamFlow.defaultPlan(goal, initial.preset)
                 updateSession { it.copy(plan = plan) }
                 val planner = plan.roles.first { it.kind == TeamRoleKind.PLANNER }
@@ -875,7 +932,7 @@ class AgentTeamEngine(
     private suspend fun runResearch(role: TeamRole, plan: TeamPlan, creators: List<TeamRole>, round: Int) {
         takeNewInputs()
         setProgress(role.name, "웹에서 자료를 찾는 중…")
-        val qRaw = safeLlm(TeamFlow.SEARCH_QUERY_SYSTEM, TeamFlow.researchQueryUser(plan.goal, role, currentInputs()), 120)
+        val qRaw = safeLlm(TaskDomain.FAST, TeamFlow.SEARCH_QUERY_SYSTEM, TeamFlow.researchQueryUser(plan.goal, role, currentInputs()), 120)
         val query = TeamFlow.cleanQuery(qRaw) ?: plan.goal.take(80)
         val hits = try {
             search(query)
@@ -891,6 +948,7 @@ class AgentTeamEngine(
         setProgress(role.name, "찾은 자료를 정리하는 중…")
         val prior = TeamFlow.transcriptBlock(_state.value.session?.messages.orEmpty())
         val notes = safeLlm(
+            TeamFlow.domainFor(TeamRoleKind.RESEARCHER, plan.preset),
             TeamFlow.RESEARCH_SYSTEM,
             TeamFlow.researchUser(plan.goal, role, hits, pages, prior, currentInputs()),
             2500,
@@ -923,6 +981,7 @@ class AgentTeamEngine(
             .filter { it.kind == TeamMsgKind.DRAFT || it.kind == TeamMsgKind.REVISION }
             .lastOrNull { it.fromRole == role.name }?.content.orEmpty()
         val draft = safeLlm(
+            TeamFlow.domainFor(TeamRoleKind.CREATOR, plan.preset),
             TeamFlow.creatorSystem(role),
             TeamFlow.creatorUser(plan.goal, role, plan, transcript, research, feedback, previous, currentInputs(), revision),
             8192,
@@ -943,7 +1002,7 @@ class AgentTeamEngine(
         takeNewInputs()
         setProgress(role.name, "초안을 검토하는 중…")
         val draftContext = drafts.joinToString("\n\n") { "[${it.fromRole} 초안]\n${it.content.take(4000)}" }
-        val fb = safeLlm(TeamFlow.CRITIC_SYSTEM, TeamFlow.criticUser(plan.goal, draftContext, currentInputs()), 1500) ?: return null
+        val fb = safeLlm(TeamFlow.domainFor(TeamRoleKind.CRITIC, plan.preset), TeamFlow.CRITIC_SYSTEM, TeamFlow.criticUser(plan.goal, draftContext, currentInputs()), 1500) ?: return null
         checkActive()
         postMsg(role.name, role.kind, creator.name, fb, TeamMsgKind.FEEDBACK, round)
         return fb
@@ -954,7 +1013,7 @@ class AgentTeamEngine(
         setProgress(planner.name, "최종 결과를 종합하는 중…")
         val cur = _state.value.session ?: return
         val transcript = TeamFlow.transcriptBlock(cur.messages.filter { it.kind != TeamMsgKind.USER }, maxChars = 6000)
-        val finalText = safeLlm(TeamFlow.FINAL_SYSTEM, TeamFlow.finalUser(plan.goal, plan, transcript, currentInputs()), 8192)
+        val finalText = safeLlm(TeamFlow.finalDomain(plan.preset), TeamFlow.FINAL_SYSTEM, TeamFlow.finalUser(plan.goal, plan, transcript, currentInputs()), 8192)
         checkActive()
         val existing = cur.messages.mapNotNull { it.artifact?.name }
         val lastCreatorMsg = cur.messages.lastOrNull { it.kind == TeamMsgKind.REVISION || it.kind == TeamMsgKind.DRAFT }
@@ -975,11 +1034,25 @@ class AgentTeamEngine(
 
 // ─────────────────────────── 앱 연결 ───────────────────────────
 
-private suspend fun appTeamLlm(app: NexusApp, system: String, user: String, maxTokens: Int): String {
-    val reply = app.router.complete(attemptTimeoutMs = 90_000L) { _ ->
+private suspend fun appTeamLlm(app: NexusApp, system: String, user: String, maxTokens: Int, domain: TaskDomain = TaskDomain.GENERAL): String {
+    val reply = app.router.complete(attemptTimeoutMs = 90_000L, domain = domain) { _ ->
         LlmRequest(system = system, user = user, temperature = 0.5, maxTokens = maxTokens.coerceIn(120, 8192), json = false)
     }
     return cleanModelText(reply.text)
+}
+
+/** 1.0.36 — 자동화 세션을 같은 대화 목록(ChatSessionStore)에 mode="team" 으로 동기화한다. */
+private fun appTeamHistorySync(app: NexusApp, session: TeamSession, existingId: Long?): Long {
+    val fresh = TeamFlow.toChatItems(session, agentName = app.settings.agentNameOr())
+    val title = TeamFlow.chatTitle(session.goal)
+    val now = session.updatedAt
+    val cur = existingId?.let { id -> app.sessionStore.sessions.value.firstOrNull { it.id == id } }
+    if (cur != null) {
+        app.sessionStore.upsert(cur.copy(title = title, messages = fresh, updatedAt = now, mode = com.nexus.agent.data.ChatSession.MODE_TEAM))
+        return cur.id
+    }
+    val created = app.sessionStore.createBackground(fresh, title = title, now = now, mode = com.nexus.agent.data.ChatSession.MODE_TEAM)
+    return created.id
 }
 
 private suspend fun appTeamSearch(app: NexusApp, query: String): List<WebSource> {

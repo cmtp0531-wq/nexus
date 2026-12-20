@@ -37,6 +37,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -120,6 +121,8 @@ import com.nexus.agent.agent.Role
 import com.nexus.agent.agent.WebAnswer
 import com.nexus.agent.agent.WebSource
 import com.nexus.agent.data.AgentGem
+import com.nexus.agent.agent.VideoChat
+import com.nexus.agent.agent.VideoRouting
 import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.Settings
 import com.nexus.agent.data.StepLog
@@ -232,6 +235,11 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     // 1.0.35 — 제미나이식 대화형 `이미지 만들기` 능력 토글 + 비율
     val imageMode = remember(settingsVer) { app.settings.imageMode }
     val imageRatio = remember(settingsVer) { app.settings.imageRatio }
+    // 1.0.36 — 제미나이식 `학습`(Guided Learning) · `동영상 만들기` 능력 토글
+    val learningMode = remember(settingsVer) { app.settings.learningMode }
+    val videoMode = remember(settingsVer) { app.settings.videoMode }
+    val videoAspect = remember(settingsVer) { app.settings.videoAspect }
+    val videoEngine = remember(settingsVer) { app.settings.videoEngine }
     var input by rememberSaveable { mutableStateOf("") }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
@@ -291,6 +299,13 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     }
     // 첫 요청 직전에 AI 서버 연결을 미리 맺어 딜레이를 줄인다
     LaunchedEffect(input.isNotEmpty()) { if (input.isNotEmpty()) app.router.prewarm() }
+    // 1.0.36 — 피클식 친구 채팅: 앱이 켜져 있고 45~90초 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다
+    LaunchedEffect(settingsVer) {
+        while (true) {
+            kotlinx.coroutines.delay(5_000L)
+            app.agent.maybeProactiveNudge()
+        }
+    }
 
     fun send() {
         val t = input.trim()
@@ -324,6 +339,48 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
         if (state.running) return
         if (chat.none { it.role == Role.USER }) return
         app.agent.newSession()
+    }
+
+    /**
+     * 1.0.36 — 사이드바 대화 목록에서 모드 배지가 붙은 대화를 누르면 해당 화면·모드와 대화 내역을 그대로 복원해 이어서 대화한다.
+     *  - 이미지/동영상: 전용 대화형 화면(ImageScreen/VideoScreen)에 저장된 말풍선을 그대로 복원
+     *  - 자동화: 협업실 세션을 열고 AutomationScreen 으로 이동
+     *  - 코딩/학습/글쓰기/검색/심층: 메인 채팅을 복원하고 해당 모드 토글을 켠다
+     */
+    fun openSessionFromList(s: ChatSession) {
+        if (state.running) return
+        drawerOpen = false
+        when (s.mode) {
+            ChatSession.MODE_IMAGE -> {
+                if (app.agent.switchSession(s.id)) { app.imageChat.openSession(s); go(Screen.IMAGE) }
+            }
+            ChatSession.MODE_VIDEO -> {
+                if (app.agent.switchSession(s.id)) { app.videoChat.openSession(s); go(Screen.VIDEO) }
+            }
+            ChatSession.MODE_TEAM -> {
+                if (app.agent.switchSession(s.id)) {
+                    app.team.sessions.value.firstOrNull { it.chatId == s.id }?.let { app.team.openSession(it.id) }
+                    go(Screen.AUTOMATION)
+                }
+            }
+            else -> {
+                if (app.agent.switchSession(s.id)) {
+                    val st = app.settings
+                    when (s.mode) {
+                        ChatSession.MODE_CODING -> st.codingMode = true
+                        ChatSession.MODE_WRITING -> st.writingMode = true
+                        ChatSession.MODE_LEARNING -> st.learningMode = true
+                        ChatSession.MODE_SEARCH -> st.searchMode = Settings.SEARCH_QUICK
+                        ChatSession.MODE_DEEP -> st.searchMode = Settings.SEARCH_DEEP
+                        else -> {
+                            st.writingMode = false; st.codingMode = false; st.deepThink = false
+                            st.imageMode = false; st.learningMode = false; st.videoMode = false
+                            st.searchMode = Settings.SEARCH_OFF
+                        }
+                    }
+                }
+            }
+        }
     }
 
     BackHandler(enabled = drawerOpen) { drawerOpen = false }
@@ -369,6 +426,13 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         onImageModeOff = { app.settings.imageMode = false },
                         imageRatio = imageRatio,
                         onImageRatioChange = { app.settings.imageRatio = it },
+                        learningMode = learningMode,
+                        onLearningModeOff = { app.settings.learningMode = false },
+                        videoMode = videoMode,
+                        onVideoModeOff = { app.settings.videoMode = false },
+                        videoAspect = videoAspect,
+                        onVideoAspectChange = { app.settings.videoAspect = it },
+                        videoEngine = videoEngine,
                         usableCount = usableCount,
                         connected = connected,
                         send = ::send,
@@ -401,7 +465,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
             onClose = { drawerOpen = false },
             onNew = { startNewChat() },
             onSearch = { drawerOpen = false; go(Screen.SEARCH) },
-            onSelect = { id -> if (app.agent.switchSession(id)) drawerOpen = false },
+            onSelect = { session -> openSessionFromList(session) },
             onDelete = { id -> app.agent.deleteSession(id) },
             onOpen = { target -> openWorkspace(target) },
             onCall = { openCall() },
@@ -459,8 +523,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     AbilityToggleRow(Glyph.DEEP, "깊게 생각하기", "여러 AI가 병렬로 분석하고 하나로 종합해요", deepThink) { app.settings.deepThink = !deepThink }
                     AbilityToggleRow(Glyph.CODE, "코딩", "요구사항 분석 → 설계 → 코드 → 아티팩트", codingMode) { app.settings.codingMode = !codingMode }
                     AbilityToggleRow(Glyph.PHOTO, "이미지 만들기", "채팅처럼 말하면 바로 이미지를 만들고 이어서 수정해요", imageMode) { app.settings.imageMode = !imageMode }
+                    AbilityToggleRow(Glyph.VIDEO, "동영상 만들기", "채팅처럼 말하면 바로 동영상을 만들고 이어서 수정해요", videoMode) { app.settings.videoMode = !videoMode }
+                    AbilityToggleRow(Glyph.BOOK, "학습", "답을 바로 주지 않고 2~3단계 로드맵·힌트로 스스로 풀게 이끄는 학습 코치", learningMode) { app.settings.learningMode = !learningMode }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
-                    ToolRow(Glyph.VIDEO, "동영상 만들기", "Agnes AI로 동영상 생성 · 편집 · AI 피드백") { toolsOpen = false; go(Screen.VIDEO) }
                     ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
                 }
             }
@@ -521,6 +586,13 @@ private fun ChatColumn(
     onImageModeOff: () -> Unit,
     imageRatio: String,
     onImageRatioChange: (String) -> Unit,
+    learningMode: Boolean,
+    onLearningModeOff: () -> Unit,
+    videoMode: Boolean,
+    onVideoModeOff: () -> Unit,
+    videoAspect: String,
+    onVideoAspectChange: (String) -> Unit,
+    videoEngine: String,
     usableCount: Int,
     connected: Boolean,
     send: () -> Unit,
@@ -565,6 +637,11 @@ private fun ChatColumn(
                             onRegenerate = { app.agent.regenerate() },
                         )
                     }
+                }
+                // 1.0.36 — 응답을 생성·전송하는 동안 점 3개가 통통 튀는 '입력 중…' 말풍선
+                val showTyping = state.typing || (state.running && state.chatting && !state.coding && !state.deepThink)
+                if (showTyping) {
+                    item(key = "typing-bubble") { TypingIndicatorBubble() }
                 }
             }
         }
@@ -701,7 +778,7 @@ private fun ChatColumn(
         // 1.0.35 — 이미지 만들기 활성 모드 배지 (+ 옆에 컴팩트 비율 선택 칩 1:1·16:9·9:16·4:3)
         if (imageMode) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.easeOut(220)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -731,6 +808,62 @@ private fun ChatColumn(
             }
         }
 
+        // 1.0.36 — 학습(Guided Learning) 활성 모드 배지
+        if (learningMode) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.easeOut(220)),
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.BOOK, NexusColors.Amber, size = 12.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("학습 켜짐", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(3.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onLearningModeOff() },
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
+                }
+            }
+        }
+
+        // 1.0.36 — 동영상 만들기 활성 모드 배지 + 컴팩트 비율/엔진 안내
+        if (videoMode) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.easeOut(220)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.VIDEO, NexusColors.Violet, size = 12.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("동영상 만들기 켜짐", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(3.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onVideoModeOff() },
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
+                }
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Settings.VIDEO_QUICK_ASPECTS.forEach { r ->
+                        CompactRatioChip(r, videoAspect == r) { onVideoAspectChange(r) }
+                    }
+                    Text(VideoRouting.engineLabel(videoEngine), color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1)
+                }
+            }
+        }
+
         if (projectName.isNotBlank()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
                 Row(
@@ -744,42 +877,25 @@ private fun ChatColumn(
             }
         }
 
-        if (attachments.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                attachments.forEach { a ->
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
-                            .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlyphIcon(if (a.imageJpegB64 != null) Glyph.CAMERA else Glyph.ATTACH, NexusColors.Dim, size = 13.dp)
-                        Spacer(Modifier.width(6.dp))
-                        // 1.0.25 — 긴 첨부 텍스트는 UI에 다 펼치지 않고 '파일명 · 123,456자' 배지로 가볍게 보여 준다
-                        val chipLabel = a.name.take(24) + if (!a.text.isNullOrEmpty()) " · " + java.lang.String.format(java.util.Locale.US, "%,d", a.text!!.length) + "자" else if (a.imageJpegB64 != null) " · 사진" else ""
-                        Text(chipLabel, color = NexusColors.Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.width(4.dp))
-                        Box(
-                            Modifier.size(22.dp).clip(CircleShape).bouncyClick { onRemoveAttachment(a) },
-                            contentAlignment = Alignment.Center,
-                        ) { GlyphIcon(Glyph.CLOSE, NexusColors.Faint, size = 11.dp) }
-                    }
-                }
-            }
-        }
+        // 1.0.36 — 첨부 파일 칩(오른쪽 ✕ 로 즉시 삭제)을 이미지·동영상 화면과 공유한다
+        AttachmentChipRow(
+            attachments = attachments,
+            onRemove = onRemoveAttachment,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
+        )
 
         InputBar(
             input = input,
             onInput = onInput,
             placeholder = when {
-                state.running -> if (state.chatting) "답하는 중…" else "작업 중이에요…"
+                state.running -> if (state.chatting) "답하는 중… 계속 입력하면 이어서 답해요" else "작업 중이에요…"
                 imageMode -> "무엇이든 그려보세요 — 예: 블래키가 밤 숲에 서 있는 모습"
+                learningMode -> "무엇을 함께 공부해볼까요? — 예: 근의 공식이 왜 그렇게 되는지"
+                videoMode -> VideoChat.PLACEHOLDER
                 else -> "무엇이든 물어보세요"
             },
             running = state.running,
+            allowSendWhileRunning = state.chatting,
             listening = listening,
             onSend = send,
             onStop = { app.agent.stop() },
@@ -1043,6 +1159,14 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
             if (imgFile.isFile) {
                 Spacer(Modifier.height(9.dp))
                 ImagePreview(imgFile, Modifier.fillMaxWidth().heightIn(max = 340.dp).clip(RoundedCornerShape(11.dp)))
+            }
+        }
+        // 1.0.36 — 동영상 결과물은 카드 안에서 바로 재생해 볼 수 있는 미리보기를 보여 준다
+        if (att.kind == "video") {
+            val vidFile = File(att.path)
+            if (vidFile.isFile) {
+                Spacer(Modifier.height(9.dp))
+                VideoPlayer(vidFile, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(11.dp)).background(Color.Black))
             }
         }
         Spacer(Modifier.height(9.dp))
@@ -1391,6 +1515,7 @@ private fun InputBar(
     onInput: (String) -> Unit,
     placeholder: String,
     running: Boolean,
+    allowSendWhileRunning: Boolean = false,
     listening: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -1439,8 +1564,10 @@ private fun InputBar(
             },
         )
         Spacer(Modifier.width(2.dp))
-        // 상황별 단일 버튼: 생성 중 중지 · 글자 있음 전송 · 비어 있음 음성 통화
+        // 상황별 단일 버튼: 대화형 응답 중 추가 전송 허용 · 생성 중 중지 · 글자 있음 전송 · 비어 있음 음성 통화
         when {
+            running && allowSendWhileRunning && input.isNotBlank() ->
+                CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 16.dp)
             running -> CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 13.dp)
             input.isNotBlank() -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 16.dp)
             listening -> CircleButton(Glyph.STOP, onStopListening, size = 34.dp, bg = NexusColors.Mist, fg = Color(0xFF0B0B0E), iconSize = 13.dp)
@@ -1555,6 +1682,87 @@ private fun CardAction(text: String, glyph: Glyph? = null, primary: Boolean = fa
     }
 }
 
+/** 1.0.36 — 피클식 친구 채팅: AI가 응답을 생성하는 동안 점 3개가 통통 튀는 '입력 중…' 말풍선 */
+@Composable
+private fun TypingIndicatorBubble() {
+    val transition = rememberInfiniteTransition(label = "typing")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+        label = "typingPhase",
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(22.dp).clip(CircleShape).background(NexusColors.Panel2),
+            contentAlignment = Alignment.Center,
+        ) { GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 12.dp) }
+        Row(
+            Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xFF1F1F23))
+                .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(18.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            repeat(3) { i ->
+                var d = phase - i
+                if (d < 0f) d += 3f
+                val bounce = if (d < 1f) kotlin.math.sin(d * Math.PI).toFloat().coerceAtLeast(0f) else 0f
+                Box(
+                    Modifier.size(6.dp).offset(y = (-3f * bounce).dp).clip(CircleShape)
+                        .background(NexusColors.Mist.copy(alpha = 0.4f + 0.6f * bounce))
+                )
+            }
+        }
+        Text("입력 중…", color = NexusColors.Faint, fontSize = 11.sp)
+    }
+}
+
+/**
+ * 1.0.36 — 첨부 파일 칩 목록 (일반 채팅 · 이미지 · 동영상 화면 공통).
+ * 오른쪽 ✕(CLOSE) 버튼을 누르면 [onRemove] 로 즉시 첨부 목록에서 제거된다.
+ */
+@Composable
+fun AttachmentChipRow(attachments: List<ChatAttachment>, onRemove: (ChatAttachment) -> Unit, modifier: Modifier = Modifier) {
+    if (attachments.isEmpty()) return
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        attachments.forEach { a ->
+            val isVideo = a.mime.startsWith("video/") || a.name.lowercase().let { it.endsWith(".mp4") || it.endsWith(".mov") || it.endsWith(".webm") || it.endsWith(".mkv") }
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF242429))
+                    .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(
+                    if (a.imageJpegB64 != null) Glyph.CAMERA else if (isVideo) Glyph.VIDEO else Glyph.ATTACH,
+                    NexusColors.Dim, size = 13.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                val chipLabel = a.name.take(24) + when {
+                    a.imageJpegB64 != null -> " · 사진"
+                    isVideo -> " · 동영상"
+                    !a.text.isNullOrEmpty() -> " · " + java.lang.String.format(java.util.Locale.US, "%,d", a.text!!.length) + "자"
+                    else -> ""
+                }
+                Text(chipLabel, color = NexusColors.Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier.size(22.dp).clip(CircleShape).bouncyClick { onRemove(a) },
+                    contentAlignment = Alignment.Center,
+                ) { GlyphIcon(Glyph.CLOSE, NexusColors.Faint, size = 11.dp) }
+            }
+        }
+    }
+}
+
 /** 1.0.35 — 이미지 만들기 배지 옆 컴팩트 비율 칩 (1:1 · 16:9 · 9:16 · 4:3) */
 @Composable
 private fun CompactRatioChip(text: String, selected: Boolean, onClick: () -> Unit) {
@@ -1633,7 +1841,7 @@ private fun ChatSidebar(
     onClose: () -> Unit,
     onNew: () -> Unit,
     onSearch: () -> Unit,
-    onSelect: (Long) -> Unit,
+    onSelect: (ChatSession) -> Unit,
     onDelete: (Long) -> Unit,
     onOpen: (Screen) -> Unit,
     onCall: () -> Unit,
@@ -1676,7 +1884,7 @@ private fun ChatSidebar(
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
                                 .background(if (active) Color(0xFF242429) else Color.Transparent)
-                                .clickable(enabled = !running) { onSelect(s.id) }
+                                .clickable(enabled = !running) { onSelect(s) }
                                 .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1687,10 +1895,15 @@ private fun ChatSidebar(
                                     fontSize = 13.5.sp, letterSpacing = (-0.1).sp, fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    ChatSession.timeLabel(s.updatedAt), color = NexusColors.Faint, fontSize = 11.sp,
-                                    modifier = Modifier.padding(top = 1.dp),
-                                )
+                                Row(
+                                    Modifier.padding(top = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    val modeLabel = ChatSession.modeLabel(s.mode)
+                                    if (modeLabel.isNotBlank()) ModePill(modeLabel)
+                                    Text(ChatSession.timeLabel(s.updatedAt), color = NexusColors.Faint, fontSize = 11.sp)
+                                }
                             }
                             Box(
                                 Modifier.size(28.dp).clip(CircleShape).clickable(enabled = !running) { onDelete(s.id) },
@@ -1735,11 +1948,13 @@ fun ModelChip(activity: MainActivity) {
     val keyVer by app.secure.version.collectAsState()
     var open by remember { mutableStateOf(false) }
     val s = app.settings
-    val chain = remember(ver, keyVer) {
+    val routingMode = remember(ver) { s.routingMode }
+    val singleKey = remember(ver) { s.singleModelKey }
+    val chain = remember(ver, keyVer, routingMode, singleKey) {
         s.chain.filter { item -> app.catalog.provider(item.providerId)?.let { app.catalog.hasKey(it) } == true }
     }
-    val current = if (s.routingMode == "single") {
-        chain.firstOrNull { it.key == s.singleModelKey }?.let { app.catalog.labelFor(it) } ?: "모델 선택"
+    val current = if (routingMode == "single") {
+        chain.firstOrNull { it.key == singleKey }?.let { app.catalog.labelFor(it) } ?: "모델 선택"
     } else "자동"
     Box {
         Row(

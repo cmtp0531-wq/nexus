@@ -29,6 +29,73 @@ object CodingFlow {
 
     val TITLES = listOf("요구사항 분석", "구조·UI 설계", "코드 작성", "아티팩트 생성")
 
+    /**
+     * 1.0.36 — 클로드 코드 작업 로그식 프로덕션 코딩 파이프라인 단계.
+     * 설계 → 코드 작성 → 정적 검사 → QA 비판적 검수 & 수정 → 아티팩트 갱신
+     */
+    val PRODUCTION_TITLES = listOf("아키텍처 설계", "코드 작성", "정적 검사", "QA 비판적 검수 & 수정", "아티팩트 갱신")
+
+    /** 처음 상태: 1단계(요구사항 분석)가 실행 중, 나머지는 대기 */
+    fun initialSteps(): List<CodingStep> = TITLES.mapIndexed { i, title ->
+        CodingStep(i + 1, title, "", if (i == 0) CodingStageState.RUNNING else CodingStageState.PENDING)
+    }
+
+    /** 1.0.36 — 프로덕션 파이프라인 5단계 초기 상태 */
+    fun productionSteps(): List<CodingStep> = PRODUCTION_TITLES.mapIndexed { i, title ->
+        CodingStep(i + 1, title, "", if (i == 0) CodingStageState.RUNNING else CodingStageState.PENDING)
+    }
+
+    /** QA 비판적 검수 결과 */
+    data class CriticQA(val pass: Boolean, val defects: List<String>, val raw: String = "")
+
+    /**
+     * 1.0.36 — QA 응답에서 판정(PASS/FAIL)과 결함 번호 목록을 꺼낸다.
+     *  - 첫 줄에 `판정: FAIL` / `FAIL` 이 있거나 결함 번호 목록이 있으면 실패로 본다.
+     *  - `판정: PASS` 이고 결함이 없을 때만 통과.
+     */
+    fun parseCriticQA(raw: String): CriticQA {
+        val text = raw.trim()
+        if (text.isEmpty()) return CriticQA(false, listOf("QA 응답이 비어 있음"), raw)
+        val head = text.lines().take(3).joinToString(" ").uppercase()
+        val verdictPass = Regex("(?:판정\\s*[:：]?\\s*)?\\bPASS\\b").containsMatchIn(head)
+        val verdictFail = Regex("(?:판정\\s*[:：]?\\s*)?\\bFAIL\\b").containsMatchIn(head)
+        val numbered = Regex("""^\s*\d+[.)\]]\s*(.+)$""", RegexOption.MULTILINE).findAll(text)
+            .map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+        val pass = verdictPass && !verdictFail && numbered.isEmpty()
+        if (pass) return CriticQA(true, emptyList(), raw)
+        val defects = if (numbered.isNotEmpty()) numbered else text.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !Regex("^(판정|verdict)\\s*[:：]?\\s*FAIL", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            .ifEmpty { listOf("QA가 FAIL 판정을 냈지만 결함 목록이 비어 있음") }
+        return CriticQA(false, defects.take(12), raw)
+    }
+
+    /** 채팅 기록에서 가장 최근에 만든 코드(아티팩트)를 찾는다 — 이어서 수정 요청 시 기존 코드를 컨텍스트로 넘긴다 */
+    fun lastCodeFromMessages(messages: List<ChatItem>): CodePiece? {
+        for (i in messages.indices.reversed()) {
+            val m = messages[i]
+            if (m.role != Role.NEXUS) continue
+            val fence = Regex("```([A-Za-z0-9_+.#-]*)[ \\t]*\\r?\\n([\\s\\S]*?)```").find(m.text) ?: continue
+            val code = fence.groupValues[2].trim()
+            if (code.isBlank()) continue
+            val lang = fence.groupValues[1].trim().lowercase().ifBlank { guessLang(code) }
+            return CodePiece(lang, code, m.text.substring(0, fence.range.first).trim())
+        }
+        return null
+    }
+
+    /** "배경색 바꿔줘", "점수판 추가해" 같은 아티팩트 수정 지시인지 (코딩 모드에서 기존 아티팩트 수정 판단용) */
+    fun looksLikeArtifactEdit(text: String): Boolean {
+        val t = text.lowercase().trim()
+        if (t.isEmpty()) return false
+        val words = listOf(
+            "바꿔", "바꾸", "변경", "수정", "고쳐", "개선", "추가", "넣어", "넣고", "빼줘", "빼고", "지워", "없애",
+            "키워", "줄여", "늘려", "크게", "작게", "색", "배경", "다크", "라이트", "테마", "버튼", "폰트", "글씨",
+            "점수판", "속도", "이동", "애니메이션", "소리", "효과음", "최적화", "다듬어", "예쁘게", "모바일",
+        )
+        return words.any { t.contains(it) }
+    }
+
     private val strongWords = listOf(
         "html", "css", "javascript", "자바스크립트", "타입스크립트", "typescript", "웹앱", "웹 앱",
         "웹페이지", "웹 페이지", "웹사이트", "웹 사이트", "코딩해", "코딩해줘", "코딩 좀", "코딩으로",
@@ -61,9 +128,7 @@ object CodingFlow {
     }
 
     /** 처음 상태: 1단계(요구사항 분석)가 실행 중, 나머지는 대기 */
-    fun initialSteps(): List<CodingStep> = TITLES.mapIndexed { i, title ->
-        CodingStep(i + 1, title, "", if (i == 0) CodingStageState.RUNNING else CodingStageState.PENDING)
-    }
+    // initialSteps() 는 위에서 1.0.36 productionSteps() 와 함께 정의한다.
 
     /**
      * [n] 단계를 [state] 로 바꾼다.
@@ -185,11 +250,12 @@ object CodingFlow {
         return ""
     }
 
-    /** 채팅 말풍선에 보여 줄 최종 답변(짧은 설명 + 코드 블록 하나) */
-    fun assembleAnswer(intro: String, piece: CodePiece): String {
-        val cleanIntro = intro.trim().lines().filter { !it.trim().startsWith("```") }.joinToString("\n").trim()
+    /** 채팅 말풍선에 보여 줄 최종 답변(짧은 설명 + 코드 블록 하나). [qaSummary] 가 있으면 설명 앞에 QA 검수 요약을 붙인다. */
+    fun assembleAnswer(intro: String, piece: CodePiece, qaSummary: String = ""): String {
+        val cleanIntro = intro.trim().lines().filter { !it.trim().startsWith("```") && !it.trim().startsWith("QA 검수 통과") && !it.trim().startsWith("QA 검수") }.joinToString("\n").trim()
             .ifBlank { "완성했어요. 아래 아티팩트 카드에서 바로 미리보기하거나 편집할 수 있어요." }
         val lang = piece.lang.ifBlank { guessLang(piece.code) }
-        return "$cleanIntro\n\n```$lang\n${piece.code}\n```"
+        val lead = if (qaSummary.isBlank()) cleanIntro else "$qaSummary\n$cleanIntro"
+        return "$lead\n\n```$lang\n${piece.code}\n```"
     }
 }

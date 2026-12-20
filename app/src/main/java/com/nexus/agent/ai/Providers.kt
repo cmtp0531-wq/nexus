@@ -109,6 +109,8 @@ object Providers {
                 ModelInfo("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite", vision = true, context = 1048576),
                 ModelInfo("gemini-3.5-flash", "Gemini 3.5 Flash", vision = true, context = 1048576),
                 ModelInfo("gemini-3.8-flash", "Gemini 3.8 Flash", vision = true, context = 1048576),
+                // 1.0.36 — Google 코딩·에이전트 무료 티어 (스마트 모델 배정에서 코딩·에이전트 작업 우선)
+                ModelInfo("gemini-4-hydrogen", "Gemini 4 Hydrogen (코딩·에이전트 무료)", vision = true, free = true, context = 1048576, note = "코딩·에이전트 특화"),
                 ModelInfo("gemma-3-27b-it", "Gemma 3 27B", vision = true, free = true, context = 131072),
                 ModelInfo("gemma-3-12b-it", "Gemma 3 12B", vision = true, free = true, context = 131072),
                 ModelInfo("gemma-3-4b-it", "Gemma 3 4B", vision = true, free = true, context = 131072),
@@ -479,9 +481,12 @@ object Providers {
     fun recommendedChain(): List<ChainItem> = listOf(
         ChainItem("gemini", "gemini-flash-latest", vision = true),
         ChainItem("gemini", "gemini-flash-lite-latest", vision = true),
+        // 1.0.36 — 코딩·에이전트 무료 티어 / 코딩 전용( Mistral Codestral )을 기본·추천 프리셋에 넣는다
+        ChainItem("gemini", "gemini-4-hydrogen", vision = true),
         ChainItem("openrouter", "openrouter/free", vision = true),
         ChainItem("nvidia", "meta/llama-4-maverick-17b-128e-instruct", vision = true),
         ChainItem("groq", "openai/gpt-oss-120b", vision = false),
+        ChainItem("mistral", "codestral-latest", vision = false),
         ChainItem("mistral", "mistral-medium-latest", vision = true),
         ChainItem("cerebras", "gpt-oss-120b", vision = false),
         ChainItem("nvidia", "openai/gpt-oss-120b", vision = false),

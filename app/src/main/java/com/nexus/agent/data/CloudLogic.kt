@@ -43,6 +43,10 @@ data class SettingsSnapshot(
     val videoEngine: String = com.nexus.agent.agent.VideoRouting.AUTO,
     /** 1.0.35 — 대화형 이미지 만들기 기본 비율 (1:1 | 3:4 | 4:3 | 9:16 | 16:9) */
     val imageRatio: String = Settings.IMAGE_RATIO_DEFAULT,
+    /** 1.0.36 — 분야별 AI 강점 프로필 기반 스마트 모델 자동 배정 (기본 켜짐) */
+    val smartRouting: Boolean = Settings.SMART_ROUTING_DEFAULT,
+    /** 1.0.36 — 먼저 말 걸기(혼잣말) */
+    val proactiveChat: Boolean = Settings.PROACTIVE_CHAT_DEFAULT,
     val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
     val personalityCustom: String = "",
     /** 제공업체별 모델 목록 캐시 (providerId -> catalog JSON 문자열) */
@@ -76,6 +80,8 @@ data class SettingsSnapshot(
             .put("fishModel", fishModel)
             .put("videoEngine", videoEngine)
             .put("imageRatio", imageRatio)
+            .put("smartRouting", smartRouting)
+            .put("proactiveChat", proactiveChat)
             .put("personalityPreset", personalityPreset)
             .put("personalityCustom", personalityCustom)
             .put("catalogs", cat)
@@ -129,6 +135,8 @@ data class SettingsSnapshot(
                 fishModel = com.nexus.agent.voice.FishTuning.effectiveModel(o.optString("fishModel", "")),
                 videoEngine = com.nexus.agent.agent.VideoRouting.validEngine(o.optString("videoEngine", com.nexus.agent.agent.VideoRouting.AUTO)),
                 imageRatio = Settings.cleanImageRatio(o.optString("imageRatio", Settings.IMAGE_RATIO_DEFAULT)),
+                smartRouting = o.optBoolean("smartRouting", Settings.SMART_ROUTING_DEFAULT),
+                proactiveChat = o.optBoolean("proactiveChat", Settings.PROACTIVE_CHAT_DEFAULT),
                 personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
                 personalityCustom = o.optString("personalityCustom", ""),
                 catalogs = cats,

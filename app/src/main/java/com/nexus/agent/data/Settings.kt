@@ -29,7 +29,7 @@ class Settings(context: Context) {
     /** 이 기기를 부를 이름. 기본값은 기기 모델명 (예: SM-X810) */
     var deviceName: String
         get() = p.getString("device_name", null)?.takeIf { it.isNotBlank() } ?: defaultDeviceName()
-        set(v) { p.edit().putString("device_name", v.trim().take(40)).apply(); _version.value = _version.value + 1 }
+        set(v) { p.edit().putString("device_name", v.trim().take(40)).apply(); bump() }
 
     /** 이 기기에서 메일 인증 코드를 확인해 원격 제어를 켰는지 (기기별 값, 동기화 안 함) */
     var remoteTrusted: Boolean
@@ -60,7 +60,13 @@ class Settings(context: Context) {
     var chain: List<ChainItem>
         get() {
             chainCache?.let { return it }
-            val raw = p.getString("chain", null) ?: return Providers.recommendedChain()
+            val raw = p.getString("chain", null)
+            if (raw == null) {
+                // 1.0.36 — 기본 체인도 캐시해 화면이 다시 그려질 때마다 새 리스트가 만들어지지 않게 한다
+                val def = Providers.recommendedChain()
+                chainCache = def
+                return def
+            }
             val parsed = try {
                 val arr = JSONArray(raw)
                 (0 until arr.length()).map { ChainItem.fromJson(arr.getJSONObject(it)) }
@@ -191,6 +197,8 @@ class Settings(context: Context) {
             .putBoolean("coding_mode", key == "coding_mode")
             .putBoolean("deep_think", key == "deep_think")
             .putBoolean("image_mode", key == "image_mode")
+            .putBoolean("learning_mode", key == "learning_mode")
+            .putBoolean("video_mode", key == "video_mode")
             .putString("search_mode", SEARCH_OFF)
             .apply()
     }
@@ -201,6 +209,8 @@ class Settings(context: Context) {
             .putBoolean("coding_mode", false)
             .putBoolean("deep_think", false)
             .putBoolean("image_mode", false)
+            .putBoolean("learning_mode", false)
+            .putBoolean("video_mode", false)
             .putString("search_mode", cleanSearchMode(mode))
             .apply()
     }
@@ -252,6 +262,57 @@ class Settings(context: Context) {
             if (v) exclusiveFlag("image_mode") else p.edit().putBoolean("image_mode", false).apply()
             bump()
         }
+
+    /**
+     * 1.0.36 — `+` 시트의 `학습` 능력 토글 (제미나이 Guided Learning식 학습 모드).
+     * 켜 두면 답을 바로 주지 않고 2~3단계 로드맵 → 확인 질문 → 단계별 힌트 → 칭찬·미니 퀴즈·메타인지 정리 순으로
+     * 학생을 이끈다. 다른 능력(글쓰기·코딩·깊게 생각하기·검색·이미지·동영상)과 상호 배타.
+     */
+    var learningMode: Boolean
+        get() = p.getBoolean("learning_mode", false)
+        set(v) {
+            if (v) exclusiveFlag("learning_mode") else p.edit().putBoolean("learning_mode", false).apply()
+            bump()
+        }
+
+    /**
+     * 1.0.36 — `+` 시트의 `동영상 만들기` 능력 토글 (제미나이식 대화형 동영상 생성).
+     * 켜 두면 채팅처럼 말해 바로 동영상을 만들고 이어서 수정한다.
+     * 글쓰기·코딩·깊게 생각하기·검색·이미지·학습과 상호 배타.
+     */
+    var videoMode: Boolean
+        get() = p.getBoolean("video_mode", false)
+        set(v) {
+            if (v) exclusiveFlag("video_mode") else p.edit().putBoolean("video_mode", false).apply()
+            bump()
+        }
+
+    /**
+     * 1.0.36 — 대화형 동영상 만들기 기본 비율·길이 (비율 기본 "16:9", 길이 기본 5초, 4~12초).
+     */
+    var videoAspect: String
+        get() = cleanVideoAspect(p.getString("video_aspect", VIDEO_ASPECT_DEFAULT))
+        set(v) { p.edit().putString("video_aspect", cleanVideoAspect(v)).apply(); bump() }
+
+    var videoSeconds: Int
+        get() = clampVideoSeconds(p.getInt("video_seconds", VIDEO_SECONDS_DEFAULT))
+        set(v) { p.edit().putInt("video_seconds", clampVideoSeconds(v)).apply(); bump() }
+
+    /**
+     * 1.0.36 — 분야별 AI 강점 프로필 기반 스마트 모델 자동 배정 (기본 켜짐).
+     * 켜 두면 코딩·글쓰기·학습·빠른 검색·비평/QA 같은 작업 분야에 맞춰 등록된 모델을 강점 순으로 정렬해 호출한다.
+     */
+    var smartRouting: Boolean
+        get() = p.getBoolean("smart_routing", SMART_ROUTING_DEFAULT)
+        set(v) { p.edit().putBoolean("smart_routing", v).apply(); bump() }
+
+    /**
+     * 1.0.36 — 피클식 친구 채팅 UX: 앱이 켜져 있고 45~90초 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다(혼잣말).
+     * 설정에서 조용히 끄고 켤 수 있다.
+     */
+    var proactiveChat: Boolean
+        get() = p.getBoolean("proactive_chat", PROACTIVE_CHAT_DEFAULT)
+        set(v) { p.edit().putBoolean("proactive_chat", v).apply(); bump() }
 
     /**
      * 1.0.35 — 대화형 이미지 만들기 기본 비율 (1:1 | 3:4 | 4:3 | 9:16 | 16:9, 기본 "1:1").
@@ -363,6 +424,8 @@ class Settings(context: Context) {
             fishModel = fishModel,
             videoEngine = videoEngine,
             imageRatio = imageRatio,
+            smartRouting = smartRouting,
+            proactiveChat = proactiveChat,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
             catalogs = catalogs,
@@ -395,6 +458,8 @@ class Settings(context: Context) {
         e.putString("fish_model", c.fishModel)
         e.putString("video_engine", c.videoEngine)
         e.putString("image_ratio", c.imageRatio)
+        e.putBoolean("smart_routing", c.smartRouting)
+        e.putBoolean("proactive_chat", c.proactiveChat)
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
@@ -441,6 +506,20 @@ class Settings(context: Context) {
     companion object {
         /** 1.0.35 — 대화형 이미지 만들기 기본 비율과 컴팩트 비율 칩 */
         const val IMAGE_RATIO_DEFAULT = "1:1"
+
+        /** 1.0.36 — 분야별 스마트 모델 자동 배정 (기본 켜짐) */
+        const val SMART_ROUTING_DEFAULT = true
+        /** 1.0.36 — 먼저 말 걸기(혼잣말) 기본 켜짐 */
+        const val PROACTIVE_CHAT_DEFAULT = true
+
+        /** 1.0.36 — 대화형 동영상 만들기 기본 비율·길이 */
+        const val VIDEO_ASPECT_DEFAULT = "16:9"
+        val VIDEO_QUICK_ASPECTS: List<String> = listOf("16:9", "9:16", "1:1")
+        const val VIDEO_SECONDS_DEFAULT = 5
+        const val VIDEO_SECONDS_MIN = 4
+        const val VIDEO_SECONDS_MAX = 12
+        fun cleanVideoAspect(v: String?): String = v?.trim()?.takeIf { it in com.nexus.agent.agent.VideoChat.QUICK_RATIOS } ?: VIDEO_ASPECT_DEFAULT
+        fun clampVideoSeconds(v: Int): Int = v.coerceIn(VIDEO_SECONDS_MIN, VIDEO_SECONDS_MAX)
         val IMAGE_QUICK_RATIOS: List<String> = listOf("1:1", "16:9", "9:16", "4:3")
         fun cleanImageRatio(v: String?): String = com.nexus.agent.ai.NanoBananaApi.validRatio(v)
 

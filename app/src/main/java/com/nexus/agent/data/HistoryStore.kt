@@ -166,6 +166,12 @@ data class ChatSession(
     val rollingSummary: String = "",
     /** 1.0.32 — 이 롤링 요약에 이미 접어 넣은 오래된 대화 턴 수 */
     val summarizedCount: Int = 0,
+    /**
+     * 1.0.36 — 이 대화가 만들어진/진행된 모드.
+     * "general" | "image" | "video" | "coding" | "writing" | "learning" | "search" | "deep" | "team"
+     * 사이드바 대화 목록의 모드 배지와, 누를 때 해당 화면·모드로 복원하는 데 쓴다.
+     */
+    val mode: String = MODE_GENERAL,
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray()
@@ -205,11 +211,54 @@ data class ChatSession(
             .also { o -> gemId?.takeIf { it.isNotBlank() }?.let { o.put("gemId", it) } }
             .also { o -> if (rollingSummary.isNotBlank()) o.put("rollingSummary", rollingSummary) }
             .also { o -> if (summarizedCount > 0) o.put("summarizedCount", summarizedCount) }
+            .also { o -> if (mode.isNotBlank() && mode != MODE_GENERAL) o.put("mode", cleanMode(mode)) }
     }
 
     companion object {
         const val DEFAULT_TITLE = "새 대화"
         const val MAX_TITLE = 30
+
+        // ── 1.0.36 — 모든 모드 대화 목록 통합용 모드 상수 ──
+        const val MODE_GENERAL = "general"
+        const val MODE_IMAGE = "image"
+        const val MODE_VIDEO = "video"
+        const val MODE_CODING = "coding"
+        const val MODE_WRITING = "writing"
+        const val MODE_LEARNING = "learning"
+        const val MODE_SEARCH = "search"
+        const val MODE_DEEP = "deep"
+        const val MODE_TEAM = "team"
+
+        val ALL_MODES = listOf(MODE_GENERAL, MODE_IMAGE, MODE_VIDEO, MODE_CODING, MODE_WRITING, MODE_LEARNING, MODE_SEARCH, MODE_DEEP, MODE_TEAM)
+
+        fun cleanMode(raw: String?): String = raw?.trim()?.lowercase()?.takeIf { it in ALL_MODES } ?: MODE_GENERAL
+
+        /** 사이드바·기록 목록에 붙는 슬림 모드 배지 라벨 (일반 대화는 배지 없음 → "") */
+        fun modeLabel(mode: String?): String = when (cleanMode(mode)) {
+            MODE_IMAGE -> "이미지"
+            MODE_VIDEO -> "동영상"
+            MODE_CODING -> "코딩"
+            MODE_WRITING -> "글쓰기"
+            MODE_LEARNING -> "학습"
+            MODE_SEARCH -> "검색"
+            MODE_DEEP -> "심층"
+            MODE_TEAM -> "자동화"
+            else -> ""
+        }
+
+        /** 누를 때 복원할 설정 모드(능력 토글) 키. 일반 대화는 "" */
+        fun settingsModeKey(mode: String?): String = when (cleanMode(mode)) {
+            MODE_CODING -> "coding"
+            MODE_WRITING -> "writing"
+            MODE_LEARNING -> "learning"
+            MODE_SEARCH -> "search"
+            MODE_DEEP -> "deep"
+            else -> ""
+        }
+
+        /** 대화 모드별 슬림 배지 색 인덱스 (UI 에서 팔레트 선택용) */
+        fun modeColorKey(mode: String?): String = cleanMode(mode)
+
 
         /** 첫 사용자 메시지에서 대화방 제목을 만든다. */
         fun titleFrom(text: String): String {
@@ -263,6 +312,7 @@ data class ChatSession(
                 gemId = o.optString("gemId").trim().takeIf { it.isNotBlank() },
                 rollingSummary = o.optString("rollingSummary", ""),
                 summarizedCount = o.optInt("summarizedCount", 0).coerceAtLeast(0),
+                mode = cleanMode(o.optString("mode", MODE_GENERAL)),
             )
         }
 
@@ -331,8 +381,8 @@ class ChatSessionStore(context: Context) {
     }
 
     @Synchronized
-    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null): ChatSession {
-        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() })
+    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode))
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }
         save()
         setActive(s.id)
@@ -341,8 +391,8 @@ class ChatSessionStore(context: Context) {
 
     /** 1.0.23 — 예약 실행 결과처럼 보고 있지 않는 곳에 대화방을 만들 때 (현재 대화방은 그대로 둔다) */
     @Synchronized
-    fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null): ChatSession {
-        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() })
+    fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode))
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }.take(100)
         save()
         return s

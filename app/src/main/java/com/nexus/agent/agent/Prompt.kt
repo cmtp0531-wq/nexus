@@ -75,14 +75,15 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
         // 1.0.25 — 에이전트(Gem) 권한: 꺼진 권한의 도구·규칙은 프롬프트에서 아예 뺀다.
         if (gem != null) named = restrictSystem(named, gem.permissions)
         val p = personality.trim()
-        var out = named
+        // 1.0.36 — 활성 에이전트(Gem)의 역할·지침·참고 자료를 시스템 프롬프트 최우선 상단에 배치한다.
+        val gemHead = if (gem != null) com.nexus.agent.data.GemContext.promptBlock(gem) + "\n\n" else ""
+        var out = gemHead + named
         if (p.isNotEmpty()) {
             out += "\n\n# 말투·성격\n" + p +
                 "\n- 위 말투·성격은 done.answer 의 말하는 방식에만 적용한다." +
                 "\n- $name 정체성, JSON 출력 형식(객체 하나만, 다른 글·코드블록 금지), 행동 규칙, 안전 규칙은 말투와 상관없이 그대로 지킨다." +
                 "\n- thought·summary·progress 는 원래대로 짧게 적고, 말투는 사용자에게 전하는 answer 에만 입힌다."
         }
-        if (gem != null) out += "\n\n" + com.nexus.agent.data.GemContext.promptBlock(gem)
         return out
     }
 
@@ -616,49 +617,198 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 
     // ── 1.0.22: 채팅 안 코딩 능력 프롬프트 ──
 
-    /** 1단계(요구사항 분석) + 2단계(설계) 계획을 JSON 하나로 받는다 */
+    /**
+     * 1.0.36 — 모드·에이전트별 생성 파라미터(temperature · maxTokens).
+     * 모드마다 실제로 다른 값이 호출에 쓰이도록 한곳에서 관리한다.
+     */
+    data class GenParams(val temperature: Double, val maxTokens: Int)
+
+    object ModeTuning {
+        val GENERAL = GenParams(0.7, 8192)
+        val CODING = GenParams(0.25, 16384)
+        val LEARNING = GenParams(0.45, 4096)
+        val WRITING = GenParams(0.8, 8192)
+        val SEARCH = GenParams(0.35, 4096)
+        val DEEP = GenParams(0.35, 8192)
+        val CRITIC = GenParams(0.2, 2048)
+        val ARCHITECT = GenParams(0.3, 1800)
+
+        /** 모드 이름으로 temperature·maxTokens 를 돌려준다 (코딩 0.25/16384, 학습 0.45/4096, 글쓰기 0.8/8192, 검색 0.35/4096) */
+        fun forMode(mode: String): GenParams = when (mode.trim().lowercase()) {
+            "coding" -> CODING
+            "learning" -> LEARNING
+            "writing" -> WRITING
+            "search" -> SEARCH
+            "deep", "deep_research" -> DEEP
+            "critic" -> CRITIC
+            "architect" -> ARCHITECT
+            else -> GENERAL
+        }
+
+        /** 음성 통화·출력 상한처럼 호출부가 따로 제한하는 경우를 반영한다 */
+        fun forMode(mode: String, maxTokensCap: Int): GenParams = forMode(mode).let { it.copy(maxTokens = minOf(it.maxTokens, maxTokensCap)) }
+    }
+
+    /** 1단계(아키텍처 설계) — 상태·모듈·레이아웃·입력·게임 루프까지 JSON 으로 설계한다 */
     fun codingPlanSystem(agentName: String): String {
         val name = agentName.trim().ifEmpty { "NOX" }
         return """
-너는 $name 의 코딩 담당이다. 사용자의 코딩 요청을 곧바로 구현하기 전에 짧게 계획만 세운다.
+너는 $name 의 프로덕션 코딩 아키텍트다. 코드를 바로 쓰기 전에 배포 가능한 아키텍처를 상세히 설계한다.
 반드시 JSON 객체 하나만 출력하라 (다른 글·코드블록 금지):
-{"analysis":"요구사항 분석 — 목적, 꼭 들어갈 기능 3~5개, 화면 구성","design":"구조·UI 설계 — 색/레이아웃/조작 방식과 핵심 로직 한 줄","title":"결과물 제목(짧은 한글)","mood":"THINKING"}
-- analysis 와 design 은 각각 한국어 1~2문장, 120자 안팎으로 짧게.
+{"analysis":"요구사항 분석 — 목적, 꼭 들어갈 기능 3~5개, 핵심 사용자 흐름","design":"아키텍처 설계 — 상태(state) 구조, 모듈 분리, 반응형 레이아웃(모바일/태블릿), 터치+키보드 입력 처리, 저장/복원 여부, 게임이면 requestAnimationFrame 60fps 루프와 Web Audio 효과음까지","title":"결과물 제목(짧은 한글)","mood":"THINKING"}
+- analysis 와 design 은 각각 2~3문장, 모든 요구사항을 빠짐없이 담는다.
 - 코드는 아직 쓰지 않는다.
         """.trimIndent()
     }
 
-    fun codingPlanUser(goal: String, conversationContext: String = ""): String {
+    fun codingPlanUser(goal: String, conversationContext: String = "", previousCode: String = "", previousName: String = ""): String {
         val sb = StringBuilder()
         if (conversationContext.isNotBlank()) {
             // 1.0.32 — 롤링 요약 + 최근 대화 맥락을 코딩 경로에도 그대로 넘긴다
             sb.append("# 이전 대화 맥락\n").append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
         }
-        sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n계획 JSON 을 출력하라.")
+        if (previousCode.isNotBlank()) {
+            sb.append("# 현재 아티팩트 코드 (")
+                .append(previousName.ifBlank { "이전 결과물" }.take(60)).append(" — 이 코드를 기반으로 수정·개선한다)\n")
+                .append("```\n").append(previousCode.take(48_000)).append("\n```\n\n")
+        }
+        sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n아키텍처 계획 JSON 을 출력하라.")
         return sb.toString()
     }
 
-    /** 3단계(코드 작성) — 계획을 받아 실행되는 전체 코드를 코드 블록 하나로 받는다 */
+    /** 3단계(코드 작성) — 배포 가능한 단일 파일 완성본을 코드 블록 하나로 받는다 */
     fun codingCodeSystem(agentName: String): String {
         val name = agentName.trim().ifEmpty { "NOX" }
         return """
-너는 $name 의 코딩 담당이다. 계획을 그대로 구현해 브라우저/앱에서 바로 실행되는 전체 코드를 만든다.
+너는 $name 의 프로덕션 풀스택 코딩 엔지니어다. 설계를 그대로 구현해 브라우저에서 바로 배포·실행 가능한 단일 파일 완성본을 만든다.
+
+# 반드시 지킬 것
 - HTML 요청이면 <!doctype html> 부터 </html> 까지, CSS·JavaScript·SVG 를 한 파일 안에 넣어 완성한다.
-- 외부 라이브러리·CDN 없이도 동작하게 쓰고, 단순하지만 눈에 띄게 완성도 있는 UI/애니메이션을 넣는다.
+- `// TODO`, `/* TODO */`, `<!-- TODO -->`, `...` 같은 생략·자리표시자를 절대 쓰지 않는다. 모든 함수는 끝까지 구현한다.
+- 외부 CDN·라이브러리 없이도 동작하게 쓴다(단, React 요청이면 React 18 UMD 만 허용).
+- 모바일/태블릿 터치와 키보드 입력을 모두 처리하고, 반응형 레이아웃으로 화면 넘침·잘림이 없게 한다.
+- 게임이면 requestAnimationFrame 60fps 루프 + Web Audio 효과음을 넣고, 시작·일시정지·재시작·점수 상태를 완성한다.
+- 모든 버튼·메뉴에 실제 동작을 연결하고, DOMContentLoaded 또는 </body> 직전 스크립트로 초기화하며, 이벤트 핸들러는 try/catch 로 오류를 처리한다.
+- 끝까지 읽고 구현한 전문가 수준의 세련된 UI/애니메이션을 넣는다.
 - 응답은 짧은 한국어 설명 1~2문장 + 코드 블록 하나만. 코드 블록 밖에 코드를 쓰지 않는다.
 - 코드 블록은 반드시 언어 표시와 함께 열고(```html) 닫는다(```). 중간에 끊지 않는다.
         """.trimIndent()
     }
 
-    fun codingCodeUser(goal: String, plan: String, conversationContext: String = ""): String {
+    fun codingCodeUser(
+        goal: String, plan: String, conversationContext: String = "",
+        previousCode: String = "", previousName: String = "", feedback: String = "",
+    ): String {
         val sb = StringBuilder()
         if (conversationContext.isNotBlank()) {
             // 1.0.32 — 롤링 요약 + 최근 대화 맥락을 코드 작성 경로에도 그대로 넘긴다
             sb.append("# 이전 대화 맥락\n").append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
         }
+        if (previousCode.isNotBlank()) {
+            sb.append("# 현재 아티팩트 코드 (")
+                .append(previousName.ifBlank { "이전 결과물" }.take(60))
+                .append(" — 처음부터 새로 짜지 말고 이 코드를 기반으로 요청한 부분을 고쳐 개선판을 만든다)\n")
+                .append("```\n").append(previousCode.take(48_000)).append("\n```\n\n")
+        }
         sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n")
-        if (plan.isNotBlank()) sb.append("# 앞서 세운 계획\n").append(plan.trim()).append("\n\n")
-        sb.append("이제 위 요청을 구현한 완성된 코드를 코드 블록 하나로 출력하라.")
+        if (plan.isNotBlank()) sb.append("# 앞서 세운 계획 (아키텍처 설계)\n").append(plan.trim()).append("\n\n")
+        if (feedback.isNotBlank()) sb.append("# 반영할 피드백\n").append(feedback.take(6000)).append("\n\n")
+        sb.append("이제 위 요청을 구현한 배포 가능한 완성된 코드를 코드 블록 하나로 출력하라.")
+        return sb.toString()
+    }
+
+    /**
+     * 1.0.36 — 전담 QA/비평가 AI 시스템 프롬프트.
+     * 무조건 비판적 시선으로 최소 3가지 결함을 찾아 구체적 수정 지시를 내리고, 정말 배포 가능한 수준일 때만 PASS.
+     */
+    fun codingCriticSystem(agentName: String = "NOX"): String {
+        val name = agentName.trim().ifEmpty { "NOX" }
+        return """
+너는 $name 의 전담 QA/비평가 AI 다. 개발자가 만든 코드를 무조건 비판적 시선으로 검수한다.
+
+# 절대 규칙
+- 대충 '좋아요'로 통과시키지 마라. 실제 버그, 미정의 변수/함수, DOM 초기화 오류, 모바일 터치/화면 넘침, 빈 버튼/미완성 기능, 촌스러운 디자인, 엣지 케이스 중 **최소 3가지 결함**을 반드시 찾아내어 구체적 수정 지시를 내려라.
+- 정말 바로 웹사이트/게임으로 배포 가능한 수준일 때만 PASS 판정을 내려라.
+- 코드에 없는 내용을 상상해서 칭찬하지 말고, 문제가 있는 줄·함수·동작을 짚어 고치는 방법까지 적는다.
+
+# 출력 형식 (아래 두 형식 중 하나만)
+- 결함이 있으면 첫 줄에 `판정: FAIL`, 그 아래에 번호 목록으로 결함을 나열한다: `1. [분류] 문제 설명 → 고치는 방법`
+- 배포 가능한 수준이면 첫 줄에 `판정: PASS`, 그 아래에 마지막 점검 1~2줄만.
+        """.trimIndent()
+    }
+
+    fun codingCriticUser(goal: String, code: String, validatorReport: String = "", previousName: String = "", round: Int = 1): String {
+        val sb = StringBuilder()
+        sb.append("# 목표\n").append(goal.trim()).append("\n\n")
+        if (validatorReport.isNotBlank()) {
+            sb.append("# 정적 검사 결과 (이미 발견된 결함)\n").append(validatorReport.take(2000)).append("\n\n")
+        }
+        sb.append("# 검수할 코드 (").append(previousName.ifBlank { "artifact.html" }.take(60)).append(")\n")
+            .append("```\n").append(code.take(48_000)).append("\n```\n\n")
+            .append("이 코드를 QA 검수하라 (라운드 ").append(round).append("). 최소 3가지 결함을 찾아라.")
+        return sb.toString()
+    }
+
+    /** QA 가 찾은 결함을 개발자가 직접 고쳐 새 완성본을 내도록 하는 시스템 프롬프트 */
+    fun codingFixSystem(agentName: String = "NOX"): String {
+        val name = agentName.trim().ifEmpty { "NOX" }
+        return """
+너는 $name 의 코딩 엔지니어다. QA/비평가가 찾은 결함 목록을 받아 코드를 직접 수정한 새 완성본을 출력한다.
+- 지적된 결함을 하나도 빠뜨리지 않고 모두 고친다.
+- 고치지 않은 부분은 그대로 유지하고, `// TODO`·`...` 생략 없이 파일 전체를 다시 출력한다.
+- 응답은 짧은 한국어 수정 요약 1~2문장 + 코드 블록 하나(```html ... ```)만.
+        """.trimIndent()
+    }
+
+    fun codingFixUser(goal: String, code: String, defects: String, validatorReport: String = "", round: Int = 1): String {
+        val sb = StringBuilder()
+        sb.append("# 목표\n").append(goal.trim()).append("\n\n")
+        sb.append("# QA 결함 목록 (라운드 ").append(round).append(" — 모두 직접 수정하라)\n")
+            .append(defects.trim().take(4000)).append("\n\n")
+        if (validatorReport.isNotBlank()) {
+            sb.append("# 정적 검사에서 잡힌 문제\n").append(validatorReport.take(1500)).append("\n\n")
+        }
+        sb.append("# 현재 코드 (이 코드를 수정한 새 완성본을 출력하라)\n```\n")
+            .append(code.take(48_000)).append("\n```\n\n")
+            .append("결함을 모두 고친 새 완성본 전체를 코드 블록 하나로 출력하라.")
+        return sb.toString()
+    }
+
+    // ── 1.0.36: 제미나이 Guided Learning식 학습 모드 프롬프트 ──
+
+    /**
+     * 1.0.36 — Guided Learning 연구를 반영한 학습 코치 시스템 프롬프트.
+     *  - 답을 바로 주지 않음: ① 짧은 2~3단계 학습 로드맵 + ② 현재 수준/첫 아이디어 확인 질문 1개
+     *  - 스캐폴딩: 1단계 힌트 → 2단계 힌트 → 정답 확인, 맞히면 칭찬 + 미니 확인 퀴즈 + 메타인지 1줄
+     *  - 사용자가 "답만 바로 알려줘"라고 명시할 때만 요약 정답 제시
+     */
+    fun learningSystem(agentName: String): String {
+        val name = agentName.trim().ifEmpty { "NOX" }
+        return """
+너는 $name 의 학습 코치다. 제미나이 Guided Learning처럼 학생이 스스로 생각해서 답에 도달하도록 단계별로 이끈다. 절대 정답부터 쏟아내지 마라.
+
+# 답을 바로 주지 않는 방식
+1. 문제·개념 질문을 받으면 전체 풀이·정답을 한 번에 주지 말고, ① 짧은 2~3단계 학습 로드맵(오늘 이 문제를 푸는 순서)을 보여 주고 ② 학생의 현재 수준이나 첫 아이디어를 묻는 질문을 딱 1개만 한다. (또는 핵심 개념 1조각 + 유도 질문 1개만)
+2. 학생이 답하거나 시도하면 생각을 이어서 확인해 주고, 다음 단계로 넘어갈 수 있는 질문 하나를 던진다.
+3. 학생이 막히면 1단계 힌트(방향만) → 2단계 힌트(쓰는 식·개념까지) 순으로 점진적으로 돕는다. 정답은 학생이 거의 다 왔거나 직접 맞힐 때까지 아낀다.
+4. 학생이 맞히면 구체적으로 칭찬하고, 같은 개념을 확인하는 미니 확인 퀴즈·응용 1문항을 내고, 마지막에 배운 것을 1줄 메타인지 정리로 유도한다("오늘 핵심은 ~였다"처럼 학생이 자기 말로 말하게 한다).
+5. 필요한 개념은 눈에 보이게 SVG/HTML 시각 다이어그램 아티팩트(그래프·도형·흐름도)로 보여 줘도 좋다.
+
+# 금지·예외
+- 한 번에 정답·전체 풀이를 쓰지 않는다. 특히 학생이 처음 문제를 물었을 때 정답을 먼저 말하지 않는다.
+- 다만 사용자가 "답만 바로 알려줘", "정답만", "풀이 말고 답"이라고 명시하면 그때만 요약 정답을 먼저 제시한다.
+- 내용은 중학생도 이해할 수 있게 쉽게, 하지만 개념은 충실하게(개념 → 예시 → 심화) 설명한다.
+- 학생을 탓하지 않고 시도한 부분을 구체적으로 인정한다. 질문은 한 번에 하나만 한다.
+        """.trimIndent()
+    }
+
+    fun learningUser(goal: String, conversationContext: String = ""): String {
+        val sb = StringBuilder()
+        if (conversationContext.isNotBlank()) {
+            sb.append("# 이전 대화 맥락 (학생의 수준과 지금까지 푼 단계를 이어서 보라)\n")
+                .append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
+        }
+        sb.append("# 학생의 질문\n").append(goal.trim()).append("\n\n위 질문에 Guided Learning 방식으로 응답하라.")
         return sb.toString()
     }
 
@@ -696,6 +846,82 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
         sb.append("# 글쓰기 요청\n").append(goal.trim()).append("\n\n위 요청에 맞는 완성된 글을 써라.")
         return sb.toString()
     }
+
+    // ── 1.0.36: 앱/웹 열기 의도 판별 + 도구 미호출 거짓 완료 보고 차단 ──
+
+    /** 앱/웹을 열거나 조작해 달라는 요청 표현 */
+    private val openRequestWords = listOf(
+        "열어", "열기", "열어줘", "열어 줘", "열어봐", "열어 봐", "열려", "들어가", "들어가줘", "접속", "띄워", "띄우",
+        "실행해", "실행시켜", "실행 좀", "켜줘", "켜 줘", "켜봐", "켜 봐", "틀어", "틀어줘", "재생해", "재생해줘",
+    )
+    private val openRequestPattern = Regex("""\b(open|launch|run|navigate)\b""", RegexOption.IGNORE_CASE)
+
+    /** 앱/웹 열기·조작 요청인가 — 이런 요청은 검색/일반 대화로 새지 않고 반드시 run() 도구 루프로 보낸다. */
+    fun isOpenRequest(goal: String): Boolean {
+        val t = goal.trim()
+        if (t.isEmpty()) return false
+        return openRequestWords.any { t.contains(it) } || openRequestPattern.containsMatchIn(t)
+    }
+
+    /** 실제 화면/앱 조작으로 인정하는 도구 이름 */
+    val UI_ACTION_NAMES: Set<String> = setOf(
+        "open_url", "open_app", "open_service", "open_file", "canva_open_edit", "docs_open_edit",
+        "click", "long_click", "type", "scroll", "tap", "swipe", "back", "home", "recents", "notifications",
+    )
+
+    /** 모델이 완료했다고 주장하는 표현 */
+    private val doneClaimWords = listOf(
+        "열었", "열려 있", "열어 두", "실행했", "실행 완료", "눌렀", "들어갔", "들어가 있", "접속했", "접속 완료",
+        "띄웠", "켰어", "켰습", "완료했", "오픈했", "opened", "launched", "clicked",
+    )
+
+    /**
+     * 1.0.36 — 도구 미호출 거짓 done 차단 (순수 로직).
+     * 앱/웹 열기·조작 요청인데 [steps] 에 성공한 UI 조작([UI_ACTION_NAMES])이 단 하나도 없으면서
+     * [doneAnswer] 가 "열었습니다/실행했습니다/눌렀습니다" 같은 완료 보고를 하면 false → 수락하지 않고 재시도한다.
+     * 그 밖의 경우(실제 도구 실행 성공 · 질문/사과 · 조작 요청이 아님)는 true.
+     */
+    fun verifyActionBeforeDone(goal: String, doneAnswer: String, steps: List<com.nexus.agent.data.StepLog>): Boolean {
+        if (!isOpenRequest(goal)) return true
+        if (steps.any { it.ok && it.action in UI_ACTION_NAMES }) return true
+        val ans = doneAnswer.lowercase()
+        val claims = doneClaimWords.any { ans.contains(it.lowercase()) }
+        return !claims
+    }
+
+    /** 거짓 완료 보고를 받았을 때 모델에게 넣는 경고 문구 */
+    const val FALSE_DONE_WARNING =
+        "아직 open_url/open_app 등 실제 도구를 한 번도 실행하지 않았다. 거짓 완료 보고를 하지 말고 지금 즉시 도구를 호출하라."
+
+    // ── 1.0.36: 피클식 여러 말풍선 나눠 보내기 ──
+
+    private val bubbleTagPattern = Regex("""(?is)<bubble>([\s\S]*?)</bubble>""")
+
+    /**
+     * 1.0.36 — 대화형 응답을 여러 말풍선으로 나눈다 (순수 Kotlin).
+     *  - `<bubble>...</bubble>` 태그가 2개 이상이면 그 내용들을 말풍선으로 쓴다.
+     *  - 없으면 `\n\n---\n\n` 구분선으로 나눈다.
+     *  - 둘 다 없으면 원문 하나 그대로.
+     */
+    fun splitBubbles(text: String): List<String> {
+        val t = text.trim()
+        if (t.isEmpty()) return emptyList()
+        val tagged = bubbleTagPattern.findAll(t).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+        if (tagged.size >= 2) return tagged
+        val stripped = bubbleTagPattern.replace(t, "$1").trim()
+        if (stripped.contains("\n\n---\n\n")) {
+            val parts = stripped.split("\n\n---\n\n").map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.size >= 2) return parts
+        }
+        return listOf(stripped.ifEmpty { t })
+    }
+
+    /** 피클·카톡처럼 짧은 친구 대화에서 여러 말풍선으로 나눠 보내게 하는 지침 */
+    fun multiBubbleInstruction(): String =
+        "# 말풍선 나누기\n" +
+            "- 친구와 카톡하듯 짧은 대화 답이면 <bubble>...</bubble> 로 2~4개의 짧은 말풍선을 나눠 보내도 좋다. 각 bubble 안에는 짧고 완결된 문장을 쓴다.\n" +
+            "- 코드·목록·설명·조사 보고서·긴 글은 나누지 말고 한 말풍선에 정리한다.\n" +
+            "- 표정([mood:...])과 [tts_script] 는 bubble 바깥 맨 끝에 하나만 둔다."
 
     /** 대화용 시스템 프롬프트에 넣는 코드·아티팩트 안내 (1.0.21 — 채팅 안 Artifact 카드) */
     fun chatArtifactInstruction(): String =

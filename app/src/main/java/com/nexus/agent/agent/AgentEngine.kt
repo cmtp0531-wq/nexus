@@ -6,6 +6,7 @@ import com.nexus.agent.ai.ImageRouting
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.ai.NanoBananaApi
+import com.nexus.agent.ai.TaskDomain
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.DeviceInfo
@@ -108,6 +109,8 @@ data class AgentState(
     val coding: Boolean = false,
     /** 코딩 4단계 진행 상황 (요구사항 분석 → 구조·UI 설계 → 코드 작성 → 아티팩트 생성) */
     val codingSteps: List<CodingStep> = emptyList(),
+    /** 1.0.36 — 피클식 친구 채팅 UX: 응답 생성·여러 말풍선 전송 중 '입력 중…' 점 3개 말풍선 표시 */
+    val typing: Boolean = false,
     /** 1.0.24 — 깊게 생각하기(다중 AI 병렬 종합) 동작 중/진행 상황 */
     val deepThink: Boolean = false,
     /** 병렬 분석에 참여하는 AI별 진행 상태 (관점 · 모델명 · 완료/실패) */
@@ -133,6 +136,17 @@ class AgentEngine(private val app: NexusApp) {
     private var lastWasTask = false
     /** 직전 작업(run)에서 실제로 실행한 핵심 행동 요약 — 모델이 바뀌어도 앞 작업 맥락을 이어받게 */
     private var recentActions = ""
+    /** 1.0.36 — 지금 대화방의 모드 (ChatSession.mode 로 저장되어 사이드바 배지·복원에 쓰인다) */
+    private var currentMode: String = ChatSession.MODE_GENERAL
+    /** 1.0.36 — 클로드 코드식: 현재 활성/직전 아티팩트 이름·전체 코드 (후속 수정 시 기존 코드를 컨텍스트로 넘긴다) */
+    var lastArtifactName: String = ""; private set
+    var lastArtifactCode: String = ""; private set
+    /** 1.0.36 — AI가 답하는 중에도 사용자가 연달아 보낸 메시지를 큐에 쌓았다가 합쳐서 응답 */
+    private val pendingChatMessages = ArrayDeque<String>()
+    /** 1.0.36 — 먼저 말 걸기(혼잣말) 판단용: 마지막 사용자 활동 시각 · 마지막 선톡 시각 */
+    @Volatile private var lastUserActivityAt: Long = System.currentTimeMillis()
+    @Volatile private var lastProactiveAt: Long = 0L
+    private val proactiveLock = Any()
     /** 다른 기기에서 받은 원격 명령의 결과를 기다리는 곳 (FirebaseSync) */
     private var remoteWaiter: CompletableDeferred<RemoteOutcome>? = null
 
@@ -149,6 +163,7 @@ class AgentEngine(private val app: NexusApp) {
         val s = active ?: store.create(listOf(greeting()), now = System.currentTimeMillis())
         _activeSessionId.value = s.id
         store.setActive(s.id)
+        currentMode = ChatSession.cleanMode(s.mode)
         val msgs = s.messages.ifEmpty { listOf(greeting()) }
         _chat.value = msgs
         if (s.messages.isEmpty()) persistCurrentSession()
@@ -171,11 +186,12 @@ class AgentEngine(private val app: NexusApp) {
             firstUser != null -> ChatSession.titleFrom(firstUser)
             else -> ChatSession.DEFAULT_TITLE
         }
+        val mode = ChatSession.cleanMode(currentMode)
         if (cur == null) {
-            val s = store.create(msgs, title, now)
+            val s = store.create(msgs, title, now, mode = mode)
             _activeSessionId.value = s.id
         } else {
-            store.upsert(cur.copy(title = title, messages = msgs, updatedAt = now))
+            store.upsert(cur.copy(title = title, messages = msgs, updatedAt = now, mode = mode))
         }
     }
 
@@ -189,6 +205,11 @@ class AgentEngine(private val app: NexusApp) {
         if (_state.value.running) return false
         val s = app.sessionStore.create(listOf(greeting()), projectId = projectId, gemId = gemId)
         _activeSessionId.value = s.id
+        currentMode = ChatSession.MODE_GENERAL
+        lastArtifactName = ""
+        lastArtifactCode = ""
+        synchronized(pendingChatMessages) { pendingChatMessages.clear() }
+        lastUserActivityAt = System.currentTimeMillis()
         _chat.value = s.messages
         recentActions = ""
         lastWasTask = false
@@ -267,6 +288,7 @@ class AgentEngine(private val app: NexusApp) {
         if (_state.value.running) return false
         val s = app.sessionStore.sessions.value.firstOrNull { it.id == id } ?: return false
         _activeSessionId.value = id
+        currentMode = ChatSession.cleanMode(s.mode)
         val msgs = s.messages.ifEmpty { listOf(greeting()) }
         _chat.value = msgs
         if (s.messages.isEmpty()) app.sessionStore.upsert(s.copy(messages = msgs, updatedAt = System.currentTimeMillis()))
@@ -372,7 +394,14 @@ class AgentEngine(private val app: NexusApp) {
     fun submit(text: String, attachments: List<ChatAttachment>) {
         val t = text.trim().ifBlank { if (attachments.isNotEmpty()) "첨부한 내용을 확인해 줘" else "" }
         if (t.isEmpty()) return
+        lastUserActivityAt = System.currentTimeMillis()
         if (_state.value.running) {
+            // 1.0.36 — 피클식 친구 채팅: AI가 답하는 중에도 입력창을 막지 않고, 연달아 보낸 메시지는 큐에 쌓아 합쳐서 이어서 답한다
+            if (_state.value.chatting && attachments.isEmpty()) {
+                addChat(ChatItem(Role.USER, t))
+                synchronized(pendingChatMessages) { pendingChatMessages.addLast(t) }
+                return
+            }
             addChat(ChatItem(Role.SYSTEM, "이미 작업 중입니다. 먼저 중지하거나 끝날 때까지 기다려 주세요."))
             return
         }
@@ -408,6 +437,7 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     fun stop() {
+        synchronized(pendingChatMessages) { pendingChatMessages.clear() }
         job?.cancel(CancellationException("사용자가 중지함"))
     }
 
@@ -454,25 +484,58 @@ class AgentEngine(private val app: NexusApp) {
         if (app.settings.continuousVoice || app.voiceCallActive) app.speaker.requestListen()
     }
 
-    private fun start(goal: String, attachments: List<ChatAttachment> = emptyList()) {
+    private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true) {
         // 1.0.32 — 최근 5턴 원문 + 오래된 대화 롤링 요약(400자) → 최대 2,500자 컴팩트 컨텍스트 블록
-        // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·도구 루프)로 전환해도 이 맥락이 이어진다
+        // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·학습·이미지·동영상·도구 루프)로 전환해도 이 맥락이 이어진다
         val imageModeOn = app.settings.imageMode
+        val videoModeOn = app.settings.videoMode
+        val learningModeOn = app.settings.learningMode
         val conversation = buildConversationContext()
-        addChat(
-            ChatItem(
-                Role.USER, goal, files = attachments.map { it.name },
-                userImageB64 = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } },
-            )
-        )
         app.speaker.stop()
 
         // 1.0.25 — 활성 에이전트(Gem)의 개별 권한을 실행 단계에서 강제한다
         val gem = activeGem()
 
+        // 1.0.36 — 모드 판정은 메시지를 저장하기 전에 한다 (모든 모드 대화 목록 통합: ChatSession.mode 저장)
+        val schedulePre = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
+        val writingPre = attachments.isEmpty() && !schedulePre && app.settings.writingMode
+        val searchPre = app.settings.searchMode
+        val openPre = attachments.isEmpty() && !schedulePre && Prompt.isOpenRequest(goal)
+        val explicitPre = attachments.isEmpty() && !schedulePre && !writingPre && !openPre &&
+            (searchPre == Settings.SEARCH_QUICK || searchPre == Settings.SEARCH_DEEP) && GemPolicy.allowsWebSearch(gem)
+        val hasArtifactContext = lastArtifactCode.isNotBlank()
+        val codingPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre &&
+            !imageModeOn && !videoModeOn && !learningModeOn &&
+            (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && (!isPureChat(goal) || hasArtifactContext || CodingFlow.looksLikeArtifactEdit(goal))))
+        val deepPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre && !openPre &&
+            !imageModeOn && !videoModeOn && !learningModeOn && !codingPre &&
+            app.settings.deepThink && !CodingFlow.isCodingRequest(goal) && !WebAnswer.needsSearch(goal) && DeepThink.isQuestion(goal)
+        val autoPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre && !codingPre && !deepPre && !openPre &&
+            !imageModeOn && !videoModeOn && !learningModeOn && GemPolicy.allowsWebSearch(gem) && WebAnswer.needsSearch(goal)
+        currentMode = when {
+            imageModeOn -> ChatSession.MODE_IMAGE
+            videoModeOn -> ChatSession.MODE_VIDEO
+            learningModeOn -> ChatSession.MODE_LEARNING
+            writingPre -> ChatSession.MODE_WRITING
+            explicitPre -> if (searchPre == Settings.SEARCH_DEEP) ChatSession.MODE_DEEP else ChatSession.MODE_SEARCH
+            codingPre -> ChatSession.MODE_CODING
+            deepPre -> ChatSession.MODE_DEEP
+            autoPre -> if (WebAnswer.autoMode(goal) == Settings.SEARCH_DEEP) ChatSession.MODE_DEEP else ChatSession.MODE_SEARCH
+            else -> ChatSession.MODE_GENERAL
+        }
+        // 1.0.36 — 큐에 쌓아 합친 연속 메시지는 이미 말풍선에 표시했으므로 다시 추가하지 않는다(echoUser=false)
+        if (echoUser) {
+            addChat(
+                ChatItem(
+                    Role.USER, goal, files = attachments.map { it.name },
+                    userImageB64 = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } },
+                )
+            )
+        }
+
         // 다른 기기를 지목한 명령("휴대폰에서 유튜브 틀어줘", "SM-X810에서 …")이면 이 기기에서 실행하지 않고 원격으로 보낸다
-        // 1.0.35 — `이미지 만들기` 모드에서는 기기 이름이 섞여도 항상 이 기기에서 그린다
-        val route = if (attachments.isEmpty() && !imageModeOn) app.sync.routeRemote(goal) else RemoteRoute.Local
+        // 1.0.35/1.0.36 — 미디어·학습 모드에서는 기기 이름이 섞여도 항상 이 기기에서 처리한다
+        val route = if (attachments.isEmpty() && !imageModeOn && !videoModeOn && !learningModeOn) app.sync.routeRemote(goal) else RemoteRoute.Local
         when (route) {
             is RemoteRoute.Send -> {
                 if (!GemPolicy.allowsRemote(gem)) {
@@ -522,13 +585,41 @@ class AgentEngine(private val app: NexusApp) {
             return
         }
 
+        // 1.0.36 — `+` 시트에서 켠 `동영상 만들기` 능력: 채팅처럼 말하면 바로 동영상을 만들고 이어서 수정한다 (제미나이식)
+        if (videoModeOn) {
+            lastWasTask = true
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "동영상을 만드는 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = true, stageMood = Mood.WORKING,
+            )
+            job = app.appScope.launch { runVideoChat(goal, attachments, conversation) }
+            return
+        }
+
+        // 1.0.36 — `+` 시트에서 켠 `학습` 능력: 제미나이 Guided Learning식 학습 코치 모드
+        if (learningModeOn) {
+            lastWasTask = true
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "학습 코치가 준비하는 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = true, stageMood = Mood.THINKING,
+            )
+            job = app.appScope.launch { runLearning(goal, attachments, conversation) }
+            return
+        }
+
         // 1.0.24 — 채팅 안 예약 능력: "매일 밤 9시 반에…", "예약 목록 보여줘", "아까 예약 취소해" → 에이전트 도구
         val scheduleIntent = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
 
-        // 1.0.32 — `+` 시트에서 직접 켠 능력 모드(글쓰기 · 검색/심층리서치). 설장에서는 서로 배타적으로 켜진다.
+        // 1.0.32 — `+` 시트에서 직접 켠 능력 모드(글쓰기 · 검색/심층리서치). 설정에서는 서로 배타적으로 켜진다.
         val writingIntent = attachments.isEmpty() && !scheduleIntent && app.settings.writingMode
         val selectedSearch = app.settings.searchMode
-        val explicitSearch = attachments.isEmpty() && !scheduleIntent && !writingIntent &&
+        // 1.0.36 — 앱/웹 열기·조작 요청("열어", "들어가", "접속", "띄워", "실행", "켜")은 검색·일반 채팅으로 새지 않고 반드시 run() 도구 루프로 보낸다
+        val openIntent = attachments.isEmpty() && !scheduleIntent && Prompt.isOpenRequest(goal)
+        val explicitSearch = attachments.isEmpty() && !scheduleIntent && !writingIntent && !openIntent &&
             (selectedSearch == Settings.SEARCH_QUICK || selectedSearch == Settings.SEARCH_DEEP) &&
             GemPolicy.allowsWebSearch(gem)
 
@@ -560,20 +651,20 @@ class AgentEngine(private val app: NexusApp) {
             return
         }
 
-        // 1.0.24 — 깊게 생각하기: 켜져 있고 질문이면 여러 AI 병렬 분석 → 종합 (예약·코딩·최신정보 검색은 제외)
-        val deepIntent = attachments.isEmpty() && !scheduleIntent && !writingIntent && !explicitSearch &&
+        // 1.0.24 — 깊게 생각하기: 켜져 있고 질문이면 여러 AI 병렬 분석 → 종합 (예약·코딩·최신정보 검색·열기 요청은 제외)
+        val deepIntent = attachments.isEmpty() && !scheduleIntent && !writingIntent && !explicitSearch && !openIntent &&
             app.settings.deepThink && !CodingFlow.isCodingRequest(goal) && !WebAnswer.needsSearch(goal) && DeepThink.isQuestion(goal)
 
-        // 1.0.22 — 채팅 안 코딩 능력: 코딩 모드 토글 또는 자연어 코딩 요청 자동 감지
-        val coding = attachments.isEmpty() && !scheduleIntent && !deepIntent && !writingIntent && !explicitSearch &&
-            (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && !isPureChat(goal)))
+        // 1.0.22/1.0.36 — 채팅 안 코딩 능력: 코딩 모드 토글(기존 아티팩트 수정 포함) 또는 자연어 코딩 요청 자동 감지
+        val coding = attachments.isEmpty() && !scheduleIntent && !deepIntent && !writingIntent && !explicitSearch && !openIntent &&
+            (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && (!isPureChat(goal) || lastArtifactCode.isNotBlank() || CodingFlow.looksLikeArtifactEdit(goal))))
         if (coding) {
             lastWasTask = true
             val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
             _state.value = AgentState(
-                running = true, goal = goal, status = "1. 요구사항 분석 중…",
+                running = true, goal = goal, status = "1. 아키텍처 설계 중…",
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
-                chatting = true, coding = true, codingSteps = CodingFlow.initialSteps(),
+                chatting = true, coding = true, codingSteps = CodingFlow.productionSteps(),
                 stageMood = Mood.THINKING,
             )
             job = app.appScope.launch { runCoding(goal, conversation) }
@@ -597,7 +688,8 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.22 — 실시간 웹 검색이 필요한 질문은 곧바로 검색 → 출처 번호 답변 → 출처 카드
         // 1.0.25 — 활성 에이전트의 웹 검색 권한이 꺼져 있으면 검색하지 않고 일반 경로로 보낸다 (execute 에서도 search_web 차단)
         // 1.0.32 — 자동 감지는 기본 "search"(빠른 검색), 명확한 심층 조사("비교 분석"·"보고서"·"자세히 조사")일 때 "deep"
-        if (attachments.isEmpty() && !scheduleIntent && GemPolicy.allowsWebSearch(gem) && WebAnswer.needsSearch(goal)) {
+        // 1.0.36 — 열기·조작 요청(openIntent)은 검색으로 새지 않는다
+        if (attachments.isEmpty() && !scheduleIntent && !openIntent && GemPolicy.allowsWebSearch(gem) && WebAnswer.needsSearch(goal)) {
             val deep = WebAnswer.autoMode(goal) == Settings.SEARCH_DEEP
             lastWasTask = true
             val now = System.currentTimeMillis()
@@ -611,8 +703,8 @@ class AgentEngine(private val app: NexusApp) {
         }
 
         // 순수 대화(인사·잡담·일반 지식)는 화면 읽기·스크린샷·에이전트 프롬프트를 전혀 타지 않고 바로 대화 경로로
-        // 사진·파일 첨부가 있으면 화면 조작이 아닌 대화(분석) 경로로 보낸다 (예약 요청은 항상 에이전트 도구로)
-        val pure = !scheduleIntent && (isPureChat(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
+        // 사진·파일 첨부가 있으면 화면 조작이 아닌 대화(분석) 경로로 보낸다 (예약·열기 요청은 항상 에이전트 도구로)
+        val pure = !scheduleIntent && !openIntent && (isPureChat(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
         lastWasTask = !pure
         if (pure) {
             _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
@@ -641,10 +733,11 @@ class AgentEngine(private val app: NexusApp) {
             " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라."
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
-            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction()
+            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction()
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
-        val withGem = if (gem == null) withPlugins else withPlugins + "\n\n" + GemContext.promptBlock(gem)
+        // 1.0.36 — 에이전트 역할·지침·참고 자료는 시스템 프롬프트 최우선 상단에 배치한다
+        val withGem = if (gem == null) withPlugins else GemContext.promptBlock(gem) + "\n\n" + withPlugins
         val proj = projectSuffix()
         val withProject = if (proj.isBlank()) withGem else withGem + proj
         val personality = app.settings.personalityInstruction().trim()
@@ -700,10 +793,15 @@ class AgentEngine(private val app: NexusApp) {
                 val pluginData = runCatching { pluginContext(goal) }.getOrDefault("")
                 // 1.0.24 — 라이브 통화 카메라 프레임이 함께 오면 책·문제집 읽기·풀이 지침을 붙이고 답변 길이를 늘린다
                 val visionNote = if (images.isNotEmpty()) cameraFrameInstruction() else ""
+                val params = Prompt.ModeTuning.forMode("general")
+                // 1.0.36 — 응답을 생성하는 동안 '입력 중…' 점 3개 말풍선을 띄운다
+                set { it.copy(typing = true) }
                 val reply = app.router.complete(
                     requireVision = images.isNotEmpty(),
                     hedgeAfterMs = 8_000L,
                     attemptTimeoutMs = 30_000L,
+                    domain = TaskDomain.GENERAL,
+                    onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
@@ -711,8 +809,8 @@ class AgentEngine(private val app: NexusApp) {
                         system = chatSystem(voice) + visionNote,
                         user = buildChatUser(goal, conversation, attachments, pluginData),
                         imagesJpegB64 = if (item.vision) images else emptyList(),
-                        temperature = 0.7,
-                        maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else 8192,
+                        temperature = params.temperature,
+                        maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else params.maxTokens,
                         json = false,
                     )
                 }
@@ -792,6 +890,139 @@ class AgentEngine(private val app: NexusApp) {
         }
     }
 
+    // ─────────── 1.0.36: 대화형 `동영상 만들기` 모드 (제미나이 스타일) ───────────
+
+    /**
+     * `+` 시트에서 `동영상 만들기` 능력을 켜고 보낸 요청을 채팅 안에서 바로 동영상으로 만든다.
+     *  - 첨부 사진이나 직전 턴에 만든 동영상(장면)이 있으면 참고 이미지로 넘겨 이어서 수정한다.
+     *  - 결과는 채팅 말풍선에 동영상 미리보기·다운로드 카드(generatedFiles)로 띄우고, 대화는 ChatSession.mode="video" 로 저장된다.
+     */
+    private suspend fun runVideoChat(goal: String, attachments: List<ChatAttachment>, conversationContext: String) {
+        val startedAt = System.currentTimeMillis()
+        val history = _chat.value.let { if (it.isNotEmpty() && it.last().role == Role.USER) it.dropLast(1) else it }
+        val priorPrompt = VideoChat.lastVideoPrompt(history)
+        val priorImage = VideoChat.lastVideoFile(history)
+        val out = VideoChatRunner(app).run(
+            goal = goal,
+            attachments = attachments,
+            conversationContext = conversationContext,
+            seconds = app.settings.videoSeconds,
+            aspect = app.settings.videoAspect,
+            priorPrompt = priorPrompt,
+            priorImage = priorImage,
+            onStatus = { msg -> set { it.copy(status = msg, stageMood = Mood.WORKING) } },
+        )
+        val end = System.currentTimeMillis()
+        addChat(
+            ChatItem(
+                if (out.ok) Role.NEXUS else Role.SYSTEM,
+                out.display,
+                model = if (out.ok) out.engineLabel else "",
+                generatedFiles = listOfNotNull(out.file),
+            )
+        )
+        completeRemote(RemoteOutcome(out.ok, out.display))
+        set {
+            it.copy(
+                running = false, chatting = false, activeModel = "",
+                status = when (out.status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
+                lastStatus = out.status, finishedAt = end,
+                stageMood = null,
+                responseMood = if (out.ok) Mood.COMPLETE else Mood.APOLOGETIC, responseMoodAt = end,
+            )
+        }
+        if (out.status != "stopped" && app.settings.voiceFeedback != "off") {
+            app.speaker.say(
+                VoiceTuning.trimForSpeech(out.display, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600),
+                flush = true, onDone = { afterSpeech() },
+            )
+        }
+    }
+
+    // ─────────── 1.0.36: 제미나이 Guided Learning식 학습 모드 ───────────
+
+    /** 첨부 텍스트 파일을 프롬프트 뒤에 붙이는 블록 */
+    private fun attachmentTextBlock(attachments: List<ChatAttachment>): String {
+        val textFiles = attachments.filter { !it.text.isNullOrBlank() }
+        if (textFiles.isEmpty()) return ""
+        return buildString {
+            append("\n\n# 첨부 파일 내용\n")
+            textFiles.forEach { a -> append("## ").append(a.name).append("\n").append(a.text!!.take(12_000)).append("\n\n") }
+        }
+    }
+
+    /**
+     * 1.0.36 — `+` 시트의 `학습` 능력으로 라우팅된 요청을 Guided Learning 학습 코치로 진행한다.
+     *  - 답을 바로 주지 않고 2~3단계 로드맵 + 확인 질문 1개 → 단계별 힌트 → 칭찬·미니 퀴즈·메타인지 정리
+     *  - temperature 0.45 · maxTokens 4096 (TaskDomain.LEARNING 스마트 모델 배정)
+     */
+    private suspend fun runLearning(goal: String, attachments: List<ChatAttachment>, conversationContext: String) {
+        val startedAt = System.currentTimeMillis()
+        var finalText = ""
+        var status = "failed"
+        var model = ""
+        var mood: Mood? = null
+        val voice = app.voiceCallActive
+        val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
+        try {
+            withTimeout(90_000L) {
+                app.router.prewarm()
+                val gem = activeGem()
+                val params = Prompt.ModeTuning.forMode("learning")
+                val core = buildString {
+                    append(Prompt.learningSystem(app.settings.agentNameOr()))
+                    append("\n\n").append(Prompt.chatMoodInstruction())
+                    if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
+                    append("\n\n").append(Prompt.ttsScriptInstruction())
+                    append("\n\n").append(Prompt.chatArtifactInstruction())
+                }.trim()
+                // 1.0.36 — 활성 에이전트(Gem) 지침은 시스템 프롬프트 최우선 상단에 배치
+                val withGem = if (gem == null) core else GemContext.promptBlock(gem) + "\n\n" + core
+                val personality = app.settings.personalityInstruction().trim()
+                val sys = withGem + (if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality) + projectSuffix()
+                set { it.copy(status = "학습 코치가 준비하는 중…", stageMood = Mood.THINKING) }
+                val reply = app.router.complete(
+                    requireVision = images.isNotEmpty(),
+                    hedgeAfterMs = 8_000L,
+                    attemptTimeoutMs = 45_000L,
+                    domain = TaskDomain.LEARNING,
+                    onPick = { reason -> set { it.copy(status = reason) } },
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
+                ) { item ->
+                    set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
+                    LlmRequest(
+                        system = sys + if (images.isNotEmpty()) cameraFrameInstruction() else "",
+                        user = Prompt.learningUser(goal, conversationContext) + attachmentTextBlock(attachments),
+                        imagesJpegB64 = if (item.vision) images else emptyList(),
+                        temperature = params.temperature,
+                        maxTokens = params.maxTokens,
+                        json = false,
+                    )
+                }
+                model = app.catalog.labelFor(reply.item)
+                val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
+                finalText = clean
+                mood = tagMood ?: Mood.THINKING
+                status = "done"
+            }
+        } catch (e: TimeoutCancellationException) {
+            finalText = "학습 코치 응답이 너무 늦어요. 잠시 뒤 다시 말해 줘."
+            mood = Mood.APOLOGETIC
+        } catch (e: CancellationException) {
+            status = "stopped"
+            finalText = "학습을 멈췄어요."
+            mood = Mood.PAUSED
+        } catch (e: LlmException) {
+            finalText = e.message ?: "AI 모델 호출 실패"
+            mood = Mood.APOLOGETIC
+        } catch (e: Exception) {
+            finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+            mood = Mood.APOLOGETIC
+        } finally {
+            finishChat(finalText, status, model, startedAt, mood)
+        }
+    }
+
     // ─────────── 1.0.32: 글쓰기 모드 (독후감·에세이·보고서·기사·대본·메일) ───────────
 
     /**
@@ -821,17 +1052,20 @@ class AgentEngine(private val app: NexusApp) {
                     append("\n\n").append(Prompt.ttsScriptInstruction())
                     if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
                 }.trim() + gemBlock() + projectSuffix()
+                val params = Prompt.ModeTuning.forMode("writing")
                 val reply = app.router.complete(
                     hedgeAfterMs = 10_000L,
                     attemptTimeoutMs = if (voice) 45_000L else 90_000L,
+                    domain = TaskDomain.WRITING,
+                    onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
                         system = sys,
                         user = Prompt.writingUser(goal, conversationContext),
-                        temperature = 0.75,
-                        maxTokens = if (voice) 500 else 8192,
+                        temperature = params.temperature,
+                        maxTokens = if (voice) 500 else params.maxTokens,
                         json = false,
                     )
                 }
@@ -930,7 +1164,7 @@ class AgentEngine(private val app: NexusApp) {
                     val curPages = curSources.mapNotNull { s -> pageText[s.url]?.let { s to it } }
                     set { it.copy(status = "부족한 부분 후속 검색어 뽑는 중… ($round/$rounds)", stageMood = Mood.THINKING) }
                     val followUp = runCatching {
-                        app.router.complete(hedgeAfterMs = 10_000L, attemptTimeoutMs = 45_000L) { item ->
+                        app.router.complete(hedgeAfterMs = 10_000L, attemptTimeoutMs = 45_000L, domain = TaskDomain.FAST) { item ->
                             set { it.copy(activeModel = item.modelId) }
                             LlmRequest(
                                 system = WebAnswer.followUpSystem(app.settings.agentNameOr()),
@@ -970,17 +1204,20 @@ class AgentEngine(private val app: NexusApp) {
                     deep -> WebAnswer.searchUser(goal, sources, pages, conversationContext)
                     else -> WebAnswer.quickUser(goal, sources, pages, conversationContext)
                 }
+                val params = Prompt.ModeTuning.forMode(if (deep) "deep" else "search")
                 val reply = app.router.complete(
                     hedgeAfterMs = if (deep) 12_000L else 8_000L,
                     attemptTimeoutMs = if (deep) 90_000L else 45_000L,
+                    domain = if (deep) TaskDomain.LEARNING else TaskDomain.FAST,
+                    onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
                         system = sys,
                         user = user,
-                        temperature = 0.4,
-                        maxTokens = if (voice) 400 else if (deep) 8192 else 2048,
+                        temperature = params.temperature,
+                        maxTokens = if (voice) 400 else params.maxTokens,
                         json = false,
                     )
                 }
@@ -1008,33 +1245,51 @@ class AgentEngine(private val app: NexusApp) {
         }
     }
 
-    // ─────────── 1.0.22: 채팅 안 단계별 추론 코딩 ───────────
+    // ─────────── 1.0.22/1.0.36: 프로덕션 코딩 파이프라인 + 비판적 QA/비평가 루프 ───────────
 
+    /**
+     * 1.0.36 — 클로드 코드식 프로덕션 코딩 루프:
+     *  1) 아키텍처 설계 (maxTokens=1800, JSON)
+     *  2) 풀스택 단일 파일 구현 (maxTokens=16384, TaskDomain.CODING, temperature 0.25)
+     *  3) 정적 검사([CodingValidator]) + 전담 QA AI 비판적 검수 & 수정 반복 (최대 [MAX_QA_ROUNDS]회)
+     *  4) 최종 아티팩트 저장 + 채팅에 "QA 검수 통과 · 수정 N건 반영" 요약 포함
+     * 직전 아티팩트가 있으면 그 전체 코드를 컨텍스트로 붙여 처음부터 새로 짜지 않고 개선판을 만든다.
+     */
     private suspend fun runCoding(goal: String, conversationContext: String) {
         val startedAt = System.currentTimeMillis()
         var finalText = ""
         var status = "failed"
         var model = ""
         var mood: Mood? = Mood.COMPLETE
-        var steps = _state.value.codingSteps.ifEmpty { CodingFlow.initialSteps() }
+        var steps = _state.value.codingSteps.ifEmpty { CodingFlow.productionSteps() }
         fun publish(s: List<CodingStep>) { steps = s; set { it.copy(codingSteps = s) } }
+        // 1.0.36 — 현재 활성/직전 아티팩트(또는 같은 대화의 직전 코드) 자동 인식
+        val prior = CodingFlow.lastCodeFromMessages(_chat.value.let { if (it.isNotEmpty() && it.last().role == Role.USER) it.dropLast(1) else it })
+        val prevCode = lastArtifactCode.ifBlank { prior?.code.orEmpty() }
+        val prevName = lastArtifactName.ifBlank {
+            prior?.let { CodingFlow.htmlTitle(it.code).ifBlank { "이전 아티팩트" } + "." + it.lang.ifBlank { "html" } }.orEmpty()
+        }
+        val editing = prevCode.isNotBlank()
         try {
-            withTimeout(4 * 60_000L) {
+            withTimeout(8 * 60_000L) {
                 app.router.prewarm()
-                // 1–2. 요구사항 분석 · 구조/UI 설계 (계획 호출)
-                set { it.copy(status = "1. 요구사항 분석 중…", stageMood = Mood.THINKING) }
+
+                // 1. 아키텍처 설계 (maxTokens = 1800, JSON)
+                publish(CodingFlow.update(steps, 1, CodingStageState.RUNNING, "아키텍처를 설계하는 중…"))
+                set { it.copy(status = "1. 아키텍처 설계 중…", stageMood = Mood.THINKING) }
                 val planReply = app.router.complete(
-                    coding = true,
+                    domain = TaskDomain.LEARNING,
                     hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = 45_000L,
+                    onPick = { reason -> set { it.copy(status = "1. $reason") } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
                         system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + gemBlock() + projectSuffix(),
-                        user = Prompt.codingPlanUser(goal, conversationContext),
-                        temperature = 0.4,
-                        maxTokens = 500,
+                        user = Prompt.codingPlanUser(goal, conversationContext, prevCode, prevName),
+                        temperature = Prompt.ModeTuning.ARCHITECT.temperature,
+                        maxTokens = Prompt.ModeTuning.ARCHITECT.maxTokens,
                         json = true,
                     )
                 }
@@ -1042,44 +1297,121 @@ class AgentEngine(private val app: NexusApp) {
                 set { it.copy(activeModel = planReply.item.modelId) }
                 val plan = CodingFlow.parsePlan(planReply.text)
                 publish(CodingFlow.update(steps, 1, CodingStageState.DONE, plan.analysis))
-                publish(CodingFlow.update(steps, 2, CodingStageState.DONE, plan.design))
-                set { it.copy(thought = plan.design, status = "2. 구조·UI 설계 완료", stageMood = Mood.FOCUSED) }
+                set { it.copy(thought = plan.design, status = "2. 코드 작성 준비 완료", stageMood = Mood.FOCUSED) }
 
-                // 3. 코드 작성
-                publish(CodingFlow.update(steps, 3, CodingStageState.RUNNING, "요구사항과 설계를 바탕으로 전체 코드를 작성하는 중…"))
-                set { it.copy(status = "3. 코드 작성 중…", stageMood = Mood.WORKING) }
+                // 2. 풀스택 단일 파일 구현 (maxTokens = 16384, TaskDomain.CODING)
+                publish(CodingFlow.update(steps, 2, CodingStageState.RUNNING, if (editing) "기존 아티팩트를 고쳐 새 버전을 쓰는 중…" else "배포 가능한 완성본을 작성하는 중…"))
+                set { it.copy(status = "2. 코드 작성 중…", stageMood = Mood.WORKING) }
+                val codeParams = Prompt.ModeTuning.forMode("coding")
                 val codeReply = app.router.complete(
-                    coding = true,
-                    prefer = planReply.item.key,
+                    domain = TaskDomain.CODING,
                     hedgeAfterMs = 10_000L,
-                    attemptTimeoutMs = 60_000L,
+                    attemptTimeoutMs = 90_000L,
+                    onPick = { reason -> set { it.copy(status = "2. $reason") } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
                         system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + gemBlock() + projectSuffix(),
-                        user = Prompt.codingCodeUser(goal, plan.analysis + "\n" + plan.design, conversationContext),
-                        temperature = 0.5,
-                        maxTokens = 8192,
+                        user = Prompt.codingCodeUser(goal, plan.analysis + "\n" + plan.design, conversationContext, prevCode, prevName),
+                        temperature = codeParams.temperature,
+                        maxTokens = codeParams.maxTokens,
                         json = false,
                     )
                 }
                 model = app.catalog.labelFor(codeReply.item)
                 set { it.copy(activeModel = codeReply.item.modelId) }
-                val piece = CodingFlow.extractCode(codeReply.text)
+                var piece = CodingFlow.extractCode(codeReply.text)
                 val lineCount = piece.code.count { it == '\n' } + 1
-                publish(CodingFlow.update(steps, 3, CodingStageState.DONE, "${piece.lang.uppercase()} 전체 코드 ${lineCount}줄을 작성했어요."))
+                publish(CodingFlow.update(steps, 2, CodingStageState.DONE, "${piece.lang.uppercase()} 전체 코드 ${lineCount}줄을 작성했어요."))
 
-                // 4. 아티팩트 생성 (보관함에 저장 + 채팅 Artifact 카드)
-                publish(CodingFlow.update(steps, 4, CodingStageState.RUNNING, "코드를 아티팩트로 저장하는 중…"))
-                set { it.copy(status = "4. 아티팩트 생성 중…", stageMood = Mood.COMPLETE) }
+                // 3. 정적 검사 (CodingValidator) + 4. 전담 QA AI 비판적 검수 & 수정 반복 (최대 2회)
+                publish(CodingFlow.update(steps, 3, CodingStageState.RUNNING, "정적 검사를 하는 중…"))
+                set { it.copy(status = "3. 정적 검사 중…", stageMood = Mood.SCRUTINIZING) }
+                var report = CodingValidator.validate(codeReply.text, piece.code, piece.lang)
+                publish(CodingFlow.update(steps, 3, if (report.ok) CodingStageState.DONE else CodingStageState.RUNNING, report.summary))
+
+                val criticParams = Prompt.ModeTuning.forMode("critic")
+                val leftover = mutableListOf<String>()
+                var passed = false
+                var fixes = 0
+                var round = 0
+                while (round <= MAX_QA_ROUNDS) {
+                    publish(CodingFlow.update(steps, 4, CodingStageState.RUNNING, if (round == 0) "QA 비평가가 비판적으로 검수하는 중…" else "수정 ${fixes}건 반영 후 재검수 중…"))
+                    set { it.copy(status = "4. QA 비판적 검수 ${round + 1}라운드…", stageMood = Mood.SCRUTINIZING) }
+                    val criticReply = app.router.complete(
+                        domain = TaskDomain.CRITIC,
+                        hedgeAfterMs = 8_000L,
+                        attemptTimeoutMs = 60_000L,
+                        onPick = { reason -> set { it.copy(status = "4. $reason") } },
+                        onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
+                    ) { item ->
+                        set { it.copy(activeModel = item.modelId, stageMood = Mood.SCRUTINIZING) }
+                        LlmRequest(
+                            system = Prompt.codingCriticSystem(app.settings.agentNameOr()),
+                            user = Prompt.codingCriticUser(goal, piece.code, report.toPromptText(), prevName.ifBlank { "artifact.${piece.lang}" }, round + 1),
+                            temperature = criticParams.temperature,
+                            maxTokens = criticParams.maxTokens,
+                            json = false,
+                        )
+                    }
+                    val qa = CodingFlow.parseCriticQA(criticReply.text)
+                    val defects = (report.defects.map { "[정적검사] ${it.message}" } + qa.defects).distinct()
+                    if (qa.pass && report.ok) { passed = true; break }
+                    leftover.clear(); leftover += defects
+                    if (round >= MAX_QA_ROUNDS || defects.isEmpty()) break
+                    // 개발자 AI 가 결함 목록을 직접 수정한 새 완성본을 출력한다
+                    round++
+                    fixes += defects.size
+                    set { it.copy(status = "4. QA 결함 ${defects.size}건 수정 중… (${round}/${MAX_QA_ROUNDS})", stageMood = Mood.FOCUSED) }
+                    val fixReply = app.router.complete(
+                        domain = TaskDomain.CODING,
+                        hedgeAfterMs = 10_000L,
+                        attemptTimeoutMs = 90_000L,
+                        onPick = { reason -> set { it.copy(status = "4. $reason") } },
+                        onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
+                    ) { item ->
+                        set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
+                        LlmRequest(
+                            system = Prompt.codingFixSystem(app.settings.agentNameOr()),
+                            user = Prompt.codingFixUser(goal, piece.code, defects.joinToString("\n"), report.toPromptText(), round),
+                            temperature = codeParams.temperature,
+                            maxTokens = codeParams.maxTokens,
+                            json = false,
+                        )
+                    }
+                    val fixedPiece = CodingFlow.extractCode(fixReply.text)
+                    if (fixedPiece.code.isNotBlank() && fixedPiece.code != piece.code) {
+                        piece = fixedPiece
+                        model = app.catalog.labelFor(fixReply.item)
+                    }
+                    report = CodingValidator.validate(fixReply.text, piece.code, piece.lang)
+                    publish(CodingFlow.update(steps, 3, if (report.ok) CodingStageState.DONE else CodingStageState.RUNNING, report.summary))
+                    set { it.copy(status = "4. QA 재검수 중…", stageMood = Mood.SCRUTINIZING) }
+                }
+                val qaLine = when {
+                    passed && fixes == 0 -> "QA 검수 통과 · 수정 0건 반영"
+                    passed -> "QA 검수 통과 · 수정 ${fixes}건 반영"
+                    fixes > 0 -> "QA 검수 종료 · 수정 ${fixes}건 반영 (남은 지적 ${leftover.size}건)"
+                    else -> "QA 검수 종료 · 남은 지적 ${leftover.size}건"
+                }
+                publish(CodingFlow.update(steps, 4, CodingStageState.DONE, qaLine))
+                set { it.copy(thought = qaLine, status = "5. 아티팩트 갱신 중…", stageMood = Mood.COMPLETE) }
+
+                // 5. 아티팩트 갱신 (보관함 저장 + 현재 아티팩트 기억 + 채팅 Artifact 카드)
+                publish(CodingFlow.update(steps, 5, CodingStageState.RUNNING, "코드를 아티팩트로 저장하는 중…"))
+                set { it.copy(status = "5. 아티팩트 갱신 중…", stageMood = Mood.COMPLETE) }
                 val ext = com.nexus.agent.ui.codeExtension(piece.lang, piece.code)
                 val base = CodingFlow.htmlTitle(piece.code).ifBlank {
-                    goal.lineSequence().firstOrNull().orEmpty().replace(Regex("[^A-Za-z0-9가-힣 ]"), " ").trim().take(24).ifBlank { "artifact" }
+                    prevName.substringAfterLast('.').ifBlank {
+                        goal.lineSequence().firstOrNull().orEmpty().replace(Regex("[^A-Za-z0-9가-힣 ]"), " ").trim().take(24).ifBlank { "artifact" }
+                    }
                 }
                 val saved = com.nexus.agent.ui.saveArtifact(app, com.nexus.agent.ui.safeArtifactName(base, ext), piece.code)
-                publish(CodingFlow.update(steps, 4, CodingStageState.DONE, "아티팩트 보관함에 '$saved' 저장 완료"))
-                finalText = CodingFlow.assembleAnswer(piece.intro, piece)
+                lastArtifactName = saved
+                lastArtifactCode = piece.code
+                publish(CodingFlow.update(steps, 5, CodingStageState.DONE, "아티팩트 보관함에 '$saved' 저장 완료"))
+                finalText = CodingFlow.assembleAnswer(piece.intro, piece, qaLine)
                 mood = Mood.COMPLETE
                 status = "done"
             }
@@ -1105,6 +1437,26 @@ class AgentEngine(private val app: NexusApp) {
         }
     }
 
+    /** 1.0.36 — 클로드 코드식: 현재 아티팩트를 기억해 두었다가 후속 수정의 컨텍스트로 쓴다 */
+    fun rememberArtifact(name: String, source: String) {
+        if (source.isBlank()) return
+        if (name.isNotBlank()) lastArtifactName = name
+        lastArtifactCode = source
+    }
+
+    /**
+     * 1.0.36 — 아티팩트 뷰어의 [AI로 수정]: 현재 아티팩트 전체 코드를 컨텍스트로 붙여
+     * AgentEngine 코딩 모드(runCoding)를 즉시 실행해 개선된 새 버전 아티팩트를 만든다.
+     */
+    fun submitArtifactEdit(name: String, source: String, instruction: String): Boolean {
+        val ins = instruction.trim()
+        if (ins.isEmpty() || _state.value.running) return false
+        rememberArtifact(name, source)
+        app.settings.codingMode = true
+        start("아티팩트 수정 · $name: $ins")
+        return true
+    }
+
     private fun finishCoding(text: String, status: String, model: String, startedAt: Long, mood: Mood?) {
         val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
         // 1.0.29 — 화면 표시용 본문과 숨은 음성 대본([tts_script])을 분리한다
@@ -1116,7 +1468,7 @@ class AgentEngine(private val app: NexusApp) {
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model))
         set {
             it.copy(
-                running = false, chatting = false, activeModel = "",
+                running = false, chatting = false, activeModel = "", typing = false,
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                 lastStatus = status, finishedAt = now,
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
@@ -1258,7 +1610,7 @@ class AgentEngine(private val app: NexusApp) {
         completeRemote(RemoteOutcome(status == "done", display))
         set {
             it.copy(
-                running = false, chatting = false, activeModel = "",
+                running = false, chatting = false, activeModel = "", typing = false,
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                 lastStatus = status, finishedAt = now,
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
@@ -1270,7 +1622,7 @@ class AgentEngine(private val app: NexusApp) {
         }
     }
 
-    private fun finishChat(
+    private suspend fun finishChat(
         text: String, status: String, model: String, startedAt: Long, mood: Mood? = null,
         sources: List<WebSource> = emptyList(),
     ) {
@@ -1286,11 +1638,25 @@ class AgentEngine(private val app: NexusApp) {
             else -> null
         }
         val now = System.currentTimeMillis()
-        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources))
+        // 1.0.36 — 피클식 친구 채팅: <bubble>…</bubble> 또는 --- 로 나뉜 여러 말풍선을 짧은 딜레이 간격으로 순차 전송
+        val bubbles = if (status == "done") Prompt.splitBubbles(display) else listOf(display)
+        val role = if (status == "done") Role.NEXUS else Role.SYSTEM
+        if (bubbles.size <= 1) {
+            addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources))
+        } else {
+            bubbles.forEachIndexed { idx, b ->
+                val last = idx == bubbles.lastIndex
+                addChat(ChatItem(role, b, model = model, sources = if (last) sources else emptyList()))
+                if (!last) {
+                    set { it.copy(typing = true) }
+                    delay(BUBBLE_DELAY_MS)
+                }
+            }
+        }
         completeRemote(RemoteOutcome(status == "done", display))
         set {
             it.copy(
-                running = false, chatting = false, activeModel = "",
+                running = false, chatting = false, activeModel = "", typing = false,
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                 lastStatus = status, finishedAt = now,
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
@@ -1298,6 +1664,85 @@ class AgentEngine(private val app: NexusApp) {
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
             app.speaker.say(VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
+        }
+        // 1.0.36 — 답하는 중에 연달아 보낸 메시지가 있으면 하나로 합쳐 이어서 응답한다
+        if (status == "done") {
+            val merged = synchronized(pendingChatMessages) {
+                val list = pendingChatMessages.toList()
+                pendingChatMessages.clear()
+                list
+            }
+            if (merged.isNotEmpty()) {
+                lastUserActivityAt = System.currentTimeMillis()
+                start(merged.joinToString("\n"), emptyList(), echoUser = false)
+            }
+        }
+    }
+
+    // ─────────── 1.0.36: 피클식 친구 채팅 — 먼저 말 걸기 (혼잣말) ───────────
+
+    /**
+     * 앱이 켜져 있고 사용자가 45~90초 조용하면 현재 대화 맥락을 이어 AI가 가볍게 먼저 말을 건다.
+     * 홈 화면이 주기적으로 호출한다. 설정 [Settings.proactiveChat] 으로 끌 수 있다.
+     */
+    fun maybeProactiveNudge() {
+        val s = app.settings
+        if (!s.proactiveChat) return
+        val st = _state.value
+        if (st.running) return
+        val now = System.currentTimeMillis()
+        val base = maxOf(lastUserActivityAt, lastProactiveAt)
+        val threshold = ProactiveChat.thresholdFor(_chat.value.size)
+        val cooldown = lastProactiveAt > 0L && now - lastProactiveAt < ProactiveChat.COOLDOWN_MS
+        val lastWasUser = _chat.value.lastOrNull()?.role == Role.USER
+        if (!ProactiveChat.shouldNudge(
+                enabled = true, running = st.running, idleMs = now - base,
+                thresholdMs = threshold, lastWasUser = lastWasUser, cooldownActive = cooldown,
+            )
+        ) return
+        val claimed = synchronized(proactiveLock) {
+            if (now - lastProactiveAt < ProactiveChat.COOLDOWN_MS && lastProactiveAt > 0L) false
+            else { lastProactiveAt = now; true }
+        }
+        if (!claimed) return
+        app.appScope.launch { runProactiveNudge() }
+    }
+
+    /** 가볍게 먼저 말 거는 한마디를 생성해 채팅에 띄운다 (말소리 없이 조용히) */
+    private suspend fun runProactiveNudge() {
+        var text = ""
+        var model = ""
+        var mood: Mood? = null
+        try {
+            withTimeout(25_000L) {
+                val reply = app.router.complete(
+                    hedgeAfterMs = 6_000L,
+                    attemptTimeoutMs = 20_000L,
+                    domain = TaskDomain.WRITING,
+                ) { item ->
+                    LlmRequest(
+                        system = chatSystem(false) + "\n\n" + ProactiveChat.system(app.settings.agentNameOr()),
+                        user = ProactiveChat.user(buildConversationContext()),
+                        temperature = 0.85,
+                        maxTokens = 300,
+                        json = false,
+                    )
+                }
+                val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
+                text = VoiceTuning.splitDisplayAndScript(clean).displayText.trim()
+                mood = tagMood ?: Mood.INTERESTED
+                model = app.catalog.labelFor(reply.item)
+            }
+        } catch (e: CancellationException) {
+            return
+        } catch (e: Exception) {
+            return
+        }
+        if (text.isNotBlank() && !_state.value.running) {
+            lastUserActivityAt = System.currentTimeMillis()
+            addChat(ChatItem(Role.NEXUS, text, model = model))
+            val at = System.currentTimeMillis()
+            set { it.copy(responseMood = mood, responseMoodAt = at) }
         }
     }
 
@@ -1477,6 +1922,30 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     companion object {
+        // ── 1.0.36 — 아스트라 스카이다이브급 고속 화면 조작 튜닝 상수 ──
+        /** 화면 조작 스텝의 hedge 지연 (12초 → 3.5초) */
+        const val FAST_STEP_HEDGE_MS = 3_500L
+        /** 경량 Set-of-Mark 캡처 최대 변 (1280 → 960) */
+        const val FAST_SHOT_MAX_DIM = 960
+        /** 경량 캡처 JPEG 품질 (70 → 55) */
+        const val FAST_SHOT_QUALITY = 55
+        /** 화면 조작 JSON 응답 최대 토큰 (짧은 action JSON 이라 1024면 충분) */
+        const val FAST_ACTION_MAX_TOKENS = 1024
+        /** 앱 전환 뒤 화면이 바뀌길 기다리는 최대 폴링 (900ms → 350ms) */
+        const val SCREEN_SWITCH_WAIT_MAX_MS = 350L
+        /** 화면 전환 폴링 간격 (120ms → 60ms) */
+        const val SCREEN_SWITCH_WAIT_STEP_MS = 60L
+        /** 배치 실행 뒤 idle 대기 (120ms → 50ms) */
+        const val SCREEN_IDLE_WAIT_MS = 50L
+        /** 연속 동작(MAX_BATCH) 사이 대기 상한 (settleMs 200ms → 80ms) */
+        const val FAST_BATCH_SETTLE_MAX_MS = 80L
+        /** 1.0.36 — QA 비판적 검수·수정 최대 라운드 */
+        const val MAX_QA_ROUNDS = 2
+        /** 1.0.36 — 도구 미호출 거짓 완료 보고 재시도 최대 횟수 */
+        const val MAX_FALSE_DONE_GUARDS = 2
+        /** 1.0.36 — 여러 말풍선 순차 전송 간격 (280ms) */
+        const val BUBBLE_DELAY_MS = 280L
+
         /** 이 말들이 있으면 화면 조작·기기 제어·웹 검색·파일·일정·알람이 필요한 작업으로 본다. */
         private val chatActionWords = listOf(
             // 화면·기기
@@ -1641,6 +2110,8 @@ class AgentEngine(private val app: NexusApp) {
         var status = "failed"
         var parseFails = 0
         var refusalCount = 0
+        // 1.0.36 — 도구 호출 없이 "열었습니다/실행했습니다"라고 거짓 완료 보고하는 것을 차단하는 가드 카운트
+        var falseDoneGuards = 0
         val startedAt = System.currentTimeMillis()
         var preSnap: ScreenSnapshot? = null
         // 한 작업 안에서는 마지막으로 잘 답한 모델을 계속 쓴다 (모델이 자꾸 바뀌며 했던 일을 반복하는 문제 방지)
@@ -1696,13 +2167,23 @@ class AgentEngine(private val app: NexusApp) {
                         else -> snap.text
                     }
 
-                    // 2) 화면 캡처는 최후의 수단 (앱 전환만으로는 찍지 않는다):
-                    //    요소가 6개 미만이거나, 직전 행동이 실패했거나, 화면 변화가 없었거나, 웹뷰에 누를 글자 요소가 거의 없을 때만
+                    // 2) 1.0.36 — 접근성 텍스트 트리 우선: 매 스텝 스크린샷을 찍지 않는다.
+                    //    클릭/입력 요소 3개 이상 + 일반 화면 + 직전 성공이면 스크린샷 생략(텍스트 트리만 전송).
+                    //    요소가 3개 미만(빈 트리·게임·웹뷰)이거나, 웹뷰/Canvas/SurfaceView 전용이거나, 직전 스텝이 실패·화면 변화 없음일 때만 캡처.
                     val last = steps.lastOrNull()
-                    val webviewSparse = snap != null && snap.elements.any { it.role == "웹뷰" } &&
-                        snap.elements.count { it.clickable && it.text.isNotBlank() } < 3
+                    val clickableCount = snap?.elements?.count { it.clickable || it.editable } ?: 0
+                    val webOrCanvas = snap != null && snap.elements.any {
+                        val role = it.role.lowercase()
+                        role.contains("웹뷰") || role.contains("webview") || role.contains("canvas") || role.contains("surface") || role.contains("게임")
+                    }
                     val wantShot = app.settings.sendScreenshot && svc != null && snap != null && !snap.ownAppInFront &&
-                        (snap.elements.size < 6 || last?.ok == false || last?.observation?.contains("화면 변화 없음") == true || webviewSparse)
+                        CapturePolicy.shouldCaptureScreenshot(
+                            totalElements = snap.elements.size,
+                            clickableElements = clickableCount,
+                            hasWebViewOrCanvas = webOrCanvas,
+                            lastFailed = last?.ok == false,
+                            lastNoChange = last?.observation?.contains("화면 변화 없음") == true,
+                        )
 
                     val userPrompt = Prompt.buildUser(
                         goal, app.memory.items.value.map { it.text }, emptyList(),
@@ -1714,18 +2195,34 @@ class AgentEngine(private val app: NexusApp) {
                     val shotLock = Mutex()
                     var shot: String? = null
                     var shotTried = false
+                    // 1.0.36 — 반복 흐름 로컬 액션 캐시: 같은 화면(목표 핵심어 + 패키지명 + signature)이면 모델 호출 0회로 즉시 재실행
+                    val cacheKey = if (snap != null && !snap.ownAppInFront) ActionRouteCache.key(goal, snap.packageName, snap.signature.toString()) else null
+                    val cachedRoute = cacheKey?.let { app.actionCache.get(it) }
+                    var cachedRun = cachedRoute != null
+                    val replyText: String
+                    val replyMs: Long
+                    val modelLabel: String
+                    if (cachedRoute != null) {
+                        replyText = cachedRoute.toModelJson()
+                        replyMs = 0L
+                        modelLabel = "캐시 · 모델 호출 0회"
+                        set { it.copy(status = "반복 화면 · 저장된 동작 바로 실행", stageMood = Mood.WORKING) }
+                    } else {
+                    // 1.0.36 — 고속 화면 조작: 저지연 모델(TaskDomain.FAST) 우선 + hedge 3.5초 + 경량 캡처(960·55) + 짧은 JSON(1024토큰)
                     val reply = app.router.complete(
                         prefer = sticky,
-                        hedgeAfterMs = 12_000L,
+                        hedgeAfterMs = FAST_STEP_HEDGE_MS,
                         attemptTimeoutMs = 75_000L,
+                        domain = TaskDomain.FAST,
+                        onPick = { reason -> set { it.copy(status = reason) } },
                         onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                     ) { item ->
                         set { it.copy(stageMood = Mood.THINKING) }
                         val img = if (item.vision && wantShot) shotLock.withLock {
                             if (!shotTried) {
                                 shotTried = true
-                                // Set-of-Mark: 요소 bounds 위에 테두리·[번호] 배지를 그린 캡처 (1280·70)
-                                shot = svc?.screenshotJpegB64(1280, 70, snap?.elements.orEmpty())
+                                // 1.0.36 — Set-of-Mark 경량 캡처 (960px · 품질 55) — 인코딩·업로드·비전 추론 시간 단축
+                                shot = svc?.screenshotJpegB64(FAST_SHOT_MAX_DIM, FAST_SHOT_QUALITY, snap?.elements.orEmpty())
                             }
                             shot
                         } else null
@@ -1736,16 +2233,20 @@ class AgentEngine(private val app: NexusApp) {
                                 "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."
                             ) else userPrompt,
                             imagesJpegB64 = listOfNotNull(img),
+                            maxTokens = FAST_ACTION_MAX_TOKENS,
                         )
                     }
                     sticky = reply.item.key
-                    val modelLabel = app.catalog.labelFor(reply.item)
+                    modelLabel = app.catalog.labelFor(reply.item)
+                    replyText = reply.text
+                    replyMs = reply.ms
                     set { it.copy(activeModel = reply.item.modelId) }
+                    }
 
                     // 3) 응답 해석 — 단일 형식 {"action":...} 과 묶음 형식 {"actions":[...]} 모두
-                    val actions = Prompt.parseBatch(reply.text)
+                    val actions = Prompt.parseBatch(replyText)
                     if (actions.isEmpty()) {
-                        val (cleanReply, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
+                        val (cleanReply, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(replyText))
                         val plain = cleanReply
                         // 1.0.29 — 단계 기록에는 [tts_script] 를 뺀 화면용 본문만 남기고, finalText 는 finish() 에서 본문/대본을 나눈다
                         val plainDisplay = VoiceTuning.splitDisplayAndScript(plain).displayText
@@ -1758,7 +2259,7 @@ class AgentEngine(private val app: NexusApp) {
                         val softAccept = !refusal && noBraces && plainDisplay.length > 1 && !Prompt.looksLikeIntentOnly(plainDisplay) &&
                             hadWork && (parseFails >= 1 || Prompt.looksLikeFinalAnswer(plainDisplay))
                         if (softAccept) {
-                            steps += StepLog(n, "", "답변", "", plainDisplay.take(200), modelLabel, reply.ms, true)
+                            steps += StepLog(n, "", "답변", "", plainDisplay.take(200), modelLabel, replyMs, true)
                             publishSteps(steps)
                             finalText = plain
                             finalMood = tagMood ?: Mood.COMPLETE
@@ -1769,7 +2270,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 'AI라서 화면을 조작할 수 없다'는 거절은 어떤 경우에도 완료로 받지 않고 경고를 넣어 재시도
                             refusalCount++
                             set { it.copy(stageMood = Mood.CAUTIOUS) }
-                            steps += StepLog(n, "", "거절", "", "거절·변명 응답(실행 안 함): " + plainDisplay.take(200), modelLabel, reply.ms, false)
+                            steps += StepLog(n, "", "거절", "", "거절·변명 응답(실행 안 함): " + plainDisplay.take(200), modelLabel, replyMs, false)
                             publishSteps(steps)
                             warnings.clear()
                             warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
@@ -1778,7 +2279,7 @@ class AgentEngine(private val app: NexusApp) {
                         }
                         // 모델이 승인·대안을 묻는 질문으로 멈추려 하면, 단계를 태우지 않고 그대로 답으로 마무리한다.
                         if (Prompt.looksLikeQuestionOrProposal(plainDisplay)) {
-                            steps += StepLog(n, "", "답변", "", plainDisplay.take(200), modelLabel, reply.ms, true)
+                            steps += StepLog(n, "", "답변", "", plainDisplay.take(200), modelLabel, replyMs, true)
                             publishSteps(steps)
                             finalText = plain
                             finalMood = tagMood ?: Mood.INTERESTED
@@ -1786,7 +2287,7 @@ class AgentEngine(private val app: NexusApp) {
                             return@withTimeout
                         }
                         parseFails++
-                        steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${plainDisplay.take(200)}", modelLabel, reply.ms, false)
+                        steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${plainDisplay.take(200)}", modelLabel, replyMs, false)
                         publishSteps(steps)
                         warnings.clear()
                         warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"summary\":...,\"thought\":...,\"action\":...,\"args\":{...}} JSON 하나만 출력하라."
@@ -1859,26 +2360,32 @@ class AgentEngine(private val app: NexusApp) {
                         if (result.uiAction && svc != null) {
                             // 앱 열기·주소 열기는 최소 대기만 두고, 화면이 실제로 바뀔 때까지 짧게 더 기다린다
                             val fastSwitch = action.name == "open_app" || action.name == "open_url"
-                            val minWait = if (fastSwitch) minOf(app.settings.settleMs.toLong(), 150L) else app.settings.settleMs.toLong()
+                            // 1.0.36 — 아스트라 스카이다이브급 고속 클릭: 연속 배치 대기 최소화 + 화면 전환 폴링 350ms/60ms
+                            val minWait = if (fastSwitch) minOf(app.settings.settleMs.toLong(), 120L) else minOf(app.settings.settleMs.toLong(), FAST_BATCH_SETTLE_MAX_MS)
                             svc.awaitIdle(minWait)
                             after = runCatching { svc.snapshot() }.getOrNull()
                             if (fastSwitch && after != null && curSnap != null &&
                                 after.packageName == curSnap.packageName && after.signature == curSnap.signature) {
                                 var waited = 0L
-                                while (waited < 900L && after != null &&
+                                while (waited < SCREEN_SWITCH_WAIT_MAX_MS && after != null &&
                                     after.packageName == curSnap.packageName && after.signature == curSnap.signature) {
-                                    delay(120); waited += 120
+                                    delay(SCREEN_SWITCH_WAIT_STEP_MS); waited += SCREEN_SWITCH_WAIT_STEP_MS
                                     after = runCatching { svc.snapshot() }.getOrNull() ?: after
                                 }
-                                if (waited > 0L) svc.awaitIdle(120)
+                                if (waited > 0L) svc.awaitIdle(SCREEN_IDLE_WAIT_MS)
                             }
                             if (after != null) {
                                 if (curSnap != null && after.signature == curSnap.signature) obs += " (화면 변화 없음)"
                                 preSnap = after
                             }
+                            // 1.0.36 — 캐시 실행 후 화면 변화가 없거나 실패하면 즉시 캐시를 무효화하고 다음 턴에 모델 호출로 전환
+                            if (cachedRun && cacheKey != null && (!result.ok || after == null || curSnap == null || after.signature == curSnap.signature)) {
+                                app.actionCache.invalidate(cacheKey)
+                                cachedRun = false
+                            }
                         }
 
-                        val log = StepLog(logN, VoiceTuning.stripAudioTags(action.thought).trim(), action.name, action.args.toString(), obs, modelLabel, if (i == 0) reply.ms else 0L, result.ok)
+                        val log = StepLog(logN, VoiceTuning.stripAudioTags(action.thought).trim(), action.name, action.args.toString(), obs, modelLabel, if (i == 0) replyMs else 0L, result.ok)
                         steps += log
                         publishSteps(steps)
                         if (!result.ok && !result.terminal) set { it.copy(stageMood = Mood.CAUTIOUS) }
@@ -1907,6 +2414,24 @@ class AgentEngine(private val app: NexusApp) {
                                 warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
                                 if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@withTimeout }
                                 break
+                            }
+                            // 1.0.36 — 도구 미호출 거짓 done 차단: open_url/open_app 등 실제 조작 없이 "열었습니다" 보고면 수락하지 않고 재시도
+                            if (action.name == "done" && !Prompt.verifyActionBeforeDone(goal, ans, steps.dropLast(1))) {
+                                falseDoneGuards++
+                                set { it.copy(stageMood = Mood.CAUTIOUS) }
+                                steps[steps.lastIndex] = log.copy(
+                                    action = "거짓완료", ok = false,
+                                    observation = "도구 호출 없이 완료 보고함: " + ans.take(160),
+                                )
+                                publishSteps(steps)
+                                warnings.clear()
+                                warnings += Prompt.FALSE_DONE_WARNING
+                                if (falseDoneGuards <= MAX_FALSE_DONE_GUARDS) break
+                                // 두 번 넘게 거짓 보고를 반복하면 더 붙잡지 않고 정직하게 실패로 마무리한다
+                                finalText = "실제로 실행하지 못한 채 완료 보고만 반복했어요(도구 호출 0회). 앱/웹 제어 권한과 화면 상태를 확인한 뒤 다시 시도해 줘."
+                                status = "failed"
+                                finalMood = Mood.APOLOGETIC
+                                return@withTimeout
                             }
                             finalText = ans
                             status = if (action.name == "done") "done" else "failed"
@@ -1946,6 +2471,20 @@ class AgentEngine(private val app: NexusApp) {
                             if (nid != null && next.name in setOf("click", "long_click", "type", "scroll") &&
                                 nextSnap != null && nid !in nextSnap.elements.indices) break
                             curSnap = nextSnap
+                        }
+                    }
+                    // 1.0.36 — 성공한 단일/배치 액션을 같은 화면용 로컬 LRU 캐시에 저장 (삭제·결제·전송 등 위험 키워드는 제외)
+                    if (!cachedRun && cacheKey != null && executed > 0) {
+                        val argsText = actions.take(executed).joinToString(" ") { it.name + " " + it.args.toString() }
+                        if (!ActionRouteCache.isRisky(goal, argsText)) {
+                            app.actionCache.put(
+                                cacheKey,
+                                ActionRouteCache.CachedRoute(
+                                    actions.take(executed).map { it.name to it.args.toString() },
+                                    thought = head.thought,
+                                    summary = head.summary,
+                                ),
+                            )
                         }
                     }
                     n += (executed - 1).coerceAtLeast(0)

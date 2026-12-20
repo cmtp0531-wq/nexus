@@ -246,6 +246,9 @@ class ImageChatRunner(private val app: NexusApp) {
  * 1.0.35 — 사이드바 `이미지` 화면(Screen.IMAGE) 전용 제미나이식 대화형 이미지 세션.
  * 일반 채팅과 똑같은 말풍선 목록([ChatItem])과 입력 바로 연속 대화하며 이미지를 만들고 이어서 수정한다.
  * 홈 채팅의 `imageMode` 와 같은 [ImageChatRunner] 를 공유한다.
+ *
+ * 1.0.36 — 생성·진행되는 대화를 같은 대화 목록([com.nexus.agent.data.ChatSessionStore])에
+ * `mode = "image"` 로 실시간 동기화 저장한다. 사이드바 `최근 대화` 에서 누르면 [openSession] 으로 이어서 대화한다.
  */
 class ImageChatStore(private val app: NexusApp) {
     private val _messages = MutableStateFlow<List<ChatItem>>(emptyList())
@@ -258,6 +261,34 @@ class ImageChatStore(private val app: NexusApp) {
     val status: StateFlow<String> = _status
 
     private var job: Job? = null
+    /** 1.0.36 — 지금 대화가 저장된 ChatSession id (대화 목록과 연결) */
+    @Volatile private var sessionId: Long? = null
+
+    /** 1.0.36 — 사이드바 대화 목록에서 저장된 이미지 대화를 다시 연다 */
+    fun openSession(session: com.nexus.agent.data.ChatSession) {
+        if (_running.value) return
+        sessionId = session.id
+        _messages.value = session.messages
+        _status.value = ""
+    }
+
+    /** 1.0.36 — 지금 대화를 같은 대화 목록에 `mode = "image"` 로 동기화 저장한다. */
+    private fun syncHistory() {
+        val msgs = _messages.value
+        if (msgs.isEmpty()) return
+        val store = app.sessionStore
+        val firstUser = msgs.firstOrNull { it.role == Role.USER }?.text
+        val title = firstUser?.let { com.nexus.agent.data.ChatSession.titleFrom(it) } ?: com.nexus.agent.data.ChatSession.DEFAULT_TITLE
+        val now = System.currentTimeMillis()
+        val id = sessionId
+        val cur = id?.let { sid -> store.sessions.value.firstOrNull { it.id == sid } }
+        if (cur != null) {
+            store.upsert(cur.copy(title = if (cur.title == com.nexus.agent.data.ChatSession.DEFAULT_TITLE) title else cur.title, messages = msgs, updatedAt = now, mode = com.nexus.agent.data.ChatSession.MODE_IMAGE))
+        } else {
+            val created = store.createBackground(msgs, title = title, now = now, mode = com.nexus.agent.data.ChatSession.MODE_IMAGE)
+            sessionId = created.id
+        }
+    }
 
     fun send(text: String, attachments: List<ChatAttachment> = emptyList(), ratio: String = app.settings.imageRatio) {
         val t = text.trim().ifBlank { if (attachments.isNotEmpty()) "첨부한 사진을 바탕으로 이미지를 만들어 줘" else "" }
@@ -267,6 +298,7 @@ class ImageChatStore(private val app: NexusApp) {
         val ctx = ImageChat.contextFromMessages(_messages.value, app.settings.agentNameOr())
         val preview = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } }
         _messages.value = _messages.value + ChatItem(Role.USER, t, files = attachments.map { it.name }, userImageB64 = preview)
+        syncHistory()
         _running.value = true
         _status.value = "이미지를 그리는 중…"
         job = app.appScope.launch {
@@ -286,6 +318,7 @@ class ImageChatStore(private val app: NexusApp) {
                 model = model,
                 generatedFiles = listOfNotNull(out.file),
             )
+            syncHistory()
             _running.value = false
             _status.value = ""
         }
@@ -298,5 +331,6 @@ class ImageChatStore(private val app: NexusApp) {
     fun clear() {
         if (_running.value) return
         _messages.value = emptyList()
+        sessionId = null
     }
 }

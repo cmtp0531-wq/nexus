@@ -5,6 +5,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
+import android.view.ViewGroup
+import android.webkit.WebSettings
 import android.os.Looper
 import android.view.MotionEvent
 import android.webkit.ConsoleMessage
@@ -19,6 +21,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,10 +41,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +57,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +69,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.nexus.agent.agent.ArtifactShare
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 1.0.34 — 클로드(Claude) 앱 스타일 아티팩트 뷰어.
@@ -80,18 +93,24 @@ data class ArtifactRequest(
 /** 전역 한 장짜리 요청 — 어느 화면에서든 [open] 하면 NexusRoot 가 오버레이를 띄운다. */
 object ArtifactSheet {
     var request by mutableStateOf<ArtifactRequest?>(null)
+    /** 1.0.36 — 뷰어의 [AI로 수정] 으로 코딩 모드가 시작되면 홈 채팅으로 보내기 위한 신호 */
+    var goHomeSignal by mutableIntStateOf(0)
 
     fun open(name: String, source: String, startTab: ViewerTab = ViewerTab.PREVIEW) {
         request = ArtifactRequest(name, source, startTab)
     }
 
     fun close() { request = null }
+
+    fun requestGoHome() { goHomeSignal = goHomeSignal + 1 }
 }
 
-/** 1.0.34 — 클로드 스타일 아티팩트 뷰어 오버레이 (전체화면) */
+/** 1.0.34/1.0.36 — 클로드 스타일 아티팩트 뷰어 오버레이 (전체화면 · 슬라이드/페이드 모션 · 다운로드/공유/AI 수정) */
 @Composable
 fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
     val context = LocalContext.current
+    val app = context.applicationContext as? com.nexus.agent.NexusApp
+    val scope = rememberCoroutineScope()
     val ext = remember(request.name, request.source) { codeExtension(request.name.substringAfterLast('.', ""), request.source) }
     val canPreview = remember(ext) { isPreviewableExt(ext) }
     var tab by remember(request.name, request.source) {
@@ -100,85 +119,211 @@ fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
     var refreshKey by remember { mutableIntStateOf(0) }
     var saved by remember(request.name, request.source) { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    var downloaded by remember { mutableStateOf(false) }
+    var shared by remember { mutableStateOf(false) }
+    var busyShare by remember { mutableStateOf(false) }
+    var editInput by remember(request.name, request.source) { mutableStateOf("") }
     val lines = remember(request.source) { request.source.count { it == '\n' } + 1 }
+    val githubToken = remember(app) { runCatching { app?.secure?.get("key_github") }.getOrNull().orEmpty().trim() }
 
-    BackHandler(onBack = onClose)
+    // 1.0.36 — 뷰어가 열리고 닫힐 때 부드러운 슬라이드 + 페이드 모션
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(request.name, request.source) { shown = true }
+    val dismiss: () -> Unit = {
+        if (shown) {
+            shown = false
+            scope.launch { delay(160); onClose() }
+        } else onClose()
+    }
+    BackHandler(onBack = dismiss)
 
-    Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            // ── 상단 바 ──
-            Row(
-                Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(NexusColors.Cyan.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) { GlyphIcon(if (canPreview) Glyph.ARTIFACT else Glyph.CODE, NexusColors.Cyan, size = 17.dp) }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        request.name, color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.2).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Badge(artifactKind(request.name.substringAfterLast('.', ""), request.source), NexusColors.Mist)
-                        Text("${lines}줄", color = NexusColors.Faint, fontSize = 11.sp)
-                        if (saved) Badge("보관함 저장됨", NexusColors.Green)
-                        if (copied) Badge("복사됨", NexusColors.Green)
-                    }
-                }
-                // 미리보기 | 코드 세그먼트
+    // 1.0.36 — 뷰어를 열면 현재 아티팩트를 기억해 두어, 코딩 모드에서 "배경색 바꿔줘" 같은 후속 수정이 이 코드를 이어받는다
+    LaunchedEffect(request.name, request.source) {
+        runCatching { app?.agent?.rememberArtifact(request.name, request.source) }
+    }
+
+    AnimatedVisibility(
+        visible = shown,
+        enter = slideInVertically(NexusMotion.easeOut(340)) { it / 10 } + fadeIn(tween(220)),
+        exit = slideOutVertically(tween(170)) { it / 14 } + fadeOut(tween(150)),
+    ) {
+        Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                // ── 상단 바 ──
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
-                        .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(50)).padding(2.dp),
+                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SegmentTab("미리보기", selected = tab == ViewerTab.PREVIEW, enabled = canPreview) { tab = ViewerTab.PREVIEW }
-                    SegmentTab("코드", selected = tab == ViewerTab.CODE, enabled = true) { tab = ViewerTab.CODE }
-                }
-            }
-            // ── 도구 줄 ──
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ViewerChip(Glyph.COPY, "복사") {
-                    runCatching {
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        cm?.setPrimaryClip(ClipData.newPlainText(request.name, request.source))
-                    }
-                    copied = true
-                    Toast.makeText(context, "코드를 복사했어요", Toast.LENGTH_SHORT).show()
-                }
-                ViewerChip(Glyph.LIBRARY, "보관함 저장") {
-                    saveArtifactAuto(context, request.name, request.source)
-                    saved = true
-                    Toast.makeText(context, "보관함에 저장했어요", Toast.LENGTH_SHORT).show()
-                }
-                if (tab == ViewerTab.PREVIEW && canPreview) {
-                    ViewerChip(Glyph.REFRESH, "새로고침") { refreshKey++ }
-                }
-                Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier.size(32.dp).clip(CircleShape).background(NexusColors.Panel2).bouncyClick(onClick = onClose),
-                    contentAlignment = Alignment.Center,
-                ) { GlyphIcon(Glyph.CLOSE, NexusColors.Text, size = 15.dp) }
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth().height(0.6.dp).background(NexusColors.Hairline))
-            // ── 본문 ──
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                when {
-                    tab == ViewerTab.PREVIEW && canPreview -> {
-                        WebPreview(
-                            html = previewHtml(request.source, request.name),
-                            modifier = Modifier.fillMaxSize(),
-                            refreshKey = refreshKey,
+                    Box(
+                        Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(NexusColors.Cyan.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(if (canPreview) Glyph.ARTIFACT else Glyph.CODE, NexusColors.Cyan, size = 17.dp) }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            request.name, color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Badge(artifactKind(request.name.substringAfterLast('.', ""), request.source), NexusColors.Mist)
+                            Text("${lines}줄", color = NexusColors.Faint, fontSize = 11.sp)
+                            if (saved) Badge("보관함 저장됨", NexusColors.Green)
+                            if (copied) Badge("복사됨", NexusColors.Green)
+                            if (downloaded) Badge("Download/NOX/ 저장됨", NexusColors.Green)
+                            if (shared) Badge("공유됨", NexusColors.Green)
+                        }
                     }
-                    else -> CodeTab(request.source)
+                    // 미리보기 | 코드 세그먼트
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+                            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(50)).padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SegmentTab("미리보기", selected = tab == ViewerTab.PREVIEW, enabled = canPreview) { tab = ViewerTab.PREVIEW }
+                        SegmentTab("코드", selected = tab == ViewerTab.CODE, enabled = true) { tab = ViewerTab.CODE }
+                    }
+                }
+                // ── 도구 줄: 복사 · 보관함 저장 · 다운로드 · 공유(웹 링크/파일) · GitHub 올리기 · 새로고침 ──
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ViewerChip(Glyph.COPY, "복사") {
+                        runCatching {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText(request.name, request.source))
+                        }
+                        copied = true
+                        Toast.makeText(context, "코드를 복사했어요", Toast.LENGTH_SHORT).show()
+                    }
+                    ViewerChip(Glyph.LIBRARY, "보관함 저장") {
+                        saveArtifactAuto(context, request.name, request.source)
+                        saved = true
+                        Toast.makeText(context, "보관함에 저장했어요", Toast.LENGTH_SHORT).show()
+                    }
+                    ViewerChip(Glyph.DOWNLOAD, if (downloaded) "저장됨" else "다운로드") {
+                        val msg = ArtifactShare.saveToDownloads(context, request.name, request.source)
+                        if (msg.startsWith("Download")) downloaded = true
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    ViewerChip(Glyph.SHARE, if (busyShare) "공유 중…" else "공유") {
+                        if (!busyShare) {
+                            busyShare = true
+                            val fileName = ArtifactShare.downloadFileName(request.name, request.source)
+                            val token = githubToken
+                            scope.launch {
+                                var done = false
+                                if (token.isNotBlank() && app != null) {
+                                    val gist = withContext(Dispatchers.IO) { ArtifactShare.createGist(token, fileName, request.source, app.http) }
+                                    if (gist != null) {
+                                        val preview = ArtifactShare.previewUrlFrom(gist, fileName)
+                                        ArtifactShare.shareText(context, ArtifactShare.shareMessage(preview, gist), preview)
+                                        shared = true
+                                        done = true
+                                    }
+                                }
+                                if (!done) {
+                                    withContext(Dispatchers.IO) { ArtifactShare.shareAsFile(context, request.name, request.source) }
+                                    if (token.isBlank()) Toast.makeText(context, ArtifactShare.NO_GITHUB_NOTICE, Toast.LENGTH_LONG).show()
+                                }
+                                busyShare = false
+                            }
+                        }
+                    }
+                    if (githubToken.isNotBlank()) {
+                        ViewerChip(Glyph.GITHUB, if (busyShare) "올리는 중…" else "GitHub 올리기") {
+                            if (!busyShare && app != null) {
+                                busyShare = true
+                                val fileName = ArtifactShare.downloadFileName(request.name, request.source)
+                                scope.launch {
+                                    val gist = withContext(Dispatchers.IO) { ArtifactShare.createGist(githubToken, fileName, request.source, app.http) }
+                                    if (gist != null) {
+                                        val preview = ArtifactShare.previewUrlFrom(gist, fileName)
+                                        runCatching {
+                                            val cm = context.getSystemService(ClipboardManager::class.java)
+                                            cm?.setPrimaryClip(ClipData.newPlainText("NOX 아티팩트 링크", preview))
+                                        }
+                                        shared = true
+                                        Toast.makeText(context, "GitHub에 올렸어요 · $preview", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        Toast.makeText(context, "GitHub 업로드에 실패했어요", Toast.LENGTH_SHORT).show()
+                                    }
+                                    busyShare = false
+                                }
+                            }
+                        }
+                    }
+                    if (tab == ViewerTab.PREVIEW && canPreview) {
+                        ViewerChip(Glyph.REFRESH, "새로고침") { refreshKey++ }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth().height(0.6.dp).background(NexusColors.Hairline))
+                // ── 본문 ──
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    when {
+                        tab == ViewerTab.PREVIEW && canPreview -> {
+                            WebPreview(
+                                html = previewHtml(request.source, request.name),
+                                modifier = Modifier.fillMaxSize(),
+                                refreshKey = refreshKey,
+                            )
+                        }
+                        else -> CodeTab(request.source)
+                    }
+                }
+                // ── 1.0.36 — AI로 수정 입력 바: 현재 아티팩트 전체 코드를 컨텍스트로 코딩 모드(runCoding)를 즉시 실행 ──
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
+                        .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1F1F23))
+                        .border(0.8.dp, NexusColors.Hairline, RoundedCornerShape(24.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 14.dp)
+                    Spacer(Modifier.width(8.dp))
+                    BasicTextField(
+                        value = editInput,
+                        onValueChange = { editInput = it },
+                        modifier = Modifier.weight(1f).padding(vertical = 7.dp),
+                        textStyle = TextStyle(color = NexusColors.Text, fontSize = 13.5.sp, lineHeight = 19.sp),
+                        cursorBrush = SolidColor(NexusColors.Mist),
+                        maxLines = 3,
+                        decorationBox = { inner ->
+                            Box {
+                                if (editInput.isEmpty()) {
+                                    Text(
+                                        "이 아티팩트 수정 지시… 예: 다크모드로 바꾸고 버튼 크기 키워줘",
+                                        color = NexusColors.Faint, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    val canSend = editInput.isNotBlank()
+                    Box(
+                        Modifier.size(32.dp).clip(CircleShape)
+                            .background(if (canSend) NexusColors.Mist else NexusColors.Panel3)
+                            .bouncyClick(enabled = canSend) {
+                                val ins = editInput.trim()
+                                val a = app
+                                if (ins.isNotEmpty() && a != null) {
+                                    val ok = a.agent.submitArtifactEdit(request.name, request.source, ins)
+                                    if (ok) {
+                                        editInput = ""
+                                        Toast.makeText(context, "AI가 아티팩트를 수정하기 시작했어요", Toast.LENGTH_SHORT).show()
+                                        onClose()
+                                        ArtifactSheet.requestGoHome()
+                                    } else {
+                                        Toast.makeText(context, "지금은 다른 작업 중이에요", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) { GlyphIcon(Glyph.SEND, if (canSend) Color(0xFF0B0B0E) else NexusColors.Faint, size = 14.dp) }
                 }
             }
         }
@@ -268,8 +413,12 @@ fun WebPreview(html: String, modifier: Modifier = Modifier, refreshKey: Int = 0)
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    // 1.0.36 — 일부 기기에서 WebView 가 0px 로 접혀 백지가 되는 문제 방지: 레이아웃 파라미터를 명시한다
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     setBackgroundColor(android.graphics.Color.parseColor("#0B0E17"))
                     settings.javaScriptEnabled = true
+                    // 1.0.36 — https/http 혼합 콘텐츠(CDN · 이미지 · 스크립트)를 막지 않는다
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     settings.domStorageEnabled = true
                     settings.databaseEnabled = true
                     settings.useWideViewPort = true
@@ -363,6 +512,60 @@ const val REACT_CDN_FALLBACK = "https://cdn.jsdelivr.net/npm/react@18/umd/react.
 const val REACT_DOM_CDN_FALLBACK = "https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"
 const val BABEL_CDN_FALLBACK = "https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js"
 
+/** 1.0.36 — Tailwind Play CDN 주소 */
+const val TAILWIND_CDN = "https://cdn.tailwindcss.com"
+
+private val tailwindClassPattern = Regex(
+    """(?:^|\s)(?:flex|grid|hidden|inline-flex|inline-block|items-(?:center|start|end|stretch)|justify-(?:center|between|around|start|end)|gap-\d+|p[xytblr]?-\d+|m[xytblr]?-\d+|px-\d+|py-\d+|w-(?:\d+|full|screen|fit)|h-(?:\d+|full|screen|fit)|min-h-(?:screen|full)|max-w-[a-z0-9]+|text-(?:xs|sm|base|lg|xl|\d?xl|left|center|right|[a-z]+-\d{2,3})|font-(?:bold|semibold|medium|normal)|bg-[a-z]+-\d{2,3}|rounded(?:-[a-z]+|-\d+)?|shadow(?:-[a-z]+)?|border(?:-[a-z0-9]+)?|space-[xy]-\d+|animate-[a-z-]+|hover:[a-z-]+)"""
+)
+
+/** HTML/JSX 코드에 Tailwind 유틸리티 클래스가 쓰였는지 감지한다 (순수 로직) */
+fun usesTailwindClasses(src: String): Boolean {
+    if (!src.contains("class", ignoreCase = true)) return false
+    val classAttr = Regex("class(?:Name)?\\s*=\\s*[\"']([^\"']+)[\"']")
+    val classes = classAttr.findAll(src).map { it.groupValues[1] }.toList()
+    val tokens = classes.flatMap { it.split(Regex("\\s+")) }.map { it.trim().trimEnd(':') }.filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return false
+    val hits = tokens.count { tailwindClassPattern.matches(it) || Regex("(?:sm|md|lg|xl|2xl):[a-z0-9-]+").matches(it) }
+    val prefixCount = tokens.count { tok ->
+        tok.contains('-') && (tok.startsWith("p-") || tok.startsWith("m-") || tok.startsWith("text-") ||
+            tok.startsWith("bg-") || tok.startsWith("rounded") || tok.startsWith("gap-") ||
+            tok.startsWith("w-") || tok.startsWith("h-") || tok.startsWith("flex") || tok.startsWith("grid"))
+    }
+    return hits >= 2 || prefixCount >= 2
+}
+
+/** <!doctype>/<html> 없는 부분 HTML 조각인지 (순수 로직) */
+fun looksLikeHtmlFragment(src: String): Boolean {
+    val t = src.trimStart()
+    if (t.isEmpty() || !t.startsWith("<")) return false
+    val lower = t.lowercase()
+    if (lower.startsWith("<!doctype") || lower.startsWith("<html")) return false
+    return Regex("""(?i)<(div|section|main|header|footer|nav|article|aside|button|span|p|h[1-6]|ul|ol|li|table|form|input|canvas|style|script|svg)\b""").containsMatchIn(t)
+}
+
+/** 1.0.36 — 부분 HTML 조각을 viewport·기본 다크 스타일이 들어간 완전한 HTML5 문서로 감싼다 */
+fun wrapHtmlFragment(src: String): String {
+    val tail = if (usesTailwindClasses(src)) "\n<script src=\"$TAILWIND_CDN\"></script>" else ""
+    return """<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">$tail
+<style>html,body{margin:0;min-height:100%;background:#0b0e17;color:#eef2fa;font-family:system-ui,-apple-system,'Noto Sans KR',sans-serif}</style>
+</head><body>
+$src
+</body></html>"""
+}
+
+/** 1.0.36 — 완전한 HTML 문서에 Tailwind 클래스가 감지되면 Tailwind Play CDN 보조 스크립트를 넣는다 */
+fun withTailwindCdn(html: String): String {
+    if (!usesTailwindClasses(html)) return html
+    if (html.contains(TAILWIND_CDN)) return html
+    val tag = "<script src=\"$TAILWIND_CDN\"></script>"
+    val headIdx = html.indexOf("</head>", ignoreCase = true)
+    if (headIdx >= 0) return html.substring(0, headIdx) + tag + "\n" + html.substring(headIdx)
+    val bodyIdx = html.indexOf("<body", ignoreCase = true)
+    if (bodyIdx >= 0) return html.substring(0, bodyIdx) + tag + "\n" + html.substring(bodyIdx)
+    return tag + "\n" + html
+}
+
 /**
  * 미리보기용 HTML 문서를 만든다 (순수 Kotlin, 단위 테스트 대상).
  *  - HTML: 원문 그대로
@@ -373,9 +576,11 @@ const val BABEL_CDN_FALLBACK = "https://cdn.jsdelivr.net/npm/@babel/standalone@7
 fun previewHtml(src: String, name: String): String {
     val lower = src.trimStart().lowercase()
     val ext = name.substringAfterLast('.', "").lowercase()
+    val htmlExt = ext == "html" || ext == "htm" || ext == "xhtml"
     return when {
-        ext == "html" || ext == "htm" || ext == "xhtml" ||
-            lower.startsWith("<!doctype", true) || lower.startsWith("<html", true) -> src
+        // 1.0.36 — 확장자가 html 인데 <!doctype>/<html> 없이 <div>…</div><script>…</script> 조각만 오면 완전한 HTML5 문서로 감싼다
+        htmlExt && !lower.startsWith("<!doctype", true) && !lower.startsWith("<html", true) && looksLikeHtmlFragment(src) -> wrapHtmlFragment(src)
+        htmlExt || lower.startsWith("<!doctype", true) || lower.startsWith("<html", true) -> withTailwindCdn(src)
         ext == "svg" || lower.startsWith("<svg", true) ->
             """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#0b0e17}svg{max-width:96vw;max-height:92vh}</style></head><body>$src</body></html>"""
         ext == "css" ->
@@ -466,7 +671,8 @@ private fun reactPreviewHtml(src: String, name: String): String {
     val safe = escapeForScriptTag(normalized)
     val filename = if (tsx) "component.tsx" else "component.jsx"
     val presets = "[['react'], ['typescript', { isTSX: true, allExtensions: true }]]"
-    return """<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    val tw = if (usesTailwindClasses(src)) "\n<script src=\"$TAILWIND_CDN\"></script>" else ""
+    return """<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">$tw
 <style>
 html,body{margin:0;min-height:100%;background:#0b0e17;color:#eef2fa;font-family:system-ui,-apple-system,'Noto Sans KR',sans-serif}
 #root{min-height:100vh}

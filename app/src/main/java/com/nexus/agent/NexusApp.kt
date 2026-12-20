@@ -34,6 +34,9 @@ class NexusApp : Application() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** 1.0.36 — 반복 화면 로컬 액션 캐시 (목표+패키지+signature LRU 40건 · 위험 동작 제외) */
+    val actionCache = com.nexus.agent.agent.ActionRouteCache()
+
     /** 1.0.22 — 전체 화면 라이브 음성 통화가 열려 있는지 (AgentEngine 이 짧은 구어체 답변·자동 재듣기에 쓴다) */
     @Volatile var voiceCallActive: Boolean = false
 
@@ -78,6 +81,8 @@ class NexusApp : Application() {
     lateinit var team: AgentTeamEngine; private set
     /** 1.0.35 — 사이드바 `이미지` 화면 대화형 이미지 세션 (제미나이식) */
     lateinit var imageChat: com.nexus.agent.agent.ImageChatStore; private set
+    /** 1.0.36 — 사이드바 `동영상` 화면 대화형 동영상 세션 (제미나이식) */
+    lateinit var videoChat: com.nexus.agent.agent.VideoChatStore; private set
 
     override fun onCreate() {
         super.onCreate()
@@ -101,6 +106,7 @@ class NexusApp : Application() {
         imageRouter = ImageRouter(this, nano)
         gems = GemStore(this)
         imageChat = com.nexus.agent.agent.ImageChatStore(this)
+        videoChat = com.nexus.agent.agent.VideoChatStore(this)
         agent = AgentEngine(this)
         team = AgentTeamEngine(this)
         sync = FirebaseSync(this)

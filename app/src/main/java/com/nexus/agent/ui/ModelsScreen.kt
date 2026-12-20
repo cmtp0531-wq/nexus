@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.ai.ChainItem
 import com.nexus.agent.ai.CustomProvider
 import com.nexus.agent.ai.ModelInfo
+import com.nexus.agent.ai.ModelSkills
 import com.nexus.agent.ai.ModelStatus
 import com.nexus.agent.ai.Provider
 import com.nexus.agent.ai.Providers
@@ -85,13 +86,15 @@ fun ModelsScreen(activity: MainActivity) {
     var testResult by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     val s = app.settings
-    val chain = remember(ver) { s.chain }
-    val providers = remember(ver, keyVer) { app.catalog.allProviders() }
-    val labels = remember(ver, keyVer, chain) { chain.associate { it.key to app.catalog.labelFor(it) } }
-    val providerHasKey = remember(providers, ver, keyVer) { providers.associate { it.id to app.catalog.hasKey(it) } }
-    val usage = remember(ver, chain) { chain.associate { it.key to s.usageToday(it.key) } }
+    // 1.0.36 — 설정 버전(ver) + 체인·라우팅 값 자체를 remember 키로 묶어 모델을 바꾸는 즉시 글자·체크가 갱신되게 한다
     val routingMode = remember(ver) { s.routingMode }
     val singleModelKey = remember(ver) { s.singleModelKey }
+    val chain = remember(ver, routingMode, singleModelKey) { s.chain }
+    val providers = remember(ver, keyVer) { app.catalog.allProviders() }
+    val labels = remember(ver, keyVer, chain, routingMode, singleModelKey) { chain.associate { it.key to app.catalog.labelFor(it) } }
+    val providerHasKey = remember(providers, ver, keyVer) { providers.associate { it.id to app.catalog.hasKey(it) } }
+    val usage = remember(ver, chain) { chain.associate { it.key to s.usageToday(it.key) } }
+    val smartRouting = remember(ver) { s.smartRouting }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
         item(key = "title") {
@@ -113,6 +116,19 @@ fun ModelsScreen(activity: MainActivity) {
                     else "아래 목록에서 동그라미로 고른 모델 하나만 씁니다.",
                     fontSize = 13.sp, color = NexusColors.Dim
                 )
+                // 1.0.36 — 분야별 AI 강점 프로필 기반 스마트 모델 자동 배정
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("스마트 모델 자동 배정", color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "작업 분야(코딩·글쓰기·학습·빠른 검색·비평/QA)에 맞춰 등록된 모델 중 강점이 높은 모델을 자동으로 고릅니다. 채팅 상태 줄에 선택 이유가 표시돼요.",
+                            color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 16.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(checked = smartRouting, onCheckedChange = { s.smartRouting = it })
+                }
             }
         }
         item(key = "chain") {
@@ -250,6 +266,8 @@ private fun ChainRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("${idx + 1}. $label", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 if (item.vision) Badge("화면", NexusColors.Violet)
+                // 1.0.36 — 분야별 강점 배지 (예: "코딩 특화")
+                Badge(ModelSkills.strengthBadge(item.providerId, item.modelId), NexusColors.Cyan)
                 if (!hasKey) Badge("키 없음", NexusColors.Red)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

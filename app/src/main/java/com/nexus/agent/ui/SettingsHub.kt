@@ -63,11 +63,14 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     val history by app.history.items.collectAsState()
     val account by app.sync.account.collectAsState()
     val remoteTrusted by app.sync.remoteTrusted.collectAsState()
-    val engine = remember(ver, keyVer) {
+    // 1.0.36 — 모델을 바꾸면 routingMode·singleModelKey 까지 remember 키에 묶여 요약 글자가 즉시 바뀐다
+    val routingMode = remember(ver) { app.settings.routingMode }
+    val singleKey = remember(ver) { app.settings.singleModelKey }
+    val engine = remember(ver, keyVer, routingMode, singleKey) {
         val n = app.router.candidates().size
         when {
             n == 0 -> "키 필요"
-            app.settings.routingMode == "single" -> app.router.candidates().firstOrNull()?.let { app.catalog.labelFor(it) }?.take(22) ?: "단일"
+            routingMode == "single" -> app.router.candidates().firstOrNull()?.let { app.catalog.labelFor(it) }?.take(22) ?: "단일"
             else -> "자동 · ${n}개"
         }
     }

@@ -31,6 +31,37 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+
+/**
+ * 1.0.36 — 대화 목록(사이드바 · 기록 화면)에 붙는 슬림 모드 배지 필.
+ * 이미지 · 동영상 · 코딩 · 학습 · 글쓰기 · 검색 · 심층 · 자동화를 겹치지 않는 작은 컬러 필로 통일한다.
+ */
+@Composable
+fun ModePill(text: String, modifier: Modifier = Modifier) {
+    val color = when (text) {
+        "이미지" -> NexusColors.Cyan
+        "동영상" -> NexusColors.Violet
+        "코딩" -> NexusColors.Mist
+        "학습" -> NexusColors.Amber
+        "글쓰기" -> NexusColors.Green
+        "검색", "심층" -> NexusColors.Accent
+        "자동화" -> NexusColors.Violet
+        else -> NexusColors.Dim
+    }
+    Box(
+        modifier.clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.14f))
+            .border(0.5.dp, color.copy(alpha = 0.28f), RoundedCornerShape(50))
+            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, color = color, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.05).sp, maxLines = 1, softWrap = false,
+        )
+    }
+}
+
 /** 외부(동영상·이미지 탭 등)에서 "설정의 Agnes 칸으로 바로 이동·포커스"를 요청할 때 쓰는 한 번짜리 신호 */
 object SettingsFocus {
     @Volatile var pending: String? = null

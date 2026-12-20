@@ -375,6 +375,7 @@ fun SettingsScreen(activity: MainActivity) {
             ToggleRow("비전 모델에 화면 캡처 이미지 보내기", "정확도가 올라가지만 요청이 커집니다", s.sendScreenshot) { s.sendScreenshot = it }
             ToggleRow("작업 중 플로팅 패널 표시", "다른 앱 위에 진행 상황과 긴급 중지 버튼을 띄웁니다", s.showOverlay) { s.showOverlay = it }
             ToggleRow("작업이 끝나면 NOX 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
+            ToggleRow("먼저 말 걸기 (혼잣말)", "앱이 켜져 있고 45~90초 조용하면 대화 맥락을 이어 가볍게 먼저 한마디 걸어요", s.proactiveChat) { s.proactiveChat = it }
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = { app.agent.clearChat() }) { Text("새 대화 시작") }
         }

@@ -1,6 +1,9 @@
 package com.nexus.agent.voice
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
@@ -30,6 +33,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
@@ -279,6 +283,13 @@ object VoiceTuning {
     fun stripAudioTags(text: String): String = text.replace(AUDIO_TAG, " ")
 
     /**
+     * 1.0.36 — API 음성(Fish·ElevenLabs·Typecast)이 실패해 기기 TTS 로 폴백할 때 [laughs] 같은 오디오 태그를
+     * 반드시 지우고 빈 조각을 걸러 낸다 (기계가 "레프스"라고 읽지 않게).
+     */
+    fun stripForSystemTts(chunks: List<String>): List<String> =
+        chunks.map { stripAudioTags(it).replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }
+
+    /**
      * 1.0.31 — ElevenLabs TTS 요청 JSON 본문.
      *  - v3 이상([supportsAudioTags] true)이면 `voice_settings: {"stability": 0.0}`(Creative/Expressive 모드)만 넣어
      *    `[laughs]`·`[sighs]`·`[excited]` 같은 오디오 태그가 강하게 살아나게 한다.
@@ -330,6 +341,9 @@ class Speaker(private val app: NexusApp) {
     private var seq = 0
     /** 기기 TTS 에 넣어 둔 문장 수 — 마지막 문장이 끝나야 speaking=false */
     private var queued = 0
+    /** 1.0.36 — 다른 오디오에 묻히지 않도록 말하는 동안 오디오 포커스를 잡는다 */
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
 
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking
@@ -342,6 +356,47 @@ class Speaker(private val app: NexusApp) {
     val lastError: StateFlow<String> = _lastError
 
     fun requestListen() { _listen.tryEmit(Unit) }
+
+    /** 1.0.36 — AudioManager.requestAudioFocus (API 26+ AudioFocusRequest, 하위 호환) */
+    private fun requestAudioFocus() {
+        val block = Runnable {
+            runCatching {
+                val am = (app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return@Runnable
+                audioManager = am
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(attrs)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener { }
+                        .build()
+                    focusRequest = req
+                    am.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) block.run() else main.post(block)
+    }
+
+    /** 말하기 완료·stop() 시 오디오 포커스 해제 */
+    private fun abandonAudioFocus() {
+        runCatching {
+            val am = audioManager ?: (app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+            focusRequest = null
+        }
+    }
 
     private fun ensureTts() {
         if (tts != null) return
@@ -363,7 +418,10 @@ class Speaker(private val app: NexusApp) {
 
     private fun finished(id: String?) {
         queued = (queued - 1).coerceAtLeast(0)
-        if (queued == 0) _speaking.value = false
+        if (queued == 0) {
+            _speaking.value = false
+            abandonAudioFocus()
+        }
         id?.let { callbacks.remove(it) }?.let { cb -> main.post { cb() } }
     }
 
@@ -383,14 +441,21 @@ class Speaker(private val app: NexusApp) {
         val t = VoiceTuning.cleanText(text, keepAudioTags)
         if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
         if (flush) stop()
-        // 1.0.31 — v3 이상(keepAudioTags)일 때는 문장마다 쪼개지 않고 maxLen=1500 으로 크게 묶어
-        // [laughs]·[sighs] 같은 감정 태그의 맥락이 문장 사이에서 끊기지 않게 한 흐름으로 생성·재생한다
-        // 1.0.32 — Fish Audio 오디오 태그 모델도 같은 1500자 한 호흡 묶음을 쓴다
-        val chunks = VoiceTuning.splitSentences(
-            t,
-            maxLen = if (keepAudioTags) VoiceTuning.AUDIO_TAG_CHUNK_CHARS else VoiceTuning.MAX_CHUNK_CHARS,
-            merge = keepAudioTags,
-        ).ifEmpty { listOf(t) }
+        // 1.0.36 — 다른 오디오(음악·영상)에 묻히지 않게 말하는 동안 오디오 포커스를 잡는다
+        requestAudioFocus()
+        // 1.0.31 — v3 이상(keepAudioTags)일 때는 문장마다 쪼개지 않고 크게 묶어 감정 태그 맥락을 살린다
+        // 1.0.36 — Fish Audio(s3-pro-free)는 생성이 느려 2~3문장(350자)씩 묶어 첫 소리를 빠르게 받는다
+        val fishOn = s.ttsEngine == "fish"
+        val chunks = if (fishOn) {
+            // Fish 는 2~3문장(약 350자)씩 묶어 첫 소리를 빠르게 받는다
+            VoiceTuning.splitSentences(t, maxLen = FishTuning.MAX_CHUNK_CHARS, merge = true).ifEmpty { listOf(t) }
+        } else {
+            VoiceTuning.splitSentences(
+                t,
+                maxLen = if (keepAudioTags) VoiceTuning.AUDIO_TAG_CHUNK_CHARS else VoiceTuning.MAX_CHUNK_CHARS,
+                merge = keepAudioTags,
+            ).ifEmpty { listOf(t) }
+        }
         when {
             useEleven -> speakEleven(chunks, key!!, s.elevenVoiceId, model, onDone)
             s.ttsEngine == "fish" -> {
@@ -398,7 +463,7 @@ class Speaker(private val app: NexusApp) {
                     speakFish(chunks, fishKey, s.fishVoiceId, fishModel, onDone)
                 } else {
                     _lastError.value = "Fish Audio API 키가 설정되지 않아 기기 음성으로 읽어요"
-                    main.post { speakSystemChunks(chunks, onDone) }
+                    main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
                 }
             }
             s.ttsEngine == "typecast" -> {
@@ -407,10 +472,10 @@ class Speaker(private val app: NexusApp) {
                     speakTypecast(chunks, tKey, onDone)
                 } else {
                     _lastError.value = "Typecast API 키 또는 목소리가 설정되지 않아 기기 음성으로 읽어요"
-                    main.post { speakSystemChunks(chunks, onDone) }
+                    main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
                 }
             }
-            else -> main.post { speakSystemChunks(chunks, onDone) }
+            else -> main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
         }
     }
 
@@ -421,20 +486,21 @@ class Speaker(private val app: NexusApp) {
     /** 문장마다 첫 문장은 QUEUE_FLUSH, 다음 문장은 QUEUE_ADD 로 이어 읽어 첫 소리까지의 대기를 줄인다. */
     private fun speakSystemChunks(chunks: List<String>, onDone: (() -> Unit)?) {
         ensureTts()
-        if (!ttsReady) { pending += chunks.joinToString(" ") to onDone; return }
+        // 1.0.36 — 폴백 조각에 남은 [laughs] 같은 오디오 태그를 반드시 제거하고 빈 조각을 버린다
+        val clean = VoiceTuning.stripForSystemTts(chunks)
+        if (clean.isEmpty()) { onDone?.invoke(); return }
+        // 긴 조각은 TTS 한도(약 4000자)에 맞춰 먼저 나눠, queued 를 실제 speak() 조각 수와 정확히 맞춘다
+        val sub = clean.flatMap { c -> if (c.length > 3500) c.chunked(3500) else listOf(c) }
+        if (!ttsReady) { pending += sub.joinToString(" ") to onDone; return }
         val id = "nexus_${seq++}"
-        val lastId = "${id}_${chunks.lastIndex}"
+        val lastId = "${id}_${sub.lastIndex}"
         onDone?.let { callbacks[lastId] = it }
         tts?.setSpeechRate(app.settings.speechRate)
-        queued = chunks.size
-        chunks.forEachIndexed { i, c ->
-            // 긴 조각은 TTS 한도(약 4000자)에 맞춰 한 번 더 나눈다
-            val sub = if (c.length > 3500) c.chunked(3500) else listOf(c)
-            sub.forEachIndexed { j, piece ->
-                val isLast = i == chunks.lastIndex && j == sub.lastIndex
-                val uid = if (isLast) lastId else "${id}_${i}_$j"
-                tts?.speak(piece, if (i == 0 && j == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, uid)
-            }
+        queued = sub.size
+        sub.forEachIndexed { idx, piece ->
+            val isLast = idx == sub.lastIndex
+            val uid = if (isLast) lastId else "${id}_$idx"
+            tts?.speak(piece, if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, uid)
         }
         _speaking.value = true
     }
@@ -482,7 +548,7 @@ class Speaker(private val app: NexusApp) {
                 throw e
             } catch (e: Exception) {
                 _lastError.value = "ElevenLabs 실패 → 기기 음성으로 대신 읽음: ${e.message}"
-                withContext(Dispatchers.Main) { speakSystemChunks(chunks, onDone) }
+                withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
             } finally {
                 files.forEach { runCatching { it.delete() } }
             }
@@ -544,7 +610,7 @@ class Speaker(private val app: NexusApp) {
                 throw e
             } catch (e: Exception) {
                 _lastError.value = "Typecast 실패 → 기기 음성으로 대신 읽음: ${e.message}"
-                withContext(Dispatchers.Main) { speakSystemChunks(chunks, onDone) }
+                withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
             } finally {
                 files.forEach { runCatching { it.delete() } }
             }
@@ -563,7 +629,13 @@ class Speaker(private val app: NexusApp) {
             .header("Accept", "audio/mpeg")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        return app.http.newCall(req).await().use { r ->
+        // 1.0.36 — Fish 전용 타임아웃(연결 15초 · 읽기 45초 · 전체 60초). 초과하면 예외 → 즉시 기기 TTS 폴백
+        val fishHttp = app.http.newBuilder()
+            .connectTimeout(FishTuning.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(FishTuning.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .callTimeout(FishTuning.CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+        return fishHttp.newCall(req).await().use { r ->
             if (!r.isSuccessful) throw IllegalStateException("Fish Audio HTTP ${r.code}: ${r.body?.string()?.take(200)}")
             r.body?.bytes() ?: ByteArray(0)
         }
@@ -597,7 +669,7 @@ class Speaker(private val app: NexusApp) {
                 throw e
             } catch (e: Exception) {
                 _lastError.value = "Fish Audio 실패 → 기기 음성으로 대신 읽음: ${e.message}"
-                withContext(Dispatchers.Main) { speakSystemChunks(chunks, onDone) }
+                withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
             } finally {
                 files.forEach { runCatching { it.delete() } }
             }
@@ -618,7 +690,10 @@ class Speaker(private val app: NexusApp) {
         fun finish() {
             val done = Runnable {
                 finishRunnable = null
-                if (isLast) _speaking.value = false
+                if (isLast) {
+                    _speaking.value = false
+                    abandonAudioFocus()
+                }
                 if (cont.isActive) cont.resume(Unit)
             }
             finishRunnable = done
@@ -627,6 +702,7 @@ class Speaker(private val app: NexusApp) {
         main.post {
             if (!cont.isActive) { cont.resume(Unit); return@post }
             runCatching {
+                requestAudioFocus()
                 player?.release()
                 player = MediaPlayer().apply {
                     setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -634,6 +710,7 @@ class Speaker(private val app: NexusApp) {
                     setOnCompletionListener { finish() }
                     setOnErrorListener { _, _, _ ->
                         if (isLast) _speaking.value = false
+                        abandonAudioFocus()
                         if (cont.isActive) cont.resume(Unit)
                         true
                     }
@@ -650,6 +727,7 @@ class Speaker(private val app: NexusApp) {
                 finishRunnable?.let { main.removeCallbacks(it) }
                 finishRunnable = null
                 _speaking.value = false
+                abandonAudioFocus()
                 if (cont.isActive) cont.resume(Unit)
             }
         }
@@ -676,6 +754,7 @@ class Speaker(private val app: NexusApp) {
             pending.clear()
             queued = 0
             _speaking.value = false
+            abandonAudioFocus()
         }
     }
 

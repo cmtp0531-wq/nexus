@@ -389,7 +389,9 @@ class Version133Test {
         assertTrue(app.contains("videoRouter = VideoRouter(this, zhipu)"))
 
         val media = src("src/main/java/com/nexus/agent/ui/MediaScreens.kt")
-        assertTrue(media.contains("app.videoRouter.generate(req, file)"))
+        // 1.0.36 — 동영상 생성은 대화형 VideoChatRunner 로 옮겨졌다
+        val videoChatSrc = src("src/main/java/com/nexus/agent/agent/VideoChat.kt")
+        assertTrue(videoChatSrc.contains("app.videoRouter.generate(req, dest"))
         assertTrue(media.contains("VideoRouting.OPTIONS.forEach"))
         assertTrue(media.contains("app.settings.videoEngine = o.id"))
         assertTrue(media.contains("app.zhipu.hasKey()"))
