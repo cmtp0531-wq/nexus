@@ -3,6 +3,7 @@ package com.nexus.agent
 import android.app.Application
 import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.AgnesClient
+import com.nexus.agent.ai.ImageRouter
 import com.nexus.agent.ai.ModelCatalog
 import com.nexus.agent.ai.ModelRouter
 import com.nexus.agent.ai.NanoBananaClient
@@ -62,6 +63,8 @@ class NexusApp : Application() {
     lateinit var agnes: AgnesClient; private set
     /** 1.0.25 — 나노바나나 이미지 생성 클라이언트 */
     lateinit var nano: NanoBananaClient; private set
+    /** 1.0.26 — 무료 이미지 엔진(Cloudflare FLUX · Pollinations) 통합 라우터 */
+    lateinit var imageRouter: ImageRouter; private set
     /** 1.0.25 — 제미나이 Gem 스타일 커스텀 에이전트 저장소 */
     lateinit var gems: GemStore; private set
 
@@ -82,6 +85,7 @@ class NexusApp : Application() {
         plugins = PluginStore(this)
         agnes = AgnesClient(this)
         nano = NanoBananaClient(this)
+        imageRouter = ImageRouter(this, nano)
         gems = GemStore(this)
         agent = AgentEngine(this)
         sync = FirebaseSync(this)

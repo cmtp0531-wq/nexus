@@ -162,7 +162,7 @@ fun AgnesKeyGuide(go: (Screen) -> Unit, feature: String) {
     }
 }
 
-/** 1.0.25 — 이미지 탭: 나노바나나(Google Gemini) 키가 없을 때 안내 카드 + 설정 Gemini 키 입력 칸으로 바로 이동 */
+/** 1.0.26 — 이미지 탭: Gemini 키가 없어도 무료 엔진으로 만들 수 있고, 나노바나나를 쓰려면 키를 넣도록 안내 */
 @Composable
 fun GeminiKeyGuide(go: (Screen) -> Unit, feature: String) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -171,8 +171,8 @@ fun GeminiKeyGuide(go: (Screen) -> Unit, feature: String) {
             MonoIconBox(Glyph.KEY, size = 36.dp, icon = 18.dp)
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
-                Text("Gemini API 키가 필요해요", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
-                Text("${feature}는 나노바나나(Google Gemini)로 만들어요. Gemini API 키를 한 번 넣으면 여기서 바로 쓸 수 있어요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                Text("나노바나나(Gemini) 키를 넣으면 더 좋아요", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                Text("${feature}는 Gemini 키가 없어도 Cloudflare FLUX · Pollinations(키 없이 무료)로 바로 만들 수 있어요. Gemini 키를 넣으면 나노바나나가 먼저 쓰여요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
             }
         }
         Spacer(Modifier.height(10.dp))

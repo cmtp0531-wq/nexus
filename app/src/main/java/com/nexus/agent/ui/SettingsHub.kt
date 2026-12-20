@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +40,8 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.AgnesApi
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.ai.CloudflareImageApi
+import com.nexus.agent.ai.ImageRouting
 import com.nexus.agent.ai.NanoBananaApi
 import kotlinx.coroutines.delay
 
@@ -72,8 +76,17 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     var geminiHighlight by remember { mutableStateOf(false) }
     val hasGemini = remember(keyVer) { app.secure.has(NanoBananaApi.KEY_NAME) }
     val maskedGemini = remember(keyVer) { app.secure.masked(NanoBananaApi.KEY_NAME) }
+    // 1.0.26 — 무료 이미지 엔진: Cloudflare Workers AI (Account ID · API Token) 입력 칸
+    val cfAccFocus = remember { FocusRequester() }
+    var cfAccount by remember { mutableStateOf("") }
+    var cfToken by remember { mutableStateOf("") }
+    var cfHighlight by remember { mutableStateOf(false) }
+    val hasCfAccount = remember(keyVer) { app.secure.has(CloudflareImageApi.KEY_ACCOUNT) }
+    val hasCfToken = remember(keyVer) { app.secure.has(CloudflareImageApi.KEY_TOKEN) }
+    val maskedCfAccount = remember(keyVer) { app.secure.masked(CloudflareImageApi.KEY_ACCOUNT) }
+    val maskedCfToken = remember(keyVer) { app.secure.masked(CloudflareImageApi.KEY_TOKEN) }
 
-    // 동영상 탭의 "API 연결하기" → Agnes 칸, 이미지 탭의 "API 연결하기" → Google Gemini 칸으로 스크롤 + 포커스 + 강조
+    // 동영상 탭의 "API 연결하기" → Agnes 칸, 이미지 탭·안내의 "API 연결하기" → Google Gemini / Cloudflare 칸으로 스크롤 + 포커스 + 강조
     LaunchedEffect(Unit) {
         if (SettingsFocus.consume("agnes")) {
             agnesHighlight = true
@@ -89,6 +102,13 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             runCatching { geminiFocus.requestFocus() }
             delay(2600)
             geminiHighlight = false
+        } else if (SettingsFocus.consume("cloudflare")) {
+            cfHighlight = true
+            runCatching { scroll.animateScrollTo(900) }
+            delay(200)
+            runCatching { cfAccFocus.requestFocus() }
+            delay(2600)
+            cfHighlight = false
         }
     }
 
@@ -179,6 +199,118 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(NanoBananaApi.KEY_URL))) }
                     }, compact = true, glyph = Glyph.LINK)
                 }
+            }
+
+            // ── Cloudflare Workers AI (무료 FLUX 이미지 · 1.0.26) ──
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    .border(if (cfHighlight) 1.dp else 0.6.dp, if (cfHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
+                    .padding(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MonoIconBox(Glyph.PHOTO, size = 32.dp, icon = 16.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Cloudflare Workers AI · FLUX 이미지 (무료 ~170장/일)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25.sp))
+                            if (hasCfAccount && hasCfToken) Badge("연결됨", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
+                        }
+                        Text("@cf/black-forest-labs/flux-1-schnell · Account ID + API Token (Workers AI 권한)", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                Spacer(Modifier.height(7.dp))
+                Text("나노바나나(Gemini)가 한도(429)·키 없음으로 실패하면 이 Cloudflare FLUX로 자동 폴백하고, 키가 없거나 실패하면 Pollinations(키 없이 무료)로 자동으로 넘어가요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.5.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = cfAccount, onValueChange = { cfAccount = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(cfAccFocus),
+                    singleLine = true,
+                    placeholder = { Text("Account ID (32자리)", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = cfToken, onValueChange = { cfToken = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Workers AI API Token", fontSize = 12.5.sp) },
+                    textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
+                )
+                if (hasCfAccount || hasCfToken) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "저장됨 · Account ID " + (if (hasCfAccount) maskedCfAccount else "없음") + " · API Token " + (if (hasCfToken) maskedCfToken else "없음"),
+                        color = NexusColors.Faint, fontSize = 11.sp,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ClaudeButton("저장", {
+                        val acc = cfAccount.trim()
+                        val tok = cfToken.trim()
+                        if (acc.isNotEmpty()) app.secure.put(CloudflareImageApi.KEY_ACCOUNT, acc)
+                        if (tok.isNotEmpty()) app.secure.put(CloudflareImageApi.KEY_TOKEN, tok)
+                        if (acc.isNotEmpty() || tok.isNotEmpty()) {
+                            cfAccount = ""; cfToken = ""
+                            activity.toast("Cloudflare Workers AI 키를 저장했어요")
+                        }
+                    }, primary = true, glyph = Glyph.CHECK, enabled = cfAccount.isNotBlank() || cfToken.isNotBlank())
+                    if (hasCfAccount || hasCfToken) ClaudeButton("삭제", {
+                        app.secure.put(CloudflareImageApi.KEY_ACCOUNT, null)
+                        app.secure.put(CloudflareImageApi.KEY_TOKEN, null)
+                        activity.toast("Cloudflare 키를 삭제했어요")
+                    }, compact = true)
+                    ClaudeButton("발급 페이지", {
+                        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CloudflareImageApi.KEY_URL))) }
+                    }, compact = true, glyph = Glyph.LINK)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("발급: dash.cloudflare.com → AI → Workers AI → Use REST API 에서 Account ID·API Token 확인", color = NexusColors.Faint, fontSize = 11.sp)
+            }
+
+            // ── 이미지 생성 엔진 선택 (1.0.26) ──
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    .border(0.6.dp, NexusColors.Hairline, cardShape)
+                    .padding(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MonoIconBox(Glyph.SPARKLE, size = 32.dp, icon = 16.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("이미지 생성 엔진", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                        Text("자동(기본): 나노바나나 → Cloudflare FLUX → Pollinations 순서로 실패 시 자동 폴백", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ImageRouting.OPTIONS.forEach { o ->
+                        val on = app.settings.imageEngine == o.id
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).bouncyClick { app.settings.imageEngine = o.id }
+                                .background(if (on) NexusColors.Mist.copy(alpha = 0.14f) else NexusColors.Panel2)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.width(16.dp).height(16.dp).clip(RoundedCornerShape(50))
+                                    .background(if (on) NexusColors.Mist else NexusColors.Panel3),
+                                contentAlignment = Alignment.Center,
+                            ) { if (on) Box(Modifier.width(6.dp).height(6.dp).clip(RoundedCornerShape(50)).background(NexusColors.Bg)) }
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(o.label, color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                                Text(o.hint, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 1.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("지금 설정: ${ImageRouting.optionLabel(app.settings.imageEngine)}", color = NexusColors.Faint, fontSize = 11.sp)
             }
 
             GroupBox {

@@ -196,6 +196,14 @@ class Settings(context: Context) {
             ?: com.nexus.agent.ai.NanoBananaApi.DEFAULT_MODEL
         set(v) { p.edit().putString("image_model", com.nexus.agent.ai.NanoBananaApi.validModel(v)).apply(); bump() }
 
+    /**
+     * 1.0.26 — 이미지 생성 엔진: auto | nano | cloudflare | pollinations
+     * auto(기본): 나노바나나 → Cloudflare FLUX → Pollinations 순서로 자동 폴백.
+     */
+    var imageEngine: String
+        get() = com.nexus.agent.ai.ImageRouting.validEngine(p.getString("image_engine", com.nexus.agent.ai.ImageRouting.AUTO))
+        set(v) { p.edit().putString("image_engine", com.nexus.agent.ai.ImageRouting.validEngine(v)).apply(); bump() }
+
     var speechRate: Float
         get() = p.getFloat("speech_rate", 1.05f)
         set(v) { p.edit().putFloat("speech_rate", v.coerceIn(0.5f, 2.0f)).apply(); bump() }

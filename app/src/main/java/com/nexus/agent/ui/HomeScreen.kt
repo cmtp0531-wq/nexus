@@ -1,8 +1,10 @@
 package com.nexus.agent.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -99,6 +101,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.AgentState
 import com.nexus.agent.agent.ChatAttachment
@@ -122,8 +126,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sin
+
+/** 1.0.26 — `사진 찍어 올리기` 카메라 임시 파일 이름 (cacheDir/camera_capture_*.jpg) */
+object CameraCapture {
+    fun tempFileName(timestamp: String): String = "camera_capture_$timestamp.jpg"
+}
 
 /** 왼쪽 사이드바에 나오는 작업공간 (1.0.24 — 예약은 채팅 능력으로, 라이브 카메라는 통화 화면으로 통합) */
 internal data class WorkspaceItem(val screen: Screen, val title: String, val subtitle: String, val glyph: Glyph)
@@ -175,21 +187,46 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
     var attachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
 
     // `＋` 도구 시트: 사진·파일 첨부 (1.0.23 — 사용자가 준 첨부 자료는 라이브러리에도 저장)
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val att = AttachmentReader.read(context, uri)
-            if (att != null) {
-                attachments = attachments + att
-                val name = AttachmentReader.fileName(context, uri)
-                val mime = context.contentResolver.getType(uri).orEmpty()
-                runCatching {
-                    if (app.library.items.value.none { it.name == name && it.source == "첨부 자료" }) {
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
-                        app.library.addBytes(bytes, name, "첨부 자료", mime = mime, allowAny = true)
-                    }
+    fun addAttachment(uri: Uri) {
+        val att = AttachmentReader.read(context, uri)
+        if (att != null) {
+            attachments = attachments + att
+            val name = AttachmentReader.fileName(context, uri)
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            runCatching {
+                if (app.library.items.value.none { it.name == name && it.source == "첨부 자료" }) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
+                    app.library.addBytes(bytes, name, "첨부 자료", mime = mime, allowAny = true)
                 }
-            } else activity.toast("파일을 읽지 못했어요")
-        }
+            }
+        } else activity.toast("파일을 읽지 못했어요")
+    }
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) addAttachment(uri)
+    }
+
+    // 1.0.26 — `사진 찍어 올리기`: FileProvider 임시 URI(cacheDir/camera_capture_*.jpg)로 카메라 촬영 → 즉시 첨부 배지로
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingCameraUri
+        if (ok && uri != null) addAttachment(uri) else activity.toast("사진을 찍지 않았어요")
+    }
+    fun launchCamera() {
+        runCatching {
+            val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val file = File(context.cacheDir, CameraCapture.tempFileName(ts))
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        }.onFailure { activity.toast("카메라를 열지 못했어요: ${it.message?.take(60)}") }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchCamera() else activity.toast("사진을 찍으려면 카메라 권한이 필요해요")
+    }
+    fun takePhoto() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (granted) launchCamera() else cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
     val started = chat.any { it.role == Role.USER } || state.running
@@ -343,10 +380,14 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 dragHandle = { BottomSheetDefaults.DragHandle(color = NexusColors.Line) },
             ) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp)) {
-                    // 1.0.24 — `+` 시트는 딱 6개만: 사진·파일 첨부 · 깊게 생각하기 · 코딩 · 이미지 만들기 · 동영상 만들기 · 예약하기
+                    // 1.0.24 — `+` 시트: 사진·파일 첨부 · 사진 찍어 올리기 · 깊게 생각하기 · 코딩 · 이미지 만들기 · 동영상 만들기 · 예약하기
                     ToolRow(Glyph.ATTACH, "사진 · 파일 첨부", "사진은 눈으로 보고, 글 파일은 내용을 읽어요") {
                         toolsOpen = false
                         runCatching { filePicker.launch(arrayOf("*/*")) } // 1.0.25 — 모든 파일 형식 첨부 가능
+                    }
+                    ToolRow(Glyph.CAMERA, "사진 찍어 올리기", "카메라로 바로 찍어 채팅에 첨부해요") {
+                        toolsOpen = false
+                        takePhoto()
                     }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     Text(

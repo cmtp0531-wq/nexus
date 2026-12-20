@@ -2,6 +2,7 @@ package com.nexus.agent.agent
 
 import android.content.Intent
 import com.nexus.agent.NexusApp
+import com.nexus.agent.ai.ImageRouting
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.ai.NanoBananaApi
@@ -2046,25 +2047,29 @@ class AgentEngine(private val app: NexusApp) {
                 }
 
                 "generate_image" -> {
-                    // 1.0.25 — 이미지 생성은 무조건 나노바나나(Google Gemini). Agnes 키·플러그인을 요구하지 않는다.
-                    if (!app.nano.hasKey()) return ExecResult(false, "${NanoBananaApi.MISSING_KEY_MESSAGE}. 설정의 Google Gemini API 키 칸에서 연결해 주세요.")
+                    // 1.0.26 — 통합 이미지 라우팅: 자동(나노바나나 → Cloudflare FLUX → Pollinations) · 키 없음/429 자동 폴백
                     val prompt = strArg("prompt", "text", "description")
                     if (prompt.isBlank()) return ExecResult(false, "이미지 프롬프트가 비어 있어요.")
-                    set { it.copy(status = "나노바나나 이미지 생성 중…") }
                     val ratio = strArg("ratio", "aspect_ratio", "aspect").ifBlank { "1:1" }
                     val model = strArg("model").ifBlank { app.settings.imageModel }
-                    val res = app.nano.generateImage(prompt, ratio, model)
+                    val engine = strArg("engine").ifBlank { app.settings.imageEngine }
+                    set { it.copy(status = "이미지 생성 중… (${ImageRouting.engineLabel(engine)})") }
+                    val res = app.imageRouter.generate(prompt, ratio, model, engine = engine)
                     val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                     val bytes = android.util.Base64.decode(res.imageB64, android.util.Base64.DEFAULT)
                     val ext = if (res.mime.contains("jpeg") || res.mime.contains("jpg")) "jpg" else "png"
-                    val out = DeviceTools.saveBytesToOutbox(app, "나노바나나_$ts.$ext", bytes, res.mime)
+                    val out = DeviceTools.saveBytesToOutbox(app, "${ImageRouting.filePrefix(res.engine)}_$ts.$ext", bytes, res.mime)
                     val att = out.attachment
                     if (!out.ok || att == null) ExecResult(false, "이미지를 저장하지 못했어요: ${out.message}")
-                    else ExecResult(
-                        true,
-                        "나노바나나로 이미지를 만들었어요 (${NanoBananaApi.modelLabel(res.modelUsed)}). 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다: ${att.name}",
-                        file = att,
-                    )
+                    else {
+                        val used = if (res.engine == ImageRouting.NANO) res.modelUsed.ifBlank { "나노바나나" } else res.modelUsed
+                        val note = if (res.note.isNotBlank()) " ${res.note}" else ""
+                        ExecResult(
+                            true,
+                            "${res.engineLabel}로 이미지를 만들었어요 ($used).$note 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다: ${att.name}",
+                            file = att,
+                        )
+                    }
                 }
                 "make_video" -> {
                     if (!app.plugins.isEnabled("agnes_media")) return ExecResult(false, "Agnes 동영상 플러그인이 꺼져 있어요. 플러그인 화면에서 켜 주세요.")

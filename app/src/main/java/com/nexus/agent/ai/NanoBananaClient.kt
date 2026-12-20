@@ -19,6 +19,9 @@ import java.net.URLEncoder
  * - 응답 본문: candidates[0].content.parts[] 의 inlineData(mimeType, data=base64) 와 text
  * 이 파일의 [NanoBananaApi] 는 Android 의존성이 없는 순수 요청/응답 해석 로직이라 단위 테스트로 그대로 검증한다.
  */
+/** 1.0.26 — HTTP 코드·본문을 함께 담는 나노바나나 오류. 무료 엔진 자동 폴백 판단(429·키 없음 등)에 쓴다. */
+class NanoBananaException(val code: Int?, message: String, val body: String = "") : IOException(message)
+
 data class NanoModel(val id: String, val label: String, val hint: String)
 
 data class NanoBananaResult(
@@ -187,7 +190,7 @@ class NanoBananaClient(private val app: NexusApp) {
         refImages: List<String> = emptyList(),
     ): NanoBananaResult {
         val k = key()
-        if (k.isEmpty()) throw IOException("${NanoBananaApi.MISSING_KEY_MESSAGE}. 설정의 Google Gemini API 키 칸에서 연결해 주세요.")
+        if (k.isEmpty()) throw NanoBananaException(null, "${NanoBananaApi.MISSING_KEY_MESSAGE}. 설정의 Google Gemini API 키 칸에서 연결해 주세요.")
         if (prompt.trim().isEmpty()) throw IOException("이미지 프롬프트를 입력해 주세요.")
         var m = NanoBananaApi.validModel(model)
         val body = NanoBananaApi.requestJson(prompt, aspectRatio, refImages)
@@ -200,7 +203,7 @@ class NanoBananaClient(private val app: NexusApp) {
             val resp = try {
                 http.newCall(request).await()
             } catch (e: IOException) {
-                throw IOException("나노바나나 연결 실패: ${e.message}")
+                throw NanoBananaException(null, "나노바나나 연결 실패: ${e.message}")
             }
             val text = resp.use { r ->
                 val t = r.body?.string().orEmpty()
@@ -210,7 +213,7 @@ class NanoBananaClient(private val app: NexusApp) {
                         m = fb
                         return@use null
                     }
-                    throw IOException(NanoBananaApi.errorMessage(r.code, t))
+                    throw NanoBananaException(r.code, NanoBananaApi.errorMessage(r.code, t), t)
                 }
                 t
             }
@@ -219,7 +222,7 @@ class NanoBananaClient(private val app: NexusApp) {
             val blocked = runCatching { JSONObject(text).optJSONObject("promptFeedback")?.optString("blockReason") }.getOrNull()
             if (result.imageB64.isBlank()) {
                 val why = result.text.ifBlank { blocked?.let { "요청이 차단됨: $it" } ?: "이미지가 응답에 없어요" }
-                throw IOException("이미지를 받지 못했어요: ${why.take(200)}")
+                throw NanoBananaException(200, "이미지를 받지 못했어요: ${why.take(200)}", text)
             }
             return result.copy(modelUsed = m)
         }

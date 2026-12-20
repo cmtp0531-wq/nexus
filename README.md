@@ -7,6 +7,16 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.2.0 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.26 — 무료 이미지 엔진 2종 자동 폴백 · 사진 찍어 올리기
+
+- **무료 이미지 엔진 2종 추가 (`ai/FreeImageClient.kt`)**:
+  - **Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell`)** — 키 2개(SecureStore) `key_cf_account_id`(Account ID) · `key_cf_api_token`(Workers AI API Token). `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell` (`Authorization: Bearer {token}`, 본문 `{"prompt","num_steps":4,"width","height"}` — 비율별 512~1024 · 1024×1024 / 768×1024 / 1024×768 / 576×1024 / 1024×576). 응답 `{"result":{"image":"<base64>"},"success":true}` 파싱, PNG/JPEG 매직 바이트로 MIME 판별. 하루 무료 뉴런 한도로 약 170장.
+  - **Pollinations Classic (키·가입 불필요)** — `GET https://image.pollinations.ai/prompt/{URLEncodedPrompt}?width={w}&height={h}&seed={randomSeed}` (1:1→768×768, 3:4→576×768, 4:3→768×576, 9:16→432×768, 16:9→768×432). 이미지 바이너리를 Base64 로, `402 FREE_LIMIT` 이면 `Retry-After` 값을 읽어 "N분 뒤 다시 시도" 안내 문구를 만든다.
+- **통합 이미지 라우팅 (`ImageRouter`)**: 이미지 엔진 선택 4종 — `자동 (나노바나나 → Cloudflare → Pollinations)`(기본) · `나노바나나 (Gemini)` · `Cloudflare FLUX (무료 ~170장/일)` · `Pollinations (키 없이 무료)`. `자동` 또는 `나노바나나` 실행 시 Gemini 키가 없거나 429(무료 티어 `limit: 0` · `RESOURCE_EXHAUSTED` 포함)로 실패하면 → Cloudflare 키가 있으면 Cloudflare FLUX 시도 → 없거나 실패하면 Pollinations Classic 으로 자동 폴백해 이미지가 반드시 나온다. ImageScreen · 채팅 `generate_image` · 설정 모두 같은 라우터를 쓴다. 결과 파일은 기존 1.0.25 채팅 다운로드 카드(`[다운로드]` · `[열기]` · `[보관함에 저장]`) 그대로.
+- **설정 화면 (`SettingsHub.kt`)**: Cloudflare Workers AI 입력 칸(Account ID · API Token · 발급 페이지 `https://dash.cloudflare.com/`) + 이미지 생성 엔진 선택 카드 추가.
+- **`+` 도구 시트에 `사진 찍어 올리기` (단색 `CAMERA` 벡터 아이콘)**: `Manifest.permission.CAMERA` 확인/요청 → `FileProvider` 로 `cacheDir/camera_capture_*.jpg` 임시 URI 생성 → `ActivityResultContracts.TakePicture()` 실행 → 촬영 성공 시 즉시 `AttachmentReader.read(context, uri)`(스트리밍 리샘플 JPEG Base64)로 읽어 채팅 입력창 첨부 배지로 바로 올린다(라이브러리에도 첨부 자료로 저장).
+- **테스트**: `Version126Test.kt` 13개 포함 172개 단위 테스트 통과.
+
 ## NOX 1.0.25 — 나노바나나 · Gem 에이전트 · 심층 리서치 · 다운로드 카드 · 커넥터 104종 · Typecast TTS
 
 - **이미지 생성 = 무조건 나노바나나(Google Gemini)**: Agnes 이미지 API(`agnes-image-2.5-flash`)를 완전히 제거했다. Agnes 는 동영상(`agnes-video-2.5-flash`) 전용. ImageScreen·채팅 `generate_image`·`+` 시트 이미지 만들기는 모두 `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key=…` (`responseModalities: ["TEXT","IMAGE"]`, `imageConfig.aspectRatio` 1:1/3:4/4:3/9:16/16:9)로 호출한다. 모델은 `gemini-2.5-flash-image`(기본)·`gemini-3.1-flash-image`·`gemini-3-pro-image`·`gemini-3.1-flash-lite-image` 중 선택, 미지원·404 오류 시 기본 모델로 자동 폴백. 키는 기존 Google/Gemini 키(`key_gemini`)를 그대로 쓰고 없으면 "Gemini API 키가 필요해요" + **[API 연결하기]** → 설정의 Gemini 칸으로 이동.
