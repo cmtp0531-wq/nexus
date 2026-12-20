@@ -7,6 +7,12 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.2.0 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.27 — 네이버 검색 API NAVER API HUB 규격 전환
+
+- **검색 클라이언트 (`agent/WebTools.kt`)**: 네이버 검색 API 를 2026-07-31 이후 신규 규격 **NAVER API HUB** 로 전환했다. 기본 호출은 `GET https://naverapihub.apigw.ntruss.com/search/v1/{webkr|news|blog}?query={URLEncoded}&display={n}&start=1[&sort=sim]&format=json` (news·blog 는 `sort=sim`), 헤더는 `X-NCP-APIGW-API-KEY-ID`(Client ID) · `X-NCP-APIGW-API-KEY`(Client Secret). 한국어 질의는 웹문서(webkr) + 뉴스(news, 4건) + 블로그(blog, 3건)를 합쳐 중복 URL 을 제거한다. HTTP **401/403** 이면 예전 키를 위해 구 개발자센터 엔드포인트(`https://openapi.naver.com/v1/search/{webkr|news|blog}.json`, 헤더 `X-Naver-Client-Id` / `X-Naver-Client-Secret`)로 **1회 자동 폴백**한다(그 외 400·429·5xx 는 폴백하지 않음). 응답 JSON 은 기존과 동일한 `items[]`(`title`·`link`·`originallink`·`description`)를 `parseNaver` 로 파싱한다.
+- **설정 화면 (`ui/ModelsScreen.kt` 검색 전용 API 키 카드)**: 키 이름은 기존 `key_naver_client_id` · `key_naver_client_secret` 유지(저장 호환). 라벨을 `Naver API HUB Client ID` / `Naver API HUB Client Secret` 으로 바꾸고 발급 링크·안내를 `https://console.ncloud.com/` → 메뉴 → All Services → Application Services → NAVER API HUB → Application 등록 → 인증 정보에서 Client ID / Client Secret 확인으로 업데이트.
+- **테스트**: `Version127Test.kt` 14개 추가 (총 186개 통과) — API HUB URL·헤더·응답 파싱, 401/403 폴백(401·403 폴백, 400/429/5xx 비폴백, legacyOnly, 폴백 실패 표면화), 설정 안내 문구 검증. `Version125Test.kt` 의 네이버 규격 단언도 새 규격으로 갱신.
+
 ## NOX 1.0.26 — 무료 이미지 엔진 2종 자동 폴백 · 사진 찍어 올리기
 
 - **무료 이미지 엔진 2종 추가 (`ai/FreeImageClient.kt`)**:

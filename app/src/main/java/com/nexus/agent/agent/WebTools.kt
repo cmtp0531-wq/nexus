@@ -36,11 +36,24 @@ object WebTools {
     const val KEY_SERPER = "key_serper"
     const val KEY_SERPAPI = "key_serpapi"
     const val KEY_BRAVE = "key_brave"
+    // 1.0.27 — 네이버 검색 키(저장 키 이름은 1.0.25 와 동일). 발급처가 NAVER API HUB(console.ncloud.com)로 바뀌었다.
     const val KEY_NAVER_ID = "key_naver_client_id"
     const val KEY_NAVER_SECRET = "key_naver_client_secret"
-    const val NAVER_WEB_URL = "https://openapi.naver.com/v1/search/webkr.json"
-    const val NAVER_NEWS_URL = "https://openapi.naver.com/v1/search/news.json"
-    const val NAVER_KEY_URL = "https://developers.naver.com/apps/#/register"
+    const val NAVER_HUB_BASE = "https://naverapihub.apigw.ntruss.com/search/v1"
+    const val NAVER_LEGACY_BASE = "https://openapi.naver.com/v1/search"
+    const val NAVER_WEB_URL = "$NAVER_HUB_BASE/webkr"
+    const val NAVER_NEWS_URL = "$NAVER_HUB_BASE/news"
+    const val NAVER_BLOG_URL = "$NAVER_HUB_BASE/blog"
+    const val NAVER_LEGACY_WEB_URL = "$NAVER_LEGACY_BASE/webkr.json"
+    const val NAVER_LEGACY_NEWS_URL = "$NAVER_LEGACY_BASE/news.json"
+    const val NAVER_LEGACY_BLOG_URL = "$NAVER_LEGACY_BASE/blog.json"
+    const val NAVER_KEY_URL = "https://console.ncloud.com/"
+    const val NAVER_HUB_HEADER_KEY_ID = "X-NCP-APIGW-API-KEY-ID"
+    const val NAVER_HUB_HEADER_KEY = "X-NCP-APIGW-API-KEY"
+    const val NAVER_LEGACY_HEADER_ID = "X-Naver-Client-Id"
+    const val NAVER_LEGACY_HEADER_SECRET = "X-Naver-Client-Secret"
+    /** 네이버 클라우드 콘솔에서 NAVER API HUB 키를 받는 경로 */
+    const val NAVER_KEY_GUIDE = "console.ncloud.com → 메뉴 → All Services → Application Services → NAVER API HUB → Application 등록 → 인증 정보에서 Client ID / Client Secret 확인"
     const val TAVILY_URL = "https://api.tavily.com/search"
     const val SERPER_URL = "https://google.serper.dev/search"
     const val SERPAPI_URL = "https://serpapi.com/search.json"
@@ -191,14 +204,52 @@ object WebTools {
         }
     }
 
-    // ─────────── 네이버 검색 API (openapi.naver.com, X-Naver-Client-Id / X-Naver-Client-Secret) ───────────
+    // ─────────── 1.0.27 — 네이버 검색 API: NAVER API HUB 기본 + 구 개발자센터(openapi.naver.com) 401/403 자동 폴백 ───────────
+    // 2026-07-31 이후 새로 발급되는 키는 NAVER API HUB 규격
+    //   GET https://naverapihub.apigw.ntruss.com/search/v1/{webkr|news|blog}?query=…&display=n&start=1[&sort=sim]&format=json
+    //   헤더 X-NCP-APIGW-API-KEY-ID / X-NCP-APIGW-API-KEY
+    // 을 쓰고, 401/403 이면 예전 키를 위해 openapi.naver.com/v1/search/*.json + X-Naver-Client-Id/Secret 로 1회 폴백한다.
 
     /** 한국어 질의인지 (한글 음절 포함) */
     fun isKorean(text: String): Boolean = text.any { it.code in 0xAC00..0xD7A3 || it.code in 0x3131..0x318E }
 
-    /** 네이버 검색 주소: https://openapi.naver.com/v1/search/{webkr|news}.json?query=…&display=10 */
-    fun naverUrl(query: String, limit: Int = 10, kind: String = "webkr"): String =
-        "https://openapi.naver.com/v1/search/${kind.trim().lowercase()}.json?query=${URLEncoder.encode(query.trim(), "UTF-8")}&display=${limit.coerceIn(1, 100)}"
+    /**
+     * 네이버 검색 주소.
+     *  - 기본(NAVER API HUB): https://naverapihub.apigw.ntruss.com/search/v1/{webkr|news|blog}?query=…&display=10&start=1[&sort=sim]&format=json
+     *  - [legacy]=true(구 개발자센터): https://openapi.naver.com/v1/search/{webkr|news|blog}.json?query=…&display=10&start=1
+     */
+    fun naverUrl(query: String, limit: Int = 10, kind: String = "webkr", legacy: Boolean = false): String {
+        val k = kind.trim().lowercase().ifBlank { "webkr" }
+        val q = URLEncoder.encode(query.trim(), "UTF-8")
+        val n = limit.coerceIn(1, 100)
+        if (legacy) return "$NAVER_LEGACY_BASE/$k.json?query=$q&display=$n&start=1"
+        val sort = if (k == "news" || k == "blog") "&sort=sim" else ""
+        return "$NAVER_HUB_BASE/$k?query=$q&display=$n&start=1$sort&format=json"
+    }
+
+    /** 네이버 검색 요청 헤더 (NAVER API HUB / 구 개발자센터) */
+    fun naverHeaders(clientId: String, clientSecret: String, legacy: Boolean = false): Map<String, String> =
+        if (legacy) mapOf(
+            NAVER_LEGACY_HEADER_ID to clientId.trim(),
+            NAVER_LEGACY_HEADER_SECRET to clientSecret.trim(),
+            "Accept" to "application/json",
+        ) else mapOf(
+            NAVER_HUB_HEADER_KEY_ID to clientId.trim(),
+            NAVER_HUB_HEADER_KEY to clientSecret.trim(),
+            "Accept" to "application/json",
+        )
+
+    /** NAVER API HUB 가 인증 실패(401/403)를 돌려주면 구 개발자센터 규격으로 폴백한다. */
+    fun naverShouldFallback(status: Int): Boolean = status == 401 || status == 403
+
+    /** fetch 결과(HTTP 코드 + 본문) — 네이버 검색 폴백 로직을 통신 없이 검증할 수 있게 분리한다. */
+    data class NaverHttpResponse(val code: Int, val body: String)
+
+    /** 네이버 검색 HTTP 오류(코드·본문 보관) */
+    class NaverHttpException(val code: Int, val body: String) : IllegalStateException("Naver HTTP $code: ${body.take(160)}")
+
+    /** 네이버 검색 1회 호출 결과. [legacy]=true 면 구 개발자센터 규격으로 응답받았다는 뜻. */
+    data class NaverCall(val hits: List<Hit>, val legacy: Boolean)
 
     /** 네이버 응답 파싱: items[].title/link/description (HTML 태그·엔티티 제거) */
     fun parseNaver(json: String, limit: Int = 10): List<Hit> {
@@ -216,23 +267,43 @@ object WebTools {
         return out.distinctBy { it.url }.take(limit)
     }
 
-    private suspend fun naver(http: OkHttpClient, clientId: String, clientSecret: String, query: String, limit: Int): List<Hit> {
-        suspend fun fetchUrl(url: String): List<Hit> {
-            val req = Request.Builder().url(url)
-                .header("X-Naver-Client-Id", clientId.trim())
-                .header("X-Naver-Client-Secret", clientSecret.trim())
-                .header("Accept", "application/json")
-                .get().build()
-            return http.newCall(req).await().use { r ->
-                val text = r.body?.string().orEmpty()
-                if (!r.isSuccessful) throw IllegalStateException("Naver HTTP ${r.code}: ${text.take(160)}")
-                parseNaver(text, limit)
-            }
+    /**
+     * 1.0.27 — 네이버 검색 1회 호출(HTTP fetcher 주입). NAVER API HUB 로 먼저 보내고,
+     * 401/403 이면 구 개발자센터 규격으로 한 번 더 보낸다. [legacyOnly]=true 면 처음부터 구 규격만 쓴다
+     * (웹문서에서 이미 폴백된 뒤 뉴스·블로그도 같은 규격으로 부를 때).
+     */
+    suspend fun naverCallWith(
+        query: String, limit: Int, kind: String, clientId: String, clientSecret: String,
+        legacyOnly: Boolean = false,
+        fetch: suspend (url: String, headers: Map<String, String>) -> NaverHttpResponse,
+    ): NaverCall {
+        suspend fun call(legacy: Boolean): NaverHttpResponse {
+            val r = fetch(naverUrl(query, limit, kind, legacy), naverHeaders(clientId, clientSecret, legacy))
+            if (r.code !in 200..299) throw NaverHttpException(r.code, r.body)
+            return r
         }
-        val web = fetchUrl(naverUrl(query, limit, "webkr"))
-        // 한국어 최신 주제면 뉴스도 조금 섞어 최신성을 보강한다
-        val news = if (isKorean(query)) runCatching { fetchUrl(naverUrl(query, 4, "news")) }.getOrDefault(emptyList()) else emptyList()
-        return (web + news).distinctBy { it.url }.take(limit)
+        if (legacyOnly) return NaverCall(parseNaver(call(true).body, limit), legacy = true)
+        val hub = runCatching { call(false) }.getOrElse { e ->
+            if (e is NaverHttpException && naverShouldFallback(e.code)) null else throw e
+        }
+        if (hub != null) return NaverCall(parseNaver(hub.body, limit), legacy = false)
+        return NaverCall(parseNaver(call(true).body, limit), legacy = true)
+    }
+
+    private suspend fun naver(http: OkHttpClient, clientId: String, clientSecret: String, query: String, limit: Int): List<Hit> {
+        val fetcher: suspend (String, Map<String, String>) -> NaverHttpResponse = { url, headers ->
+            val req = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.get().build()
+            http.newCall(req).await().use { r -> NaverHttpResponse(r.code, r.body?.string().orEmpty()) }
+        }
+        val web = naverCallWith(query, limit, "webkr", clientId, clientSecret, fetch = fetcher)
+        // 한국어 최신 주제면 뉴스·블로그도 조금 섞어 최신성을 보강한다 (구 규격으로 폴백됐으면 뉴스·블로그도 구 규격)
+        val extra = if (isKorean(query)) {
+            listOf("news" to 4, "blog" to 3).flatMap { (kind, n) ->
+                runCatching { naverCallWith(query, n, kind, clientId, clientSecret, legacyOnly = web.legacy, fetch = fetcher).hits }
+                    .getOrDefault(emptyList())
+            }
+        } else emptyList()
+        return (web.hits + extra).distinctBy { it.url }.take(limit)
     }
 
     /**

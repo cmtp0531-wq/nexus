@@ -314,13 +314,13 @@ private fun SearchApiKeysCard(activity: MainActivity) {
             SearchKeyRow("Serper", com.nexus.agent.agent.WebTools.KEY_SERPER, com.nexus.agent.agent.WebTools.SERPER_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_SERPER), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_SERPER)),
             SearchKeyRow("SerpApi", com.nexus.agent.agent.WebTools.KEY_SERPAPI, com.nexus.agent.agent.WebTools.SERPAPI_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_SERPAPI), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_SERPAPI)),
             SearchKeyRow("Brave Search", com.nexus.agent.agent.WebTools.KEY_BRAVE, com.nexus.agent.agent.WebTools.BRAVE_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_BRAVE), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_BRAVE)),
-            SearchKeyRow("Naver Client ID", com.nexus.agent.agent.WebTools.KEY_NAVER_ID, com.nexus.agent.agent.WebTools.NAVER_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_NAVER_ID), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_NAVER_ID)),
-            SearchKeyRow("Naver Client Secret", com.nexus.agent.agent.WebTools.KEY_NAVER_SECRET, com.nexus.agent.agent.WebTools.NAVER_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_NAVER_SECRET), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_NAVER_SECRET)),
+            SearchKeyRow("Naver API HUB Client ID", com.nexus.agent.agent.WebTools.KEY_NAVER_ID, com.nexus.agent.agent.WebTools.NAVER_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_NAVER_ID), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_NAVER_ID)),
+            SearchKeyRow("Naver API HUB Client Secret", com.nexus.agent.agent.WebTools.KEY_NAVER_SECRET, com.nexus.agent.agent.WebTools.NAVER_KEY_URL, app.secure.has(com.nexus.agent.agent.WebTools.KEY_NAVER_SECRET), app.secure.masked(com.nexus.agent.agent.WebTools.KEY_NAVER_SECRET)),
         )
     }
     SectionCard(
         "검색 전용 API 키 (자료 조사 강화)",
-        "한국어 질의엔 네이버 검색 API(Client ID + Secret 둘 다)를 먼저 쓰고, 결과가 부족하면 Tavily → Serper → SerpApi → Brave 로 보강해요. 하나도 없으면 무료 검색으로 자동 폴백. 키 발급: 네이버(developers.naver.com) · Tavily(app.tavily.com · 월 1,000회) · Serper(serper.dev) · SerpApi(serpapi.com) · Brave(월 2,000회).",
+        "한국어 질의엔 네이버 검색 API(NAVER API HUB Client ID + Client Secret 둘 다)를 먼저 쓰고, 결과가 부족하면 Tavily → Serper → SerpApi → Brave 로 보강해요. 하나도 없으면 무료 검색으로 자동 폴백. 네이버 키 발급: ${com.nexus.agent.agent.WebTools.NAVER_KEY_GUIDE} (구 developers.naver.com 키도 401/403 시 자동 폴백) · Tavily(app.tavily.com · 월 1,000회) · Serper(serper.dev) · SerpApi(serpapi.com) · Brave(월 2,000회).",
     ) {
         entries.forEachIndexed { idx, row ->
             val label = row.label
