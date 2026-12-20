@@ -852,7 +852,8 @@ private fun Bubble(
                             if (t.isNotEmpty()) {
                                 if (idx > 0) Spacer(Modifier.height(8.dp))
                                 SelectionContainer {
-                                    Text(t, color = NexusColors.Text.copy(alpha = 0.95f), fontSize = 14.sp, lineHeight = 21.5.sp, letterSpacing = (-0.15).sp)
+                                    // 1.0.30 — 제목·구분선·인용 박스·표·목록·인라인 스타일을 마크다운으로 렌더링
+                                    MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f))
                                 }
                             }
                         }

@@ -270,7 +270,194 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
             val list = actionsOf(o, c)
             if (list.isNotEmpty()) return list
         }
+        // 1.0.30 — answer 안의 이스케이프 안 된 큰따옴표·실제 줄바꿈 때문에 JSONObject 가 깨지면 관대한 복구 파서로 건진다
+        parseLooseStep(t)?.let { return listOf(it) }
         return emptyList()
+    }
+
+    // ── 1.0.30: 깨진 에이전트 JSON 관대한 복구 파서 ──
+
+    private val looseActionKey = Regex(""""action"\s*:\s*(?:"([^"]+)"|\{\s*"(?:name|type)"\s*:\s*"([^"]+)")""")
+
+    private fun looseActionOf(region: String): String? {
+        val m = looseActionKey.find(region) ?: return null
+        return m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { null }
+    }
+
+    /** JSON 문자열에서 `\n`·`\"`·`\t`·`\uXXXX` 같은 이스케이프를 단일 패스로 복원한다. */
+    private fun decodeJsonEscape(s: String, i: Int): Pair<String, Int> {
+        if (i + 1 >= s.length) return "\\" to i + 1
+        return when (s[i + 1]) {
+            'n' -> "\n" to i + 2
+            't' -> "\t" to i + 2
+            'r' -> "\r" to i + 2
+            '"' -> "\"" to i + 2
+            '\\' -> "\\" to i + 2
+            '/' -> "/" to i + 2
+            'b' -> "\b" to i + 2
+            'f' -> "\u000C" to i + 2
+            'u' -> {
+                if (i + 5 < s.length) {
+                    val code = s.substring(i + 2, i + 6).toIntOrNull(16)
+                    if (code != null) code.toChar().toString() to i + 6 else "\\" to i + 1
+                } else "\\" to i + 1
+            }
+            else -> "\\" to i + 1
+        }
+    }
+
+    private fun unescapeLoose(s: String): String {
+        val out = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            if (s[i] == '\\' && i + 1 < s.length) {
+                val (decoded, next) = decodeJsonEscape(s, i)
+                out.append(decoded)
+                i = next
+            } else {
+                out.append(s[i])
+                i++
+            }
+        }
+        return out.toString()
+    }
+
+    /** thought·summary·progress·mood 처럼 짧은 한 줄 문자열 값 추출 */
+    private fun looseScalar(region: String, key: String): String {
+        val m = Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"").find(region) ?: return ""
+        val start = m.range.last + 1
+        var i = start
+        val out = StringBuilder()
+        while (i < region.length) {
+            val c = region[i]
+            if (c == '\\' && i + 1 < region.length) {
+                val (decoded, next) = decodeJsonEscape(region, i)
+                out.append(decoded)
+                i = next
+                continue
+            }
+            if (c == '"' || c == '\n' || c == '\r') break
+            out.append(c)
+            i++
+        }
+        return out.toString().takeIf { it != "null" }?.trim().orEmpty()
+    }
+
+    /**
+     * answer·reason 처럼 본문이 길고 안에 이스케이프 안 된 큰따옴표·실제 줄바꿈이 섞일 수 있는 값 추출.
+     * `"answer": "` 이후부터 마지막 `"}` 직전(또는 닫는 따옴표가 없으면 마지막 `}` 직전)까지를 꺼내 이스케이프를 복원한다.
+     */
+    private fun looseTrailingString(raw: String, key: String): String? {
+        val m = Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"").find(raw) ?: return null
+        val start = m.range.last + 1
+        if (start >= raw.length) return ""
+        val trimmedEnd = raw.trimEnd().length
+        var end = trimmedEnd
+        val closeBrace = raw.lastIndexOf('}', trimmedEnd - 1)
+        if (closeBrace >= start) {
+            val q = raw.lastIndexOf('"', closeBrace)
+            if (q >= start) {
+                val tail = raw.substring(q + 1, trimmedEnd).trim()
+                end = if (tail.isEmpty() || tail.all { it == '}' || it == ']' || it == ',' || it.isWhitespace() }) q else closeBrace
+            } else end = closeBrace
+        } else if (end > start && raw[end - 1] == '"') {
+            end--
+        }
+        if (end < start) return ""
+        return unescapeLoose(raw.substring(start, end))
+    }
+
+    /** `"args": { ... }` 균형 잡힌 객체 문자열 추출 (문자열·이스케이프 인식) */
+    private fun looseBalancedObjectAfter(raw: String, key: String): String? {
+        val m = Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\\{").find(raw) ?: return null
+        val start = raw.indexOf('{', m.range.first)
+        if (start < 0) return null
+        var depth = 0
+        var inStr = false
+        var esc = false
+        for (i in start until raw.length) {
+            val ch = raw[i]
+            if (inStr) {
+                if (esc) esc = false else if (ch == '\\') esc = true else if (ch == '"') inStr = false
+            } else when (ch) {
+                '"' -> inStr = true
+                '{' -> depth++
+                '}' -> { depth--; if (depth == 0) return raw.substring(start, i + 1) }
+            }
+        }
+        return null
+    }
+
+    /**
+     * JSONObject 파싱이 깨진 에이전트 응답을 정규식·스캔으로 건져 행동 하나로 복구한다.
+     * summary·thought·progress·mood·action·answer(또는 reason) 를 꺼내고, 이스케이프를 복원한다.
+     * 일반 글(에이전트 JSON 껍데기가 아님)이거나 종료(done/fail)가 아닌데 args 를 못 읽으면 null.
+     */
+    fun parseLooseStep(raw: String): AgentAction? {
+        val t = raw.replace("```json", "").replace("```", "").trim()
+        if (t.isEmpty() || !t.contains('{')) return null
+        // answer 위치를 먼저 찾아 그 앞에서만 메타 키를 찾는다 — 답변 본문 안의 "action":... 같은 글을 오인하지 않게
+        val answerKey = Regex("\"(answer|reason)\"\\s*:\\s*\"").find(t)
+        val metaRegion = if (answerKey != null) t.substring(0, answerKey.range.first) else t
+        val actionName = looseActionOf(metaRegion) ?: looseActionOf(t) ?: return null
+        val normalized = actionName.trim().lowercase().replace(' ', '_').replace('-', '_')
+        if (normalized !in knownActions) return null
+        val thought = looseScalar(metaRegion, "thought")
+        val progress = looseScalar(metaRegion, "progress")
+        val summary = looseScalar(metaRegion, "summary")
+        val mood = looseScalar(metaRegion, "mood")
+        val args: JSONObject = when (normalized) {
+            "done" -> JSONObject().also { a ->
+                val ans = looseTrailingString(t, "answer")
+                    ?: looseTrailingString(t, "result")
+                    ?: looseTrailingString(t, "text")
+                if (ans != null) a.put("answer", ans)
+                val inner = looseBalancedObjectAfter(t, "args")
+                if (inner != null) {
+                    runCatching { JSONObject(inner) }.getOrNull()?.let { o ->
+                        o.keys().forEach { k -> if (!a.has(k)) a.put(k, o.get(k)) }
+                    }
+                }
+            }
+            "fail" -> JSONObject().also { a ->
+                val why = looseTrailingString(t, "reason") ?: looseTrailingString(t, "message")
+                if (why != null) a.put("reason", why)
+                val inner = looseBalancedObjectAfter(t, "args")
+                if (inner != null) {
+                    runCatching { JSONObject(inner) }.getOrNull()?.let { o ->
+                        o.keys().forEach { k -> if (!a.has(k)) a.put(k, o.get(k)) }
+                    }
+                }
+            }
+            else -> {
+                // 종료가 아닌 도구 행동은 args 를 정상적으로 꺼낼 수 있을 때만 복구한다 (빈 args 로 잘못 실행하지 않게)
+                val inner = looseBalancedObjectAfter(t, "args") ?: return null
+                runCatching { JSONObject(inner) }.getOrNull() ?: return null
+            }
+        }
+        return AgentAction(
+            thought, normalized, args, raw,
+            progress = progress,
+            summary = summary,
+            mood = mood,
+        )
+    }
+
+    /**
+     * 1.0.30 — 최종 답변 출력 직전 방어: 응답이 {"summary":..., "action":"done", "answer":"..."} 같은
+     * 에이전트 JSON 껍데기째 남아 있으면 answer(또는 reason) 본문만 벗겨 돌려준다.
+     * JSON 껍데기가 아니거나 복구할 본문이 없으면 원문 그대로.
+     */
+    fun stripJsonEnvelope(text: String): String {
+        val t = text.trim()
+        if (!t.contains('{') || !t.contains("\"action\"")) return text
+        val a = parse(t) ?: return text
+        if (a.name != "done" && a.name != "fail") return text
+        val answer = sequenceOf("answer", "reason", "result", "message")
+            .map { a.args.optString(it) }
+            .firstOrNull { it.isNotBlank() && it != "null" }
+            ?: return text
+        return answer
     }
 
     private fun actionsOf(o: JSONObject, raw: String): List<AgentAction> {
@@ -347,26 +534,45 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 
     private val moodTag = Regex("""\[\s*(?:mood|표정|감정)\s*[:=]\s*([A-Za-z_가-힣]+)\s*\]""", RegexOption.IGNORE_CASE)
 
+    /** 1.0.30 — [HAPPY] · [SAD] · [TSUNDERE] 처럼 대괄호만 단독으로 붙은 표정 태그 (대문자·한글 이름만 제거, 소문자 오디오 태그 [laughs]·[excited] 는 유지) */
+    private val standaloneMoodTag = Regex("""\[\s*([A-Za-z_가-힣]{2,20})\s*\]""")
+
     /** 모델이 적은 표정 이름(영문 enum 이름 또는 한글 이름)을 Mood 로 바꾼다. 모르는 이름이면 null. */
     fun moodOf(raw: String?): Mood? = Mood.fromName(raw)
 
     /**
-     * 답변 글에서 `[mood:NAME]` 태그를 모두 떼어 낸 깨끗한 글과 Mood 를 돌려준다.
-     * 화면·저장·TTS 에는 깨끗한 글만 쓴다. 이름을 모르는 태그도 글에서는 지운다.
+     * 답변 글에서 `[mood:NAME]` 태그와 1.0.30의 단독 표정 태그(`[HAPPY]`, `[SAD]`, `[TSUNDERE]` …)를
+     * 모두 떼어 낸 깨끗한 글과 Mood 를 돌려준다.
+     * 단, `Mood.fromName(...)` 이 null 인 대괄호(`[1]`, `[2]` 출처 번호, `[laughs]`·`[tts_script]` 같은
+     * 오디오 태그·마크다운 표기)는 건드리지 않는다.
+     * 화면·저장·TTS 에는 깨끗한 글만 쓴다.
      */
     fun extractMoodTag(text: String): Pair<String, Mood?> {
         var found: Mood? = null
-        val clean = moodTag.replace(text) { m ->
+        val explicit = moodTag.replace(text) { m ->
             val mm = Mood.fromName(m.groupValues[1])
             if (mm != null) found = mm
             ""
         }
+        var standaloneFound: Mood? = null
+        val clean = standaloneMoodTag.replace(explicit) { m ->
+            val token = m.groupValues[1]
+            // [laughs]·[excited]·[curious] 같은 ElevenLabs 오디오 태그는 소문자다 — 대문자/한글 표정 태그만 떼어 낸다
+            val audioLike = token.any { it in 'a'..'z' }
+            val mm = if (audioLike) null else Mood.fromName(token)
+            if (mm != null) {
+                standaloneFound = mm
+                ""
+            } else m.value
+        }
+        val resultMood = found ?: standaloneFound
         val tidy = clean
+            .replace(Regex("""[ \t]{2,}"""), " ")
             .replace(Regex("""[ \t]+\n"""), "\n")
             .replace(Regex("""\n[ \t]{2,}"""), "\n")
             .replace(Regex("""\n{3,}"""), "\n\n")
             .trim()
-        return tidy to found
+        return tidy to resultMood
     }
 
     /** 대화용 시스템 프롬프트에 넣는 표정 태그 안내 */

@@ -589,7 +589,8 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 model = app.catalog.labelFor(reply.item)
                 // AI 가 답변 끝에 붙인 [mood:NAME] 태그를 떼어 내고 표정으로 반영한다 (1.0.19)
-                val (clean, tagMood) = Prompt.extractMoodTag(reply.text)
+                // 1.0.30 — 혹시 JSON 껍데기가 남았으면 answer 본문만 꺼낸 뒤 태그를 뗀다
+                val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
                 mood = tagMood
                 status = "done"
@@ -724,7 +725,7 @@ class AgentEngine(private val app: NexusApp) {
                     )
                 }
                 model = app.catalog.labelFor(reply.item)
-                val (clean, tagMood) = Prompt.extractMoodTag(reply.text)
+                val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
                 mood = tagMood ?: Mood.COMPLETE
                 status = "done"
@@ -845,7 +846,7 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     private fun finishCoding(text: String, status: String, model: String, startedAt: Long, mood: Mood?) {
-        val clean = Prompt.extractMoodTag(text).first
+        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
         // 1.0.29 — 화면 표시용 본문과 숨은 음성 대본([tts_script])을 분리한다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
         val display = parts.displayText.ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
@@ -958,7 +959,7 @@ class AgentEngine(private val app: NexusApp) {
                     )
                 }
                 model = app.catalog.labelFor(reply.item)
-                val (clean, tagMood) = Prompt.extractMoodTag(reply.text)
+                val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
                 mood = tagMood ?: Mood.COMPLETE
                 status = "done"
@@ -987,7 +988,7 @@ class AgentEngine(private val app: NexusApp) {
     private fun finishDeepThink(
         text: String, status: String, model: String, startedAt: Long, mood: Mood?, opinions: List<DeepOpinion>,
     ) {
-        val clean = Prompt.extractMoodTag(text).first
+        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
         // 1.0.29 — 채팅에는 화면용 본문(displayText)만, 음성은 숨은 대본(ttsScript)으로 읽는다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
         val display = parts.displayText.ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
@@ -1014,7 +1015,7 @@ class AgentEngine(private val app: NexusApp) {
         text: String, status: String, model: String, startedAt: Long, mood: Mood? = null,
         sources: List<WebSource> = emptyList(),
     ) {
-        val clean = Prompt.extractMoodTag(text).first
+        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
             .ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
         // 1.0.29 — 채팅에는 화면용 본문만 저장·표시하고, 음성은 [tts_script] 대본을 읽는다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
@@ -1178,7 +1179,7 @@ class AgentEngine(private val app: NexusApp) {
                         LlmRequest(system = sys, user = user, temperature = 0.4, maxTokens = 8192, json = false)
                     }
                     modelLabel = app.catalog.labelFor(reply.item)
-                    answer = Prompt.extractMoodTag(reply.text).first
+                    answer = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first
                 } else {
                     val user = buildString {
                         if (pluginData.isNotBlank()) append("# 플러그인 자료 (실시간 참고 자료)\n").append(pluginData.take(4000)).append("\n\n")
@@ -1189,7 +1190,7 @@ class AgentEngine(private val app: NexusApp) {
                         LlmRequest(system = chatSystem(false), user = user, temperature = 0.6, maxTokens = 1200, json = false)
                     }
                     modelLabel = app.catalog.labelFor(reply.item)
-                    answer = Prompt.extractMoodTag(reply.text).first
+                    answer = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first
                 }
             }
             if (answer.isBlank()) answer = "예약 작업을 실행했어요."
@@ -1485,7 +1486,7 @@ class AgentEngine(private val app: NexusApp) {
                     // 3) 응답 해석 — 단일 형식 {"action":...} 과 묶음 형식 {"actions":[...]} 모두
                     val actions = Prompt.parseBatch(reply.text)
                     if (actions.isEmpty()) {
-                        val (cleanReply, tagMood) = Prompt.extractMoodTag(reply.text)
+                        val (cleanReply, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                         val plain = cleanReply
                         // 1.0.29 — 단계 기록에는 [tts_script] 를 뺀 화면용 본문만 남기고, finalText 는 finish() 에서 본문/대본을 나눈다
                         val plainDisplay = VoiceTuning.splitDisplayAndScript(plain).displayText
@@ -1630,7 +1631,7 @@ class AgentEngine(private val app: NexusApp) {
 
                         if (result.terminal) {
                             // done.answer 에 [mood:…] 태그가 붙어 있으면 떼어 내고 표정으로 반영한다
-                            val (ans, tagMood) = Prompt.extractMoodTag(result.answer.orEmpty())
+                            val (ans, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(result.answer.orEmpty()))
                             // JSON 'done' 에 '화면을 조작할 수 없다'는 거절을 담아 끝내려 해도 완료로 받지 않는다
                             if (action.name == "done" && Prompt.looksLikeRefusal(ans)) {
                                 refusalCount++
@@ -1715,7 +1716,8 @@ class AgentEngine(private val app: NexusApp) {
         goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long,
         leftApp: Boolean = false, mood: Mood? = null, files: List<GeneratedFileAttachment> = emptyList(),
     ) {
-        val parts = VoiceTuning.splitDisplayAndScript(Prompt.extractMoodTag(text).first)
+        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
+        val parts = VoiceTuning.splitDisplayAndScript(clean)
         val answer = parts.displayText.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
         val speech = parts.ttsScript.ifBlank { answer }
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다

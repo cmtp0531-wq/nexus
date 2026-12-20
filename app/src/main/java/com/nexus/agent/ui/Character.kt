@@ -92,13 +92,16 @@ enum class Mood(val color: Color, val label: String) {
     SLEEPY(EYE_COLOR, "쉬는 중");
 
     companion object {
-        /** AI 가 붙인 표정 태그(`[mood:HAPPY]`, `"mood":"HAPPY"`)나 한글 이름을 Mood 로 바꾼다. */
+        /** AI 가 붙인 표정 태그(`[mood:HAPPY]`, `[HAPPY]`, `"mood":"HAPPY"`)나 한글 이름을 Mood 로 바꾼다. */
         fun fromName(raw: String?): Mood? {
             val t = raw?.trim()?.trim('[', ']', '"', '\'') ?: return null
             if (t.isEmpty()) return null
             val key = t.uppercase().replace('-', '_').replace(' ', '_')
             values().firstOrNull { it.name == key }?.let { return it }
-            return values().firstOrNull { it.label == t }
+            values().firstOrNull { it.label == t }?.let { return it }
+            // 1.0.30 — 모델이 성격 이름(시크·츤데레)을 표정 태그처럼 단독으로 붙이는 경우 침착한 표정으로 받는다
+            if (key == "TSUNDERE" || key == "TSUN") return COMPOSED
+            return null
         }
 
         /** AI 프롬프트에 넣는 표정 이름 목록 (쉼표로 나열) */
