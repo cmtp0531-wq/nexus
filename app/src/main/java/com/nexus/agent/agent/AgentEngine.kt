@@ -638,6 +638,8 @@ class AgentEngine(private val app: NexusApp) {
                 val serperKey = app.secure.get(WebTools.KEY_SERPER)
                 val serpApiKey = app.secure.get(WebTools.KEY_SERPAPI)
                 val braveKey = app.secure.get(WebTools.KEY_BRAVE)
+                val naverId = app.secure.get(WebTools.KEY_NAVER_ID)
+                val naverSecret = app.secure.get(WebTools.KEY_NAVER_SECRET)
                 val allHits = LinkedHashMap<String, WebTools.Hit>()
                 val rawByUrl = mutableMapOf<String, String>()
                 val pageText = LinkedHashMap<String, String>()
@@ -659,9 +661,9 @@ class AgentEngine(private val app: NexusApp) {
 
                 set { it.copy(status = "웹에서 검색 중…", stageMood = Mood.SCRUTINIZING) }
                 val first = runCatching {
-                    WebTools.searchSmart(app.http, goal, 10, tavilyKey = tavilyKey, braveKey = braveKey, serperKey = serperKey, serpApiKey = serpApiKey)
+                    WebTools.searchSmart(app.http, goal, 10, tavilyKey = tavilyKey, braveKey = braveKey, serperKey = serperKey, serpApiKey = serpApiKey, naverId = naverId, naverSecret = naverSecret)
                 }.getOrDefault(WebTools.SearchBundle(emptyList()))
-                val engineLabel = when (first.engine) { "tavily" -> "Tavily"; "serper" -> "Serper"; "serpapi" -> "SerpApi"; "brave" -> "Brave"; else -> "웹" }
+                val engineLabel = when (first.engine) { "naver" -> "네이버"; "tavily" -> "Tavily"; "serper" -> "Serper"; "serpapi" -> "SerpApi"; "brave" -> "Brave"; else -> "웹" }
                 first.sources.forEach { allHits.putIfAbsent(it.url, it) }
                 rawByUrl.putAll(first.rawByUrl)
                 set { it.copy(status = "$engineLabel 검색 ${first.sources.size}개 · 상위 페이지 읽는 중…", stageMood = Mood.SCRUTINIZING) }
@@ -689,7 +691,7 @@ class AgentEngine(private val app: NexusApp) {
                     val before = allHits.size
                     val newHits = mutableListOf<WebTools.Hit>()
                     queries.forEach { q ->
-                        val bundle = runCatching { WebTools.searchSmart(app.http, q, 6, tavilyKey = tavilyKey, braveKey = braveKey, serperKey = serperKey, serpApiKey = serpApiKey) }.getOrNull() ?: return@forEach
+                        val bundle = runCatching { WebTools.searchSmart(app.http, q, 6, tavilyKey = tavilyKey, braveKey = braveKey, serperKey = serperKey, serpApiKey = serpApiKey, naverId = naverId, naverSecret = naverSecret) }.getOrNull() ?: return@forEach
                         rawByUrl.putAll(bundle.rawByUrl)
                         bundle.sources.forEach { h ->
                             if (!allHits.containsKey(h.url)) { allHits[h.url] = h; newHits += h }
@@ -1142,6 +1144,7 @@ class AgentEngine(private val app: NexusApp) {
                             app.http, goal, 10,
                             tavilyKey = app.secure.get(WebTools.KEY_TAVILY), braveKey = app.secure.get(WebTools.KEY_BRAVE),
                             serperKey = app.secure.get(WebTools.KEY_SERPER), serpApiKey = app.secure.get(WebTools.KEY_SERPAPI),
+                            naverId = app.secure.get(WebTools.KEY_NAVER_ID), naverSecret = app.secure.get(WebTools.KEY_NAVER_SECRET),
                         )
                     }
                         .getOrDefault(WebTools.SearchBundle(emptyList()))

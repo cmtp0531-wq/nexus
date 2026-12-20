@@ -36,6 +36,11 @@ object WebTools {
     const val KEY_SERPER = "key_serper"
     const val KEY_SERPAPI = "key_serpapi"
     const val KEY_BRAVE = "key_brave"
+    const val KEY_NAVER_ID = "key_naver_client_id"
+    const val KEY_NAVER_SECRET = "key_naver_client_secret"
+    const val NAVER_WEB_URL = "https://openapi.naver.com/v1/search/webkr.json"
+    const val NAVER_NEWS_URL = "https://openapi.naver.com/v1/search/news.json"
+    const val NAVER_KEY_URL = "https://developers.naver.com/apps/#/register"
     const val TAVILY_URL = "https://api.tavily.com/search"
     const val SERPER_URL = "https://google.serper.dev/search"
     const val SERPAPI_URL = "https://serpapi.com/search.json"
@@ -186,33 +191,97 @@ object WebTools {
         }
     }
 
+    // ─────────── 네이버 검색 API (openapi.naver.com, X-Naver-Client-Id / X-Naver-Client-Secret) ───────────
+
+    /** 한국어 질의인지 (한글 음절 포함) */
+    fun isKorean(text: String): Boolean = text.any { it.code in 0xAC00..0xD7A3 || it.code in 0x3131..0x318E }
+
+    /** 네이버 검색 주소: https://openapi.naver.com/v1/search/{webkr|news}.json?query=…&display=10 */
+    fun naverUrl(query: String, limit: Int = 10, kind: String = "webkr"): String =
+        "https://openapi.naver.com/v1/search/${kind.trim().lowercase()}.json?query=${URLEncoder.encode(query.trim(), "UTF-8")}&display=${limit.coerceIn(1, 100)}"
+
+    /** 네이버 응답 파싱: items[].title/link/description (HTML 태그·엔티티 제거) */
+    fun parseNaver(json: String, limit: Int = 10): List<Hit> {
+        val o = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return emptyList()
+        val arr = o.optJSONArray("items") ?: return emptyList()
+        val out = mutableListOf<Hit>()
+        for (i in 0 until arr.length()) {
+            val r = arr.optJSONObject(i) ?: continue
+            val link = r.optString("link").trim().ifBlank { r.optString("originallink").trim() }
+            if (!link.startsWith("http")) continue
+            val title = clean(r.optString("title")).ifBlank { link }
+            val desc = clean(r.optString("description"))
+            out += Hit(title, link, desc)
+        }
+        return out.distinctBy { it.url }.take(limit)
+    }
+
+    private suspend fun naver(http: OkHttpClient, clientId: String, clientSecret: String, query: String, limit: Int): List<Hit> {
+        suspend fun fetchUrl(url: String): List<Hit> {
+            val req = Request.Builder().url(url)
+                .header("X-Naver-Client-Id", clientId.trim())
+                .header("X-Naver-Client-Secret", clientSecret.trim())
+                .header("Accept", "application/json")
+                .get().build()
+            return http.newCall(req).await().use { r ->
+                val text = r.body?.string().orEmpty()
+                if (!r.isSuccessful) throw IllegalStateException("Naver HTTP ${r.code}: ${text.take(160)}")
+                parseNaver(text, limit)
+            }
+        }
+        val web = fetchUrl(naverUrl(query, limit, "webkr"))
+        // 한국어 최신 주제면 뉴스도 조금 섞어 최신성을 보강한다
+        val news = if (isKorean(query)) runCatching { fetchUrl(naverUrl(query, 4, "news")) }.getOrDefault(emptyList()) else emptyList()
+        return (web + news).distinctBy { it.url }.take(limit)
+    }
+
     /**
-     * 1.0.25 — 검색 우선순위: Tavily → Serper → SerpApi → Brave → 기존 DuckDuckGo/Bing/Wikipedia 폴백.
-     * 키가 여러 개면 앞순위부터 쓰고, 호출이 실패하면 다음 단계로 자동 폴백한다.
+     * 1.0.25 — 검색 우선순위.
+     *  - 한국어 질의 + 네이버 키: 네이버(웹문서 + 뉴스)를 먼저 쓰고, 결과가 부족하면 Tavily → Serper → SerpApi → Brave 로 보강·폴백
+     *  - 그 외: Tavily → Serper → SerpApi → Brave → 네이버 → DuckDuckGo/Bing/Wikipedia 폴백
+     * 키가 여러 개면 앞순위부터 쓰고, 호출이 실패하거나 결과가 부족하면 다음 단계로 넘어가며 중복 URL 은 합친다.
      */
     suspend fun searchSmart(
         http: OkHttpClient, query: String, limit: Int = 10,
         tavilyKey: String? = null, braveKey: String? = null,
         serperKey: String? = null, serpApiKey: String? = null,
+        naverId: String? = null, naverSecret: String? = null,
     ): SearchBundle {
-        if (!tavilyKey.isNullOrBlank()) {
-            runCatching { tavily(http, tavilyKey, query, limit) }.getOrNull()
-                ?.takeIf { it.sources.isNotEmpty() }?.let { return it }
+        val naverOn = !naverId.isNullOrBlank() && !naverSecret.isNullOrBlank()
+        val merged = LinkedHashMap<String, Hit>()
+        val raw = mutableMapOf<String, String>()
+        var engine = ""
+
+        suspend fun run(name: String, block: suspend () -> List<Hit>): Boolean {
+            val hits = runCatching { block() }.getOrNull().orEmpty()
+            if (hits.isEmpty()) return false
+            if (engine.isEmpty()) engine = name
+            hits.forEach { merged.putIfAbsent(it.url, it) }
+            return true
         }
-        if (!serperKey.isNullOrBlank()) {
-            runCatching { serper(http, serperKey, query, limit) }.getOrNull()
-                ?.takeIf { it.isNotEmpty() }?.let { return SearchBundle(it, engine = "serper") }
+
+        val naverBlock: suspend () -> List<Hit> = { naver(http, naverId!!, naverSecret!!, query, limit) }
+        val tavilyBlock: suspend () -> List<Hit> = { tavily(http, tavilyKey!!, query, limit).also { raw.putAll(it.rawByUrl) }.sources }
+        val serperBlock: suspend () -> List<Hit> = { serper(http, serperKey!!, query, limit) }
+        val serpApiBlock: suspend () -> List<Hit> = { serpApi(http, serpApiKey!!, query, limit) }
+        val braveBlock: suspend () -> List<Hit> = { brave(http, braveKey!!, query, limit) }
+
+        val steps = mutableListOf<Pair<String, suspend () -> List<Hit>>>()
+        if (isKorean(query) && naverOn) steps += "naver" to naverBlock
+        if (!tavilyKey.isNullOrBlank()) steps += "tavily" to tavilyBlock
+        if (!serperKey.isNullOrBlank()) steps += "serper" to serperBlock
+        if (!serpApiKey.isNullOrBlank()) steps += "serpapi" to serpApiBlock
+        if (!braveKey.isNullOrBlank()) steps += "brave" to braveBlock
+        if (!(isKorean(query) && naverOn) && naverOn) steps += "naver" to naverBlock
+
+        for ((name, block) in steps) {
+            run(name, block)
+            if (merged.size >= limit) break
         }
-        if (!serpApiKey.isNullOrBlank()) {
-            runCatching { serpApi(http, serpApiKey, query, limit) }.getOrNull()
-                ?.takeIf { it.isNotEmpty() }?.let { return SearchBundle(it, engine = "serpapi") }
+        if (merged.size < minOf(5, limit)) {
+            run("duckduckgo") { searchHitsWide(http, query, limit) }
         }
-        if (!braveKey.isNullOrBlank()) {
-            runCatching { brave(http, braveKey, query, limit) }.getOrNull()
-                ?.takeIf { it.isNotEmpty() }?.let { return SearchBundle(it, engine = "brave") }
-        }
-        val hits = runCatching { searchHitsWide(http, query, limit) }.getOrDefault(emptyList())
-        return SearchBundle(hits, engine = "duckduckgo")
+        return SearchBundle(merged.values.take(limit), raw, engine = engine.ifEmpty { "duckduckgo" })
     }
 
     suspend fun search(http: OkHttpClient, query: String, limit: Int = 10): String {
