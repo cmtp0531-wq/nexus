@@ -53,16 +53,16 @@ class Version135Test {
         val settings = src("src/main/java/com/nexus/agent/data/Settings.kt")
         assertTrue(settings.contains("var imageMode: Boolean"))
         assertTrue(settings.contains("var imageRatio: String"))
-        assertTrue(settings.contains("if (v) exclusiveFlag(\"image_mode\")"))
-        // image_mode 는 글쓰기·코딩·깊게 생각하기·검색과 같은 상호 배타 그룹
-        assertTrue(settings.contains(".putBoolean(\"writing_mode\", key == \"writing_mode\")"))
-        assertTrue(settings.contains(".putBoolean(\"coding_mode\", key == \"coding_mode\")"))
-        assertTrue(settings.contains(".putBoolean(\"deep_think\", key == \"deep_think\")"))
+        // 1.0.42 — 미디어(이미지·동영상)끼리만 상호 배타: 채팅 능력(글쓰기·코딩·학습·검색)은 함께 켤 수 있다
+        assertTrue(settings.contains("if (v) exclusiveMedia(\"image_mode\")"))
         assertTrue(settings.contains(".putBoolean(\"image_mode\", key == \"image_mode\")"))
-        assertTrue(settings.contains(".putString(\"search_mode\", SEARCH_OFF)"))
-        // 검색 모드를 켜면 image_mode 도 꺼진다
-        val exclusiveSearch = settings.substringAfter("private fun exclusiveSearch(mode: String)").substringBefore("}")
-        assertTrue(exclusiveSearch.contains(".putBoolean(\"image_mode\", false)"))
+        assertTrue(settings.contains(".putBoolean(\"video_mode\", key == \"video_mode\")"))
+        assertFalse("채팅 능력은 이미지 모드와 상호 배타가 아니다", settings.contains("private fun exclusiveFlag(key: String)"))
+        assertFalse(settings.contains(".putString(\"search_mode\", SEARCH_OFF)"))
+        val exclusiveMedia = settings.substringAfter("private fun exclusiveMedia(key: String)").substringBefore("}")
+        assertTrue(exclusiveMedia.contains(".putBoolean(\"image_mode\", key == \"image_mode\")"))
+        assertTrue(exclusiveMedia.contains(".putBoolean(\"video_mode\", key == \"video_mode\")"))
+        assertFalse("exclusiveMedia 는 글쓰기·검색을 끄지 않는다", exclusiveMedia.contains("writing_mode") || exclusiveMedia.contains("search_mode"))
         // 스냅샷 동기화
         assertTrue(settings.contains("imageRatio = imageRatio,"))
         assertTrue(settings.contains("e.putString(\"image_ratio\", c.imageRatio)"))

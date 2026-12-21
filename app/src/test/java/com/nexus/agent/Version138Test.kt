@@ -113,7 +113,9 @@ class Version138Test {
         assertTrue(themeSrc().contains("fun <T> springLowBouncy("))
         assertTrue(themeSrc().contains("fun <T> springSnappy("))
         assertTrue(themeSrc().contains("Spring.DampingRatioMediumBouncy"))
-        assertTrue(themeSrc().contains("NexusMotion.springLowBouncy()"))
+        // 1.0.42 — bouncyClick 은 가벼운 스냅 스프링(StiffnessHigh)으로 변경, 말풍선 등장은 springLowBouncy 유지
+        assertTrue(themeSrc().contains("Spring.StiffnessHigh"))
+        assertTrue(themeSrc().contains("fun <T> springLowBouncy("))
         assertTrue(home.contains("NexusMotion.springBouncy"))
         assertTrue(home.contains("NexusMotion.springLowBouncy"))
         assertTrue(home.contains("NexusMotion.springSnappy"))

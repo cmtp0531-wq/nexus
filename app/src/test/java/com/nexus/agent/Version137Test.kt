@@ -445,7 +445,8 @@ class Version137Test {
         assertTrue(hub.contains("API 키 · 고급 설정"))
         assertTrue(hub.indexOf("if (apiOpen)") < hub.indexOf("Agnes AI · API 키"))
         // 기존 필수 요소 유지
-        assertTrue(hub.contains("remember(ver, keyVer, routingMode, singleKey)"))
+        // 1.0.42 — 엔진 요약은 produceState + IO 로 계산 (메인 스레드 블로킹 제거)
+        assertTrue(hub.contains("LaunchedEffect(ver, keyVer, routingMode, singleKey) {"))
         assertTrue(hub.contains("Zhipu CogVideoX-Flash (무료 폴백)"))
         assertTrue(hub.contains("SlimChip(o.label, on) { app.settings.videoEngine = o.id }"))
         // 암호화 금고 카드

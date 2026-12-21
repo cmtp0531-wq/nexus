@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -84,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -308,7 +311,11 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val callActive by activity.callActive
     val settingsVer by app.settings.version.collectAsState()
     val keysVer by app.secure.version.collectAsState()
-    val usableCount = remember(settingsVer, keysVer) { app.router.candidates().size }
+    // 1.0.42 — 라우팅 후보 계산(디스크·ConnectivityManager·정렬)을 IO 로 빼고, 새 계산이 끝날 때까지 이전 값을 유지해 깜빡임을 막는다
+    var usableCount by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(settingsVer, keysVer) {
+        usableCount = withContext(Dispatchers.IO) { runCatching { app.router.candidates().size }.getOrDefault(0) }
+    }
     val agentName = remember(settingsVer) { app.settings.agentNameOr() }
     val codingMode = remember(settingsVer) { app.settings.codingMode }
     val deepThink = remember(settingsVer) { app.settings.deepThink }
@@ -493,8 +500,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                     }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     Text(
-                        "능력", color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp),
+                        "능력 · 여러 개를 동시에 켜서 조합할 수 있어요 (예: 학습 + 검색, 코딩 + 깊게 생각하기 + 검색)",
+                        color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp),
                     )
                     AbilityToggleRow(Glyph.PENCIL, "글쓰기", "독후감·에세이·보고서·기사·대본·메일 — 문체와 구성을 다듬어 써요", writingMode) { app.settings.writingMode = !writingMode }
                     AbilityToggleRow(Glyph.SEARCH, "검색", "빠른 웹 검색 — 상위 2~3개 페이지 핵심만 읽고 출처 번호로 답해요", searchMode == "search") { app.settings.searchMode = if (searchMode == "search") "off" else "search" }
@@ -572,7 +580,7 @@ private fun ChatColumn(
     videoAspect: String,
     onVideoAspectChange: (String) -> Unit,
     videoEngine: String,
-    usableCount: Int,
+    usableCount: Int?,
     connected: Boolean,
     send: () -> Unit,
     onCall: () -> Unit,
@@ -683,81 +691,20 @@ private fun ChatColumn(
             }
         }
 
-        if (codingMode) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
-                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(Glyph.CODE, NexusColors.Mist, size = 12.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("코딩 모드", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.width(3.dp))
-                    Box(
-                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onCodingModeOff() },
-                        contentAlignment = Alignment.Center,
-                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
-                }
-            }
-        }
-
-        if (deepThink) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
-                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(Glyph.DEEP, NexusColors.Mist, size = 12.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("깊게 생각하기", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.width(3.dp))
-                    Box(
-                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onDeepThinkOff() },
-                        contentAlignment = Alignment.Center,
-                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
-                }
-            }
-        }
-
-        // 1.0.32 — 글쓰기 · 검색 · 심층리서치 활성 모드 배지
-        if (writingMode) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
-                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(Glyph.PENCIL, NexusColors.Mist, size = 12.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("글쓰기 켜짐", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.width(3.dp))
-                    Box(
-                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onWritingModeOff() },
-                        contentAlignment = Alignment.Center,
-                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
-                }
-            }
-        }
-
-        if (searchMode == "search" || searchMode == "deep") {
-            val deepMode = searchMode == "deep"
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
-                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(if (deepMode) Glyph.RESEARCH else Glyph.SEARCH, NexusColors.Mist, size = 12.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (deepMode) "심층리서치 켜짐" else "검색 켜짐", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.width(3.dp))
-                    Box(
-                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onSearchModeOff() },
-                        contentAlignment = Alignment.Center,
-                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
-                }
+        // 1.0.42 — 켜진 채팅 능력 칩을 한 영역에 모두 나란히 표시한다 (중복 선택 시 여러 칩이 함께 보임)
+        val chatAbilityOn = codingMode || deepThink || writingMode || searchMode == "search" || searchMode == "deep" || learningMode
+        if (chatAbilityOn) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (codingMode) ActiveAbilityChip(Glyph.CODE, "코딩 모드") { onCodingModeOff() }
+                if (deepThink) ActiveAbilityChip(Glyph.DEEP, "깊게 생각하기") { onDeepThinkOff() }
+                if (writingMode) ActiveAbilityChip(Glyph.PENCIL, "글쓰기 켜짐") { onWritingModeOff() }
+                if (searchMode == "search") ActiveAbilityChip(Glyph.SEARCH, "검색 켜짐") { onSearchModeOff() }
+                if (searchMode == "deep") ActiveAbilityChip(Glyph.RESEARCH, "심층리서치 켜짐") { onSearchModeOff() }
+                if (learningMode) ActiveAbilityChip(Glyph.BOOK, "학습 켜짐", NexusColors.Amber) { onLearningModeOff() }
             }
         }
 
@@ -790,28 +737,6 @@ private fun ChatColumn(
                     Settings.IMAGE_QUICK_RATIOS.forEach { r ->
                         CompactRatioChip(r, imageRatio == r) { onImageRatioChange(r) }
                     }
-                }
-            }
-        }
-
-        // 1.0.36 — 학습(Guided Learning) 활성 모드 배지
-        if (learningMode) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp).animateContentSize(NexusMotion.springSnappy()),
-            ) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
-                        .padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(Glyph.BOOK, NexusColors.Amber, size = 12.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("학습 켜짐", color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.width(3.dp))
-                    Box(
-                        Modifier.size(20.dp).clip(CircleShape).bouncyClick { onLearningModeOff() },
-                        contentAlignment = Alignment.Center,
-                    ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
                 }
             }
         }
@@ -1141,7 +1066,8 @@ fun Bubble(
                 }
                 val typingActive = typingEligible && typedChars < item.text.length
                 val shownText = if (typingActive) item.text.take(typedChars) else item.text
-                Column(Modifier.fillMaxWidth().animateContentSize(NexusMotion.springBouncy())) {
+                // 1.0.42 — LazyColumn 모든 말풍선에 animateContentSize 를 걸면 스크롤·타자 프레임을 깎아먹어 제거
+                Column(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 타자 모션 동안 NOX 로고가 계속 굴러가고, 완료되면 부드럽게 제자리로 멈춘다
                         NoxTypingLogo(typing = typingActive, size = 15.dp)
@@ -1885,6 +1811,27 @@ private fun CompactRatioChip(text: String, selected: Boolean, onClick: () -> Uni
     }
 }
 
+/**
+ * 1.0.42 — 입력창 위 활성 능력 칩. ✕ 터치 영역을 28dp 로 넓히고 표준 clickable 로 즉시 반응하게.
+ */
+@Composable
+private fun ActiveAbilityChip(glyph: Glyph, label: String, tint: Color = NexusColors.Mist, onRemove: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+            .padding(start = 11.dp, end = 3.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(glyph, tint, size = 12.dp)
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.width(2.dp))
+        Box(
+            Modifier.size(28.dp).clip(CircleShape).bouncyClick { onRemove() },
+            contentAlignment = Alignment.Center,
+        ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 10.dp) }
+    }
+}
+
 /** 1.0.24 — `+` 도구 시트의 능력 토글 한 줄 (깊게 생각하기 · 코딩) */
 @Composable
 private fun AbilityToggleRow(glyph: Glyph, title: String, subtitle: String, on: Boolean, onClick: () -> Unit) {
@@ -2070,7 +2017,7 @@ private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, act
         Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
             .background(if (active) NexusColors.Panel2 else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlyphIcon(glyph, if (active) NexusColors.Text else if (enabled) NexusColors.Dim else NexusColors.Faint, size = 17.dp)
@@ -2092,8 +2039,14 @@ fun ModelChip(activity: MainActivity) {
     val s = app.settings
     val routingMode = remember(ver) { s.routingMode }
     val singleKey = remember(ver) { s.singleModelKey }
-    val chain = remember(ver, keyVer, routingMode, singleKey) {
-        s.chain.filter { item -> app.catalog.provider(item.providerId)?.let { app.catalog.hasKey(it) } == true }
+    // 1.0.42 — 후보 필터(디스크·키 확인)를 IO 로 빼고, 계산 중에는 이전 목록을 유지해 상단 모델명이 깜빡이지 않게
+    var chain by remember { mutableStateOf<List<com.nexus.agent.ai.ChainItem>>(emptyList()) }
+    LaunchedEffect(ver, keyVer, routingMode, singleKey) {
+        chain = withContext(Dispatchers.IO) {
+            runCatching {
+                s.chain.filter { item -> app.catalog.provider(item.providerId)?.let { app.catalog.hasKey(it) } == true }
+            }.getOrDefault(emptyList())
+        }
     }
     val current = if (routingMode == "single") {
         chain.firstOrNull { it.key == singleKey }?.let { app.catalog.labelFor(it) } ?: "모델 선택"

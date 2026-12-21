@@ -47,11 +47,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -219,7 +221,8 @@ private fun FreeInfoCard() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("무료 AI 한도 요약 (2026년 12월)", color = NexusColors.Accent, fontSize = 15.sp, modifier = Modifier.weight(1f))
-        GlyphIcon(if (showInfo) Glyph.DOWN else Glyph.CHEVRON, NexusColors.Accent, size = 16.dp)
+        // 1.0.42 — 접힘 = 아래(▼), 펼침 = 위(▲)
+        GlyphIcon(Glyph.DOWN, NexusColors.Accent, size = 16.dp, modifier = Modifier.rotate(if (showInfo) 180f else 0f))
     }
     AnimatedVisibility(showInfo) {
         SectionCard("무료 AI 엔진 조사 요약", "무료 한도는 회사 사정에 따라 자주 바뀝니다. 키를 여러 회사에 넣어 둘수록 한도에 덜 걸립니다.") {
@@ -497,7 +500,12 @@ private fun LocalOnDeviceCard(activity: MainActivity) {
 
     val savedPath = remember(ver) { app.settings.localModelPath }
     val savedName = remember(ver) { app.settings.localModelName }
-    val installed = remember(modelVer, ver) { app.localModels.installedFiles() }
+    // 1.0.42 — 모델 파일 스캔(디스크 I/O)은 IO 스레드에서 하고, 결과만 상태로 받아 UI 프레임을 막지 않는다
+    var installed by remember { mutableStateOf<List<File>>(emptyList()) }
+    LaunchedEffect(modelVer, ver) {
+        installed = withContext(Dispatchers.IO) { runCatching { app.localModels.installedFiles() }.getOrDefault(emptyList()) }
+    }
+    val installedNames = remember(installed) { installed.map { it.name }.toSet() }
     var selectedPath by remember(savedPath, modelVer) { mutableStateOf(savedPath) }
     var selectedName by remember(savedName, modelVer) { mutableStateOf(savedName) }
     var saveFlash by remember { mutableStateOf(false) }
@@ -581,7 +589,7 @@ private fun LocalOnDeviceCard(activity: MainActivity) {
         LocalModelStore.CATALOG.forEach { p ->
             key(p.id) {
                 val target = File(app.localModels.dir, p.fileName)
-                val isInstalled = remember(modelVer, ver) { target.isFile && target.length() >= LocalModelStore.MIN_MODEL_BYTES }
+                val isInstalled = p.fileName in installedNames
                 val active = dl?.presetId == p.id
                 Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -124,6 +124,81 @@ data class AgentState(
 )
 
 /**
+ * 1.0.42 — 능력 중복(멀티) 선택 계획 (순수 Kotlin · 단위 테스트 대상).
+ * 글쓰기·코딩·학습·검색/심층리서치·깊게 생각하기는 서로 독립 토글이라 여러 개가 동시에 켜질 수 있다.
+ * 우선순위(learning → coding → writing → search → deep)로 주 능력 하나를 정하고,
+ * 나머지는 보조 시스템 지침 + (검색이 켜져 있으면) 먼저 모은 웹 근거로 합쳐 실행한다.
+ */
+data class CapabilityPlan(
+    val learning: Boolean = false,
+    val writing: Boolean = false,
+    val coding: Boolean = false,
+    val search: String = "off",
+    val deepThink: Boolean = false,
+) {
+    val searchOn: Boolean get() = search == "search" || search == "deep"
+    val deepSearch: Boolean get() = search == "deep"
+
+    /** 주 능력 (이미지·동영상 미디어는 start() 에서 따로 먼저 처리) */
+    fun primary(): String = when {
+        learning -> "learning"
+        coding -> "coding"
+        writing -> "writing"
+        searchOn -> "search"
+        deepThink -> "deep"
+        else -> "general"
+    }
+
+    /** 함께 켜진 능력 목록 (주 능력 포함) */
+    fun activeLabels(): List<String> = buildList {
+        if (learning) add("학습")
+        if (coding) add("코딩")
+        if (writing) add("글쓰기")
+        if (searchOn) add(if (deepSearch) "심층리서치" else "검색")
+        if (deepThink) add("깊게 생각하기")
+    }
+
+    /** 주 능력 말고 함께 켜진 보조 능력 수 */
+    fun comboCount(primary: String = primary()): Int = listOf(
+        learning && primary != "learning",
+        coding && primary != "coding",
+        writing && primary != "writing",
+        searchOn && primary != "search",
+        deepThink && primary != "deep",
+    ).count { it }
+
+    /** 두 개 이상의 채팅 능력이 동시에 켜져 있는지 */
+    val isCombo: Boolean get() = comboCount() > 0
+
+    companion object {
+        fun from(settings: Settings): CapabilityPlan = CapabilityPlan(
+            learning = settings.learningMode,
+            coding = settings.codingMode,
+            writing = settings.writingMode,
+            search = settings.searchMode,
+            deepThink = settings.deepThink,
+        )
+    }
+}
+
+/** 1.0.42 — 함께 켜진 능력의 보조 지침·근거 수집 여부 (순수 함수) */
+object CapabilityCombo {
+    /** 주 능력 시스템 프롬프트 뒤에 붙일 다른 능력들의 지침 */
+    fun extraSystem(plan: CapabilityPlan, primary: String): String {
+        val sb = StringBuilder()
+        if (plan.learning && primary != "learning") sb.append("\n\n").append(Prompt.learningComboBlock())
+        if (plan.coding && primary != "coding") sb.append("\n\n").append(Prompt.codingComboBlock())
+        if (plan.writing && primary != "writing") sb.append("\n\n").append(Prompt.writingComboBlock())
+        if (plan.deepThink && primary != "deep") sb.append("\n\n").append(Prompt.deepThinkComboBlock())
+        if (plan.searchOn && primary != "search") sb.append("\n\n").append(Prompt.webEvidenceComboBlock())
+        return sb.toString()
+    }
+
+    /** 주 능력을 실행하기 전에 웹 검색 근거를 먼저 모아야 하는지 (검색 능력이 함께 켜져 있을 때) */
+    fun needsEvidence(plan: CapabilityPlan, primary: String): Boolean = plan.searchOn && primary != "search"
+}
+
+/**
  * NEXUS 의 두뇌: 명령 해석 → 계획 → 실행 → 결과 확인 → (실패하면) 재계획 을 반복한다.
  */
 class AgentEngine(private val app: NexusApp) {
@@ -541,18 +616,20 @@ class AgentEngine(private val app: NexusApp) {
         val gem = activeGem()
 
         // 1.0.36 — 모드 판정은 메시지를 저장하기 전에 한다 (모든 모드 대화 목록 통합: ChatSession.mode 저장)
+        // 1.0.42 — 능력 중복(멀티) 선택 계획: 켜진 능력을 모두 조합하되 주 능력 우선순위(learning → coding → writing → search → deep)
+        val plan = CapabilityPlan.from(app.settings)
         val schedulePre = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
-        val writingPre = attachments.isEmpty() && !schedulePre && app.settings.writingMode
-        val searchPre = app.settings.searchMode
         val openPre = attachments.isEmpty() && !schedulePre && Prompt.isOpenRequest(goal)
-        val explicitPre = attachments.isEmpty() && !schedulePre && !writingPre && !openPre &&
-            (searchPre == Settings.SEARCH_QUICK || searchPre == Settings.SEARCH_DEEP) && GemPolicy.allowsWebSearch(gem)
         val hasArtifactContext = lastArtifactCode.isNotBlank()
-        val codingPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre &&
+        val codingPre = attachments.isEmpty() && !schedulePre && !openPre &&
             !imageModeOn && !videoModeOn && !learningModeOn &&
             (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && (!isPureChat(goal) || hasArtifactContext || CodingFlow.looksLikeArtifactEdit(goal))))
-        val deepPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre && !openPre &&
-            !imageModeOn && !videoModeOn && !learningModeOn && !codingPre &&
+        val writingPre = attachments.isEmpty() && !schedulePre && !codingPre && !openPre && app.settings.writingMode
+        val searchPre = app.settings.searchMode
+        val explicitPre = attachments.isEmpty() && !schedulePre && !writingPre && !codingPre && !openPre &&
+            (searchPre == Settings.SEARCH_QUICK || searchPre == Settings.SEARCH_DEEP) && GemPolicy.allowsWebSearch(gem)
+        val deepPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre && !codingPre && !openPre &&
+            !imageModeOn && !videoModeOn && !learningModeOn &&
             app.settings.deepThink && !CodingFlow.isCodingRequest(goal) && !WebAnswer.needsSearch(goal) && DeepThink.isQuestion(goal)
         val autoPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre && !codingPre && !deepPre && !openPre &&
             !imageModeOn && !videoModeOn && !learningModeOn && GemPolicy.allowsWebSearch(gem) && WebAnswer.needsSearch(goal)
@@ -560,9 +637,9 @@ class AgentEngine(private val app: NexusApp) {
             imageModeOn -> ChatSession.MODE_IMAGE
             videoModeOn -> ChatSession.MODE_VIDEO
             learningModeOn -> ChatSession.MODE_LEARNING
+            codingPre -> ChatSession.MODE_CODING
             writingPre -> ChatSession.MODE_WRITING
             explicitPre -> if (searchPre == Settings.SEARCH_DEEP) ChatSession.MODE_DEEP else ChatSession.MODE_SEARCH
-            codingPre -> ChatSession.MODE_CODING
             deepPre -> ChatSession.MODE_DEEP
             autoPre -> if (WebAnswer.autoMode(goal) == Settings.SEARCH_DEEP) ChatSession.MODE_DEEP else ChatSession.MODE_SEARCH
             else -> ChatSession.MODE_GENERAL
@@ -685,9 +762,8 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.24 — 채팅 안 예약 능력: "매일 밤 9시 반에…", "예약 목록 보여줘", "아까 예약 취소해" → 에이전트 도구
         val scheduleIntent = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
 
-        // 1.0.32 — `+` 시트에서 직접 켠 능력 모드(글쓰기 · 검색/심층리서치). 설정에서는 서로 배타적으로 켜진다.
-        val writingIntent = attachments.isEmpty() && !scheduleIntent && app.settings.writingMode
-        val selectedSearch = app.settings.searchMode
+        // 1.0.42 — 능력 중복(멀티) 선택: 켜진 능력을 서로 끄지 않고 주 능력 + 보조 지침 + 사전 웹 근거로 조합한다.
+        //  (plan 은 start() 위쪽에서 만든 CapabilityPlan 을 그대로 쓴다)
         // 1.0.37 — "수정해 놔/찾아 놔/확인해 놔/처리해 놔" 또는 웹 서비스(독스·캔바·노션·지메일·깃허브 등) 작업인데
         //          화면에 띄우라는 말이 없으면 숨겨진 백그라운드 웹(background_web)으로 처리한다
         val backgroundWeb = attachments.isEmpty() && !scheduleIntent && BackgroundWebPolicy.shouldUseBackground(goal)
@@ -695,9 +771,37 @@ class AgentEngine(private val app: NexusApp) {
         val openIntent = attachments.isEmpty() && !scheduleIntent && Prompt.isOpenRequest(goal)
         // 1.0.37 — 백그라운드 웹 요청도 검색·일반 대화로 새지 않고 도구 루프(run)로 보낸다
         val openOrBg = openIntent || backgroundWeb
-        val explicitSearch = attachments.isEmpty() && !scheduleIntent && !writingIntent && !openIntent && !backgroundWeb &&
+
+        // 1.0.42 — 코딩 주 능력: 자연어 코딩 요청 또는 코딩 토글(코딩이 켜져 있으면 글쓰기·검색보다 먼저, 검색 근거는 조합해 먼저 모은다)
+        val codingRequested = attachments.isEmpty() && !scheduleIntent && !openOrBg &&
+            (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && (!isPureChat(goal) || lastArtifactCode.isNotBlank() || CodingFlow.looksLikeArtifactEdit(goal))))
+
+        // 1.0.32 — 글쓰기 모드: 독후감·에세이·보고서·기사·대본·메일 등 글쓰기 전용 경로 (1.0.42 — 코딩이 함께 켜지면 코딩 우선)
+        val writingIntent = attachments.isEmpty() && !scheduleIntent && app.settings.writingMode && !codingRequested && !openOrBg
+        val selectedSearch = app.settings.searchMode
+        // 1.0.42 — 검색 주 능력: 글쓰기·코딩이 함께 켜지지 않았고 사용자가 직접 켠 검색(빠른/심층)일 때
+        val explicitSearch = attachments.isEmpty() && !scheduleIntent && !writingIntent && !codingRequested && !openIntent && !backgroundWeb &&
             (selectedSearch == Settings.SEARCH_QUICK || selectedSearch == Settings.SEARCH_DEEP) &&
             GemPolicy.allowsWebSearch(gem)
+
+        // 1.0.24 — 깊게 생각하기: 켜져 있고 질문이면 여러 AI 병렬 분석 → 종합 (예약·코딩·최신정보 검색·열기 요청은 제외)
+        val deepIntent = attachments.isEmpty() && !scheduleIntent && !writingIntent && !explicitSearch && !codingRequested && !openOrBg &&
+            app.settings.deepThink && !CodingFlow.isCodingRequest(goal) && !WebAnswer.needsSearch(goal) && DeepThink.isQuestion(goal)
+
+        // 1.0.22/1.0.36 — 채팅 안 코딩 능력: 코딩 모드 토글(기존 아티팩트 수정 포함) 또는 자연어 코딩 요청 자동 감지
+        val coding = codingRequested
+        if (coding) {
+            lastWasTask = true
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "1. 아키텍처 설계 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = true, coding = true, codingSteps = CodingFlow.productionSteps(),
+                stageMood = Mood.THINKING,
+            )
+            job = app.appScope.launch { runCoding(goal, conversation) }
+            return
+        }
 
         // 1.0.32 — 글쓰기 모드: 독후감·에세이·보고서·기사·대본·메일 등 글쓰기 전용 경로
         if (writingIntent) {
@@ -724,26 +828,6 @@ class AgentEngine(private val app: NexusApp) {
                 stageMood = Mood.SCRUTINIZING,
             )
             job = app.appScope.launch { runWebAnswer(goal, conversation, deep) }
-            return
-        }
-
-        // 1.0.24 — 깊게 생각하기: 켜져 있고 질문이면 여러 AI 병렬 분석 → 종합 (예약·코딩·최신정보 검색·열기 요청은 제외)
-        val deepIntent = attachments.isEmpty() && !scheduleIntent && !writingIntent && !explicitSearch && !openOrBg &&
-            app.settings.deepThink && !CodingFlow.isCodingRequest(goal) && !WebAnswer.needsSearch(goal) && DeepThink.isQuestion(goal)
-
-        // 1.0.22/1.0.36 — 채팅 안 코딩 능력: 코딩 모드 토글(기존 아티팩트 수정 포함) 또는 자연어 코딩 요청 자동 감지
-        val coding = attachments.isEmpty() && !scheduleIntent && !deepIntent && !writingIntent && !explicitSearch && !openOrBg &&
-            (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && (!isPureChat(goal) || lastArtifactCode.isNotBlank() || CodingFlow.looksLikeArtifactEdit(goal))))
-        if (coding) {
-            lastWasTask = true
-            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
-            _state.value = AgentState(
-                running = true, goal = goal, status = "1. 아키텍처 설계 중…",
-                startedAt = System.currentTimeMillis(), requestSummary = summary,
-                chatting = true, coding = true, codingSteps = CodingFlow.productionSteps(),
-                stageMood = Mood.THINKING,
-            )
-            job = app.appScope.launch { runCoding(goal, conversation) }
             return
         }
 
@@ -794,6 +878,58 @@ class AgentEngine(private val app: NexusApp) {
             startedAt = System.currentTimeMillis(), requestSummary = summary, stageMood = Mood.THINKING,
         )
         job = app.appScope.launch { run(goal, conversation, maxSteps, backgroundHint = backgroundWeb) }
+    }
+
+    /** 1.0.42 — 함께 켜진 검색 능력으로 먼저 모은 웹 근거 (다른 능력과 조합할 때) */
+    private data class WebBrief(val sources: List<WebSource>, val pages: List<Pair<WebSource, String>>) {
+        fun userBlock(): String {
+            if (sources.isEmpty()) return ""
+            val sb = StringBuilder("\n\n# 웹 검색 근거 (함께 켜진 검색 능력으로 먼저 수집 — 답에 반영하고 [번호]로 인용하라)\n")
+            sources.forEach { s ->
+                sb.append("[${s.n}] ${s.title} (${s.url})\n")
+                if (s.snippet.isNotBlank()) sb.append(" - ${s.snippet.replace(Regex("\\s+"), " ").take(240)}\n")
+                val page = pages.firstOrNull { it.first.url == s.url }?.second.orEmpty()
+                if (page.isNotBlank()) sb.append("   본문: ${page.replace(Regex("\\s+"), " ").take(1200)}\n")
+                sb.append("\n")
+            }
+            sb.append("위 근거를 우선 반영하고, 근거에 없는 내용은 추정이라고 밝혀라.")
+            return sb.toString()
+        }
+    }
+
+    /**
+     * 1.0.42 — 능력 조합용 사전 웹 검색: `검색`/`심층리서치` 가 다른 능력(학습·글쓰기·코딩)과 함께 켜졌을 때
+     * 응답 전에 먼저 검색·상위 페이지 읽기로 근거를 확보한다. 실패해도 빈 근거로 본 작업을 계속한다.
+     */
+    private suspend fun gatherWebBrief(goal: String, deep: Boolean): WebBrief {
+        val tavilyKey = app.secure.get(WebTools.KEY_TAVILY)
+        val serperKey = app.secure.get(WebTools.KEY_SERPER)
+        val serpApiKey = app.secure.get(WebTools.KEY_SERPAPI)
+        val braveKey = app.secure.get(WebTools.KEY_BRAVE)
+        val naverId = app.secure.get(WebTools.KEY_NAVER_ID)
+        val naverSecret = app.secure.get(WebTools.KEY_NAVER_SECRET)
+        set { it.copy(status = if (deep) "함께 켜진 심층리서치로 근거를 모으는 중…" else "함께 켜진 검색으로 근거를 찾는 중…", stageMood = Mood.SCRUTINIZING) }
+        val bundle = runCatching {
+            WebTools.searchSmart(
+                app.http, goal, WebAnswer.searchLimit(deep),
+                tavilyKey = tavilyKey, braveKey = braveKey, serperKey = serperKey,
+                serpApiKey = serpApiKey, naverId = naverId, naverSecret = naverSecret,
+            )
+        }.getOrNull() ?: return WebBrief(emptyList(), emptyList())
+        val sources = bundle.sources.mapIndexed { i, h -> WebSource(i + 1, h.title, h.url, h.snippet) }
+        if (sources.isEmpty()) return WebBrief(emptyList(), emptyList())
+        set { it.copy(status = "근거 페이지 ${sources.take(WebAnswer.pageCount(deep)).size}개 읽는 중…", stageMood = Mood.SCRUTINIZING) }
+        val pages = coroutineScope {
+            sources.take(WebAnswer.pageCount(deep)).map { src ->
+                async {
+                    val t = runCatching {
+                        WebTools.fetch(app.http, src.url, WebAnswer.pageExcerptChars(deep), webView = ::webViewFetch)
+                    }.getOrElse { "" }
+                    src to t
+                }
+            }.awaitAll()
+        }.filter { it.second.isNotBlank() }
+        return WebBrief(sources, pages)
     }
 
     // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
@@ -871,7 +1007,9 @@ class AgentEngine(private val app: NexusApp) {
         val voice = app.voiceCallActive
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
         try {
-            withTimeout(if (offline) 300_000L else 60_000L) {
+            // 1.0.42 — 장문({boxstart}) 생성·모델 폴백·로컬 AI 추론이 중간에 끊기지 않게 타임아웃을 넉넉히
+            //  (바깥 withTimeout: 온라인 3분 · 오프라인/로컬 6분)
+            withTimeout(if (offline) 360_000L else 180_000L) {
                 if (!offline) app.router.prewarm()
                 // 1.0.23 — 켜 둔 플러그인 중 문장에 맞는 실시간 자료(날씨·GitHub·연락처·위치·클립보드)를 먼저 모은다
                 // 1.0.41 — 오프라인에선 외부 API 를 부르지 않는다
@@ -885,7 +1023,7 @@ class AgentEngine(private val app: NexusApp) {
                     requireVision = images.isNotEmpty(),
                     prefer = gemPrefer(),
                     hedgeAfterMs = if (offline) 0L else 8_000L,
-                    attemptTimeoutMs = if (offline) 240_000L else 30_000L,
+                    attemptTimeoutMs = if (offline) 300_000L else 60_000L,
                     domain = TaskDomain.GENERAL,
                     onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
@@ -1050,10 +1188,19 @@ class AgentEngine(private val app: NexusApp) {
         var mood: Mood? = null
         val voice = app.voiceCallActive
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
+        // 1.0.42 — 함께 켜진 검색으로 먼저 모은 웹 근거의 출처 (끝나면 출처 카드로 붙인다)
+        var briefSources: List<WebSource> = emptyList()
+        // 1.0.42 — 인터넷이 끊겨 로컬 AI 로 답하는 경우를 대비해 넉넉한 타임아웃 (온라인 3분 · 로컬 6분)
+        val localOnly = runCatching { app.router.isOffline() }.getOrDefault(false)
         try {
-            withTimeout(90_000L) {
-                app.router.prewarm()
+            withTimeout(if (localOnly) 360_000L else 180_000L) {
+                if (!localOnly) app.router.prewarm()
                 val gem = activeGem()
+                // 1.0.42 — 능력 중복(멀티) 선택 조합: 검색이 함께 켜져 있으면 먼저 웹 근거를 모으고, 다른 능력 지침을 함께 붙인다
+                val plan = CapabilityPlan.from(app.settings)
+                val brief = if (CapabilityCombo.needsEvidence(plan, "learning") && GemPolicy.allowsWebSearch(gem)) gatherWebBrief(goal, plan.deepSearch) else WebBrief(emptyList(), emptyList())
+                briefSources = brief.sources
+                val comboExtra = CapabilityCombo.extraSystem(plan, "learning")
                 val params = Prompt.ModeTuning.forMode("learning")
                 val core = buildString {
                     append(Prompt.learningSystem(app.settings.agentNameOr()))
@@ -1062,6 +1209,7 @@ class AgentEngine(private val app: NexusApp) {
                     append("\n\n").append(Prompt.ttsScriptInstruction())
                     append("\n\n").append(Prompt.chatArtifactInstruction())
                     append("\n\n").append(Prompt.RICH_FORMAT_GUIDE)
+                    append(comboExtra)
                 }.trim()
                 // 1.0.36 — 활성 에이전트(Gem) 지침은 시스템 프롬프트 최우선 상단에 배치
                 val withGem = if (gem == null) core else GemContext.promptBlock(gem) + "\n\n" + core
@@ -1072,7 +1220,7 @@ class AgentEngine(private val app: NexusApp) {
                     requireVision = images.isNotEmpty(),
                     prefer = gemPrefer(),
                     hedgeAfterMs = 8_000L,
-                    attemptTimeoutMs = 45_000L,
+                    attemptTimeoutMs = if (localOnly) 300_000L else 60_000L,
                     domain = TaskDomain.LEARNING,
                     onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
@@ -1080,7 +1228,7 @@ class AgentEngine(private val app: NexusApp) {
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
                         system = sys + if (images.isNotEmpty()) cameraFrameInstruction() else "",
-                        user = Prompt.learningUser(goal, conversationContext) + attachmentTextBlock(attachments),
+                        user = Prompt.learningUser(goal, conversationContext) + brief.userBlock() + attachmentTextBlock(attachments),
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = params.temperature,
                         maxTokens = params.maxTokens,
@@ -1107,7 +1255,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood)
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList())
         }
     }
 
@@ -1126,9 +1274,16 @@ class AgentEngine(private val app: NexusApp) {
         var model = ""
         var mood: Mood? = null
         val voice = app.voiceCallActive
+        // 1.0.42 — 함께 켜진 검색으로 먼저 모은 웹 근거의 출처
+        var briefSources: List<WebSource> = emptyList()
         try {
             withTimeout(2 * 60_000L) {
                 app.router.prewarm()
+                // 1.0.42 — 능력 중복(멀티) 선택 조합: 검색이 함께 켜져 있으면 먼저 웹 근거를 모으고, 학습·코딩·깊게 생각하기 지침을 함께 붙인다
+                val plan = CapabilityPlan.from(app.settings)
+                val brief = if (CapabilityCombo.needsEvidence(plan, "writing") && GemPolicy.allowsWebSearch(activeGem())) gatherWebBrief(goal, plan.deepSearch) else WebBrief(emptyList(), emptyList())
+                briefSources = brief.sources
+                val comboExtra = CapabilityCombo.extraSystem(plan, "writing")
                 set { it.copy(status = "글을 쓰는 중…", stageMood = Mood.WORKING) }
                 val sys = buildString {
                     append(Prompt.writingSystem(app.settings.agentNameOr()))
@@ -1139,6 +1294,7 @@ class AgentEngine(private val app: NexusApp) {
                     append("\n\n").append(Prompt.chatMoodInstruction())
                     append("\n\n").append(Prompt.ttsScriptInstruction())
                     append("\n\n").append(Prompt.RICH_FORMAT_GUIDE)
+                    append(comboExtra)
                     if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
                 }.trim() + gemBlock() + projectSuffix()
                 val params = Prompt.ModeTuning.forMode("writing")
@@ -1153,7 +1309,7 @@ class AgentEngine(private val app: NexusApp) {
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
                         system = sys,
-                        user = Prompt.writingUser(goal, conversationContext),
+                        user = Prompt.writingUser(goal, conversationContext) + brief.userBlock(),
                         temperature = params.temperature,
                         maxTokens = if (voice) 500 else params.maxTokens,
                         json = false,
@@ -1179,7 +1335,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood)
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList())
         }
     }
 
@@ -1287,7 +1443,10 @@ class AgentEngine(private val app: NexusApp) {
                     deep -> WebAnswer.searchSystem(app.settings.agentNameOr(), app.settings.personalityInstruction())
                     else -> WebAnswer.quickSystem(app.settings.agentNameOr(), app.settings.personalityInstruction())
                 }
-                val sys = ((baseSys + if (voice) "\n\n" + Prompt.voiceCallInstruction() else "") + "\n\n" + Prompt.ttsScriptInstruction()).trim() + gemBlock() + projectSuffix()
+                // 1.0.42 — 검색과 함께 켜진 학습·글쓰기·코딩·깊게 생각하기 지침을 함께 적용한다
+                val plan = CapabilityPlan.from(app.settings)
+                val comboExtra = CapabilityCombo.extraSystem(plan, "search")
+                val sys = ((baseSys + comboExtra + (if (voice) "\n\n" + Prompt.voiceCallInstruction() else "")) + "\n\n" + Prompt.ttsScriptInstruction()).trim() + gemBlock() + projectSuffix()
                 // 1.0.32 — 검색·심층리서치 경로 모두에 롤링 요약 + 최근 대화 맥락을 반드시 넘긴다
                 val user = when {
                     sources.isEmpty() -> buildChatUser(goal, conversationContext)
@@ -1364,6 +1523,11 @@ class AgentEngine(private val app: NexusApp) {
         try {
             withTimeout(8 * 60_000L) {
                 app.router.prewarm()
+                // 1.0.42 — 능력 중복(멀티) 선택 조합: 검색이 함께 켜져 있으면 먼저 웹 근거를 모아 시스템 프롬프트에 붙이고,
+                //          깊게 생각하기·학습·글쓰기 지침도 함께 적용한다
+                val capPlan = CapabilityPlan.from(app.settings)
+                val brief = if (CapabilityCombo.needsEvidence(capPlan, "coding") && GemPolicy.allowsWebSearch(activeGem())) gatherWebBrief(goal, capPlan.deepSearch) else WebBrief(emptyList(), emptyList())
+                val comboExtra = CapabilityCombo.extraSystem(capPlan, "coding") + brief.userBlock()
 
                 // 1. 아키텍처 설계 (maxTokens = 1800, JSON)
                 publish(CodingFlow.update(steps, 1, CodingStageState.RUNNING, "아키텍처를 설계하는 중…"))
@@ -1378,7 +1542,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + gemBlock() + projectSuffix(),
+                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + projectSuffix(),
                         user = Prompt.codingPlanUser(goal, conversationContext, prevCode, prevName),
                         temperature = Prompt.ModeTuning.ARCHITECT.temperature,
                         maxTokens = Prompt.ModeTuning.ARCHITECT.maxTokens,
@@ -1405,7 +1569,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + gemBlock() + projectSuffix(),
+                        system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + projectSuffix(),
                         user = Prompt.codingCodeUser(goal, plan.analysis + "\n" + plan.design, conversationContext, prevCode, prevName),
                         temperature = codeParams.temperature,
                         maxTokens = codeParams.maxTokens,

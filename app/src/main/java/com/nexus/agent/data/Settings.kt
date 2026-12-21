@@ -214,32 +214,15 @@ class Settings(context: Context) {
         set(v) { p.edit().putString("eleven_model", v.trim()).apply(); bump() }
 
     /**
-     * 1.0.32 — 능력 모드 상호 배타:
-     * 글쓰기·코딩·깊게 생각하기·검색(빠른 검색/심층리서치)은 한 번에 하나만 켠다.
-     * 하나를 켜면 나머지 모드는 자동으로 꺼진다.
-     * 1.0.35 — 제미나이식 대화형 `이미지 만들기`(image_mode)도 같은 상호 배타 그룹에 넣는다.
+     * 1.0.42 — 능력 중복(멀티) 선택:
+     * 글쓰기·코딩·깊게 생각하기·검색(빠른 검색/심층리서치)·학습은 이제 서로를 끄지 않는 **독립 토글**이다.
+     * 예: `학습 + 검색`, `글쓰기 + 심층리서치`, `코딩 + 깊게 생각하기 + 검색` 동시에 켤 수 있다.
+     * 1.0.42 — 미디어 생성(이미지 만들기 · 동영상 만들기)만 서로 배타적으로 구분한다(둘 중 하나).
      */
-    private fun exclusiveFlag(key: String) {
+    private fun exclusiveMedia(key: String) {
         p.edit()
-            .putBoolean("writing_mode", key == "writing_mode")
-            .putBoolean("coding_mode", key == "coding_mode")
-            .putBoolean("deep_think", key == "deep_think")
             .putBoolean("image_mode", key == "image_mode")
-            .putBoolean("learning_mode", key == "learning_mode")
             .putBoolean("video_mode", key == "video_mode")
-            .putString("search_mode", SEARCH_OFF)
-            .apply()
-    }
-
-    private fun exclusiveSearch(mode: String) {
-        p.edit()
-            .putBoolean("writing_mode", false)
-            .putBoolean("coding_mode", false)
-            .putBoolean("deep_think", false)
-            .putBoolean("image_mode", false)
-            .putBoolean("learning_mode", false)
-            .putBoolean("video_mode", false)
-            .putString("search_mode", cleanSearchMode(mode))
             .apply()
     }
 
@@ -247,7 +230,7 @@ class Settings(context: Context) {
     var codingMode: Boolean
         get() = p.getBoolean("coding_mode", false)
         set(v) {
-            if (v) exclusiveFlag("coding_mode") else p.edit().putBoolean("coding_mode", false).apply()
+            p.edit().putBoolean("coding_mode", v).apply()
             bump()
         }
 
@@ -255,7 +238,7 @@ class Settings(context: Context) {
     var deepThink: Boolean
         get() = p.getBoolean("deep_think", false)
         set(v) {
-            if (v) exclusiveFlag("deep_think") else p.edit().putBoolean("deep_think", false).apply()
+            p.edit().putBoolean("deep_think", v).apply()
             bump()
         }
 
@@ -263,55 +246,55 @@ class Settings(context: Context) {
     var writingMode: Boolean
         get() = p.getBoolean("writing_mode", false)
         set(v) {
-            if (v) exclusiveFlag("writing_mode") else p.edit().putBoolean("writing_mode", false).apply()
+            p.edit().putBoolean("writing_mode", v).apply()
             bump()
         }
 
     /**
-     * 1.0.32 — 검색 모드: "off" | "search"(빠른 검색 — 1회 검색 + 상위 2~3개 페이지 핵심) |
+     * 1.0.32 — 검색 모드: "off" | "search"(빠른 검색 — 1회 검색 + 상위 2~3개 핵심) |
      * "deep"(심층리서치 — 다단계 재검색 + 상위 6개 페이지 정독 + 구조화 보고서).
+     * 1.0.42 — 다른 능력(글쓰기·코딩·학습·깊게 생각하기)과 독립적으로 함께 켤 수 있다.
      */
     var searchMode: String
         get() = cleanSearchMode(p.getString("search_mode", SEARCH_OFF))
         set(v) {
-            val m = cleanSearchMode(v)
-            if (m != SEARCH_OFF) exclusiveSearch(m) else p.edit().putString("search_mode", SEARCH_OFF).apply()
+            p.edit().putString("search_mode", cleanSearchMode(v)).apply()
             bump()
         }
 
     /**
      * 1.0.35 — `+` 시트의 `이미지 만들기` 능력 토글 (제미나이식 대화형 이미지 만들기).
      * 켜 두면 다음 채팅 요청을 일반 대화처럼 받아 바로 이미지를 만들고, 이어서 수정한다.
-     * 글쓰기·코딩·깊게 생각하기·검색과 상호 배타(하나를 켜면 나머지는 자동으로 꺼짐).
+     * 1.0.42 — 동영상 만들기와만 상호 배타(미디어끼리만 구분), 채팅 능력들과는 함께 켤 수 있다.
      */
     var imageMode: Boolean
         get() = p.getBoolean("image_mode", false)
         set(v) {
-            if (v) exclusiveFlag("image_mode") else p.edit().putBoolean("image_mode", false).apply()
+            if (v) exclusiveMedia("image_mode") else p.edit().putBoolean("image_mode", false).apply()
             bump()
         }
 
     /**
      * 1.0.36 — `+` 시트의 `학습` 능력 토글 (제미나이 Guided Learning식 학습 모드).
      * 켜 두면 답을 바로 주지 않고 2~3단계 로드맵 → 확인 질문 → 단계별 힌트 → 칭찬·미니 퀴즈·메타인지 정리 순으로
-     * 학생을 이끈다. 다른 능력(글쓰기·코딩·깊게 생각하기·검색·이미지·동영상)과 상호 배타.
+     * 학생을 이끈다. 1.0.42 — 다른 능력과 독립적으로 함께 켤 수 있다(검색·글쓰기 등과 조합).
      */
     var learningMode: Boolean
         get() = p.getBoolean("learning_mode", false)
         set(v) {
-            if (v) exclusiveFlag("learning_mode") else p.edit().putBoolean("learning_mode", false).apply()
+            p.edit().putBoolean("learning_mode", v).apply()
             bump()
         }
 
     /**
      * 1.0.36 — `+` 시트의 `동영상 만들기` 능력 토글 (제미나이식 대화형 동영상 생성).
      * 켜 두면 채팅처럼 말해 바로 동영상을 만들고 이어서 수정한다.
-     * 글쓰기·코딩·깊게 생각하기·검색·이미지·학습과 상호 배타.
+     * 1.0.42 — 이미지 만들기와만 상호 배타(미디어끼리만 구분), 채팅 능력들과는 함께 켤 수 있다.
      */
     var videoMode: Boolean
         get() = p.getBoolean("video_mode", false)
         set(v) {
-            if (v) exclusiveFlag("video_mode") else p.edit().putBoolean("video_mode", false).apply()
+            if (v) exclusiveMedia("video_mode") else p.edit().putBoolean("video_mode", false).apply()
             bump()
         }
 
@@ -402,6 +385,18 @@ class Settings(context: Context) {
     var biometricLock: Boolean
         get() = p.getBoolean("biometric_lock", false)
         set(v) { p.edit().putBoolean("biometric_lock", v).apply(); bump() }
+
+    // ───────── 1.0.42: 다운로드형 오프라인 한국어 신경망 TTS (Supertonic-3 · 남/여 10인) ─────────
+
+    /** 1.0.42 — 오프라인 한국어 신경망 TTS(Supertonic-3) 사용. 모델 다운로드가 끝나면 자동으로 켜진다 */
+    var offlineNeuralTts: Boolean
+        get() = p.getBoolean("offline_neural_tts", false)
+        set(v) { p.edit().putBoolean("offline_neural_tts", v).apply(); bump() }
+
+    /** 1.0.42 — 오프라인 신경망 TTS 화자 번호 (0~9 · 0~4 여성 F1~F5, 5~9 남성 M1~M5) */
+    var offlineSpeakerId: Int
+        get() = clampOfflineSpeaker(p.getInt("offline_speaker_id", OFFLINE_SPEAKER_DEFAULT))
+        set(v) { p.edit().putInt("offline_speaker_id", clampOfflineSpeaker(v)).apply(); bump() }
 
     /** 1.0.41 — 상시 마이크 대기(무음 절전모드): 조용할 땐 dB 만 확인하다 큰 소리에 화자 분석 후 바로 듣기 */
     var alwaysOnVoice: Boolean
@@ -586,6 +581,12 @@ class Settings(context: Context) {
                 else -> t.take(120)
             }
         }
+
+        /** 1.0.42 — 오프라인 신경망 TTS(Supertonic-3) 화자 범위 (0~9 · 남/여 10인) */
+        const val OFFLINE_SPEAKER_DEFAULT = 0
+        const val OFFLINE_SPEAKER_MIN = 0
+        const val OFFLINE_SPEAKER_MAX = 9
+        fun clampOfflineSpeaker(v: Int): Int = v.coerceIn(OFFLINE_SPEAKER_MIN, OFFLINE_SPEAKER_MAX)
 
         /** 1.0.41 — 상시 마이크 대기 감지 dB (기본 52 · 30~85) */
         const val WAKE_DB_DEFAULT = 52

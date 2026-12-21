@@ -900,13 +900,14 @@ private fun StepsView(b: RichBlock.Steps) {
 @Composable
 private fun SpoilerView(b: RichBlock.Spoiler, baseSize: TextUnit, baseLine: TextUnit) {
     var open by remember(b) { mutableStateOf(false) }
-    val rot by animateFloatAsState(if (open) 90f else 0f, NexusMotion.springSnappy(), label = "spoilerChevron")
+    // 1.0.42 — 화살표 방향: 접힘 = 아래(▼), 펼침 = 위(▲, 180° 회전)
+    val rot by animateFloatAsState(if (open) 180f else 0f, NexusMotion.springSnappy(), label = "spoilerChevron")
     Column(richCard().animateContentSize(NexusMotion.springSnappy())) {
         Row(
             Modifier.fillMaxWidth().bouncyClick { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlyphIcon(Glyph.CHEVRON, NexusColors.Mist, size = 13.dp, modifier = Modifier.rotate(rot))
+            GlyphIcon(Glyph.DOWN, NexusColors.Mist, size = 13.dp, modifier = Modifier.rotate(rot))
             Spacer(Modifier.width(8.dp))
             Text(b.label, color = NexusColors.Mist, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(if (open) "접기" else "펼치기", color = NexusColors.Dim, fontSize = 11.sp)

@@ -18,6 +18,7 @@ import com.nexus.agent.data.HistoryStore
 import com.nexus.agent.data.LibraryStore
 import com.nexus.agent.data.LocalModelStore
 import com.nexus.agent.data.MemoryStore
+import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.data.PluginStore
 import com.nexus.agent.data.ProjectStore
 import com.nexus.agent.data.ScheduleStore
@@ -70,6 +71,8 @@ class NexusApp : Application() {
     lateinit var router: ModelRouter; private set
     /** 1.0.40 — 온디바이스 로컬 AI 모델 저장소(filesDir/local_models) */
     lateinit var localModels: LocalModelStore; private set
+    /** 1.0.42 — 오프라인 한국어 신경망 TTS 모델 저장소(filesDir/offline_tts/supertonic-3) */
+    lateinit var offlineTts: OfflineTtsStore; private set
     /** 1.0.40 — 온디바이스 로컬 AI 추론 클라이언트 (MediaPipe tasks-genai) */
     lateinit var localLlm: LocalLlmClient; private set
     lateinit var speaker: Speaker; private set
@@ -111,6 +114,7 @@ class NexusApp : Application() {
         sessionStore = ChatSessionStore(this)
         memory = MemoryStore(this)
         localModels = LocalModelStore(this)
+        offlineTts = OfflineTtsStore(this)
         localLlm = LocalLlmClient(this)
         catalog = ModelCatalog(this)
         router = ModelRouter(this)

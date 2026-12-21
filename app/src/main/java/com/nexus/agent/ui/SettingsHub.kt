@@ -26,6 +26,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -82,12 +83,19 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     // 1.0.36 — 모델을 바꾸면 routingMode·singleModelKey 까지 remember 키에 묶여 요약 글자가 즉시 바뀐다
     val routingMode = remember(ver) { app.settings.routingMode }
     val singleKey = remember(ver) { app.settings.singleModelKey }
-    val engine = remember(ver, keyVer, routingMode, singleKey) {
-        val n = app.router.candidates().size
-        when {
-            n == 0 -> "키 필요"
-            routingMode == "single" -> app.router.candidates().firstOrNull()?.let { app.catalog.labelFor(it) }?.take(22) ?: "단일"
-            else -> "자동 · ${n}개"
+    // 1.0.42 — 라우팅 후보 계산(디스크·연결 상태·정렬)을 IO 로 빼고, 새 계산이 끝날 때까지 이전 요약을 유지해 깜빡임을 막는다
+    var engine by remember { mutableStateOf("") }
+    LaunchedEffect(ver, keyVer, routingMode, singleKey) {
+        engine = withContext(Dispatchers.IO) {
+            runCatching {
+                val list = app.router.candidates()
+                val n = list.size
+                when {
+                    n == 0 -> "키 필요"
+                    routingMode == "single" -> list.firstOrNull()?.let { app.catalog.labelFor(it) }?.take(22) ?: "단일"
+                    else -> "자동 · ${n}개"
+                }
+            }.getOrDefault("키 필요")
         }
     }
     // 1.0.40 — 로컬 AI(온디바이스 모델 · PC Ollama/LM Studio) 요약

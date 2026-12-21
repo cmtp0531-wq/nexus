@@ -234,7 +234,9 @@ class Version141Test {
         assertTrue(e.contains("addChat(ChatItem(Role.NEXUS, OfflineChat.NO_MODEL_MESSAGE, model = OfflineChat.LOCAL_LABEL))"))
         assertTrue(e.contains("runChat(goal, conversation, attachments, offline = true)"))
         assertTrue(e.contains("private suspend fun runChat("))
-        assertTrue(e.contains("if (offline) 300_000L else 60_000L"))
+        // 1.0.42 — 타임아웃 확대: 온라인 180초 · 오프라인 360초 (attempt 60초 / 300초)
+        assertTrue(e.contains("withTimeout(if (offline) 360_000L else 180_000L)"))
+        assertTrue(e.contains("attemptTimeoutMs = if (offline) 300_000L else 60_000L"))
         // 오프라인일 땐 외부 플러그인(외부 API)을 부르지 않는다
         assertTrue(e.contains("val pluginData = if (offline) \"\" else runCatching { pluginContext(goal) }.getOrDefault(\"\")"))
         // 클라우드 동기화도 오프라인에선 실패를 내지 않게 건너뛴다
@@ -423,7 +425,9 @@ class Version141Test {
         assertTrue(sp.contains("MALE_PITCH = 0.78f"))
         assertTrue(sp.contains("FEMALE_PITCH = 1.05f"))
         assertTrue(sp.contains("fun scanSystemVoices()"))
-        assertTrue(sp.contains("it.locale.language.equals(\"ko\", ignoreCase = true)"))
+        // 1.0.42 — 오프라인 지원 한국어 음성만 고르도록 SystemVoiceFilter 로 분리 (인터넷 필요 음성은 제외)
+        assertTrue(sp.contains("SystemVoiceFilter.offlineKorean(infos)"))
+        assertTrue(sp.contains("object SystemVoiceFilter"))
         assertTrue(sp.contains("t.setPitch(pick.pitch)"))
         assertTrue(sp.contains("val systemVoices: StateFlow<List<String>>"))
         assertTrue(sp.contains("fun primeSystemTts()"))
@@ -635,8 +639,9 @@ class Version141Test {
     @Test fun versionBumpedTo141() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertTrue("versionCode 는 41 이어야 한다 (실제 $code)", code == 41)
-        assertTrue(props.contains("versionName=1.0.41"))
+        // 1.0.42 — 버전 관례(>= 41)대로 완화: 최신 version.properties 는 1.0.42 이상이다
+        assertTrue("versionCode 는 41 이상이어야 한다 (실제 $code)", code >= 41)
+        assertTrue(props.contains("versionName=1.0.$code"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.41"))
         assertTrue(readme.contains("## NOX 1.0.40"))

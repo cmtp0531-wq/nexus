@@ -1,3 +1,5 @@
+import java.io.File
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -85,6 +87,10 @@ android {
     }
 }
 
+tasks.named("preBuild") {
+    dependsOn(downloadSherpaOnnxAar)
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -95,7 +101,42 @@ kotlin {
     }
 }
 
+// 1.0.42 — 오프라인 한국어 신경망 TTS (Sherpa-ONNX v2.0.4 · Supertonic-3 다중 화자)
+//  공식 GitHub Release 의 Android AAR(58MB)에는 arm64-v8a·armeabi-v7a 용 onnxruntime·sherpa-onnx JNI 가 들어 있다.
+//  저장소에 바이너리를 커밋하지 않고, 빌드할 때 한 번만 내려받아 app/build/sherpa/ 에 캐시한다.
+//  (JitPack 의 com.github.k2-fsa:sherpa-onnx 는 데스크톱 JVM 용이라 Android AAR 가 없다 — 실측 확인 후 GitHub Release 직받기로 연결)
+val sherpaOnnxAar = layout.buildDirectory.file("sherpa/sherpa-onnx-2.0.4.aar")
+val sherpaOnnxUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar"
+val downloadSherpaOnnxAar = tasks.register("downloadSherpaOnnxAar") {
+    description = "Sherpa-ONNX Android AAR(오프라인 신경망 TTS 엔진) 준비"
+    outputs.file(sherpaOnnxAar)
+    doLast {
+        val f = sherpaOnnxAar.get().asFile
+        val minBytes = 50L * 1024L * 1024L
+        if (!f.isFile || f.length() < minBytes) {
+            f.parentFile.mkdirs()
+            val part = File(f.parentFile, f.name + ".part")
+            println("Downloading sherpa-onnx AAR from $sherpaOnnxUrl")
+            URI(sherpaOnnxUrl).toURL().openConnection().apply {
+                connectTimeout = 30_000
+                readTimeout = 120_000
+                setRequestProperty("User-Agent", "NOX-Android-Build")
+            }.getInputStream().use { input ->
+                part.outputStream().use { out -> input.copyTo(out, 256 * 1024) }
+            }
+            if (part.length() < minBytes) throw GradleException("sherpa-onnx AAR download failed (${part.length()} bytes)")
+            if (f.exists()) f.delete()
+            if (!part.renameTo(f)) throw GradleException("sherpa-onnx AAR 저장 실패")
+        }
+    }
+}
+
 dependencies {
+    // 1.0.42 — 오프라인 신경망 TTS 엔진 (Sherpa-ONNX Android AAR)
+    implementation(files(sherpaOnnxAar).builtBy(downloadSherpaOnnxAar))
+    // 1.0.42 — 모델 .tar.bz2 압축 해제 (BZip2CompressorInputStream · TarArchiveInputStream)
+    implementation("org.apache.commons:commons-compress:1.27.1")
+
     implementation(platform("androidx.compose:compose-bom:2025.08.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")

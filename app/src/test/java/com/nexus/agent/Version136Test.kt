@@ -70,10 +70,11 @@ class Version136Test {
         assertTrue(st.contains("\"video_mode\""))
         assertTrue(st.contains("\"smart_routing\""))
         assertTrue(st.contains("\"proactive_chat\""))
-        // 상호 배타 그룹에 학습·동영상 포함
-        val ex = st.substring(st.indexOf("exclusiveFlag"), st.indexOf("exclusiveFlag") + 700)
-        assertTrue(ex.contains("learning_mode"))
+        // 1.0.42 — 미디어(이미지·동영상)끼리만 상호 배타 · 학습은 독립 토글
+        val ex = st.substring(st.indexOf("exclusiveMedia"), st.indexOf("exclusiveMedia") + 500)
         assertTrue(ex.contains("video_mode"))
+        assertTrue(ex.contains("image_mode"))
+        assertTrue(st.contains("p.edit().putBoolean(\"learning_mode\", v).apply()"))
         // 영상 비율·길이 상수
         assertEquals("16:9", Settings.VIDEO_ASPECT_DEFAULT)
         assertEquals(5, Settings.VIDEO_SECONDS_DEFAULT)
@@ -844,10 +845,11 @@ class Version136Test {
         assertTrue(models.contains("val singleModelKey = remember(ver) { s.singleModelKey }"))
         assertTrue(models.contains("remember(ver, keyVer, chain, routingMode, singleModelKey)"))
         val hub = src("src/main/java/com/nexus/agent/ui/SettingsHub.kt")
-        assertTrue(hub.contains("remember(ver, keyVer, routingMode, singleKey)"))
+        // 1.0.42 — 라우팅 후보 계산은 produceState + Dispatchers.IO 로 빼 메인 스레드를 막지 않는다
+        assertTrue(hub.contains("LaunchedEffect(ver, keyVer, routingMode, singleKey) {"))
         val home = homeSrc()
         assertTrue(home.contains("val routingMode = remember(ver) { s.routingMode }"))
-        assertTrue(home.contains("remember(ver, keyVer, routingMode, singleKey)"))
+        assertTrue(home.contains("LaunchedEffect(ver, keyVer, routingMode, singleKey) {"))
     }
 
     // ─────────── 13. 버전 36 ───────────

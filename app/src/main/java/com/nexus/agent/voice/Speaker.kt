@@ -11,6 +11,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.nexus.agent.NexusApp
+import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.ai.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -457,11 +458,18 @@ object SystemVoiceTuning {
 
     data class Pick(val voiceName: String = "", val pitch: Float = AUTO_PITCH)
 
-    /** 목소리 이름에서 성별 힌트 추정 ("female" 안의 "male" 을 먼저 걸러낸다) */
+    /**
+     * 목소리 이름에서 성별 힌트 추정 ("female" 안의 "male" 을 먼저 걸러낸다).
+     * 1.0.42 — 삼성/구글 한국어 TTS 코드명 힌트 추가:
+     *  - 여성 후보: `smtf`(삼성 SMTf) · `kof` · `kod`
+     *  - 남성 후보: `smtm`(삼성 SMTm) · `ism` · `koc`
+     */
     fun genderOf(voiceName: String): String {
         val n = voiceName.lowercase()
         if (n.contains("female") || n.contains("woman") || n.contains("여")) return FEMALE
+        if (n.contains("smtf") || n.contains("kof") || n.contains("kod")) return FEMALE
         if (n.contains("male") || n.contains("man") || n.contains("남")) return MALE
+        if (n.contains("smtm") || n.contains("ism") || n.contains("koc")) return MALE
         return ""
     }
 
@@ -490,6 +498,42 @@ object SystemVoiceTuning {
         FEMALE -> "여성 톤"
         else -> s
     }
+}
+
+/** 1.0.42 — 기기 TTS 음성 한 줄 요약 (순수 Kotlin, 단위 테스트 대상) */
+data class SystemVoiceInfo(
+    val name: String,
+    val language: String,
+    val networkRequired: Boolean,
+)
+
+/**
+ * 1.0.42 — 기기 기본 TTS 음성의 오프라인 필터 (순수 Kotlin · 단위 테스트 대상).
+ *  - 한국어(ko) 음성 중 `isNetworkConnectionRequired == false` 인 "진짜 오프라인 음성"만 선택 후보로 남긴다.
+ *  - 인터넷이 필요한 음성은 `(인터넷 필요)` 꼬리표를 붙여 안내만 하고 선택 후보에서는 뺀다.
+ *    → 인터넷이 없을 때 동작하지 않는 목소리로 대체되는 문제를 막는다.
+ */
+object SystemVoiceFilter {
+    const val ONLINE_SUFFIX = " (인터넷 필요)"
+
+    /** locale language 코드가 한국어(ko / ko-KR 등)인지 */
+    fun isKorean(lang: String): Boolean {
+        val l = lang.trim().lowercase()
+        return l == "ko" || l.startsWith("ko-") || l.startsWith("ko_")
+    }
+
+    /** 오프라인에서 실제로 읽을 수 있는 한국어 음성인지 */
+    fun isOfflineUsable(v: SystemVoiceInfo): Boolean =
+        v.name.isNotBlank() && isKorean(v.language) && !v.networkRequired
+
+    /** 선택 후보: 오프라인 지원 한국어 음성 이름 (중복 제거 · 정렬) */
+    fun offlineKorean(voices: List<SystemVoiceInfo>): List<String> =
+        voices.filter { isOfflineUsable(it) }.map { it.name.trim() }.distinct().sorted()
+
+    /** 온라인 전용 한국어 음성 안내 라벨 (이름 + " (인터넷 필요)") */
+    fun onlineOnlyLabels(voices: List<SystemVoiceInfo>): List<String> =
+        voices.filter { it.name.isNotBlank() && isKorean(it.language) && it.networkRequired }
+            .map { it.name.trim() + ONLINE_SUFFIX }.distinct().sorted()
 }
 
 /**
@@ -527,9 +571,20 @@ class Speaker(private val app: NexusApp) {
     private val _lastError = MutableStateFlow("")
     val lastError: StateFlow<String> = _lastError
 
-    /** 1.0.41 — 기기에 설치된 한국어 TTS voice 이름 목록 (설정 화면 선택 피커용) */
+    /** 1.0.41 — 기기에 설치된 한국어 TTS voice 이름 목록 (설정 화면 선택 피커용)
+     *  1.0.42 — 인터넷이 필요 없는 **오프라인 지원 음성만** 담는다 (SystemVoiceFilter) */
     private val _systemVoices = MutableStateFlow<List<String>>(emptyList())
     val systemVoices: StateFlow<List<String>> = _systemVoices
+
+    /** 1.0.42 — 인터넷이 있어야만 동작하는 한국어 음성 (`이름 (인터넷 필요)` 라벨 · 선택 불가 안내용) */
+    private val _onlineSystemVoices = MutableStateFlow<List<String>>(emptyList())
+    val onlineSystemVoices: StateFlow<List<String>> = _onlineSystemVoices
+
+    /** 1.0.42 — 오프라인 한국어 신경망 TTS (Sherpa-ONNX + Supertonic-3 · 남/여 10인) */
+    private val neural: OfflineNeuralTts by lazy { OfflineNeuralTts(app) }
+
+    /** 1.0.42 — 모델을 삭제할 때 엔진을 메모리에서 해제한다 */
+    fun releaseNeuralTts() { runCatching { neural.release() } }
 
     fun requestListen() { _listen.tryEmit(Unit) }
 
@@ -601,17 +656,24 @@ class Speaker(private val app: NexusApp) {
         if (ttsReady) main.post { scanSystemVoices(); applySystemVoice() }
     }
 
-    /** 1.0.41 — 기기에 설치된 한국어(ko) voice 이름을 스캔해 노출한다 */
+    /**
+     * 1.0.41 — 기기에 설치된 한국어(ko) voice 이름을 스캔해 노출한다.
+     * 1.0.42 — `isNetworkConnectionRequired == false` 인 오프라인 지원 음성만 선택 후보(_systemVoices)로 두고,
+     *          인터넷이 필요한 한국어 음성은 `(인터넷 필요)` 라벨 목록(_onlineSystemVoices)으로 분리한다.
+     */
     private fun scanSystemVoices() {
         val t = tts ?: return
-        val names = runCatching {
-            t.voices.orEmpty()
-                .filter { it.locale.language.equals("ko", ignoreCase = true) }
-                .map { it.name }
-                .filter { it.isNotBlank() }
-                .sorted()
+        val infos = runCatching {
+            t.voices.orEmpty().map { v ->
+                SystemVoiceInfo(
+                    name = v.name.orEmpty(),
+                    language = v.locale?.language.orEmpty(),
+                    networkRequired = v.isNetworkConnectionRequired,
+                )
+            }
         }.getOrDefault(emptyList())
-        _systemVoices.value = names
+        _systemVoices.value = SystemVoiceFilter.offlineKorean(infos)
+        _onlineSystemVoices.value = SystemVoiceFilter.onlineOnlyLabels(infos)
     }
 
     /** 1.0.41 — 저장된 기기 기본 목소리 설정을 실제 voice 와 pitch 로 적용한다 */
@@ -638,13 +700,15 @@ class Speaker(private val app: NexusApp) {
 
     fun say(text: String, flush: Boolean = true, onDone: (() -> Unit)? = null) {
         val s = app.settings
+        // 1.0.42 — 오프라인이면 클라우드 TTS 를 시도하지 않고 바로 오프라인 신경망 TTS(없으면 기기 TTS)로 읽는다
+        val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
         val key = app.secure.get("key_elevenlabs")
         val model = VoiceTuning.effectiveModel(s.elevenModelId)
-        val useEleven = s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank()
+        val useEleven = !offline && s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank()
         // 1.0.32 — Fish Audio TTS (POST https://api.fish.audio/v1/tts, Authorization: Bearer, model: s3-pro-free 기본)
         val fishKey = app.secure.get(FishTuning.KEY_NAME)
         val fishModel = FishTuning.effectiveModel(s.fishModel)
-        val useFish = s.ttsEngine == "fish" && !fishKey.isNullOrBlank()
+        val useFish = !offline && s.ttsEngine == "fish" && !fishKey.isNullOrBlank()
         // 1.0.29 — 오디오 태그는 ElevenLabs v3 이상에서만 살리고, 기기 TTS·Typecast·v2 이하는 벗겨 낸다
         // 1.0.32 — Fish Audio 의 s3-pro-free · s3-pro · s2.1-pro · drama-3 도 오디오 태그를 살린다
         val keepAudioTags = useEleven && VoiceTuning.supportsAudioTags("elevenlabs", model) ||
@@ -675,19 +739,21 @@ class Speaker(private val app: NexusApp) {
                 speakEleven(fastChunks, key!!, s.elevenVoiceId, model, onDone)
             }
             s.ttsEngine == "fish" -> {
-                if (!fishKey.isNullOrBlank()) {
+                if (!offline && !fishKey.isNullOrBlank()) {
                     speakFish(chunks, fishKey, s.fishVoiceId, fishModel, onDone)
                 } else {
-                    _lastError.value = "Fish Audio API 키가 설정되지 않아 기기 음성으로 읽어요"
+                    if (offline) _lastError.value = "인터넷이 없어 오프라인 음성으로 읽어요"
+                    else _lastError.value = "Fish Audio API 키가 설정되지 않아 기기 음성으로 읽어요"
                     main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
                 }
             }
             s.ttsEngine == "typecast" -> {
                 val tKey = app.secure.get(TypecastTuning.KEY_NAME)
-                if (!tKey.isNullOrBlank() && s.typecastVoiceId.isNotBlank()) {
+                if (!offline && !tKey.isNullOrBlank() && s.typecastVoiceId.isNotBlank()) {
                     speakTypecast(chunks, tKey, onDone)
                 } else {
-                    _lastError.value = "Typecast API 키 또는 목소리가 설정되지 않아 기기 음성으로 읽어요"
+                    if (offline) _lastError.value = "인터넷이 없어 오프라인 음성으로 읽어요"
+                    else _lastError.value = "Typecast API 키 또는 목소리가 설정되지 않아 기기 음성으로 읽어요"
                     main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
                 }
             }
@@ -699,8 +765,63 @@ class Speaker(private val app: NexusApp) {
         speakSystemChunks(VoiceTuning.splitSentences(text).ifEmpty { listOf(text) }, onDone)
     }
 
-    /** 문장마다 첫 문장은 QUEUE_FLUSH, 다음 문장은 QUEUE_ADD 로 이어 읽어 첫 소리까지의 대기를 줄인다. */
+    /**
+     * 1.0.42 — 기기 음성/폴백 입구.
+     * 설정의 `offlineNeuralTts` 가 켜져 있고 Supertonic-3 모델 7파일이 설치돼 있으면
+     * 기기 `TextToSpeech` 보다 **오프라인 신경망 TTS 를 최우선**으로 사용한다 (인터넷 없이도 자연스러운 한국어 남/여 목소리).
+     */
     private fun speakSystemChunks(chunks: List<String>, onDone: (() -> Unit)?) {
+        val clean = VoiceTuning.stripForSystemTts(chunks)
+        if (clean.isEmpty()) { onDone?.invoke(); return }
+        if (app.settings.offlineNeuralTts && app.offlineTts.isInstalled()) {
+            speakNeuralChunks(clean, onDone)
+            return
+        }
+        speakDeviceChunks(chunks, onDone)
+    }
+
+    /**
+     * 1.0.42 — 오프라인 한국어 신경망 TTS(Sherpa-ONNX + Supertonic-3) 재생.
+     *  - 조각을 모두 합성해 WAV 로 저장한 뒤 첫 조각부터 이어서 재생한다 (문장 사이 끊김 없음)
+     *  - 합성이 끝나면 파일을 지우고, 실패하면 기기 `TextToSpeech` 로 조용히 폴백한다
+     */
+    private fun speakNeuralChunks(chunks: List<String>, onDone: (() -> Unit)?) {
+        val sub = chunks.filter { it.isNotBlank() }.flatMap { c -> if (c.length > 3500) c.chunked(3500) else listOf(c) }
+        if (sub.isEmpty()) { onDone?.invoke(); return }
+        val speakerId = app.settings.offlineSpeakerId
+        val speed = app.settings.speechRate
+        val job = app.appScope.launch {
+            val files = mutableListOf<File>()
+            try {
+                requestAudioFocus()
+                _speaking.value = true
+                for ((i, piece) in sub.withIndex()) {
+                    val audio = neural.synthesize(piece, speakerId, speed) ?: continue
+                    val f = File(app.cacheDir, "tts_off_${System.currentTimeMillis()}_$i.wav")
+                    f.writeBytes(OfflineNeuralTts.toWav(audio.samples, audio.sampleRate))
+                    files += f
+                }
+                if (files.isEmpty()) throw IllegalStateException("오프라인 신경망 TTS 빈 응답")
+                for ((i, f) in files.withIndex()) {
+                    // 합성 단계에서 speed 를 이미 반영했으므로 재생 배속은 1배속으로 둔다 (이중 가속 방지)
+                    playFile(f, isLast = i == files.lastIndex, speed = 1f)
+                }
+                _lastError.value = ""
+                withContext(Dispatchers.Main) { onDone?.invoke() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _lastError.value = "오프라인 신경망 TTS 실패 → 기기 음성으로 대신 읽음: ${e.message}"
+                withContext(Dispatchers.Main) { speakDeviceChunks(chunks, onDone) }
+            } finally {
+                files.forEach { runCatching { it.delete() } }
+            }
+        }
+        cloudJob = job
+    }
+
+    /** 문장마다 첫 문장은 QUEUE_FLUSH, 다음 문장은 QUEUE_ADD 로 이어 읽어 첫 소리까지의 대기를 줄인다. */
+    private fun speakDeviceChunks(chunks: List<String>, onDone: (() -> Unit)?) {
         ensureTts()
         // 1.0.36 — 폴백 조각에 남은 [laughs] 같은 오디오 태그를 반드시 제거하고 빈 조각을 버린다
         val clean = VoiceTuning.stripForSystemTts(chunks)

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.data.Settings as AgentSettings
 import com.nexus.agent.data.StepLog
 import com.nexus.agent.voice.AlwaysOnVoiceService
@@ -340,6 +343,15 @@ fun SettingsScreen(activity: MainActivity) {
     var fishLoading by remember { mutableStateOf(false) }
     // 1.0.41 — 기기 기본 목소리(인터넷 없을 때) · 얼굴인식 잠금 · 상시 마이크 대기(내 목소리 등록)
     val systemVoices by app.speaker.systemVoices.collectAsState()
+    // 1.0.42 — 인터넷이 필요한 한국어 음성 (선택 불가 · 안내용)
+    val onlineSystemVoices by app.speaker.onlineSystemVoices.collectAsState()
+    // 1.0.42 — 오프라인 한국어 신경망 TTS (Supertonic-3 · 남/여 10인)
+    val offlineDl by app.offlineTts.download.collectAsState()
+    val offlineVer by app.offlineTts.version.collectAsState()
+    val offlineInstalled = remember(offlineVer) { app.offlineTts.isInstalled() }
+    var offlineSpeakerDraft by remember { mutableIntStateOf(s.offlineSpeakerId) }
+    var offlineSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(offlineSaved) { if (offlineSaved) { delay(2400); offlineSaved = false } }
     var ttsVoiceDraft by remember { mutableStateOf(s.systemTtsVoice) }
     var ttsVoiceSaved by remember { mutableStateOf(false) }
     var bioDraft by remember { mutableStateOf(s.biometricLock) }
@@ -438,7 +450,7 @@ fun SettingsScreen(activity: MainActivity) {
         // 1.0.41 — 기기 기본 목소리(인터넷 없을 때): 남성/여성 톤 또는 설치된 한국어 음성 선택
         SectionCard(
             "기기 기본 목소리 (인터넷 없을 때)",
-            "인터넷이 없거나 클라우드 TTS 가 실패해 기기 TTS 로 읽을 때 쓰는 목소리예요. 실제 남성 음성이 기기에 없으면 피치 0.78 로 남성 톤을 만듭니다."
+            "인터넷이 없거나 클라우드 TTS 가 실패해 기기 TTS 로 읽을 때 쓰는 목소리예요. 실제 남성 음성이 기기에 없으면 피치 0.78 로 남성 톤을 만듭니다. (1.0.42 — 인터넷이 필요 없는 진짜 오프라인 한국어 음성만 고를 수 있어요)"
         ) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
@@ -464,8 +476,16 @@ fun SettingsScreen(activity: MainActivity) {
                 }
             } else {
                 Text(
-                    "한국어 음성 목록을 읽는 중이에요… (기기 TTS 엔진에 따라 목록이 비어 있을 수 있어요)",
+                    "오프라인으로 쓸 수 있는 한국어 음성이 아직 없어요. 아래 [시스템 한국어 음성 설치]로 음성 데이터를 설치하거나, 위의 오프라인 신경망 TTS 를 내려받아 보세요.",
                     fontSize = 12.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            // 1.0.42 — 인터넷이 있어야만 동작하는 음성은 선택 후보에서 빼고 꼬리표만 보여 준다
+            if (onlineSystemVoices.isNotEmpty()) {
+                Text(
+                    "인터넷이 필요한 음성 ${onlineSystemVoices.size}개는 오프라인에서 동작하지 않아 선택 목록에서 뺐어요: " +
+                        onlineSystemVoices.take(4).joinToString(", "),
+                    fontSize = 11.5.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 6.dp),
                 )
             }
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -479,8 +499,119 @@ fun SettingsScreen(activity: MainActivity) {
                 OutlinedButton(onClick = { app.speaker.say("안녕하세요. 지금 선택한 기기 목소리로 읽고 있어요.") }) { Text("미리 듣기") }
                 if (ttsVoiceSaved) Badge("저장됐어요", NexusColors.Green)
             }
+            // 1.0.42 — 기기 TTS 엔진의 한국어 음성 데이터 설치 화면(ACTION_INSTALL_TTS_DATA)을 연다
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = {
+                    val ok = runCatching { activity.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)) }.isSuccess
+                    if (!ok) activity.toast("이 기기에는 시스템 음성 설치 화면이 없어요. 설정 → 일반 → 텍스트 변환(또는 기기 TTS 엔진)에서 설치하세요.")
+                }) { Text("시스템 한국어 음성 설치") }
+            }
             Text(
                 "지금 설정: ${SystemVoiceTuning.label(s.systemTtsVoice)}",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        // 1.0.42 — 다운로드형 오프라인 한국어 신경망 TTS (Supertonic-3 · 남/여 10인)
+        SectionCard(
+            "오프라인 한국어 신경망 TTS (Supertonic-3 · 남/여 10인)",
+            "인터넷·API 키 없이 기기 안에서만 돌는 한국어 신경망 음성(약 128MB)을 내려받아 씁니다. 다운로드가 끝나면 기기 기본 목소리보다 이 음성을 먼저 사용하며, 남성 5명·여성 5명 중 원하는 화자를 고를 수 있어요."
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (offlineInstalled) Badge("설치됨 · 사용 준비 완료", NexusColors.Green)
+                else Badge("미설치 · ${OfflineTtsStore.formatMb(OfflineTtsStore.EXPECTED_BYTES)} 다운로드 필요", NexusColors.Dim)
+                if (s.offlineNeuralTts && offlineInstalled) Badge("기기 음성보다 우선 사용 중", NexusColors.Cyan)
+            }
+            Spacer(Modifier.height(6.dp))
+            ToggleRow(
+                "오프라인 신경망 TTS 사용",
+                if (offlineInstalled) "켜져 있으면 인터넷이 없거나 클라우드 TTS 가 실패했을 때 기기 TTS 대신 이 신경망 음성으로 읽어요"
+                else "먼저 아래 [다운로드]로 모델을 내려받아 주세요 (다운로드가 끝나면 자동으로 켜져요)",
+                s.offlineNeuralTts && offlineInstalled,
+            ) { on ->
+                if (!offlineInstalled && on) activity.toast("먼저 모델을 내려받아 주세요")
+                else {
+                    s.offlineNeuralTts = on
+                    activity.toast(if (on) "오프라인 신경망 TTS 를 켰어요" else "오프라인 신경망 TTS 를 껐어요")
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            val dl = offlineDl
+            if (dl != null && (dl.running || dl.status == OfflineTtsStore.STATUS_EXTRACTING)) {
+                if (dl.status == OfflineTtsStore.STATUS_EXTRACTING) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(6.dp))
+                    Text("압축을 푸는 중… (30초~1분 정도 걸려요)", fontSize = 12.sp, color = NexusColors.Cyan, modifier = Modifier.padding(top = 4.dp))
+                } else {
+                    LinearProgressIndicator(progress = { dl.percent / 100f }, modifier = Modifier.fillMaxWidth().height(6.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${dl.percent}% · ${OfflineTtsStore.formatMb(dl.bytes)} / ${OfflineTtsStore.formatMb(dl.total)}", fontSize = 12.sp, color = NexusColors.Cyan)
+                        ClaudeButton("취소", { app.offlineTts.cancelDownload() }, compact = true, glyph = Glyph.CLOSE)
+                    }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!offlineInstalled) {
+                        ClaudeButton("다운로드", {
+                            // 1.0.42 — 설정 화면을 나가도 128MB 다운로드가 끊기지 않게 앱 스코프에서 받고, 토스트는 메인 스레드로
+                            app.appScope.launch {
+                                withContext(Dispatchers.Main) { activity.toast("오프라인 음성 모델을 내려받는 중… Wi‑Fi 에서 받으세요") }
+                                val ok = app.offlineTts.download(s)
+                                withContext(Dispatchers.Main) {
+                                    activity.toast(if (ok) "다운로드 완료 — 오프라인 신경망 TTS 를 켰어요" else "다운로드에 실패했어요. 다시 시도해 주세요.")
+                                }
+                            }
+                        }, glyph = Glyph.DOWNLOAD, compact = true, primary = true)
+                    } else {
+                        ClaudeButton("삭제", {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.offlineTts.delete(s) }
+                                app.speaker.releaseNeuralTts()
+                                activity.toast("오프라인 음성 모델을 삭제했어요")
+                            }
+                        }, compact = true)
+                    }
+                    if (dl != null && dl.status == OfflineTtsStore.STATUS_ERROR) {
+                        Text("실패: ${dl.error.take(80)}", fontSize = 12.sp, color = NexusColors.Red)
+                    } else if (dl != null && dl.status == OfflineTtsStore.STATUS_CANCELLED) {
+                        Text("다운로드를 취소했어요", fontSize = 12.sp, color = NexusColors.Amber)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("화자 선택 (남 5 · 여 5)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                (0 until OfflineTtsStore.SPEAKER_COUNT).forEach { sid ->
+                    FilterChip(
+                        selected = offlineSpeakerDraft == sid,
+                        onClick = { offlineSpeakerDraft = sid },
+                        label = { Text(OfflineTtsStore.speakerLabel(sid), fontSize = 11.5.sp) },
+                    )
+                }
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    s.offlineSpeakerId = offlineSpeakerDraft
+                    s.offlineNeuralTts = true
+                    offlineSaved = true
+                    activity.toast("저장됐어요")
+                }, enabled = offlineInstalled) { Text("저장") }
+                OutlinedButton(onClick = {
+                    if (!offlineInstalled) activity.toast("먼저 모델을 내려받아 주세요")
+                    else {
+                        s.offlineSpeakerId = offlineSpeakerDraft
+                        s.offlineNeuralTts = true
+                        app.speaker.say("안녕하세요. 지금 선택한 오프라인 신경망 목소리 ${OfflineTtsStore.speakerLabel(offlineSpeakerDraft)} 입니다.")
+                    }
+                }, enabled = offlineInstalled) { Text("미리 듣기") }
+                if (offlineSaved) Badge("저장됐어요", NexusColors.Green)
+            }
+            Text(
+                "지금 설정: " + when {
+                    s.offlineNeuralTts && offlineInstalled -> "오프라인 신경망 TTS · ${OfflineTtsStore.speakerLabel(s.offlineSpeakerId)}"
+                    offlineInstalled -> "모델 설치됨 · 꺼짐"
+                    else -> "미설치"
+                },
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }

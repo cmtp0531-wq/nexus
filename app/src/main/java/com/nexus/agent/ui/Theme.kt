@@ -32,11 +32,13 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -263,9 +265,9 @@ object NexusMotion {
     ): SpringSpec<T> = spring(dampingRatio = 0.72f, stiffness = stiffness)
 }
 
-/** 1.0.39 — 현재 팔레트(dark/light)로 Material3 색 구성표를 만든다 */
-private fun nexusScheme(dark: Boolean): ColorScheme {
-    val p = NexusColors.activePalette
+/** 1.0.39 — 현재 팔레트(dark/light)로 Material3 색 구성표를 만든다 (1.0.42 — 팔레트를 인자로 받아 remember 로 캐시) */
+private fun nexusScheme(p: NexusPalette): ColorScheme {
+    val dark = p.dark
     val onPrimary = if (dark) Color(0xFF0A0B14) else Color(0xFFFFFFFF)
     val outline = if (dark) Color(0xFF46506A) else Color(0xFFB9B5AC)
     val primaryContainer = if (dark) Color(0xFF1C2540) else Color(0xFFE8EEFC)
@@ -319,14 +321,17 @@ fun NexusTheme(content: @Composable () -> Unit) {
         animationSpec = NexusMotion.easeOut(360),
         label = "themePalette",
     )
-    NexusColors.applyPalette(
+    // 1.0.42 — 팔레트는 blend 값이 바뀔 때만 계산하고(remember), 전역 반영은 SideEffect 로 미뤄
+    //          매 리컴포지션마다 팔레트 블렌딩·상태 쓰기·ColorScheme 재생성을 하지 않는다
+    val palette = remember(blend) {
         when {
             blend <= 0.001f -> DarkNexusPalette
             blend >= 0.999f -> LightNexusPalette
             else -> blendPalettes(DarkNexusPalette, LightNexusPalette, blend)
         }
-    )
-    val scheme = nexusScheme(NexusColors.isDark)
+    }
+    SideEffect { NexusColors.applyPalette(palette) }
+    val scheme = remember(palette) { nexusScheme(palette) }
     val density = LocalDensity.current
     MaterialTheme(colorScheme = scheme, shapes = shapes) {
         // 배경을 직접 칠한 카드 안에서도 글자가 흰색이 되도록 기본 글자색을 정한다
@@ -338,16 +343,31 @@ fun NexusTheme(content: @Composable () -> Unit) {
     }
 }
 
+/** 1.0.42 — glow 마다 매 프레임 새 Paint·BlurMaskFilter 를 만들지 않도록 색·반지름별로 캐시 (최대 32개) */
+private val glowPaintCache = object : LinkedHashMap<Long, android.graphics.Paint>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, android.graphics.Paint>?): Boolean = size > 32
+}
+
+private fun cachedGlowPaint(argb: Int, radiusPx: Float): android.graphics.Paint {
+    val key = (argb.toLong() shl 20) xor radiusPx.toLong()
+    synchronized(glowPaintCache) { glowPaintCache[key]?.let { return it } }
+    val p = android.graphics.Paint().apply {
+        isAntiAlias = true
+        color = argb
+        maskFilter = BlurMaskFilter(radiusPx, BlurMaskFilter.Blur.NORMAL)
+    }
+    synchronized(glowPaintCache) { glowPaintCache[key] = p }
+    return p
+}
+
 /** 뒤쪽에 번지는 빛. 어두운 배경에서 은은한 네온 느낌을 준다. */
 fun Modifier.glow(color: Color, radius: Dp = 18.dp, corner: Dp = 24.dp, alpha: Float = 0.5f): Modifier =
     if (alpha <= 0f || color.alpha == 0f) this else this.drawBehind {
+        val radiusPx = radius.toPx().coerceAtLeast(1f)
+        val cornerPx = corner.toPx()
+        val argb = color.copy(alpha = (color.alpha * alpha).coerceIn(0f, 1f)).toArgb()
         drawIntoCanvas { c ->
-            val p = Paint().asFrameworkPaint().apply {
-                isAntiAlias = true
-                this.color = color.copy(alpha = (color.alpha * alpha).coerceIn(0f, 1f)).toArgb()
-                maskFilter = BlurMaskFilter(radius.toPx(), BlurMaskFilter.Blur.NORMAL)
-            }
-            c.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, corner.toPx(), corner.toPx(), p)
+            c.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, cornerPx, cornerPx, cachedGlowPaint(argb, radiusPx))
         }
     }
 
@@ -370,19 +390,26 @@ fun Modifier.softGlow(
     )
     .glow(color, radius = radius, corner = corner, alpha = alpha)
 
-/** 누르면 살짝 작아지는 탄성 클릭 — 1.0.25 감쇠 스프링으로 부드럽게 */
+/**
+ * 누르면 살짝 작아지는 경량 클릭 피드백.
+ * 1.0.42 — 탭이 씹히지 않게 정비:
+ *  - 표준 Compose `clickable` + `collectIsPressedAsState()` 만 사용한다 (pointerInput/detectTapGestures 없음)
+ *  - `clickable` 을 `scale` **바깥(먼저)** 에 둔다. 예전처럼 scale 안쪽에 clickable 을 두면 누르는 순간
+ *    버튼이 94% 로 줄면서 가장자리 터치가 영역 밖으로 벗어나 탭이 취소되는 일이 있었다.
+ *  - 스프링은 고정 stiffness 의 빠른 스냅 스프링으로 가볍게 — 누르자마자 즉시 반응한다.
+ */
 @Composable
 fun Modifier.bouncyClick(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    // 1.0.38 — 누를 때는 MediumBouncy, 뗄 때는 LowBouncy 로 쫀득하게 돌아온다
     val s by animateFloatAsState(
-        if (pressed) 0.94f else 1f,
-        if (pressed) NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
-        else NexusMotion.springLowBouncy(),
+        if (pressed) 0.97f else 1f,
+        spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessHigh),
         label = "press",
     )
-    return this.scale(s).clickable(src, indication = null, enabled = enabled, onClick = onClick)
+    return this
+        .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick)
+        .scale(s)
 }
 
 /** 둥근 원형 아이콘 버튼 */
@@ -400,6 +427,8 @@ fun CircleButton(
     val glowAlpha = if (bg.alpha > 0.05f && enabled) 0.10f else 0f
     Box(
         modifier.size(size)
+            // 1.0.42 — 작은 원형 버튼(30~36dp)도 손가락 터치 영역이 48dp 로 넓어지게
+            .minimumInteractiveComponentSize()
             .softGlow(corner = size / 2, color = fg, alpha = glowAlpha, radius = 12.dp, elevation = if (glowAlpha > 0f) 3.dp else 0.dp)
             .clip(CircleShape).background(bg).bouncyClick(enabled, onClick),
         contentAlignment = Alignment.Center,
