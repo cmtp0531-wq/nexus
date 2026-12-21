@@ -114,6 +114,30 @@ object LiveSpeech {
         return full.substring(0, n)
     }
 
+    /**
+     * 1.0.49 — 실제 재생 위치 기반 '지금까지 말한 글자 수'([spokenChars])를 화면 본문([displayText])의
+     * 글자 수 기준으로 비율 매핑한다 (순수 Kotlin · 단위 테스트 대상).
+     *
+     * TTS 는 마크다운 기호·코드·리치 태그를 정리한 [totalSpeechChars] 글자를 읽지만 화면 말풍선은
+     * [displayText] 를 보여 주므로 두 길이가 약간 다를 수 있다. 재생된 오디오 비율만큼 화면 글자도
+     * 정확히 같은 비율로 드러나게 해 소리와 타이핑이 1:1 로 맞물린다.
+     *  - 아직 소리가 시작되지 않았으면(spokenChars <= 0) 0글자
+     *  - 발화가 끝까지 진행됐으면(spokenChars >= totalSpeechChars) 전체 글자
+     */
+    fun mapSpokenToDisplay(displayText: String, spokenChars: Int, totalSpeechChars: Int): Int {
+        if (displayText.isEmpty() || spokenChars <= 0) return 0
+        if (totalSpeechChars <= 0) return displayText.length
+        if (spokenChars >= totalSpeechChars) return displayText.length
+        val ratio = spokenChars.toDouble() / totalSpeechChars.toDouble()
+        return (displayText.length * ratio).toInt().coerceIn(0, displayText.length)
+    }
+
+    /** 1.0.49 — 실제 재생 위치 기준으로 화면에 보여 줄 글자 (mapSpokenToDisplay 결과를 잘라 반환) */
+    fun visibleBySpoken(full: String, spokenChars: Int, totalSpeechChars: Int): String {
+        if (full.isEmpty()) return ""
+        return full.substring(0, mapSpokenToDisplay(full, spokenChars, totalSpeechChars))
+    }
+
     /** 한 문장을 다 읽는 데 걸릴 예상 시간(ms) — 큐 간격 계산용 */
     fun estimatedSpeechMs(text: String): Long = (text.length / CHARS_PER_SECOND * 1000f).toLong()
 }

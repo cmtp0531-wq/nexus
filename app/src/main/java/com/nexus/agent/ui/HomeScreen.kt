@@ -342,6 +342,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val learningMode = remember(settingsVer) { app.settings.learningMode }
     val videoMode = remember(settingsVer) { app.settings.videoMode }
     val videoAspect = remember(settingsVer) { app.settings.videoAspect }
+    // 1.0.49 — ✨ 프롬프트 보조 토글 (목적별 프롬프트 구조화·보강)
+    val promptAssist = remember(settingsVer) { app.settings.promptAssistEnabled }
     val videoEngine = remember(settingsVer) { app.settings.videoEngine }
     var input by rememberSaveable { mutableStateOf("") }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
@@ -550,6 +552,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                     AbilityToggleRow(Glyph.PHOTO, "이미지 만들기", "채팅처럼 말하면 바로 이미지를 만들고 이어서 수정해요", imageMode) { app.settings.imageMode = !imageMode }
                     AbilityToggleRow(Glyph.VIDEO, "동영상 만들기", "채팅처럼 말하면 바로 동영상을 만들고 이어서 수정해요", videoMode) { app.settings.videoMode = !videoMode }
                     AbilityToggleRow(Glyph.BOOK, "학습", "답을 바로 주지 않고 2~3단계 로드맵·힌트로 스스로 풀게 이끄는 학습 코치", learningMode) { app.settings.learningMode = !learningMode }
+                    // 1.0.49 — ✨ 프롬프트 보조: 목적에 맞게 요청을 구조화·보강해 AI 에 넘긴다 (화면엔 원문 그대로)
+                    AbilityToggleRow(Glyph.DEEP, "✨ 프롬프트 보조", "목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 넘겨요 · 화면 말풍선엔 원문 그대로", promptAssist) { app.settings.promptAssistEnabled = !promptAssist }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
                 }
@@ -1127,36 +1131,43 @@ fun NoxTypingLogo(typing: Boolean, modifier: Modifier = Modifier, size: Dp = 16.
 }
 
 /**
- * 1.0.47 — 실시간 스트리밍 말풍선. 제미나이 라이브처럼:
+ * 1.0.49 — 타이핑 글자 수 단조 증가 헬퍼 (순수 함수 · 단위 테스트 대상).
+ * 이미 나온 글자가 뒤로 돌아가거나 0 으로 초기화(“썼다 지워졌다”)되지 않게 항상 큰 값을 유지한다.
+ */
+internal fun monotonicTyped(current: Int, target: Int, max: Int = Int.MAX_VALUE): Int =
+    maxOf(current, target.coerceAtMost(max.coerceAtLeast(0))).coerceAtLeast(0)
+
+/** 1.0.49 — 타이핑이 끝난 말풍선 키(메시지 id+시각). 스크롤·리컴포지션 후에도 다시 타이핑하지 않는다 */
+internal val finishedTyping: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+/** 1.0.49 — 음성 재생이 시작될 때까지 말풍선이 타이핑을 잠깐 기다리는 최대 시간 (이후엔 일반 타자 폴백) */
+internal const val VOICE_SYNC_WAIT_MS = 5_000L
+
+/**
+ * 1.0.49 — 실시간 스트리밍 말풍선.
  *  - 음성이 꺼져 있으면 스트리밍으로 도착한 글자를 바로 전부(1500타 수준) 보여 준다.
- *  - 음성이 켜져 있으면 첫 문장이 TTS 로 나가기 시작한 시각([AgentState.streamSpeechAt]) 기준으로
- *    말하기 속도에 비례해 한 글자씩 같이 흘러나온다.
+ *  - 음성이 켜져 있으면 **실제 스피커에서 소리가 나온 만큼**([speaker.speechStartedAt] · [speaker.spokenChars])만
+ *    화면 본문([display]) 글자에 비율 매핑해 보여 준다. 소리가 아직 안 나왔으면 `…▍` 로 기다려,
+ *    다운로드·합성 대기 중에 글자가 먼저 흘러나가는 싱크 오차를 막는다.
  */
 @Composable
 private fun StreamingBubble(agentName: String, state: AgentState) {
     val display = remember(state.streamText) {
         Prompt.stripMoodTags(com.nexus.agent.voice.VoiceTuning.splitDisplayAndScript(state.streamText).displayText)
     }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(state.streamVoice, state.streamSpeechAt) {
-        now = System.currentTimeMillis()
-        if (state.streamVoice) {
-            while (true) {
-                delay(33)
-                now = System.currentTimeMillis()
-            }
-        }
-    }
-    val voiceOn = state.streamVoice && state.streamSpeechAt > 0L
-    // 1.0.48 — TTS 배속(speechRate)을 반영해 실제 말하는 속도(CHARS_PER_SECOND × speechRate) 그대로 한 글자씩 흐르게 한다
     val appCtx = LocalContext.current.applicationContext as? com.nexus.agent.NexusApp
-    val zeroVer = remember { MutableStateFlow(0) }
-    val speechVer by (appCtx?.settings?.version ?: zeroVer).collectAsState()
-    val speechRate = remember(speechVer) { appCtx?.settings?.speechRate ?: 1f }
+    val zeroLongFlow = remember { MutableStateFlow(0L) }
+    val zeroIntFlow = remember { MutableStateFlow(0) }
+    val zeroIntFlow2 = remember { MutableStateFlow(0) }
+    val speechStartAt by (appCtx?.speaker?.speechStartedAt ?: zeroLongFlow).collectAsState()
+    val spokenChars by (appCtx?.speaker?.spokenChars ?: zeroIntFlow).collectAsState()
+    val speechTotal by (appCtx?.speaker?.speechTotalChars ?: zeroIntFlow2).collectAsState()
+    val voiceOn = state.streamVoice
+    val speakingNow = speechStartAt > 0L || spokenChars > 0
     val shown = when {
         !voiceOn -> display
-        kotlin.math.abs(speechRate - 1f) < 0.01f -> com.nexus.agent.voice.LiveSpeech.visibleText(display, true, state.streamSpeechAt, now)
-        else -> com.nexus.agent.voice.LiveSpeech.visibleText(display, true, state.streamSpeechAt, now, speechRate)
+        !speakingNow -> "" // 아직 실제 소리가 시작되지 않았으면 글자를 먼저 보여 주지 않는다
+        else -> com.nexus.agent.voice.LiveSpeech.visibleBySpoken(display, spokenChars, speechTotal)
     }
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1166,7 +1177,7 @@ private fun StreamingBubble(agentName: String, state: AgentState) {
             if (state.streamModel.isNotBlank()) {
                 Text("  ${state.streamModel}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             }
-            if (voiceOn) {
+            if (voiceOn && speakingNow) {
                 Spacer(Modifier.width(6.dp))
                 Text("🔊 말하는 중", color = NexusColors.Mist, fontSize = 10.5.sp, maxLines = 1)
             }
@@ -1329,44 +1340,57 @@ fun Bubble(
                 //          그대로 이어받아 말하는 속도와 글자 나오는 속도가 똑같이 맞물린다.
                 val freshReply = remember(item.time) { System.currentTimeMillis() - item.time < Greetings.FRESH_REPLY_WINDOW_MS }
                 val bubbleApp = LocalContext.current.applicationContext as? com.nexus.agent.NexusApp
-                val zeroLongFlow = remember { MutableStateFlow(0L) }
                 val zeroVerFlow = remember { MutableStateFlow(0) }
-                val speechStartAt by (bubbleApp?.speaker?.speechStartedAt ?: zeroLongFlow).collectAsState()
                 val bubbleVer by (bubbleApp?.settings?.version ?: zeroVerFlow).collectAsState()
                 val voiceFeedbackOn = remember(bubbleVer) { bubbleApp?.settings?.voiceFeedback != "off" }
+                val typingKey = remember(item.time, item.id) { "${item.id}_${item.time}" }
                 val plainTypingEligible = allowTyping && freshReply && item.text.isNotBlank() && !item.text.contains("```") &&
-                    item.generatedFiles.isEmpty() && !RichBlockParser.hasRichContent(item.text) && !item.text.contains("[react:")
-                val voiceTyping = allowTyping && freshReply && item.text.isNotBlank() &&
-                    item.generatedFiles.isEmpty() && !item.text.contains("[react:") && voiceFeedbackOn && speechStartAt > 0L
-                val typingEligible = plainTypingEligible || voiceTyping
+                    item.generatedFiles.isEmpty() && !RichBlockParser.hasRichContent(item.text) && !item.text.contains("[react:") &&
+                    typingKey !in finishedTyping
+                val typingEligible = plainTypingEligible
                 var typedChars by remember(item.time) { mutableIntStateOf(if (typingEligible) 0 else displaySource.length) }
-                LaunchedEffect(item.time, typingEligible, voiceTyping) {
+                // 1.0.49 — LaunchedEffect 키를 item.time 하나로 고정해 상태 변화 때마다 typedChars 가 0 으로 되돌아가지 않게 한다.
+                LaunchedEffect(item.time) {
                     if (!typingEligible) {
-                        if (typedChars < displaySource.length) typedChars = displaySource.length
+                        typedChars = monotonicTyped(typedChars, displaySource.length, displaySource.length)
                         return@LaunchedEffect
                     }
-                    if (voiceTyping) {
-                        // 1.0.48 — 발화 시작 시각·배속을 반영한 "지금 말한 글자 수"를 그대로 따라간다.
-                        //          스트리밍에서 넘어오면 그 위치를 그대로 이어받아 말하는 속도와 한 글자씩 맞물린다.
-                        while (true) {
-                            val spk = bubbleApp?.speaker
-                            val startAt = spk?.speechStartedAt?.value ?: 0L
-                            if (startAt <= 0L) { typedChars = displaySource.length; break }
-                            val rate = bubbleApp?.settings?.speechRate ?: 1f
-                            val target = com.nexus.agent.voice.LiveSpeech.revealChars(
-                                displaySource.length, startAt, System.currentTimeMillis(), rate,
-                            )
-                            typedChars = target.coerceIn(0, displaySource.length)
-                            if (typedChars >= displaySource.length) break
+                    val spk = bubbleApp?.speaker
+                    val voiceOn = bubbleApp?.settings?.voiceFeedback != "off"
+                    var synced = false
+                    if (voiceOn && spk != null) {
+                        // 1.0.49 — 실제 소리가 시작될 때까지 최대 5초 기다린다 (그전에 글자가 먼저 도망가지 않게)
+                        val deadline = System.currentTimeMillis() + VOICE_SYNC_WAIT_MS
+                        while (spk.speechStartedAt.value <= 0L && spk.spokenChars.value <= 0 && System.currentTimeMillis() < deadline) {
                             delay(33L)
                         }
-                    } else if (typedChars < displaySource.length) {
-                        // 음성이 꺼져 있거나 발화가 이미 끝났으면 기존 빠른 타자(30ms/글자)
-                        while (typedChars < displaySource.length) {
-                            delay(Greetings.REPLY_TYPING_INTERVAL_MS)
-                            typedChars = (typedChars + 1).coerceAtMost(displaySource.length)
+                        val started = spk.speechStartedAt.value > 0L || spk.spokenChars.value > 0
+                        if (started) {
+                            // 1.0.49 — 실제 재생 위치(spokenChars)를 화면 본문에 비율 매핑해 한 글자씩 따라간다.
+                            //          항상 단조 증가만 허용해 썼다 지워졌다 하는 현상을 없앤다.
+                            while (true) {
+                                if (spk.speechStartedAt.value <= 0L) {
+                                    typedChars = monotonicTyped(typedChars, displaySource.length, displaySource.length)
+                                    break
+                                }
+                                val target = com.nexus.agent.voice.LiveSpeech.mapSpokenToDisplay(
+                                    displaySource, spk.spokenChars.value, spk.speechTotalChars.value,
+                                )
+                                typedChars = monotonicTyped(typedChars, target, displaySource.length)
+                                if (typedChars >= displaySource.length) break
+                                delay(33L)
+                            }
+                            synced = typedChars >= displaySource.length
                         }
                     }
+                    if (!synced && typedChars < displaySource.length) {
+                        // 음성이 꺼져 있거나 5초 안에 시작되지 않으면(타임아웃) 기존 빠른 타자(30ms/글자)로 폴백
+                        while (typedChars < displaySource.length) {
+                            delay(Greetings.REPLY_TYPING_INTERVAL_MS)
+                            typedChars = monotonicTyped(typedChars, typedChars + 1, displaySource.length)
+                        }
+                    }
+                    finishedTyping.add(typingKey)
                 }
                 val typingActive = typingEligible && typedChars < displaySource.length
                 val shownText = if (typingActive) displaySource.take(typedChars) else displaySource

@@ -171,13 +171,14 @@ class Version131Test {
         val speaker = File("src/main/java/com/nexus/agent/voice/Speaker.kt").readText()
         // fetchEleven 이 v3 voice_settings 헬퍼를 사용한다
         assertTrue(speaker.contains("val body = VoiceTuning.elevenRequestBody(text, modelId)"))
-        // say: keepAudioTags(v3 이상)면 maxLen=1500·merge 로 크게 묶는다
-        assertTrue(speaker.contains("maxLen = if (keepAudioTags) VoiceTuning.AUDIO_TAG_CHUNK_CHARS else VoiceTuning.MAX_CHUNK_CHARS"))
-        assertTrue(speaker.contains("merge = keepAudioTags"))
+        // 1.0.49 — say 는 1,500자 이하 답변을 분할 없이 1청크로 통째로 보낸다 (감정 태그 맥락도 유지)
+        assertTrue(speaker.contains("val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }"))
+        assertTrue(speaker.contains("const val TTS_SINGLE_MAX_CHARS = 1500"))
         assertFalse(speaker.contains("val chunks = VoiceTuning.splitSentences(t).ifEmpty { listOf(t) }"))
+        assertFalse(speaker.contains("val fastChunks = VoiceTuning.splitFirstFast(chunks)"))
 
         // playFile: prepare() → start() → playbackParams.setSpeed 순서여야 한다
-        val playIdx = speaker.indexOf("player = MediaPlayer().apply")
+        val playIdx = speaker.indexOf("val mp = MediaPlayer().apply")
         assertTrue(playIdx >= 0)
         val snippet = speaker.substring(playIdx, speaker.indexOf("}.onFailure", playIdx))
         val preparePos = snippet.indexOf("prepare()")

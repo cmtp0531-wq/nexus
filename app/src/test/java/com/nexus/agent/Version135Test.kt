@@ -379,7 +379,7 @@ class Version135Test {
         assertTrue(agent.contains("chatting = true, stageMood = Mood.WORKING"))
         assertTrue(agent.contains("attachments.isEmpty() && !imageModeOn"))
         assertTrue(agent.contains("userImageB64 = attachments.firstNotNullOfOrNull"))
-        assertTrue(agent.contains("VoiceTuning.trimForSpeech(out.display"))
+        assertTrue(agent.contains("VoiceTuning.stripForSpeech(out.display)"))
         // 이미지 분기는 예약·글쓰기·검색·깊게 생각하기·코딩보다 먼저다
         val imgBranch = agent.indexOf("if (imageModeOn) {")
         assertTrue(imgBranch > 0)

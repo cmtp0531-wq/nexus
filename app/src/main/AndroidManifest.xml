@@ -9,6 +9,8 @@
     <!-- 1.0.41 — 상시 마이크 대기(무음 절전모드) 포그라운드 서비스 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- 1.0.49 — 다른 앱을 열어도 AI 응답·TTS·자동화 작업이 백그라운드에서 계속되도록 dataSync 포그라운드 서비스 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
@@ -90,6 +92,12 @@
             android:name=".voice.AlwaysOnVoiceService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- 1.0.49 — AI 응답 생성·스트리밍·TTS·자동화 작업 중 다른 앱을 열어도 멈추지 않게 유지하는 포그라운드 서비스 -->
+        <service
+            android:name=".agent.AgentWorkService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- 1.0.37 — 알림 감시: 카톡·Gmail·클래스룸·GitHub 등 주요 알림을 메모리 안 최근 50건까지 받아 브리핑한다 -->
         <service

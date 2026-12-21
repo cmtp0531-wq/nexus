@@ -404,15 +404,16 @@ class Version137Test {
         assertEquals("둘", many[many.size - 2])
         assertEquals("셋", many.last())
 
-        // Speaker 가 클라우드 TTS(ElevenLabs · Fish · Typecast)에서 splitFirstFast + 병렬 프리패치 파이프라인을 실제로 쓴다
+        // 1.0.49 — Speaker 는 잘게 쪼개지 않고 splitForTts(1,500자 이하 1청크) + 병렬 프리패치 파이프라인을 쓴다
         val sp = src("src/main/java/com/nexus/agent/voice/Speaker.kt")
         assertTrue(sp.contains("fun splitFirstFast(chunks: List<String>): List<String>"))
-        assertTrue(sp.contains("val fastChunks = VoiceTuning.splitFirstFast(chunks)"))
-        assertTrue(sp.contains("speakEleven(fastChunks,"))
+        assertTrue(sp.contains("val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }"))
+        assertFalse(sp.contains("val fastChunks = VoiceTuning.splitFirstFast(chunks)"))
+        assertTrue(sp.contains("speakEleven(chunks,"))
         assertTrue(sp.contains("speakFish(chunks, fishKey, s.fishVoiceId, fishModel, onDone)"))
         assertTrue(sp.contains("private fun speakFish(chunksIn: List<String>"))
         assertTrue(sp.contains("private fun speakTypecast(chunksIn: List<String>"))
-        assertEquals(2, Regex("val chunks = VoiceTuning.splitFirstFast\\(chunksIn\\)").findAll(sp).count())
+        assertEquals(0, Regex("val chunks = VoiceTuning.splitFirstFast\\(chunksIn\\)").findAll(sp).count())
         assertTrue(sp.contains("private fun <T : Any> speakCloudPipeline("))
         assertTrue(sp.contains("pending[i] = async(Dispatchers.IO) { fetch(text) }"))
         assertTrue(sp.contains("for (k in (i + 1)..minOf(i + VoiceTuning.PREFETCH_AHEAD, chunks.lastIndex)) start(k)"))

@@ -11,6 +11,8 @@ enum class TaskDomain(val key: String, val label: String) {
     CODING("coding", "코딩"),
     WRITING("writing", "글쓰기"),
     LEARNING("learning", "학습"),
+    /** 1.0.49 — 자료조사·리서치: 장문·분석·수치·출처 특화 모델 우선 */
+    RESEARCH("research", "자료조사·리서치"),
     FAST("fast", "빠른 검색"),
     CRITIC("critic", "비평·QA");
 
@@ -75,14 +77,14 @@ object ModelSkills {
 
         // ── 제공업체 기본 성향 ──
         when (p) {
-            "groq" -> { add(TaskDomain.FAST, 34); add(TaskDomain.CODING, -6); add(TaskDomain.CRITIC, -4) }
-            "gemini" -> { add(TaskDomain.LEARNING, 16); add(TaskDomain.WRITING, 12); add(TaskDomain.CODING, 8) }
-            "anthropic" -> { add(TaskDomain.CODING, 20); add(TaskDomain.WRITING, 26); add(TaskDomain.LEARNING, 18); add(TaskDomain.CRITIC, 24) }
-            "openai" -> { add(TaskDomain.WRITING, 16); add(TaskDomain.CODING, 14); add(TaskDomain.LEARNING, 12); add(TaskDomain.CRITIC, 12) }
+            "groq" -> { add(TaskDomain.FAST, 34); add(TaskDomain.CODING, -6); add(TaskDomain.CRITIC, -4); add(TaskDomain.RESEARCH, -16) }
+            "gemini" -> { add(TaskDomain.LEARNING, 16); add(TaskDomain.WRITING, 12); add(TaskDomain.CODING, 8); add(TaskDomain.RESEARCH, 12) }
+            "anthropic" -> { add(TaskDomain.CODING, 20); add(TaskDomain.WRITING, 26); add(TaskDomain.LEARNING, 18); add(TaskDomain.CRITIC, 24); add(TaskDomain.RESEARCH, 14) }
+            "openai" -> { add(TaskDomain.WRITING, 16); add(TaskDomain.CODING, 14); add(TaskDomain.LEARNING, 12); add(TaskDomain.CRITIC, 12); add(TaskDomain.RESEARCH, 12) }
             "mistral" -> { add(TaskDomain.WRITING, 6); add(TaskDomain.FAST, 2) }
-            "deepseek" -> { add(TaskDomain.CODING, 16); add(TaskDomain.LEARNING, 20); add(TaskDomain.CRITIC, 12); add(TaskDomain.WRITING, 4) }
+            "deepseek" -> { add(TaskDomain.CODING, 16); add(TaskDomain.LEARNING, 20); add(TaskDomain.CRITIC, 12); add(TaskDomain.WRITING, 4); add(TaskDomain.RESEARCH, 10) }
             "nvidia" -> { add(TaskDomain.LEARNING, 6); add(TaskDomain.FAST, 4) }
-            "cerebras" -> { add(TaskDomain.FAST, 18); add(TaskDomain.CODING, 4) }
+            "cerebras" -> { add(TaskDomain.FAST, 18); add(TaskDomain.CODING, 4); add(TaskDomain.RESEARCH, -14) }
             "zai" -> { add(TaskDomain.WRITING, 4); add(TaskDomain.CODING, 4) }
             "cloudflare" -> { add(TaskDomain.FAST, 6) }
         }
@@ -115,6 +117,16 @@ object ModelSkills {
         if (m.contains("flash-lite")) { add(TaskDomain.CODING, -8); add(TaskDomain.WRITING, -4) }
         if (p == "groq" || p == "cerebras") { add(TaskDomain.CODING, -12) }
         if (m.contains("qwen") || m.contains("deepseek-v") || m.contains("kimi") || m.contains("glm")) { add(TaskDomain.CODING, 8) }
+        // 1.0.49 — 자료조사·리서치: 장문·분석 특화(Gemini Pro · Claude · GPT · DeepSeek 등)를 우선, 경량·초고속 모델은 뒤로
+        if (m.contains("claude")) { add(TaskDomain.RESEARCH, 16) }
+        if (m.contains("gemini") && m.contains("pro")) { add(TaskDomain.RESEARCH, 22) }
+        if (gpt4oPattern.containsMatchIn(m)) { add(TaskDomain.RESEARCH, 18) }
+        if (regexHas(reasoningPattern, m)) { add(TaskDomain.RESEARCH, 12) }
+        if (m.contains("deepseek") || m.contains("kimi") || m.contains("qwen") || m.contains("glm")) { add(TaskDomain.RESEARCH, 8) }
+        if (oldMiniPattern.containsMatchIn(m) || m.contains("flash-lite") || m.contains("scout")) { add(TaskDomain.RESEARCH, -22) }
+        if (m.contains("llama-4") || m.contains("maverick")) { add(TaskDomain.RESEARCH, -10) }
+        if (p == "groq" || p == "cerebras") { add(TaskDomain.RESEARCH, -12) }
+        s[TaskDomain.RESEARCH] = (s[TaskDomain.RESEARCH] ?: BASE)
 
         val clamped = s.mapValues { it.value.coerceIn(0, 100) }
         val domains = TaskDomain.values().filter { it != TaskDomain.GENERAL }
@@ -147,6 +159,7 @@ object ModelSkills {
                 else if (strong) "코딩 전문 AI($short) 선택" else "코딩 보조 모델($short) 선택"
             TaskDomain.WRITING -> if (strong) "글쓰기 특화 모델($short) 선택" else "글쓰기 모델($short) 선택"
             TaskDomain.LEARNING -> if (strong) "학습·추론 강점 모델($short) 선택" else "학습 모델($short) 선택"
+            TaskDomain.RESEARCH -> if (strong) "자료조사·리서치 특화 AI($short) 선택" else "자료조사 모델($short) 선택"
             TaskDomain.FAST -> if (strong) "빠른 응답 모델($short) 선택" else "검색 모델($short) 선택"
             TaskDomain.CRITIC -> if (strong) "QA·비평 강점 모델($short) 선택" else "비평 모델($short) 선택"
             TaskDomain.GENERAL -> "일반 모델($short) 선택"

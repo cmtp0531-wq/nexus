@@ -147,11 +147,11 @@ class Version136Test {
         assertEquals(0.25, Prompt.ModeTuning.forMode("coding").temperature, 0.0001)
         assertEquals(16384, Prompt.ModeTuning.forMode("coding").maxTokens)
         assertEquals(0.45, Prompt.ModeTuning.forMode("learning").temperature, 0.0001)
-        assertEquals(4096, Prompt.ModeTuning.forMode("learning").maxTokens)
+        assertEquals(8192, Prompt.ModeTuning.forMode("learning").maxTokens)
         assertEquals(0.8, Prompt.ModeTuning.forMode("writing").temperature, 0.0001)
         assertEquals(8192, Prompt.ModeTuning.forMode("writing").maxTokens)
         assertEquals(0.35, Prompt.ModeTuning.forMode("search").temperature, 0.0001)
-        assertEquals(4096, Prompt.ModeTuning.forMode("search").maxTokens)
+        assertEquals(8192, Prompt.ModeTuning.forMode("search").maxTokens)
         assertEquals(Prompt.ModeTuning.CRITIC, Prompt.ModeTuning.forMode("critic"))
         // 엔진이 실제로 모드별 튜닝·도메인을 넘긴다
         val e = engineSrc()
@@ -786,10 +786,10 @@ class Version136Test {
         assertTrue(fin.contains("Prompt.splitBubbles(display)"))
         assertTrue(fin.contains("delay(BUBBLE_DELAY_MS)"))
         assertTrue(fin.contains("typing = false"))
-        assertTrue(fin.contains("pendingChatMessages"))
+        assertTrue(fin.contains("pendingFor()"))
         // 사용자 연속 전송 큐잉
         val sub = sys.substring(sys.indexOf("fun submit("), sys.indexOf("fun submit(") + 1200)
-        assertTrue(sub.contains("pendingChatMessages.addLast(t)"))
+        assertTrue(sys.contains("q.addLast(t)"))
         assertTrue(sub.contains("_state.value.chatting"))
         assertTrue(sys.contains("echoUser = false"))
         // 입력 중 말풍선 UI

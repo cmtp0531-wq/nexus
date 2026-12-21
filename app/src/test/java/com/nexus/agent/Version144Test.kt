@@ -92,10 +92,12 @@ class Version144Test {
         assertTrue(sp.contains("fetch = { text -> fetchEleven(text, key, voiceId, modelId) }"))
         assertTrue(sp.contains("fetch = { text -> fetchTypecast(text, key, voiceId, model, emotion, tempo) }"))
         assertTrue(sp.contains("fetch = { text -> fetchFish(text, key, voiceId, model) }"))
-        // say 의 ElevenLabs + fish/typecast 내부 + neural 내부 모두 splitFirstFast 적용
-        assertTrue(sp.contains("val fastChunks = VoiceTuning.splitFirstFast(chunks)"))
-        assertEquals(2, Regex("val chunks = VoiceTuning.splitFirstFast\\(chunksIn\\)").findAll(sp).count())
-        assertTrue(sp.contains("val fast = VoiceTuning.splitFirstFast(chunks.filter { it.isNotBlank() })"))
+        // 1.0.49 — 잘게 끊어 읽기 제거: 1,500자 이하 답변은 분할 없이 1청크(1회 TTS 요청)로 보낸다
+        assertTrue(sp.contains("val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }"))
+        assertTrue(sp.contains("const val TTS_SINGLE_MAX_CHARS = 1500"))
+        assertFalse(sp.contains("val fastChunks = VoiceTuning.splitFirstFast(chunks)"))
+        assertEquals(0, Regex("val chunks = VoiceTuning.splitFirstFast\\(chunksIn\\)").findAll(sp).count())
+        assertFalse(sp.contains("val fast = VoiceTuning.splitFirstFast(chunks.filter { it.isNotBlank() })"))
 
         // 타임아웃 상수
         assertEquals(45, VoiceTuning.FIRST_FAST_MAX_CHARS)
@@ -127,7 +129,8 @@ class Version144Test {
         val start = sp.indexOf("private fun speakNeuralChunks(")
         assertTrue(start >= 0)
         val fn = sp.substring(start, sp.indexOf("private fun speakDeviceChunks(", start))
-        assertTrue(fn.contains("VoiceTuning.splitFirstFast(chunks.filter { it.isNotBlank() })"))
+        assertFalse(fn.contains("VoiceTuning.splitFirstFast(chunks.filter { it.isNotBlank() })"))
+        assertTrue(fn.contains("chunks.filter { it.isNotBlank() }.flatMap"))
         assertTrue(fn.contains("synth[i] = async(Dispatchers.Default) {"))
         assertTrue(fn.contains("neural.synthesize(piece, speakerId, speed)"))
         assertTrue(fn.contains("OfflineNeuralTts.toWav(audio.samples, audio.sampleRate)"))
@@ -221,7 +224,7 @@ class Version144Test {
         assertFalse("12초 헤지가 남으면 안 된다", hedges.any { it.contains("12_000L") })
         assertTrue("학습 스트리밍 전환", e.contains("intent = fastIntent, domain = TaskDomain.LEARNING"))
         assertTrue("글쓰기 스트리밍 전환", e.contains("intent = fastIntent, domain = TaskDomain.WRITING"))
-        assertTrue("검색 스트리밍 전환", e.contains("domain = if (deep) TaskDomain.LEARNING else TaskDomain.FAST"))
+        assertTrue("검색 스트리밍 전환", e.contains("domain = if (deep) TaskDomain.RESEARCH else TaskDomain.FAST"))
         // 1.0.47 — 코딩은 긴 완성본을 위해 28초 헷지로 늘렸다
         assertTrue("코딩 28초 헷지", e.contains("const val CODING_HEDGE_MS = 28_000L"))
     }

@@ -413,6 +413,8 @@ fun SettingsScreen(activity: MainActivity) {
             ToggleRow("작업 중 플로팅 패널 표시", "다른 앱 위에 진행 상황과 긴급 중지 버튼을 띄웁니다", s.showOverlay) { s.showOverlay = it }
             ToggleRow("작업이 끝나면 NOX 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
             ToggleRow("먼저 말 걸기 (혼잣말)", "앱이 켜져 있고 45~90초 조용하면 대화 맥락을 이어 가볍게 먼저 한마디 걸어요", s.proactiveChat) { s.proactiveChat = it }
+            // 1.0.49 — ✨ 프롬프트 보조: 목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강
+            ToggleRow("✨ 프롬프트 보조", "목적에 맞게 요청을 구조화·보강해 AI 에 전달합니다. 화면 말풍선에는 원문 그대로 남아요", s.promptAssistEnabled) { s.promptAssistEnabled = it }
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = { app.agent.clearChat() }) { Text("새 대화 시작") }
         }

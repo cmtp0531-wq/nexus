@@ -184,9 +184,11 @@ class Version146Test {
             assertTrue("$fn 를 찾는다", i > 0)
             val head = e.substring(i, i + 500)
             assertFalse("$fn 에 작업 중 잠금(if (_state.value.running) return false)이 남으면 안 된다", head.contains("if (_state.value.running) return false"))
-            assertTrue("$fn 는 진행 중이던 작업을 취소한다", head.contains("cancelRunningForSwitch()") || head.contains("if (wasRunning) cancelRunningForSwitch()"))
+            // 1.0.49 — 방을 옮겨도 진행 중인 작업을 취소하지 않는다 (중지 버튼을 눌렀을 때만 취소)
+            assertFalse("$fn 는 다른 방 작업을 취소하지 않는다", head.contains("cancelRunningForSwitch()"))
         }
-        assertTrue(e.contains("private fun cancelRunningForSwitch()"))
+        assertFalse(e.contains("private fun cancelRunningForSwitch()"))
+        assertTrue(e.contains("private val sessionJobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()"))
         assertTrue(e.contains("private val callSessionId = ThreadLocal<Long>()"))
         assertTrue(e.contains("callSessionId.asContextElement("))
         assertTrue(e.contains("private fun isStaleBackgroundCall(): Boolean"))

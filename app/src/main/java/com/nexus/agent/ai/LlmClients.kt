@@ -533,7 +533,8 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
             .put("model", model)
             .put("messages", messages)
             // 1.0.25 — 조사·설명 응답이 잘리지 않게 8192 까지 허용한다. 이 값을 거부하는 모델은 smallTokens 단계(2048)로 내려간다
-            .put("max_tokens", if (v.smallTokens) req.maxTokens.coerceIn(64, 2048) else req.maxTokens.coerceIn(64, 8192))
+            // 1.0.49 — 16,384 까지 허용해 긴 답변(글쓰기·학습·코딩)이 중간에 잘리지 않게 한다
+            .put("max_tokens", if (v.smallTokens) req.maxTokens.coerceIn(64, 2048) else req.maxTokens.coerceIn(64, 16384))
         if (!v.noTemperature) body.put("temperature", req.temperature.coerceIn(0.0, 1.0))
         if (json) body.put("response_format", JSONObject().put("type", "json_object"))
         if (v.reasoning) reasoningParams(p, model)?.forEach { (k, value) -> body.put(k, value) }
@@ -626,7 +627,8 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
             .put("model", model)
             .put("messages", messages)
             .put("stream", true)
-            .put("max_tokens", if (v.smallTokens) req.maxTokens.coerceIn(64, 2048) else req.maxTokens.coerceIn(64, 8192))
+            // 1.0.49 — 스트리밍도 16,384 까지 허용해 긴 답변이 토큰 한도로 중간에 끊기지 않게 한다
+            .put("max_tokens", if (v.smallTokens) req.maxTokens.coerceIn(64, 2048) else req.maxTokens.coerceIn(64, 16384))
         if (!v.noTemperature) body.put("temperature", req.temperature.coerceIn(0.0, 1.0))
         if (v.json) body.put("response_format", JSONObject().put("type", "json_object"))
         if (v.reasoning) reasoningParams(p, model)?.forEach { (k, value) -> body.put(k, value) }

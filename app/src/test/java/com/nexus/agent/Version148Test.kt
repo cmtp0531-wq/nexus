@@ -105,45 +105,45 @@ class Version148Test {
         assertTrue(engine.state.value.running)
         assertEquals(secondId, engine.state.value.session?.id)
 
-        // 실행 중이어도 다른 자동화 방으로 즉시 전환돼야 한다 (예전 if (_state.value.running) return false 잠금 제거)
+        // 1.0.49 — 실행 중이어도 다른 자동화 방으로 즉시 전환되고, 이전 방 작업은 취소되지 않고 계속된다
         assertTrue("실행 중에도 openSession 이 다른 자동화 방으로 전환해야 한다", engine.openSession(first.id))
         assertEquals(first.id, engine.state.value.session?.id)
         assertFalse(engine.state.value.running)
         assertEquals(TeamStatus.DONE, engine.state.value.session?.status)
+        assertEquals("다른 방으로 옮겨도 협업이 중지되면 안 된다", TeamStatus.RUNNING, engine.sessions.value.first { it.id == secondId }.status)
 
-        // 이전 실행 방은 저장 목록에서 중지됨으로 정리된다
-        val stoppedSecond = engine.sessions.value.first { it.id == secondId }
-        assertEquals(TeamStatus.STOPPED, stoppedSecond.status)
-        assertTrue(stoppedSecond.messages.any { it.content.contains("다른 대화방으로 전환해 협업을 멈췄어요") })
-
-        // 늦게 끝난 이전 코루틴이 새로 연 방 상태를 절대 덮지 않는다
+        // 늦게 끝난 이전 코루틴은 새로 연 방 화면을 덮지 않고, 원래 방(second) 기록에만 끝까지 저장된다
         gate.complete(Unit)
-        delay(250)
+        delay(500)
         assertEquals(first.id, engine.state.value.session?.id)
         assertFalse(engine.state.value.running)
-        assertEquals("새로 연 방의 메시지가 이전 실행의 늦은 갱신으로 늘지 않는다", firstMessageCount, engine.state.value.session?.messages?.size)
+        assertEquals("보고 있는 방의 메시지는 이전 실행의 늦은 갱신으로 늘지 않는다", firstMessageCount, engine.state.value.session?.messages?.size)
+        val doneSecond = engine.sessions.value.first { it.id == secondId }
+        assertEquals("배경에서 끝까지 실행되어야 한다", TeamStatus.DONE, doneSecond.status)
+        assertTrue("원래 방에 최종 결과가 저장된다", doneSecond.messages.any { it.content.contains("최종 결과") })
 
-        // 소스 불변식
+        // 소스 불변식 (1.0.49 — abortRunningForSwitch 제거 · 방별 teamJobs 관리)
         val team = teamSrc()
         val openStart = team.indexOf("fun openSession(id: Long): Boolean")
         val openEnd = team.indexOf("fun newSession()", openStart)
         assertTrue(openStart > 0 && openEnd > openStart)
         val openBody = team.substring(openStart, openEnd)
         assertFalse("openSession 에 실행 중 잠금이 남으면 안 된다", openBody.contains("if (_state.value.running) return false"))
-        assertTrue(openBody.contains("abortRunningForSwitch()"))
+        assertFalse("1.0.49 — 다른 방을 열어도 작업을 취소하지 않는다", openBody.contains("abortRunningForSwitch"))
         val newStart = team.indexOf("fun newSession()")
-        val newEnd = team.indexOf("private fun abortRunningForSwitch()", newStart)
+        val newEnd = team.indexOf("fun deleteSession(", newStart)
         assertTrue(newStart > 0 && newEnd > newStart)
         val newBody = team.substring(newStart, newEnd)
         assertFalse("newSession 에 실행 중 잠금이 남으면 안 된다", newBody.contains("if (_state.value.running) return\n"))
-        assertTrue(newBody.contains("abortRunningForSwitch()"))
-        assertTrue(team.contains("private fun abortRunningForSwitch()"))
-        assertTrue(team.contains("private var activeTeamId: Long = 0L"))
+        assertFalse(newBody.contains("abortRunningForSwitch"))
+        assertFalse("1.0.49 — abortRunningForSwitch 완전 제거", team.contains("abortRunningForSwitch"))
+        assertTrue(team.contains("private val teamJobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()"))
+        assertTrue(team.contains("private val teamTokens = java.util.concurrent.ConcurrentHashMap<Long, Long>()"))
         assertTrue(team.contains("private val runSessionId = ThreadLocal<Long>()"))
         assertTrue(team.contains("runSessionId.asContextElement("))
         assertTrue(team.contains("private fun isStaleRunUpdate(): Boolean"))
-        assertTrue(team.contains("job?.cancel(CancellationException("))
         assertTrue(team.contains("if (isStaleRunUpdate()) return"))
+        assertTrue(team.contains("teamJobs.remove(sid)?.cancel(CancellationException("))
     }
 
     @Test fun newSessionUnlocksDuringRunAndOldCoroutineCannotOverwriteBlankState() = runBlocking {
@@ -167,17 +167,20 @@ class Version148Test {
         assertTrue(engine.state.value.running)
         val runningId = engine.state.value.session!!.id
 
-        // 실행 중에도 잠금 없이 빈 새 자동화 방으로 즉시 전환
+        // 1.0.49 — 실행 중에도 잠금 없이 빈 새 자동화 방으로 즉시 전환되고, 원래 방 작업은 취소되지 않는다
         engine.newSession()
         assertNull(engine.state.value.session)
         assertFalse(engine.state.value.running)
-        assertEquals(TeamStatus.STOPPED, engine.sessions.value.first { it.id == runningId }.status)
+        assertEquals("새 방으로 옮겨도 협업이 중지되면 안 된다", TeamStatus.RUNNING, engine.sessions.value.first { it.id == runningId }.status)
 
-        // 늦게 끝난 이전 코루틴이 빈 새 방 상태를 다시 채우지 않는다
+        // 늦게 끝난 이전 코루틴이 빈 새 방 상태를 다시 채우지 않고, 원래 방 기록에 끝까지 남긴다
         gate.complete(Unit)
-        delay(250)
+        delay(500)
         assertNull(engine.state.value.session)
         assertFalse(engine.state.value.running)
+        val done = engine.sessions.value.first { it.id == runningId }
+        assertEquals(TeamStatus.DONE, done.status)
+        assertTrue("원래 방에 최종 결과가 저장된다", done.messages.any { it.content.contains("최종 결과") })
     }
 
     // ─────────── 2. 사이드바 자동화 대화 ↔ 팀 세션 정확 매칭 ───────────
@@ -430,20 +433,23 @@ class Version148Test {
         assertTrue("문장 수(수십 개)보다 훨씬 적은 큰 청크만 발행해야 한다: ${emitted.size}", emitted.size <= 5)
         emitted.drop(1).dropLast(1).forEach { assertTrue(it.length >= LiveSpeech.BULK_MIN_CHARS) }
 
-        // 엔진: 첫 문장만 즉시 선출발 → 이후는 takeBulkChunk 병합, 스트리밍 끝나면 남은 꼬리 마감
+        // 1.0.49 — 엔진: 스트리밍 중 잘게 끊어 읽던 분할 루프 제거, 응답 완료 후 최종 텍스트를 통째로 1회 say
         val e = agentSrc()
-        assertTrue(e.contains("LiveSpeech.takeSentence(pending)"))
-        assertTrue(e.contains("LiveSpeech.takeBulkChunk(pending)"))
-        assertTrue(e.contains("var firstChunkSent = false"))
-        assertTrue(e.contains("app.speaker.sayAndWait(sent, flush = first)"))
+        assertFalse(e.contains("LiveSpeech.takeSentence(pending)"))
+        assertFalse(e.contains("LiveSpeech.takeBulkChunk(pending)"))
+        assertFalse(e.contains("var firstChunkSent = false"))
+        assertFalse(e.contains("app.speaker.sayAndWait(sent, flush = first)"))
+        assertTrue(e.contains("app.speaker.say(toSpeak, flush = true, onDone = { afterSpeech() })"))
+        assertTrue(e.contains("VoiceTuning.stripForSpeech(speech)"))
         val sr = e.indexOf("private suspend fun streamReply(")
         val srBody = e.substring(sr, e.indexOf("private fun chatSystem(", sr))
-        assertTrue(srBody.contains("if (!firstChunkSent)"))
-        assertTrue(srBody.contains("firstChunkSent = false"))
-        assertTrue(srBody.contains("if (pending.isNotBlank()) { enqueue(pending); pending = \"\"; firstChunkSent = true }"))
+        assertFalse("스트리밍 중 TTS 호출 금지", srBody.contains("speaker.say"))
+        assertFalse(srBody.contains("sayAndWait"))
+        assertTrue(srBody.contains("return StreamedReply(reply, raw.toString())"))
 
         // Speaker: 클라우드 TTS 는 프리패치 큐(생산자 async + 순서 재생기) — 앞 재생이 끝나길 기다리지 않고 다음 조각을 미리 받는다
         val sp = src("src/main/java/com/nexus/agent/voice/Speaker.kt")
+        assertTrue(sp.contains("val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }"))
         assertTrue(sp.contains("suspend fun sayAndWait(text: String, flush: Boolean = true)"))
         val sayAw = sp.indexOf("suspend fun sayAndWait(text: String, flush: Boolean = true)")
         val sayAwBody = sp.substring(sayAw, sp.indexOf("fun stop()", sayAw))
@@ -489,16 +495,25 @@ class Version148Test {
         val stopBody = sp.substring(sp.indexOf("fun stop()"), sp.indexOf("fun stop()") + 400)
         assertTrue(stopBody.contains("_speechStartedAt.value = 0L"))
 
-        // HomeScreen: StreamingBubble 는 배속 반영 말하는 속도로 타이핑, Bubble 은 스트리밍이 끝나도
-        // speaker.speechStartedAt 위치를 이어받아 말하는 속도 그대로 타이핑을 잇는다
+        // 1.0.49 — Speaker 실제 재생 위치 추적 (MediaPlayer.currentPosition/duration · 기기 TTS onRangeStart)
+        assertTrue(sp.contains("private val _spokenChars = MutableStateFlow(0)"))
+        assertTrue(sp.contains("val spokenChars: StateFlow<Int> = _spokenChars"))
+        assertTrue(sp.contains("val speechTotalChars: StateFlow<Int> = _speechTotalChars"))
+        assertTrue(sp.contains("markSpeechStarted()"))
+        assertTrue(sp.contains("mpRef.currentPosition"))
+        assertTrue(sp.contains("mpRef.duration"))
+        assertTrue(sp.contains("override fun onRangeStart("))
+
+        // 1.0.49 — HomeScreen: StreamingBubble·Bubble 모두 speaker.spokenChars 를 화면 본문에 비율 매핑해 따라간다
         val h = homeSrc()
-        assertTrue(h.contains("val speechRate = remember(speechVer) { appCtx?.settings?.speechRate ?: 1f }"))
-        assertTrue(h.contains("LiveSpeech.visibleText(display, true, state.streamSpeechAt, now)"))
-        assertTrue(h.contains("LiveSpeech.visibleText(display, true, state.streamSpeechAt, now, speechRate)"))
-        assertTrue(h.contains("bubbleApp?.speaker?.speechStartedAt"))
-        assertTrue(h.contains("val voiceTyping = allowTyping && freshReply"))
-        assertTrue(h.contains("LiveSpeech.revealChars("))
-        assertTrue(h.contains("displaySource.length, startAt, System.currentTimeMillis(), rate,"))
+        assertTrue(h.contains("val speechStartAt by (appCtx?.speaker?.speechStartedAt"))
+        assertTrue(h.contains("val spokenChars by (appCtx?.speaker?.spokenChars"))
+        assertTrue(h.contains("LiveSpeech.visibleBySpoken(display, spokenChars, speechTotal)"))
+        assertTrue(h.contains("LiveSpeech.mapSpokenToDisplay("))
+        assertTrue(h.contains("internal fun monotonicTyped(current: Int, target: Int, max: Int = Int.MAX_VALUE): Int"))
+        assertTrue(h.contains("LaunchedEffect(item.time)"))
+        assertTrue(h.contains("VOICE_SYNC_WAIT_MS"))
+        assertTrue(h.contains("finishedTyping"))
         // 음성 꺼져 있을 때는 기존 빠른 타자(30ms/글자)
         assertTrue(h.contains("delay(Greetings.REPLY_TYPING_INTERVAL_MS)"))
     }
@@ -599,11 +614,13 @@ class Version148Test {
     @Test fun versionBumpedTo148() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(48, code)
-        assertTrue(props.contains("versionName=1.0.48"))
+        assertEquals(49, code)
+        assertTrue(props.contains("versionName=1.0.49"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.48"))
+        assertTrue(readme.contains("## NOX 1.0.49"))
         assertTrue(readme.contains("Version148Test.kt"))
+        assertTrue(readme.contains("Version149Test.kt"))
         assertTrue(readme.contains("sidebarActiveId"))
         assertTrue(readme.contains("briefingBody"))
     }

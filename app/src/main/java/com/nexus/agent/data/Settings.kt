@@ -318,6 +318,15 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("smart_routing", v).apply(); bump() }
 
     /**
+     * 1.0.49 — ✨ 프롬프트 보조 토글 (기본 켜짐).
+     * 켜 두면 사용자가 적은 요청을 목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 구조화·보강해 AI 에 넘긴다.
+     * 화면 말풍선에는 사용자가 쓴 원문이 그대로 남고, AI 에 보내는 요청만 보강된다.
+     */
+    var promptAssistEnabled: Boolean
+        get() = p.getBoolean("prompt_assist", PROMPT_ASSIST_DEFAULT)
+        set(v) { p.edit().putBoolean("prompt_assist", v).apply(); bump() }
+
+    /**
      * 1.0.36 — 피클식 친구 채팅 UX: 앱이 켜져 있고 45~90초 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다(혼잣말).
      * 설정에서 조용히 끄고 켤 수 있다.
      */
@@ -607,6 +616,8 @@ class Settings(context: Context) {
 
         /** 1.0.36 — 분야별 스마트 모델 자동 배정 (기본 켜짐) */
         const val SMART_ROUTING_DEFAULT = true
+        /** 1.0.49 — ✨ 프롬프트 보조 (목적별 프롬프트 구조화·보강) 기본 켜짐 */
+        const val PROMPT_ASSIST_DEFAULT = true
         /** 1.0.36 — 먼저 말 걸기(혼잣말) 기본 켜짐 */
         const val PROACTIVE_CHAT_DEFAULT = true
 

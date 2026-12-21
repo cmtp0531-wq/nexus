@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +49,12 @@ object FastChatRoute {
     const val DEFAULT_HEDGE_MS = 6_000L
     /** 1.0.48 — 스트리밍 첫 토큰(첫 글자)이 안 나오면 다음 모델을 병렬로 붙이는 시간: 기본 3초 (FAST 2.5초) */
     const val STREAM_FIRST_TOKEN_HEDGE_MS = 3_000L
+    /**
+     * 1.0.49 — 첫 토큰이 나온 뒤 스트리밍 전체를 허용하는 최대 시간(3분).
+     * 첫 토큰 전에는 attemptTimeoutMs 를 적용하고, 첫 토큰 후에는 이 전체 시간까지 넉넉히 받는다.
+     * (긴 답변을 쓰는 도중 짧은 attemptTimeoutMs 로 잘려 반쪽 답이 나오던 버그 수정)
+     */
+    const val STREAM_TOTAL_TIMEOUT_MS = 180_000L
 
     /**
      * 요청된 hedge 가 없을 때 분야별 기본 hedge.
@@ -383,16 +390,36 @@ class ModelRouter(private val app: NexusApp) {
             val p = app.catalog.provider(item.providerId) ?: throw LlmException(ErrType.NO_KEY, "제공업체 없음")
             val effTimeout = if (item.providerId == Providers.LOCAL_ONDEVICE_ID) LocalLlmClient.localTimeout(timeoutMs) else timeoutMs
             val req = build(item)
-            val text = withTimeout(effTimeout) {
+            val first = CompletableDeferred<Unit>()
+            val streamJob = async {
                 app.catalog.clientFor(p).stream(p, app.catalog.keyFor(p.id), item.modelId, req) { delta ->
                     run.acc.append(delta)
                     if (!run.gotFirst) {
                         run.gotFirst = true
+                        runCatching { first.complete(Unit) }
                         events.trySend(StreamEvent.First(run))
                     }
                     run.deltas.trySend(delta)
                 }
             }
+            // ① 1.0.49 — 첫 토큰이 나오기 전까지만 attemptTimeoutMs 적용
+            val firstReady = withTimeoutOrNull(effTimeout) {
+                select<Boolean> {
+                    first.onAwait { true }
+                    streamJob.onAwait { false }
+                }
+            }
+            if (firstReady == null) {
+                streamJob.cancel(CancellationException("첫 토큰 ${effTimeout}ms 초과"))
+                throw LlmException(ErrType.NETWORK, "응답이 ${timeoutMs / 1000}초 넘게 없음")
+            }
+            // ② 1.0.49 — 첫 토큰이 나온 뒤에는 전체 최대 180초(3분)까지 넉넉히 허용.
+            //          중간에 멈추는 것만 LlmClients 의 readTimeout / 유휴 판정이 처리한다.
+            val text = withTimeoutOrNull(FastChatRoute.STREAM_TOTAL_TIMEOUT_MS) { streamJob.await() }
+                ?: run {
+                    streamJob.cancel(CancellationException("스트리밍 전체 초과"))
+                    throw LlmException(ErrType.NETWORK, "긴 응답이 ${FastChatRoute.STREAM_TOTAL_TIMEOUT_MS / 1000}초를 넘어 끊었어요")
+                }
             if (text.isBlank()) throw LlmException(ErrType.EMPTY, "응답이 비어 있음")
             val ms = System.currentTimeMillis() - run.startedAt
             update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
@@ -401,10 +428,12 @@ class ModelRouter(private val app: NexusApp) {
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Result.failure(LlmException(ErrType.NETWORK, "응답이 ${timeoutMs / 1000}초 넘게 없음"))
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: LlmException) {
             Result.failure(e)
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            // 첫 토큰 타임아웃 등으로 이 시도만 취소된 경우 → 실패 결과로 정환
+            Result.failure(LlmException(ErrType.NETWORK, "응답이 ${timeoutMs / 1000}초 넘게 없음"))
         } catch (e: Exception) {
             Result.failure(e)
         }

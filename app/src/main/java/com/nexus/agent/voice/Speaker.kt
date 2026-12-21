@@ -102,6 +102,48 @@ object VoiceTuning {
     const val CALL_TIMEOUT_SEC = 45L
     const val PREFETCH_AHEAD = 2
 
+    /**
+     * 1.0.49 — 통째로 1회 읽기 기준 글자 수.
+     * 이 길이 이하의 답변은 절대 쪼개지 않고 **단 1회 TTS 요청**으로 통째로 받아 읽는다
+     * (잘게 끊어 읽어 토큰·크레딧을 낭비하거나 중간 내용이 사라지는 문제를 없앤다).
+     * 이를 넘는 초대형 답변만 문장 경계에서 이 길이 단위로 안전하게 나눈다.
+     */
+    const val TTS_SINGLE_MAX_CHARS = 1500
+
+    /**
+     * 1.0.49 — TTS 전송용 분할 (순수 Kotlin · 단위 테스트 대상).
+     *  - [maxChars] 이하이면 분할 없이 원문 그대로 **1청크**로 돌려준다 (내용 누락 0%).
+     *  - 초과하면 문장 끝(. ! ? 줄바꿈) 경계에서 최대 [maxChars] 단위로 나누고,
+     *    경계가 없으면 공백 → 그래도 없으면 [maxChars]에서 안전하게 자른다.
+     */
+    fun splitForTts(text: String, maxChars: Int = TTS_SINGLE_MAX_CHARS): List<String> {
+        val t = text.trim()
+        if (t.isEmpty()) return emptyList()
+        if (t.length <= maxChars) return listOf(t)
+        val out = mutableListOf<String>()
+        var rest = t
+        val minBoundary = maxChars / 2
+        while (rest.length > maxChars) {
+            val window = rest.substring(0, maxChars)
+            var cut = -1
+            for (i in window.indices.reversed()) {
+                if (window[i] in ".!?。！？…\n") {
+                    if (i + 1 >= minBoundary) cut = i + 1
+                    break
+                }
+            }
+            if (cut < 0) {
+                val sp = window.lastIndexOf(' ')
+                cut = if (sp >= minBoundary) sp else maxChars
+            }
+            val head = rest.substring(0, cut).trim()
+            if (head.isNotEmpty()) out += head
+            rest = rest.substring(cut).trim()
+        }
+        if (rest.isNotEmpty()) out += rest
+        return out
+    }
+
     private val FAST_CUT_PUNCT = ".!?。！？…,、;:"
 
     /**
@@ -327,6 +369,45 @@ object VoiceTuning {
      */
     private val AUDIO_TAG = Regex("\\[[ \\t]*[a-z_]{3,20}[ \\t]*\\]")
 
+    // ─────────── 1.0.49 — 음성으로 절대 넘어가면 안 되는 태그·수식·장식 기호 ───────────
+    private val MOOD_BLOCK = Regex("(?is)<\\s*mood[^>]*>.*?</\\s*mood\\s*>")
+    private val MOOD_TAG_ANY = Regex("[\\[(（<]\\s*(?:mood|기분)\\s*[:=：][^\\])）>\\n]{0,30}[\\])）>]|<\\s*/?\\s*mood[^>\\n]{0,30}>", RegexOption.IGNORE_CASE)
+    private val REACT_TAG_ANY = Regex("[\\[(（<]\\s*(?:react|리액션|반응)\\s*[:=：]\\s*[^\\])）>\\s]{1,8}\\s*[\\])）>]", RegexOption.IGNORE_CASE)
+    private val MD_LINK = Regex("!?\\[([^\\]\\n]{1,200})\\]\\(\\s*[^)\\s]+(?:\\s+\"[^\"]*\")?\\s*\\)")
+    private val LATEX_BLOCK = Regex("\\$\\$[\\s\\S]*?\\$\\$")
+    private val TABLE_SEP_LINE = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(?:\\|\\s*:?-{2,}:?\\s*)+\\|?\\s*$")
+    private val DECOR_SYMBOLS = Regex("[★☆●○■□◆◇▶▷◀◁※~^]")
+    private val BACKSLASH_CHAR = Regex("\\\\")
+
+    /**
+     * 1.0.49 — TTS 직전 공통 정리: 표정·리액션 태그, 마크다운 링크 URL, LaTeX 블록, 표 구분선·파이프,
+     * 장식 기호와 백슬래시를 제거한다. [urlReplacement] 는 일반 URL 처리(" " = 제거 · "링크" = 대체).
+     * `[tts_script]`·`[/tts_script]` 태그 토큰은 닫히지 않은 열림 태그까지 모두 지운다.
+     */
+    private fun stripSpeechNoise(input: String, urlReplacement: String): String {
+        var s = input
+        s = TTS_SCRIPT_OPEN.replace(s, " ")
+        s = TTS_SCRIPT_CLOSE.replace(s, " ")
+        s = stripRichTags(s)
+        s = MOOD_BLOCK.replace(s, " ")
+        s = MOOD_TAG_ANY.replace(s, " ")
+        s = REACT_TAG_ANY.replace(s, " ")
+        s = MD_LINK.replace(s) { m -> m.groupValues[1] }
+        s = LATEX_BLOCK.replace(s, " ")
+        s = s.replace(Regex("(?s)<!--.*?-->"), " ")
+        s = URL_RE.replace(s, urlReplacement)
+        s = HTML_TAG_RE.replace(s, " ")
+        s = s.lines().filterNot { line ->
+            val t = line.trim()
+            t.isEmpty() || TABLE_SEP_LINE.matches(t) || (t.count { it == '|' } >= 2 && t.all { it in "|-: \t" })
+        }.joinToString("\n")
+        s = s.replace('|', ' ')
+        s = DECOR_SYMBOLS.replace(s, " ")
+        s = BACKSLASH_CHAR.replace(s, " ")
+        s = s.replace(Regex("[{}]+"), " ")
+        return s
+    }
+
     private fun tidyText(s: String): String = s
         .replace(Regex("[ \\t]+"), " ")
         .replace(Regex(" ?\\n ?"), "\n")
@@ -491,18 +572,21 @@ object VoiceTuning {
     private val URL_RE = Regex("https?://\\S+")
     private val CODE_LINE_HINT = Regex("[{};=<>]|=>|\\b(function|const|let|var|return|import|class|public|private|def|if\\s*\\(|for\\s*\\(|while\\s*\\(|console\\.|document\\.|window\\.|addEventListener)\\b")
 
+    /**
+     * 1.0.47 — 음성 읽기 직전 코드 읽기 원천 차단 (순수 Kotlin · 단위 테스트 대상).
+     * 1.0.49 — 표정·리액션 태그(`[mood:...]`·`[react:...]`), `[tts_script]` 태그, 리치 블록, 마크다운 링크 URL,
+     * 표 구분선·파이프, 장식 기호, LaTeX 블록·백슬래시를 TTS 에서 완전히 제거한다.
+     * 200자를 넘는 정상 한국어 문단을 코드로 오인해 통째로 버리던 조건도 제거했다.
+     */
     fun stripForSpeech(text: String): String {
         if (text.isBlank()) return ""
         var s = TTS_SCRIPT_BLOCK.replace(text, " ")
         s = CODE_FENCE_BLOCK.replace(s, " ")
-        s = stripRichTags(s)
-        s = s.replace(Regex("(?s)<!--.*?-->"), " ")
-        s = URL_RE.replace(s, " ")
-        s = HTML_TAG_RE.replace(s, " ")
+        s = stripSpeechNoise(s, " ")
         // 코드 같은 줄(중괄호·세미콜론·함수 선언 등)은 통째로 버린다
         val kept = s.lines().filterNot { line ->
             val t = line.trim()
-            t.isNotEmpty() && (CODE_LINE_HINT.containsMatchIn(t) || t.startsWith("/*") || t.startsWith("//") || t.startsWith("*") || t.length > 200)
+            t.isNotEmpty() && (CODE_LINE_HINT.containsMatchIn(t) || t.startsWith("/*") || t.startsWith("//") || t.startsWith("*"))
         }
         s = kept.joinToString(" ")
         s = s.replace(Regex("[{|}]+"), " ")
@@ -510,10 +594,8 @@ object VoiceTuning {
     }
 
     fun cleanText(text: String, keepAudioTags: Boolean = false): String {
-        var s = TTS_SCRIPT_OPEN.replace(text, " ")
-        s = TTS_SCRIPT_CLOSE.replace(s, " ")
-        // 1.0.39 — {boxstart}·{quiz_mc}·{chart}·{widget} 같은 리치 태그와 내부 HTML 코드를 음성에서 제거
-        s = stripRichTags(s)
+        // 1.0.49 — 표정·리액션 태그·마크다운 링크·표·수식·장식 기호·리치 태그를 음성에서 완전히 제거
+        var s = stripSpeechNoise(text, "링크")
         s = s.replace(Regex("[*#`>_]+"), " ")
         s = s.replace(Regex("https?://\\S+"), "링크")
         if (!keepAudioTags) s = stripAudioTags(s)
@@ -650,6 +732,40 @@ class Speaker(private val app: NexusApp) {
     private val _speechStartedAt = MutableStateFlow(0L)
     val speechStartedAt: StateFlow<Long> = _speechStartedAt
 
+    /**
+     * 1.0.49 — 실제 스피커에서 소리가 나온 위치 기준으로 '지금까지 말한 글자 수'.
+     *  - 클라우드 TTS(MediaPlayer): currentPosition / duration 비율로 33ms 마다 갱신
+     *  - 기기 TTS(TextToSpeech): onRangeStart(start, end) 로 갱신, 미지원 기기는 시간 추정 폴백
+     *  - 오프라인 신경망 TTS: MediaPlayer 비율로 갱신
+     * 발화 세션 종료·stop() 시 0 으로 돌아간다.
+     */
+    private val _spokenChars = MutableStateFlow(0)
+    val spokenChars: StateFlow<Int> = _spokenChars
+
+    /** 1.0.49 — 이번 발화 세션에서 읽는 전체 정제 글자 수 (화면 본문 비율 매핑 기준) */
+    private val _speechTotalChars = MutableStateFlow(0)
+    val speechTotalChars: StateFlow<Int> = _speechTotalChars
+
+    /** 1.0.49 — 실제 첫 소리가 재생되는 바로 그 순간에만 발화 시작 시각 기록 (다운로드·합성 대기 제외) */
+    private fun markSpeechStarted() {
+        if (_speechStartedAt.value <= 0L) _speechStartedAt.value = System.currentTimeMillis()
+    }
+
+    /** 1.0.49 — 발화 세션 종료(마지막 조각 완료·stop) 시 진행 상태 초기화 */
+    private fun resetSpeechProgress() {
+        _speechStartedAt.value = 0L
+        _spokenChars.value = 0
+        _speechTotalChars.value = 0
+    }
+
+    /** 1.0.49 — 기기 TTS 조각 하나의 문자 위치 정보 (onRangeStart·onDone 추적용) */
+    private class DeviceChunk(val base: Int, val len: Int) {
+        @Volatile var rangeSeen: Boolean = false
+        @Volatile var startedAt: Long = 0L
+    }
+    private val deviceChunks = ConcurrentHashMap<String, DeviceChunk>()
+    private var deviceTick: Runnable? = null
+
     private val _listen = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** 대화 모드에서 '다시 들어라' 신호 (화면이 받아서 마이크를 켠다) */
     val listenRequests: SharedFlow<Unit> = _listen
@@ -750,10 +866,40 @@ class Speaker(private val app: NexusApp) {
             if (ttsReady) {
                 tts?.language = Locale.KOREAN
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) { _speaking.value = true }
-                    override fun onDone(utteranceId: String?) { finished(utteranceId) }
+                    override fun onStart(utteranceId: String?) {
+                        _speaking.value = true
+                        // 1.0.49 — 실제 기기 TTS 가 발화를 시작한 바로 그 순간에 기록
+                        val meta = utteranceId?.let { deviceChunks[it] }
+                        if (meta != null) {
+                            meta.rangeSeen = false
+                            meta.startedAt = System.currentTimeMillis()
+                            if (_spokenChars.value < meta.base) _spokenChars.value = meta.base
+                        }
+                        markSpeechStarted()
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        // 1.0.49 — 조각 완료 시 completedChars += chunkLen
+                        val meta = utteranceId?.let { deviceChunks[utteranceId] }
+                        if (meta != null) {
+                            val end = meta.base + meta.len
+                            if (end > _spokenChars.value) _spokenChars.value = end
+                        }
+                        finished(utteranceId)
+                    }
+
+                    override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                        // 1.0.49 — 현재 발화 중인 청크의 completedChars + end 를 즉시 반영
+                        val meta = utteranceId?.let { deviceChunks[it] } ?: return
+                        meta.rangeSeen = true
+                        val pos = meta.base + end
+                        if (pos > _spokenChars.value) _spokenChars.value = pos
+                    }
+
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) { finished(utteranceId) }
+                    override fun onError(utteranceId: String?) {
+                        finished(utteranceId)
+                    }
                 })
                 // 1.0.41 — 초기화되면 한국어 음성 목록을 스캔하고 저장된 기본 목소리(남/여 톤·실제 voice)를 적용한다
                 scanSystemVoices()
@@ -804,10 +950,12 @@ class Speaker(private val app: NexusApp) {
     }
 
     private fun finished(id: String?) {
+        id?.let { deviceChunks.remove(it) }
         queued = (queued - 1).coerceAtLeast(0)
         if (queued == 0) {
+            stopDeviceTick()
             _speaking.value = false
-            _speechStartedAt.value = 0L
+            resetSpeechProgress()
             abandonAudioFocus()
         }
         id?.let { callbacks.remove(it) }?.let { cb -> main.post { cb() } }
@@ -833,29 +981,23 @@ class Speaker(private val app: NexusApp) {
         val t = VoiceTuning.cleanText(strippedForSpeech.ifBlank { VoiceTuning.CODE_ONLY_SPEECH }, keepAudioTags)
         if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
         if (flush) stop()
-        // 1.0.48 — 발화 세션 시작 시각 (이 시각 기준으로 말풍선 타이핑이 말하는 속도와 맞물린다)
-        if (_speechStartedAt.value <= 0L) _speechStartedAt.value = System.currentTimeMillis()
+        // 1.0.49 — 발화 시작 시각은 여기서 찍지 않는다! 실제 첫 소리가 스피커에서 나는 순간
+        //          (playFile 의 MediaPlayer.start() / 기기 TTS onStart)에만 markSpeechStarted() 로 기록한다.
+        //          다운로드·합성 대기(1~3초) 동안 글자가 먼저 흘러가는 싱크 오차를 없앤다.
+        if (flush) {
+            _spokenChars.value = 0
+            _speechTotalChars.value = t.length
+        } else if (_speechTotalChars.value <= 0) {
+            _speechTotalChars.value = t.length
+        }
         // 1.0.36 — 다른 오디오(음악·영상)에 묻히지 않게 말하는 동안 오디오 포커스를 잡는다
         requestAudioFocus()
-        // 1.0.31 — v3 이상(keepAudioTags)일 때는 문장마다 쪼개지 않고 크게 묶어 감정 태그 맥락을 살린다
-        // 1.0.36 — Fish Audio(s3-pro-free)는 생성이 느려 2~3문장(350자)씩 묶어 첫 소리를 빠르게 받는다
-        val fishOn = s.ttsEngine == "fish"
-        val chunks = if (fishOn) {
-            // Fish 는 2~3문장(약 350자)씩 묶어 첫 소리를 빠르게 받는다
-            VoiceTuning.splitSentences(t, maxLen = FishTuning.MAX_CHUNK_CHARS, merge = true).ifEmpty { listOf(t) }
-        } else {
-            VoiceTuning.splitSentences(
-                t,
-                maxLen = if (keepAudioTags) VoiceTuning.AUDIO_TAG_CHUNK_CHARS else VoiceTuning.MAX_CHUNK_CHARS,
-                merge = keepAudioTags,
-            ).ifEmpty { listOf(t) }
-        }
+        // 1.0.49 — 통째로 1회 읽기: 1,500자 이하 답변은 분할 없이 단 1청크(1회 TTS 요청)로 보낸다.
+        //          토큰·크레딧 낭비와 중간 내용 누락을 막고, 1,500자 초과 초대형 답변만 문장 경계로 나눈다.
+        val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }
         when {
             useEleven -> {
-                // 1.0.37 — 첫 문장 프리패치: 첫 조각을 70자 안팎으로 짧게 잘라 1~2초 안에 첫 소리가 나오게 하고
-                //           나머지는 재생되는 동안 백그라운드 async 로 미리 내려받는다
-                val fastChunks = VoiceTuning.splitFirstFast(chunks)
-                speakEleven(fastChunks, key!!, s.elevenVoiceId, model, onDone)
+                speakEleven(chunks, key!!, s.elevenVoiceId, model, onDone)
             }
             s.ttsEngine == "fish" -> {
                 if (!offline && !fishKey.isNullOrBlank()) {
@@ -906,9 +1048,8 @@ class Speaker(private val app: NexusApp) {
      *  - 합성이 끝나면 파일을 지우고, 실패하면 기기 `TextToSpeech` 로 조용히 폴백한다.
      */
     private fun speakNeuralChunks(chunks: List<String>, onDone: (() -> Unit)?) {
-        // 1.0.44 — 첫 조각을 45자 안팎으로 잘라 첫 합성·재생을 앞당긴다
-        val fast = VoiceTuning.splitFirstFast(chunks.filter { it.isNotBlank() })
-        val sub = fast.flatMap { c -> if (c.length > 3500) c.chunked(3500) else listOf(c) }
+        // 1.0.49 — 잘게 쪼개지 않고 통째로(최대 1,500자) 합성·재생한다 (내용 누락·토큰 낭비 제거)
+        val sub = chunks.filter { it.isNotBlank() }.flatMap { c -> if (c.length > 3500) c.chunked(3500) else listOf(c) }
         if (sub.isEmpty()) { onDone?.invoke(); return }
         val speakerId = app.settings.offlineSpeakerId
         val speed = app.settings.speechRate
@@ -917,7 +1058,10 @@ class Speaker(private val app: NexusApp) {
             try {
                 requestAudioFocus()
                 _speaking.value = true
+                var completedChars = 0
                 coroutineScope {
+                    _speechTotalChars.value = sub.sumOf { it.length }
+                    _spokenChars.value = 0
                     val synth = arrayOfNulls<Deferred<File?>>(sub.size)
                     fun startSynth(i: Int) {
                         if (i !in sub.indices || synth[i] != null) return
@@ -940,14 +1084,18 @@ class Speaker(private val app: NexusApp) {
                         files += f
                         played++
                         lastPlayed = i
+                        // 1.0.49 — 이 조각이 담당하는 글자 수·앞까지 누적 글자 수를 넘겨 실제 재생 위치로 동기화
+                        playChunkChars = sub[i].length
+                        playBaseChars = completedChars
                         // 합성 단계에서 speed 를 이미 반영했으므로 재생 배속은 1배속으로 둔다 (이중 가속 방지)
                         playFile(f, isLast = i == sub.lastIndex, speed = 1f)
+                        completedChars += sub[i].length
                     }
                     if (played == 0) throw IllegalStateException("오프라인 신경망 TTS 빈 응답")
                     if (lastPlayed != sub.lastIndex) {
                         delay(VoiceTuning.TAIL_DELAY_MS)
                         _speaking.value = false
-                        _speechStartedAt.value = 0L
+                        resetSpeechProgress()
                         abandonAudioFocus()
                     }
                 }
@@ -963,6 +1111,36 @@ class Speaker(private val app: NexusApp) {
             }
         }
         cloudJob = job
+    }
+
+    /** 1.0.49 — onRangeStart 를 지원하지 않는 기기 TTS 폴백: 청크 시작 시각부터 말한 글자 수를 추정해 갱신 */
+    private fun startDeviceTick() {
+        stopDeviceTick()
+        val r = object : Runnable {
+            override fun run() {
+                if (queued <= 0 || _speechStartedAt.value <= 0L) return
+                val now = System.currentTimeMillis()
+                var best: DeviceChunk? = null
+                for (m in deviceChunks.values) {
+                    if (m.startedAt > 0L && !m.rangeSeen && (best == null || m.base >= best!!.base)) best = m
+                }
+                val m = best
+                if (m != null) {
+                    val rate = runCatching { app.settings.speechRate }.getOrDefault(1f).coerceIn(0.5f, 2f)
+                    val est = m.base + ((now - m.startedAt) / 1000f * LiveSpeech.CHARS_PER_SECOND * rate).toInt()
+                    val capped = est.coerceAtMost(m.base + m.len)
+                    if (capped > _spokenChars.value) _spokenChars.value = capped
+                }
+                main.postDelayed(this, 50L)
+            }
+        }
+        deviceTick = r
+        main.postDelayed(r, 50L)
+    }
+
+    private fun stopDeviceTick() {
+        deviceTick?.let { main.removeCallbacks(it) }
+        deviceTick = null
     }
 
     /** 문장마다 첫 문장은 QUEUE_FLUSH, 다음 문장은 QUEUE_ADD 로 이어 읽어 첫 소리까지의 대기를 줄인다. */
@@ -982,11 +1160,18 @@ class Speaker(private val app: NexusApp) {
         applySystemVoice()
         tts?.setSpeechRate(app.settings.speechRate)
         queued = sub.size
+        deviceChunks.clear()
+        _speechTotalChars.value = sub.sumOf { it.length }
+        _spokenChars.value = 0
+        var base = 0
         sub.forEachIndexed { idx, piece ->
             val isLast = idx == sub.lastIndex
             val uid = if (isLast) lastId else "${id}_$idx"
+            deviceChunks[uid] = DeviceChunk(base, piece.length)
+            base += piece.length
             tts?.speak(piece, if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, uid)
         }
+        startDeviceTick()
         _speaking.value = true
     }
 
@@ -1024,6 +1209,8 @@ class Speaker(private val app: NexusApp) {
             val files = mutableListOf<File>()
             try {
                 coroutineScope {
+                    _speechTotalChars.value = chunks.sumOf { it.length }
+                    _spokenChars.value = 0
                     val pending = arrayOfNulls<Deferred<T>>(chunks.size)
                     fun start(i: Int) {
                         if (i !in chunks.indices || pending[i] != null) return
@@ -1033,6 +1220,7 @@ class Speaker(private val app: NexusApp) {
                     start(0)
                     var played = 0
                     var lastPlayed = -1
+                    var completedChars = 0
                     for (i in chunks.indices) {
                         val result = pending[i]!!.await()
                         // 1.0.44 — 첫 조각이 오면 다음 조각들을 백그라운드로 병렬 프리패치한다
@@ -1042,14 +1230,18 @@ class Speaker(private val app: NexusApp) {
                         files += f
                         played++
                         lastPlayed = i
+                        // 1.0.49 — 이 조각 글자 수와 앞까지 누적 글자 수를 넘겨 재생 위치와 글자를 일치시킨다
+                        playChunkChars = chunks[i].length
+                        playBaseChars = completedChars
                         playFile(f, isLast = i == chunks.lastIndex, speed = speed)
+                        completedChars += chunks[i].length
                         if (i == chunks.lastIndex) _speaking.value = false
                     }
                     if (played == 0) throw IllegalStateException("$engine 빈 응답")
                     if (lastPlayed != chunks.lastIndex) {
                         delay(VoiceTuning.TAIL_DELAY_MS)
                         _speaking.value = false
-                        _speechStartedAt.value = 0L
+                        resetSpeechProgress()
                         abandonAudioFocus()
                     }
                 }
@@ -1105,8 +1297,8 @@ class Speaker(private val app: NexusApp) {
 
     /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장들을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
     private fun speakTypecast(chunksIn: List<String>, key: String, onDone: (() -> Unit)?) {
-        // 1.0.44 — 첫 문장(45자 안팎) 초고속 프리패치 + 이후 조각 병렬 프리패치
-        val chunks = VoiceTuning.splitFirstFast(chunksIn)
+        // 1.0.49 — 잘게 쪼개지 않고 통째로(1,500자 이하 1청크) 보낸다
+        val chunks = chunksIn.filter { it.isNotBlank() }
         val s = app.settings
         val voiceId = s.typecastVoiceId
         val model = s.typecastModel
@@ -1146,8 +1338,8 @@ class Speaker(private val app: NexusApp) {
 
     /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장들을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
     private fun speakFish(chunksIn: List<String>, key: String, voiceId: String, model: String, onDone: (() -> Unit)?) {
-        // 1.0.44 — 첫 문장(45자 안팎) 초고속 프리패치 + 이후 조각 병렬 프리패치
-        val chunks = VoiceTuning.splitFirstFast(chunksIn)
+        // 1.0.49 — 잘게 쪼개지 않고 통째로(1,500자 이하 1청크) 보낸다
+        val chunks = chunksIn.filter { it.isNotBlank() }
         speakCloudPipeline(
             engine = "Fish Audio",
             chunks = chunks,
@@ -1169,16 +1361,29 @@ class Speaker(private val app: NexusApp) {
      *    기다렸다가 speaking=false · resume 한다. 재생 완료 직후 재듣기로 넘어가며 오디오 포커스 전환·
      *    마이크 비프음이 끝 음절을 덮어 잘리는 문제를 막는다.
      */
+    /** 1.0.49 — 다음 playFile 이 담당할 글자 수·앞까지 누적 글자 수 (파이프라인이 재생 직전에 채운다) */
+    @Volatile private var playChunkChars = 0
+    @Volatile private var playBaseChars = 0
+
     private suspend fun playFile(f: File, isLast: Boolean, speed: Float = 1f) = suspendCancellableCoroutine<Unit> { cont ->
+        val chunkChars = playChunkChars
+        val baseChars = playBaseChars
         var finishRunnable: Runnable? = null
+        var pollRunnable: Runnable? = null
+        fun stopPoll() { pollRunnable?.let { main.removeCallbacks(it) }; pollRunnable = null }
         // 재생 완료 → (마지막 조각이면 여유 대기) → speaking=false 및 다음 단계 resume
         fun finish() {
             val done = Runnable {
                 finishRunnable = null
+                stopPoll()
                 if (isLast) _speaking.value = false
                 if (isLast) {
-                    _speechStartedAt.value = 0L
+                    // 1.0.49 — 발화가 완전히 끝나면 진행 상태를 0 으로 되돌린다 (말풍선은 이 시점에 전체를 표시)
+                    resetSpeechProgress()
                     abandonAudioFocus()
+                } else if (chunkChars > 0) {
+                    val end = baseChars + chunkChars
+                    if (end > _spokenChars.value) _spokenChars.value = end
                 }
                 if (cont.isActive) cont.resume(Unit)
             }
@@ -1190,12 +1395,13 @@ class Speaker(private val app: NexusApp) {
             runCatching {
                 requestAudioFocus()
                 player?.release()
-                player = MediaPlayer().apply {
+                val mp = MediaPlayer().apply {
                     setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     setDataSource(f.absolutePath)
                     setOnCompletionListener { finish() }
                     setOnErrorListener { _, _, _ ->
-                        if (isLast) { _speaking.value = false; _speechStartedAt.value = 0L }
+                        stopPoll()
+                        if (isLast) { _speaking.value = false; resetSpeechProgress() }
                         abandonAudioFocus()
                         if (cont.isActive) cont.resume(Unit)
                         true
@@ -1203,17 +1409,41 @@ class Speaker(private val app: NexusApp) {
                     prepare()
                     _speaking.value = true
                     start()
+                    // 1.0.49 — 실제 소리가 스피커에서 나온 바로 이 순간에 발화 시작 시각 기록
+                    markSpeechStarted()
+                    if (chunkChars > 0) {
+                        if (_spokenChars.value < baseChars) _spokenChars.value = baseChars
+                        val mpRef = this
+                        // 1.0.49 — 33ms 간격으로 MediaPlayer.currentPosition / duration 비율을 읽어 실제 말한 글자 수 갱신
+                        val poll = object : Runnable {
+                            override fun run() {
+                                if (!cont.isActive || player !== mpRef) return
+                                val dur = runCatching { mpRef.duration }.getOrDefault(0)
+                                val pos = runCatching { mpRef.currentPosition }.getOrDefault(0)
+                                if (dur > 0) {
+                                    val ratio = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                    val target = baseChars + (chunkChars * ratio).toInt()
+                                    if (target > _spokenChars.value) _spokenChars.value = target
+                                }
+                                main.postDelayed(this, 33L)
+                            }
+                        }
+                        pollRunnable = poll
+                        main.postDelayed(poll, 33L)
+                    }
                     // 1.0.31 — 일부 삼성/안드로이드 기기에서는 prepare() 뒤 start() 전에 playbackParams 를 넣으면
                     // 무시되거나 IllegalStateException 이 나므로 start() 직후에 적용한다 (기기 호환성 보호를 위해 runCatching)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(speed - 1f) > 0.01f) {
                         runCatching { playbackParams = playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
                     }
                 }
+                player = mp
             }.onFailure {
                 finishRunnable?.let { main.removeCallbacks(it) }
                 finishRunnable = null
+                stopPoll()
                 _speaking.value = false
-                if (isLast) _speechStartedAt.value = 0L
+                if (isLast) resetSpeechProgress()
                 abandonAudioFocus()
                 if (cont.isActive) cont.resume(Unit)
             }
@@ -1223,10 +1453,11 @@ class Speaker(private val app: NexusApp) {
                 // 예약해 둔 마지막 조각 여유 대기 콜백도 함께 정리한다
                 finishRunnable?.let { main.removeCallbacks(it) }
                 finishRunnable = null
+                stopPoll()
                 runCatching { player?.stop(); player?.release() }
                 player = null
                 _speaking.value = false
-                if (isLast) _speechStartedAt.value = 0L
+                if (isLast) resetSpeechProgress()
             }
         }
     }
@@ -1291,7 +1522,7 @@ class Speaker(private val app: NexusApp) {
     /** 1.0.48 — 발화 세션 종료: 재생·프리패치 큐가 모두 비었을 때 말하기 상태와 발화 기준 시각을 정리한다 */
     private fun finishLiveSession() {
         _speaking.value = false
-        _speechStartedAt.value = 0L
+        resetSpeechProgress()
         abandonAudioFocus()
     }
 
@@ -1404,6 +1635,8 @@ class Speaker(private val app: NexusApp) {
                 continue
             }
             _speaking.value = true
+            playChunkChars = 0
+            playBaseChars = 0
             playFile(f, isLast = false, speed = item.speed)
             liveFiles.remove(f)
             runCatching { f.delete() }
@@ -1427,7 +1660,7 @@ class Speaker(private val app: NexusApp) {
         }
         // 1.0.48 — 새 스트림의 첫 조각이면 이전 발화를 끊고 새 프리패치 파이프라인을 시작한다
         if (flush) stop()
-        if (_speechStartedAt.value <= 0L) _speechStartedAt.value = System.currentTimeMillis()
+        // 1.0.49 — 발화 시작 시각은 실제 재생이 시작될 때(playFile/onStart)에만 기록한다
         val piece = LivePiece(text)
         livePending.incrementAndGet()
         ensureLivePipeline().send(piece)
@@ -1439,6 +1672,12 @@ class Speaker(private val app: NexusApp) {
         cloudJob = null
         stopLivePipeline()
         _speechStartedAt.value = 0L
+        _spokenChars.value = 0
+        _speechTotalChars.value = 0
+        stopDeviceTick()
+        deviceChunks.clear()
+        playChunkChars = 0
+        playBaseChars = 0
         main.post {
             runCatching { player?.stop() }
             player?.release(); player = null

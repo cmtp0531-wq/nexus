@@ -19,6 +19,22 @@ enum class IntentKind(val label: String) {
     UNKNOWN("미정"),
 }
 
+/**
+ * 1.0.49 — 2단계 협업 라우팅의 목적 분류.
+ *  - [CHAT]: 가장 빠른 FAST 모델로 1~3문장 즉답
+ *  - [RESEARCH]: 웹 검색 + 자료조사 특화 모델 + 4단 상세 보고서 형식
+ *  - [CODING]: 실행 가능한 완결형 아티팩트
+ *  - [WRITING]: 톤·구조를 갖춘 글쓰기
+ *  - [LEARNING]: 소크라테스식 단계별 학습 코치
+ */
+enum class PromptPurpose(val key: String, val label: String) {
+    CHAT("chat", "일반 대화"),
+    RESEARCH("research", "자료조사·리서치"),
+    CODING("coding", "코딩·제작"),
+    WRITING("writing", "글쓰기"),
+    LEARNING("learning", "학습"),
+}
+
 /** 분류기 응답(JSON/한 단어)을 IntentKind 로 바꾼다 */
 object FastIntentRouter {
 
@@ -82,6 +98,42 @@ object FastIntentRouter {
         if (workWords.any { low.contains(it) }) return IntentKind.WORK
         if (g.endsWith("?")) return IntentKind.WORK
         return if (g.length <= 20) IntentKind.SMALL_TALK else IntentKind.UNKNOWN
+    }
+
+    // ─────────── 1.0.49 — 목적별 초고속 로컬 분류 (0ms) ───────────
+    private val researchCues = listOf(
+        "조사", "리서치", "research", "분석", "비교", "통계", "자료", "트렌드", "현황", "전망", "원인", "영향",
+        "사례", "근거", "출처", "심층", "자세히", "깊게", "알아봐", "찾아봐", "검색해", "최신", "뉴스", "동향",
+        "장단점", "리스크", "전략", "벤치마크", "시장", "산업", "정책", "이슈", "논문", "자료조사", "인사이트",
+    )
+    private val learningCues = listOf(
+        "가르쳐", "학습", "공부", "원리", "개념", "문제 풀", "풀이", "힌트", "단계별로", "퀴즈", "복습", "암기", "시험 대비", "소크라테스",
+    )
+    private val writingCues = listOf(
+        "글 써", "글써", "써줘", "써 줘", "작성해", "에세이", "독후감", "감상문", "기사", "대본", "시나리오", "편지", "메일", "자기소개서", "소설", "블로그", "발표문", "연설", "첨삭", "다듬어",
+    )
+
+    /**
+     * 1.0.49 — 초고속 목적 판별 (규칙 기반 0ms · 순수 Kotlin · 단위 테스트 대상).
+     * [abilities] 에 명시적으로 켜진 능력이 있으면 그 목적을 최우선한다.
+     */
+    fun classifyPurpose(text: String, abilities: Set<String> = emptySet(), intent: IntentKind? = null): PromptPurpose {
+        val g = text.trim()
+        if (g.isEmpty()) return PromptPurpose.CHAT
+        val low = g.lowercase()
+        val ab = abilities.map { it.trim().lowercase() }.toSet()
+        if (ab.any { it in setOf("research", "deep", "search", "심층리서치", "검색") }) return PromptPurpose.RESEARCH
+        if (ab.any { it in setOf("coding", "code", "코딩") }) return PromptPurpose.CODING
+        if (ab.any { it in setOf("writing", "글쓰기") }) return PromptPurpose.WRITING
+        if (ab.any { it in setOf("learning", "학습") }) return PromptPurpose.LEARNING
+        if (g.contains("```") || Regex("(?i)<(html|!doctype|div|canvas|script)\\b").containsMatchIn(g)) return PromptPurpose.CODING
+        val r = intent ?: classifyByRules(g)
+        if (r == IntentKind.CODING) return PromptPurpose.CODING
+        // 강한 자료조사 신호 (단순 인사·짧은 잡담에는 오탐되지 않게)
+        if (researchCues.any { low.contains(it) }) return PromptPurpose.RESEARCH
+        if (learningCues.any { low.contains(it) }) return PromptPurpose.LEARNING
+        if (r == IntentKind.WRITING || writingCues.any { low.contains(it) }) return PromptPurpose.WRITING
+        return PromptPurpose.CHAT
     }
 
     /** 분류기가 돌려준 짧은 응답을 IntentKind 로 해석한다 */

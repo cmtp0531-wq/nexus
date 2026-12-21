@@ -141,12 +141,9 @@ class Version129Test {
         val engine = File("src/main/java/com/nexus/agent/agent/AgentEngine.kt").readText()
         assertFalse(engine.contains("clean.take(if (app.voiceCallActive) 400 else 600)"))
         assertFalse(engine.contains("answer.take(if (app.voiceCallActive) 400 else 600)"))
-        // 1.0.29 — 말할 글은 화면 본문이 아니라 음성 대본(speech)을 문장 경계에서 550자 안으로 자른다
-        assertTrue(
-            engine.contains(
-                "VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600)"
-            )
-        )
+        // 1.0.49 — 통화 중에만 550자 문장 경계 자르기, 일반 답변은 최종 텍스트 전체를 통째로 1회 읽는다 (600자 잘림 제거)
+        assertTrue(engine.contains("VoiceTuning.trimForSpeech(speechText, VoiceTuning.VOICE_CALL_MAX_CHARS) else speechText"))
+        assertFalse(engine.contains("VoiceTuning.VOICE_CALL_MAX_CHARS else 600"))
         assertFalse(engine.contains("VoiceTuning.trimForSpeech(clean,"))
         assertFalse(engine.contains("VoiceTuning.trimForSpeech(answer,"))
     }
@@ -424,7 +421,9 @@ class Version129Test {
         // 음성은 대본(speech)을 읽는다
         assertTrue(engine.contains("val speech = parts.ttsScript.ifBlank { display }"))
         assertTrue(engine.contains("val speech = parts.ttsScript.ifBlank { answer }"))
-        assertTrue(engine.contains("VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600)"))
+        assertTrue(engine.contains("val speechText = VoiceTuning.stripForSpeech(speech)"))
+        assertTrue(engine.contains("if (app.voiceCallActive) VoiceTuning.trimForSpeech(speechText, VoiceTuning.VOICE_CALL_MAX_CHARS) else speechText"))
+        assertFalse(engine.contains("VoiceTuning.VOICE_CALL_MAX_CHARS else 600"))
         assertFalse(engine.contains("VoiceTuning.trimForSpeech(clean, if (app.voiceCallActive)"))
         // 채팅·검색·깊게 생각하기 시스템 프롬프트에 tts_script 지시 포함
         assertTrue(engine.contains("Prompt.chatMoodInstruction() + voice + \"\\n\\n\" + ttsScript()"))

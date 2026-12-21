@@ -1,5 +1,8 @@
 package com.nexus.agent.agent
 
+import com.nexus.agent.ai.FastIntentRouter
+import com.nexus.agent.ai.IntentKind
+import com.nexus.agent.ai.PromptPurpose
 import com.nexus.agent.ui.Mood
 import org.json.JSONArray
 import org.json.JSONObject
@@ -640,6 +643,71 @@ $RICH_FORMAT_GUIDE
     /** 1.0.43 — 표정·기분 태그가 말풍선에 새어 나오지 않도록 방어적으로 한 번 더 지운다 */
     fun stripMoodTags(text: String): String = extractMoodTag(text).first
 
+    // ─────────── 1.0.49 — ✨ 프롬프트 보조 + 목적별 프롬프트·출력 형식 차별화 ───────────
+
+    /** ✨ 프롬프트 보조 토글 이름 (설정·`+` 시트 공통) */
+    const val PROMPT_ASSIST_LABEL = "✨ 프롬프트 보조"
+
+    /**
+     * 1.0.49 — 자료조사·심층리서치 보고서 형식 강제 지침.
+     * 단순 짧은 답을 금지하고 ① 핵심 요약 ② 배경 및 상세 분석(수치·근거·비교표 {chart}/|---|)
+     * ③ 장단점·리스크 ④ 출처 링크 & 결론 4단 구조를 반드시 포함하게 한다.
+     */
+    val RESEARCH_REPORT_GUIDE = """
+# 자료조사·심층리서치 보고서 형식 (반드시 지켜라)
+절대 짧은 요약 몇 줄로 끝내지 마라. 아래 4단 구조의 디테일한 보고서로 작성하라:
+1. **핵심 요약** — 가장 중요한 결론을 3~5개의 불릿으로 먼저 제시.
+2. **배경 및 상세 분석** — 구체적인 수치·근거·사례·인용을 충분히 담고, 비교가 있으면 마크다운 표(`| 항목 | A | B |` 와 `| --- | --- | --- |` 구분선) 또는 `{chart:bar|line|pie:제목}라벨:값 | 라벨:값{/chart}` 를 반드시 1개 이상 포함하라.
+3. **장단점·리스크** — 한계, 반론, 주의점, 조건별 차이를 구분해 설명.
+4. **출처 및 결론** — [1][2] 출처 번호와 링크, 최종 결론과 권장 행동을 제시.
+요청 분량에 맞게 깊고 풍부하게 쓰고 생략하지 마라.
+    """.trimIndent()
+
+    /** 1.0.49 — 일반 대화: 군더더기 없는 1~3문장 초고속 답변 */
+    val FAST_CHAT_GUIDE =
+        "# 일반 대화\n군더더기 서론·반복·불필요한 목록 없이 핵심만 1~3문장으로 즉시 답하라. 짧은 질문이면 답도 짧게, 자연스러운 구어체로."
+
+    /** 1.0.49 — 코딩: 실행 가능한 완결형 아티팩트 + 상세 구현 */
+    val CODING_OUTPUT_GUIDE =
+        "# 코딩 출력\n요구사항을 빠짐없이 구현한 **실행 가능한 완결형 HTML/CSS/JS 단일 아티팩트**(언어가 지정되면 그 언어)를 코드 블록으로 제공하고, 핵심 구현·조작 방법을 간단히 설명하라."
+
+    /** 1.0.49 — 글쓰기: 목적·독자·톤에 맞는 도입–본론–결론 차별화 */
+    val WRITING_STYLE_GUIDE =
+        "# 글쓰기\n요청한 글의 목적·독자·톤에 맞춰 도입부(흥미 유발)–본론(구체적 근거·예시)–결론(정리·제안)의 구조와 문체를 뚜렷하게 차별화해 완성해 써라."
+
+    /** 1.0.49 — 학습: 소크라테스식 단계별 질문으로 이끄는 학습 코치 */
+    val LEARNING_SOCRATIC_GUIDE =
+        "# 학습 코치\n답을 바로 주지 말고 2~3단계 로드맵과 단계별 질문·힌트를 던져 학습자가 스스로 이해하고 풀도록 소크라테스식으로 이끌어라."
+
+    /** 목적에 맞는 시스템 지침 */
+    fun purposeGuide(purpose: PromptPurpose): String = when (purpose) {
+        PromptPurpose.RESEARCH -> RESEARCH_REPORT_GUIDE
+        PromptPurpose.CHAT -> FAST_CHAT_GUIDE
+        PromptPurpose.CODING -> CODING_OUTPUT_GUIDE
+        PromptPurpose.WRITING -> WRITING_STYLE_GUIDE
+        PromptPurpose.LEARNING -> LEARNING_SOCRATIC_GUIDE
+    }
+
+    /**
+     * 1.0.49 — ✨ 프롬프트 보조: 사용자 원문을 목적에 맞게 내부적으로 구조화·보강한다.
+     * 화면 말풍선·기록에는 사용자 원문이 그대로 남고, AI 에 보내는 요청에만 적용된다.
+     * 목적이 다르면 지침·출력 형식이 확연히 달라진다
+     * (자료조사는 4단 상세 보고서 · 일반 대화는 1~3문장 · 코딩은 완결형 아티팩트 · 글쓰기는 톤/구조 · 학습은 소크라테스식 질문).
+     */
+    fun enrichUserPrompt(rawText: String, intent: IntentKind, abilities: Set<String> = emptySet()): String {
+        val raw = rawText.trim()
+        if (raw.isEmpty()) return raw
+        val purpose = FastIntentRouter.classifyPurpose(raw, abilities, intent)
+        return buildString {
+            append("[요청 목적: ").append(purpose.label).append(" · 프롬프트 보조 켬]\n")
+            append(purposeGuide(purpose)).append("\n\n")
+            if (purpose == PromptPurpose.RESEARCH) {
+                append("위 보고서 형식과 4단 구조를 반드시 지켜 답하라.\n\n")
+            }
+            append("# 사용자 요청\n").append(raw)
+        }
+    }
+
     // ── 1.0.43 — AI 이모지 리액션 [react:😂] — 짧은 반응에는 긴 답장 대신 이모지 반응만 붙인다 ──
 
     private val reactTag = Regex("""[\[(（<]\s*(?:react|리액션|반응)\s*[:=：]\s*([^\]\s)）>]{1,8})\s*[\])）>]""", RegexOption.IGNORE_CASE)
@@ -779,14 +847,15 @@ $RICH_FORMAT_GUIDE
     object ModeTuning {
         val GENERAL = GenParams(0.7, 8192)
         val CODING = GenParams(0.25, 16384)
-        val LEARNING = GenParams(0.45, 4096)
+        // 1.0.49 — 학습·검색 스트리밍도 긴 답변이 중간에 잘리지 않도록 8,192 이상 확보
+        val LEARNING = GenParams(0.45, 8192)
         val WRITING = GenParams(0.8, 8192)
-        val SEARCH = GenParams(0.35, 4096)
+        val SEARCH = GenParams(0.35, 8192)
         val DEEP = GenParams(0.35, 8192)
         val CRITIC = GenParams(0.2, 2048)
         val ARCHITECT = GenParams(0.3, 1800)
 
-        /** 모드 이름으로 temperature·maxTokens 를 돌려준다 (코딩 0.25/16384, 학습 0.45/4096, 글쓰기 0.8/8192, 검색 0.35/4096) */
+        /** 모드 이름으로 temperature·maxTokens 를 돌려준다 (코딩 0.25/16384, 학습 0.45/8192, 글쓰기 0.8/8192, 검색 0.35/8192) */
         fun forMode(mode: String): GenParams = when (mode.trim().lowercase()) {
             "coding" -> CODING
             "learning" -> LEARNING

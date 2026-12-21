@@ -405,7 +405,7 @@ class Version142Test {
         val writing = e.substring(e.indexOf("private suspend fun runWriting("), e.indexOf("private fun cameraFrameInstruction"))
         assertTrue(writing.contains("CapabilityCombo.needsEvidence(plan, \"writing\")"))
         assertTrue(writing.contains("CapabilityCombo.extraSystem(plan, \"writing\")"))
-        assertTrue(writing.contains("Prompt.writingUser(goal, conversationContext) + brief.userBlock()"))
+        assertTrue(writing.contains("Prompt.writingUser(aiGoal(goal), conversationContext) + brief.userBlock()"))
         assertTrue(writing.contains("append(comboExtra)"))
         assertTrue(writing.contains("sources = if (status == \"done\") briefSources else emptyList()"))
 
