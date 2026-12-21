@@ -87,6 +87,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -132,9 +133,11 @@ import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.GeneratedFileAttachment
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Prompt
+import com.nexus.agent.agent.ReadReceipts
 import com.nexus.agent.agent.Role
 import com.nexus.agent.agent.WebAnswer
 import com.nexus.agent.agent.WebSource
+import com.nexus.agent.ai.OfflineChatPolicy
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.agent.VideoChat
 import com.nexus.agent.agent.VideoRouting
@@ -308,6 +311,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val gems by app.gems.items.collectAsState()
     val activeGemId = sessions.firstOrNull { it.id == activeSessionId }?.gemId
     val activeGem = remember(gems, activeGemId) { gems.firstOrNull { it.id == activeGemId } }
+    // 1.0.45 — 지금 보고 있는 대화방이 로컬 AI 전용(오프라인) 대화방인지
+    val activeLocalOnly = remember(sessions, activeSessionId) { sessions.firstOrNull { it.id == activeSessionId }?.isLocalOnly == true }
     val connected by NexusAccessibilityService.connected.collectAsState()
     val activeModel by app.router.active.collectAsState()
     val listening by activity.listening
@@ -428,6 +433,17 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
         app.agent.newSession()
     }
 
+    // 1.0.45 — 오프라인 안내에서 [로컬 AI 새 채팅으로 전환]: 실패한 메시지를 새 로컬 AI 대화방 입력창에 담아 준다
+    fun switchToLocalChat() {
+        if (state.running) return
+        val failedText = chat.lastOrNull { it.sendFailed }?.text.orEmpty()
+        if (app.agent.newLocalChat()) {
+            replyTarget = null
+            attachments = emptyList()
+            input = failedText
+        }
+    }
+
     // 1.0.38 — 사이드바는 [NexusRoot] 최상위 푸시 분할 레이아웃이 그린다. 홈은 자기 콘텐츠만 채운다.
     Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -487,6 +503,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         onSelectGem = { gemId -> app.agent.setActiveGem(gemId) },
                         replyTarget = replyTarget,
                         onReplyChange = { replyTarget = it },
+                        localOnly = activeLocalOnly,
+                        onSwitchLocal = { switchToLocalChat() },
                     )
                 }
             }
@@ -606,6 +624,8 @@ private fun ChatColumn(
     onSelectGem: (String?) -> Unit,
     replyTarget: ChatItem? = null,
     onReplyChange: (ChatItem?) -> Unit = {},
+    localOnly: Boolean = false,
+    onSwitchLocal: () -> Unit = {},
 ) {
     val app = activity.app
     // 1.0.41 — 대화방 전환·새 대화 때 이전 방의 스크롤 상태가 남지 않도록 세션별로 완전히 격리한다
@@ -625,6 +645,25 @@ private fun ChatColumn(
     Column(Modifier.fillMaxSize()) {
         // 1.0.25 — 채팅 상단 헤더: 현재 활성 에이전트 이름 배지 (클릭하면 전환·해제)
         GemHeaderRow(gems = gems, activeGem = activeGem, running = state.running, onSelect = onSelectGem, onManage = { go(Screen.AGENT) })
+        // 1.0.45 — 로컬 AI 전용(오프라인) 대화방 배지
+        if (localOnly) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Cyan.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.CLOUD, NexusColors.Cyan, size = 12.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(OfflineChatPolicy.LOCAL_CHAT_BADGE, color = NexusColors.Cyan, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.width(8.dp))
+                Text("인터넷이 끊겨도 로컬 AI로만 답해요", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         if (!started) {
             WelcomeView(Modifier.weight(1f).fillMaxWidth())
         } else {
@@ -647,6 +686,8 @@ private fun ChatColumn(
                                 allowTyping = idx == chat.lastIndex,
                                 onReply = { onReplyChange(item) },
                                 onReact = { e -> app.agent.toggleReaction(idx, e) },
+                                onResend = if (item.role == Role.USER && item.sendFailed) ({ app.agent.resendFailed(idx) }) else null,
+                                onDeleteFailed = if (item.role == Role.USER && item.sendFailed) ({ app.agent.deleteFailed(idx) }) else null,
                             )
                         }
                     }
@@ -837,11 +878,39 @@ private fun ChatColumn(
             }
         }
 
+        // 1.0.45 — 인터넷이 끊겨 보낸 메시지가 있으면: 오프라인 안내 + [로컬 AI 새 채팅으로 전환]
+        val hasFailedSend = chat.any { it.sendFailed }
+        if (hasFailedSend && !localOnly && !state.running) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel2)
+                    .border(0.6.dp, NexusColors.Amber.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .padding(start = 12.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(Glyph.CLOUD, NexusColors.Amber, size = 16.dp)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("${OfflineChatPolicy.OFFLINE_TITLE}", color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(OfflineChatPolicy.OFFLINE_QUESTION, color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp)
+                }
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Mist)
+                        .bouncyClick { onSwitchLocal() }.padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(OfflineChatPolicy.SWITCH_LOCAL_LABEL, color = NexusColors.Bg, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+
         InputBar(
             input = input,
             onInput = onInput,
             placeholder = when {
                 state.running -> if (state.chatting) "답하는 중… 계속 입력하면 이어서 답해요" else "작업 중이에요…"
+                localOnly -> "로컬 AI에게 물어보세요 (오프라인)"
                 imageMode -> "무엇이든 그려보세요 — 예: 블래키가 밤 숲에 서 있는 모습"
                 learningMode -> "무엇을 함께 공부해볼까요? — 예: 근의 공식이 왜 그렇게 되는지"
                 videoMode -> VideoChat.PLACEHOLDER
@@ -1056,10 +1125,24 @@ fun Bubble(
     allowTyping: Boolean = true,
     onReply: (() -> Unit)? = null,
     onReact: ((String) -> Unit)? = null,
+    onResend: (() -> Unit)? = null,
+    onDeleteFailed: (() -> Unit)? = null,
 ) {
     val fresh = remember { System.currentTimeMillis() - item.time < 2500 }
     val vis = remember { MutableTransitionState(!fresh).apply { targetState = true } }
     val context = LocalContext.current
+    // 1.0.45 — 카톡식 읽음 표시: `1` → (AI 가 읽으면) `방금 읽음` → 8초 뒤 사라짐
+    var nowMs by remember(item.time) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(item.unreadCount, item.justReadAt, item.sendFailed) {
+        nowMs = System.currentTimeMillis()
+        if (!item.sendFailed && item.unreadCount == 0 && item.justReadAt > 0L) {
+            while (System.currentTimeMillis() - item.justReadAt <= ReadReceipts.JUST_READ_WINDOW_MS) {
+                delay(500L)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+    }
+    val receipt = ReadReceipts.bubbleLabel(item.unreadCount, item.justReadAt, nowMs, sendFailed = item.sendFailed)
     // 1.0.43 — 혹시 남아 있는 표정·기분 태그를 화면 표시 직전에 한 번 더 확실히 지운다
     val displaySource = remember(item.text) { Prompt.stripMoodTags(item.text) }
     var pickerOpen by remember { mutableStateOf(false) }
@@ -1074,7 +1157,19 @@ fun Bubble(
         when (item.role) {
             Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
                 // 1.0.43 — 전송 시각 · 답장 · 이모지 반응 버튼 (말풍선 왼쪽 아래)
+                // 1.0.45 — 그 위에 카톡식 읽음 표시(`1` · `방금 읽음`) 또는 전송 실패 빨간 `!`
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 6.dp, bottom = 2.dp)) {
+                    if (item.sendFailed) {
+                        Text("!", color = NexusColors.Red, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 1.dp))
+                    } else if (receipt != null) {
+                        Text(
+                            receipt,
+                            color = if (ReadReceipts.isUnreadLabel(item.unreadCount)) NexusColors.Amber else NexusColors.Faint,
+                            fontSize = 10.5.sp,
+                            fontWeight = if (ReadReceipts.isUnreadLabel(item.unreadCount)) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(bottom = 1.dp),
+                        )
+                    }
                     Text(formatChatTime(item.time), color = NexusColors.Faint, fontSize = 10.5.sp)
                     if (onReply != null || onReact != null) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1112,6 +1207,36 @@ fun Bubble(
                             }
                         }
                         SelectionContainer { Text(displaySource, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
+                    }
+                    // 1.0.45 — 전송 실패 말풍선: 카톡처럼 빨간 ! 옆에 [↻ 재전송] · [✕ 삭제]
+                    if (item.sendFailed) {
+                        Row(
+                            Modifier.padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(ReadReceipts.FAILED_LABEL, color = NexusColors.Red, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                            if (onResend != null) {
+                                Row(
+                                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+                                        .bouncyClick { onResend() }.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    GlyphIcon(Glyph.REFRESH, NexusColors.Mist, size = 11.dp)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(OfflineChatPolicy.RESEND_LABEL, color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            if (onDeleteFailed != null) {
+                                Row(
+                                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+                                        .bouncyClick { onDeleteFailed() }.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(OfflineChatPolicy.DELETE_LABEL, color = NexusColors.Dim, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
                     }
                     // 1.0.43 — 이모지 리액션 칩 + 길게 눌러/반응 버튼으로 여는 선택 줄
                     ReactionChips(item.reactions, Modifier.padding(top = 4.dp))
@@ -2056,6 +2181,7 @@ fun ChatSidebar(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     val modeLabel = ChatSession.modeLabel(s.mode)
+                                    if (s.isLocalOnly) ModePill("로컬 AI")
                                     if (modeLabel.isNotBlank()) ModePill(modeLabel)
                                     Text(ChatSession.timeLabel(s.updatedAt), color = NexusColors.Faint, fontSize = 11.sp)
                                 }

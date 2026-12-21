@@ -564,6 +564,16 @@ class Settings(context: Context) {
     private fun today(): String =
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
+    // ───────── 1.0.45: 자유 자동화 커스텀 역할 ─────────
+
+    /**
+     * 자유 자동화(TeamPreset.FREE)에서 사용자가 만든 역할 목록 JSON.
+     * 비어 있으면 TeamFlow.defaultRoles(TeamPreset.FREE) 의 기본 역할 4명을 쓴다.
+     */
+    var freeTeamRolesJson: String
+        get() = p.getString("free_team_roles", "") ?: ""
+        set(v) { p.edit().putString("free_team_roles", v.trim()).apply(); bump() }
+
     companion object {
         /** 1.0.35 — 대화형 이미지 만들기 기본 비율과 컴팩트 비율 칩 */
         const val IMAGE_RATIO_DEFAULT = "1:1"

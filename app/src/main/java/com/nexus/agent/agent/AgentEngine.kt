@@ -7,6 +7,7 @@ import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.ai.NanoBananaApi
 import com.nexus.agent.ai.OfflineChat
+import com.nexus.agent.ai.OfflineChatPolicy
 import com.nexus.agent.ai.TaskDomain
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.ChatSession
@@ -87,6 +88,12 @@ data class ChatItem(
     val replyToText: String = "",
     /** 1.0.43 — 이모지 리액션 (AI [react:😂] + 사용자 길게 눌러 붙인 👍❤️😂🔥😮) */
     val reactions: List<String> = emptyList(),
+    /** 1.0.45 — 카톡식 읽음 표시: 사용자 메시지를 AI 가 아직 읽지 않았으면 1 (숫자 감소는 단톡방 TeamMessage) */
+    val unreadCount: Int = 0,
+    /** 1.0.45 — AI 가 이 메시지를 읽기 시작한 시각 (0 이면 아직 안 읽음). `방금 읽음` 표시에 쓴다 */
+    val justReadAt: Long = 0L,
+    /** 1.0.45 — 오프라인에서 보낸 메시지가 AI 에게 가지 못하고 전송 실패로 남은 상태 */
+    val sendFailed: Boolean = false,
 )
 
 data class AgentState(
@@ -225,6 +232,8 @@ class AgentEngine(private val app: NexusApp) {
     private var recentActions = ""
     /** 1.0.36 — 지금 대화방의 모드 (ChatSession.mode 로 저장되어 사이드바 배지·복원에 쓰인다) */
     private var currentMode: String = ChatSession.MODE_GENERAL
+    /** 1.0.45 — 지금 대화방이 로컬 AI 전용(오프라인) 대화방인지 */
+    private var currentLocalOnly: Boolean = false
     /** 1.0.36 — 클로드 코드식: 현재 활성/직전 아티팩트 이름·전체 코드 (후속 수정 시 기존 코드를 컨텍스트로 넘긴다) */
     var lastArtifactName: String = ""; private set
     var lastArtifactCode: String = ""; private set
@@ -255,12 +264,20 @@ class AgentEngine(private val app: NexusApp) {
         _activeSessionId.value = s.id
         store.setActive(s.id)
         currentMode = ChatSession.cleanMode(s.mode)
+        currentLocalOnly = s.isLocalOnly
         val msgs = s.messages.ifEmpty { listOf(greeting()) }
         _chat.value = msgs
         if (s.messages.isEmpty()) persistCurrentSession()
     }
 
     private fun greeting() = ChatItem(Role.NEXUS, "안녕하세요, ${app.settings.agentNameOr()} 입니다. 무엇을 할까요? 말하거나 입력해 주세요.")
+
+    /** 1.0.45 — 로컬 AI 전용 새 채팅방의 첫 안내 말풍선 */
+    private fun localGreeting() = ChatItem(
+        Role.NEXUS,
+        "로컬 AI (오프라인) 대화방이야. 인터넷이 끊겨도 태블릿 온디바이스 모델이나 같은 와이파이 PC 로컬 AI 로 바로 답해줄게. 설정 → AI 모델에서 로컬 모델을 받아 둬.",
+        model = OfflineChat.LOCAL_LABEL,
+    )
 
     private fun currentSession(): ChatSession? =
         app.sessionStore.sessions.value.firstOrNull { it.id == _activeSessionId.value }
@@ -279,7 +296,7 @@ class AgentEngine(private val app: NexusApp) {
         }
         val mode = ChatSession.cleanMode(currentMode)
         if (cur == null) {
-            val s = store.create(msgs, title, now, mode = mode)
+            val s = store.create(msgs, title, now, mode = mode, localOnly = currentLocalOnly)
             _activeSessionId.value = s.id
         } else {
             store.upsert(cur.copy(title = title, messages = msgs, updatedAt = now, mode = mode))
@@ -323,6 +340,7 @@ class AgentEngine(private val app: NexusApp) {
         val s = app.sessionStore.create(listOf(greeting()), projectId = projectId, gemId = gemId)
         _activeSessionId.value = s.id
         currentMode = ChatSession.MODE_GENERAL
+        currentLocalOnly = false
         lastArtifactName = ""
         lastArtifactCode = ""
         synchronized(pendingChatMessages) { pendingChatMessages.clear() }
@@ -332,6 +350,95 @@ class AgentEngine(private val app: NexusApp) {
         lastWasTask = false
         _state.value = AgentState(status = "대기 중")
         app.sessionStore.setActive(s.id)
+        return true
+    }
+
+    /**
+     * 1.0.45 — 로컬 AI 전용 새 채팅방을 만들어 연다.
+     * 인터넷이 끊겼을 때 `로컬 AI 새 채팅으로 전환` 으로 열리며, 기존 온라인 채팅방과 섞이지 않는
+     * 별도 대화방(isLocalOnly = true)으로 저장된다. 이 방에서는 인터넷이 돌아와도 로컬 AI 로만 답한다.
+     */
+    fun newLocalChat(): Boolean {
+        if (_state.value.running) return false
+        cancelProactive()
+        consecutiveProactiveCount = 0
+        lastProactiveAt = 0L
+        val s = app.sessionStore.create(listOf(localGreeting()), title = "로컬 AI 대화", localOnly = true)
+        _activeSessionId.value = s.id
+        currentMode = ChatSession.MODE_GENERAL
+        currentLocalOnly = true
+        lastArtifactName = ""
+        lastArtifactCode = ""
+        synchronized(pendingChatMessages) { pendingChatMessages.clear() }
+        lastUserActivityAt = System.currentTimeMillis()
+        _chat.value = s.messages
+        recentActions = ""
+        lastWasTask = false
+        _state.value = AgentState(status = "대기 중")
+        app.sessionStore.setActive(s.id)
+        return true
+    }
+
+    // ─────────── 1.0.45 — 카톡식 읽음 표시 · 오프라인 전송 실패 ───────────
+
+    /** 사용자 말풍선을 추가할 때 AI 가 읽기 전(1) 상태로 둔다. */
+    private fun userBubble(item: ChatItem): ChatItem = item.copy(unreadCount = 1, justReadAt = 0L, sendFailed = false)
+
+    /**
+     * AI 가 실제로 사용자 메시지 처리를 시작할 때 호출: 마지막 사용자 말풍선을
+     * `unreadCount = 0`, `justReadAt = now` 로 바꿔 `1` 이 사라지고 `방금 읽음` 이 잠깐 뜨게 한다.
+     */
+    private fun markLastUserRead() {
+        val now = System.currentTimeMillis()
+        val cur = _chat.value
+        val idx = cur.indexOfLast { it.role == Role.USER && !it.sendFailed }
+        if (idx < 0) return
+        if (cur[idx].unreadCount == 0 && cur[idx].justReadAt > 0L) return
+        _chat.value = cur.toMutableList().also { it[idx] = ReadReceipts.markRead(cur[idx], now) }
+        persistCurrentSession()
+    }
+
+    /** 오프라인 일반 채팅방에서 보낸 메시지를 전송 실패 상태로 바꾼다 (unread 숨김 + sendFailed). */
+    private fun markLastUserFailed() {
+        val cur = _chat.value
+        val idx = cur.indexOfLast { it.role == Role.USER && !it.sendFailed }
+        if (idx < 0) return
+        _chat.value = cur.toMutableList().also { it[idx] = ReadReceipts.markSendFailed(cur[idx]) }
+        persistCurrentSession()
+    }
+
+    /** 처리 코루틴을 시작하면서 그 순간 AI 가 메시지를 읽었다고 표시한다. */
+    private fun launchProcessing(block: suspend () -> Unit): Job = app.appScope.launch {
+        markLastUserRead()
+        block()
+    }
+
+    /**
+     * 1.0.45 — 전송 실패한 사용자 말풍선을 다시 보낸다.
+     * 인터넷이 다시 붙었을 때만 동작하며, 말풍선을 unread=1 로 되돌리고 같은 메시지를 AgentEngine 으로 다시 보낸다.
+     */
+    fun resendFailed(index: Int): Boolean {
+        if (_state.value.running) return false
+        val cur = _chat.value
+        val item = cur.getOrNull(index) ?: return false
+        if (item.role != Role.USER || !item.sendFailed) return false
+        val localOnly = currentSession()?.isLocalOnly == true || currentLocalOnly
+        val online = runCatching { !app.router.isOffline() }.getOrDefault(false)
+        if (!OfflineChatPolicy.canResend(localOnly, online)) return false
+        _chat.value = cur.toMutableList().also { it[index] = ReadReceipts.markResent(item) }
+        persistCurrentSession()
+        start(item.text, emptyList(), echoUser = false, replyToId = item.replyToId, replyToSender = item.replyToSender, replyToText = item.replyToText)
+        return true
+    }
+
+    /** 1.0.45 — 전송 실패한 사용자 말풍선 삭제 */
+    fun deleteFailed(index: Int): Boolean {
+        if (_state.value.running) return false
+        val cur = _chat.value
+        val item = cur.getOrNull(index) ?: return false
+        if (item.role != Role.USER || !item.sendFailed) return false
+        _chat.value = cur.toMutableList().also { it.removeAt(index) }
+        persistCurrentSession()
         return true
     }
 
@@ -411,6 +518,7 @@ class AgentEngine(private val app: NexusApp) {
         lastProactiveAt = 0L
         _activeSessionId.value = id
         currentMode = ChatSession.cleanMode(s.mode)
+        currentLocalOnly = s.isLocalOnly
         val msgs = s.messages.ifEmpty { listOf(greeting()) }
         _chat.value = msgs
         if (s.messages.isEmpty()) app.sessionStore.upsert(s.copy(messages = msgs, updatedAt = System.currentTimeMillis()))
@@ -533,7 +641,7 @@ class AgentEngine(private val app: NexusApp) {
         lastUserActivityAt = System.currentTimeMillis()
         if (_state.value.running) {
             if (_state.value.chatting && attachments.isEmpty()) {
-                addChat(ChatItem(Role.USER, t, replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText))
+                addChat(userBubble(ChatItem(Role.USER, t, replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText)))
                 if (replyToText.isNotBlank()) synchronized(pendingChatMessages) { pendingChatMessages.addLast(Prompt.replyContextLine(replyToSender, replyToText) + "\n" + t) }
                 else synchronized(pendingChatMessages) { pendingChatMessages.addLast(t) }
                 return
@@ -694,10 +802,12 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.36 — 큐에 쌓아 합친 연속 메시지는 이미 말풍선에 표시했으므로 다시 추가하지 않는다(echoUser=false)
         if (echoUser) {
             addChat(
-                ChatItem(
-                    Role.USER, goal, files = attachments.map { it.name },
-                    userImageB64 = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } },
-                    replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText,
+                userBubble(
+                    ChatItem(
+                        Role.USER, goal, files = attachments.map { it.name },
+                        userImageB64 = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } },
+                        replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText,
+                    )
                 )
             )
         }
@@ -705,10 +815,23 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.41 — 오프라인 채팅 직행: 인터넷이 끊겨 있으면 웹 검색·클라우드·외부 API 때문에 막히거나 에러 내지 않고
         //          바로 로컬 AI(온디바이스 local-ondevice 또는 LAN PC Ollama/LM Studio)로 일반 채팅 응답을 만든다
         val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
-        if (offline) {
+        // 1.0.45 — 로컬 AI 전용 대화방이면 인터넷이 돌아와도 온디바이스·LAN 로컬 AI 로만 답한다
+        val localSession = currentSession()?.isLocalOnly == true || currentLocalOnly
+        if (offline && !localSession) {
+            // 1.0.45 — 온라인 채팅방에서 인터넷 없이 보낸 메시지: AI 에게 넘기지 않고 `전송 실패` 말풍선으로 남긴다
+            markLastUserFailed()
+            val now = System.currentTimeMillis()
+            _state.value = AgentState(
+                running = false, goal = goal, status = "전송 실패 · 인터넷 연결 끊김", lastStatus = OfflineChatPolicy.FAILED_STATUS,
+                startedAt = now, finishedAt = now, responseMood = Mood.APOLOGETIC, responseMoodAt = now,
+            )
+            return
+        }
+        if (localSession || offline) {
             val localReady = runCatching { app.router.hasOfflineModel() }.getOrDefault(false)
             if (!localReady) {
                 val now = System.currentTimeMillis()
+                markLastUserRead()
                 addChat(ChatItem(Role.NEXUS, OfflineChat.NO_MODEL_MESSAGE, model = OfflineChat.LOCAL_LABEL))
                 _state.value = AgentState(
                     running = false, goal = goal, status = "오프라인", lastStatus = "failed",
@@ -721,11 +844,11 @@ class AgentEngine(private val app: NexusApp) {
             lastWasTask = false
             val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
             _state.value = AgentState(
-                running = true, goal = goal, status = "오프라인 · 로컬 AI가 답하는 중…",
+                running = true, goal = goal, status = if (localSession) "로컬 AI가 답하는 중…" else "오프라인 · 로컬 AI가 답하는 중…",
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
                 chatting = true, stageMood = Mood.THINKING,
             )
-            job = app.appScope.launch { runChat(goal, conversation, attachments, offline = true) }
+            job = launchProcessing { runChat(goal, conversation, attachments, offline = true) }
             return
         }
 
@@ -777,7 +900,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
                 chatting = true, stageMood = Mood.WORKING,
             )
-            job = app.appScope.launch { runImageChat(goal, attachments, conversation, app.settings.imageRatio) }
+            job = launchProcessing { runImageChat(goal, attachments, conversation, app.settings.imageRatio) }
             return
         }
 
@@ -790,7 +913,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
                 chatting = true, stageMood = Mood.WORKING,
             )
-            job = app.appScope.launch { runVideoChat(goal, attachments, conversation) }
+            job = launchProcessing { runVideoChat(goal, attachments, conversation) }
             return
         }
 
@@ -803,7 +926,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
                 chatting = true, stageMood = Mood.THINKING,
             )
-            job = app.appScope.launch { runLearning(goal, attachments, conversation) }
+            job = launchProcessing { runLearning(goal, attachments, conversation) }
             return
         }
 
@@ -847,7 +970,7 @@ class AgentEngine(private val app: NexusApp) {
                 chatting = true, coding = true, codingSteps = CodingFlow.productionSteps(),
                 stageMood = Mood.THINKING,
             )
-            job = app.appScope.launch { runCoding(goal, conversation) }
+            job = launchProcessing { runCoding(goal, conversation) }
             return
         }
 
@@ -860,7 +983,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
                 chatting = true, stageMood = Mood.WORKING,
             )
-            job = app.appScope.launch { runWriting(goal, conversation) }
+            job = launchProcessing { runWriting(goal, conversation) }
             return
         }
 
@@ -875,7 +998,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = now, chatting = true, requestSummary = goal.take(120),
                 stageMood = Mood.SCRUTINIZING,
             )
-            job = app.appScope.launch { runWebAnswer(goal, conversation, deep) }
+            job = launchProcessing { runWebAnswer(goal, conversation, deep) }
             return
         }
 
@@ -889,7 +1012,7 @@ class AgentEngine(private val app: NexusApp) {
                 chatting = true, deepThink = true, deepSteps = emptyList(),
                 stageMood = Mood.THINKING,
             )
-            job = app.appScope.launch { runDeepThink(goal, conversation) }
+            job = launchProcessing { runDeepThink(goal, conversation) }
             return
         }
 
@@ -906,7 +1029,7 @@ class AgentEngine(private val app: NexusApp) {
                 status = if (deep) "심층 리서치 준비 중…" else "웹에서 검색하는 중…",
                 startedAt = now, chatting = true, requestSummary = goal.take(120), stageMood = Mood.SCRUTINIZING,
             )
-            job = app.appScope.launch { runWebAnswer(goal, conversation, deep) }
+            job = launchProcessing { runWebAnswer(goal, conversation, deep) }
             return
         }
 
@@ -916,7 +1039,7 @@ class AgentEngine(private val app: NexusApp) {
         lastWasTask = !pure
         if (pure) {
             _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
-            job = app.appScope.launch { runChat(goal, conversation, attachments) }
+            job = launchProcessing { runChat(goal, conversation, attachments) }
             return
         }
         val maxSteps = app.settings.maxSteps
@@ -925,7 +1048,7 @@ class AgentEngine(private val app: NexusApp) {
             running = true, goal = goal, maxSteps = maxSteps, status = "명령을 분석하는 중",
             startedAt = System.currentTimeMillis(), requestSummary = summary, stageMood = Mood.THINKING,
         )
-        job = app.appScope.launch { run(goal, conversation, maxSteps, backgroundHint = backgroundWeb) }
+        job = launchProcessing { run(goal, conversation, maxSteps, backgroundHint = backgroundWeb) }
     }
 
     /** 1.0.42 — 함께 켜진 검색 능력으로 먼저 모은 웹 근거 (다른 능력과 조합할 때) */
@@ -1096,6 +1219,7 @@ class AgentEngine(private val app: NexusApp) {
                     hedgeAfterMs = when { offline -> -1L; quick -> QUICK_HEDGE_MS; else -> 6_000L },
                     attemptTimeoutMs = if (offline) 300_000L else 60_000L,
                     domain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL,
+                    localOnly = offline,
                     onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->

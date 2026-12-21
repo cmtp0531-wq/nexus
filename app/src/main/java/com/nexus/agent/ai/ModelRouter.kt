@@ -100,8 +100,8 @@ class ModelRouter(private val app: NexusApp) {
         return ChainItem(Providers.LOCAL_ONDEVICE_ID, file.name, vision = false)
     }
 
-    /** 1.0.41 — 오프라인에서도 응답할 수 있는 모델이 있는지 */
-    fun hasOfflineModel(): Boolean = candidates(TaskDomain.GENERAL).isNotEmpty()
+    /** 1.0.41 — 오프라인에서도 응답할 수 있는 모델이 있는지 (1.0.45 — 로컬 전용 후보로 정확히 판정) */
+    fun hasOfflineModel(): Boolean = candidates(TaskDomain.GENERAL, localOnly = true).isNotEmpty()
 
     private fun update(key: String, f: (ModelStatus) -> ModelStatus) {
         val m = _status.value.toMutableMap()
@@ -122,7 +122,7 @@ class ModelRouter(private val app: NexusApp) {
      *  - CODING: codingCandidates(코딩 특화·폴백 보충) → 강점 순
      *  - WRITING / LEARNING / FAST / CRITIC: 등록된 모델을 분야 점수순으로 정렬
      */
-    fun candidates(domain: TaskDomain, coding: Boolean = false): List<ChainItem> {
+    fun candidates(domain: TaskDomain, coding: Boolean = false, localOnly: Boolean = false): List<ChainItem> {
         val s = app.settings
         val effDomain = if (coding) TaskDomain.CODING else domain
         val chain = s.chain
@@ -130,7 +130,7 @@ class ModelRouter(private val app: NexusApp) {
             val p = app.catalog.provider(item.providerId)
             p != null && app.catalog.hasKey(p)
         }
-        val online = runCatching { isOnline() }.getOrDefault(true)
+        val online = runCatching { isOnline() }.getOrDefault(true) && !localOnly
         val localItem = localOnDeviceItem()
         val baseUrlOf: (String) -> String? = { id -> runCatching { app.catalog.provider(id)?.baseUrl }.getOrNull() }
         val spread: (List<ChainItem>) -> List<ChainItem> = { list ->
@@ -141,7 +141,7 @@ class ModelRouter(private val app: NexusApp) {
                 ?: chain.firstOrNull { it.key == s.singleModelKey }
                 ?: usable.firstOrNull { it.enabled }
             val list = listOfNotNull(one)
-            // 1.0.41 — 오프라인인데 고른 모델이 인터넷 전용이면 로컬 모델로 대체한다
+            // 1.0.41 — 오프라인인데 고른 모델이 인터넷 전용이면 로컬 모델로 대체한다 (1.0.45 — localOnly 강제)
             if (!online) return ModelRoutePlanner.forNetwork(spread(list), online = false, localItem = localItem, baseUrlOf = baseUrlOf)
             return spread(list)
         }
@@ -282,13 +282,15 @@ class ModelRouter(private val app: NexusApp) {
         attemptTimeoutMs: Long = 60_000L,
         coding: Boolean = false,
         domain: TaskDomain = TaskDomain.GENERAL,
+        /** 1.0.45 — 로컬 AI 전용 대화방: 인터넷이 있어도 온디바이스·LAN 로컬 모델만 쓴다 */
+        localOnly: Boolean = false,
         onPick: (String) -> Unit = {},
         onSwitch: (String) -> Unit = {},
         build: suspend (ChainItem) -> LlmRequest,
     ): RouterReply {
         val effDomain = if (coding) TaskDomain.CODING else domain
         val effHedge = FastChatRoute.hedgeFor(effDomain, hedgeAfterMs)
-        var cands = candidates(effDomain, coding)
+        var cands = candidates(effDomain, coding, localOnly)
         if (requireVision) cands = cands.filter { it.vision }
         if (cands.isEmpty()) {
             throw LlmException(

@@ -46,6 +46,7 @@ fun ModePill(text: String, modifier: Modifier = Modifier) {
         "글쓰기" -> NexusColors.Green
         "검색", "심층" -> NexusColors.Accent
         "자동화" -> NexusColors.Violet
+        "로컬 AI" -> NexusColors.Cyan
         else -> NexusColors.Dim
     }
     Box(

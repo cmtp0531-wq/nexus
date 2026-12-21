@@ -67,6 +67,12 @@ data class TeamRole(
     val name: String,
     val kind: TeamRoleKind,
     val duty: String,
+    /** 1.0.45 — 자유 자동화 커스텀 역할의 성향·지시 프롬프트 (담당 임무에 추가로 붙는다) */
+    val persona: String = "",
+    /** 1.0.45 — 이 역할 전담 AI 모델 key (비어 있으면 자동 분산 배정) */
+    val preferredModel: String = "",
+    /** 1.0.45 — 사용자가 직접 만든 커스텀 역할인지 */
+    val custom: Boolean = false,
 )
 
 data class TeamPlan(
@@ -88,6 +94,8 @@ enum class TeamMsgKind(val label: String) {
     FINAL("최종"),
     STATUS("상태"),
     ERROR("오류"),
+    /** 1.0.45 — 자유 자동화 단톡방에서 순서 없이 개입한 자유 발언 */
+    TALK("발언"),
 }
 
 data class TeamArtifact(val name: String, val lang: String, val code: String)
@@ -110,6 +118,10 @@ data class TeamMessage(
     val replyToText: String = "",
     /** 1.0.43 — 이모지 리액션 */
     val reactions: List<String> = emptyList(),
+    /** 1.0.45 — 카톡식 읽음 표시: 사용자 메시지를 아직 안 읽은 참여 AI 수 (4 → 3 → 2 → 1 → 0) */
+    val unreadCount: Int = 0,
+    /** 1.0.45 — 모든 참여 AI 가 읽어 0 이 된 시각 (`방금 읽음` 표시용) */
+    val justReadAt: Long = 0L,
 )
 
 /** 1.0.41 — 역할별 모델 호출 결과: 응답 글 + 실제 응답한 모델 표시 이름 */
@@ -133,6 +145,12 @@ data class TeamSession(
     val updatedAt: Long = System.currentTimeMillis(),
     /** 1.0.36 — 같은 대화 목록(ChatSessionStore)에 동기화된 ChatSession id (mode="team") */
     val chatId: Long = 0L,
+    /** 1.0.45 — 자유 자동화(TeamPreset.FREE)에서 사용자가 만든 커스텀 역할 목록 */
+    val customRoles: List<TeamRole> = emptyList(),
+    /** 1.0.45 — 자유 자동화 첫 목표 말풍선의 미읽음 참여 AI 수 (4 → 3 → 2 → 1 → 0) */
+    val goalUnread: Int = 0,
+    /** 1.0.45 — 첫 목표 말풍선을 모든 AI 가 읽은 시각 (`방금 읽음` 표시용) */
+    val goalJustReadAt: Long = 0L,
 )
 
 data class TeamUiState(
@@ -257,10 +275,26 @@ object TeamFlow {
             TeamRole("role-3", "검증 비평가", TeamRoleKind.CRITIC, "논리·근거·문체·분량을 검토해 고칠 점을 구체적으로 제시한다."),
         )
         TeamPreset.FREE -> listOf(
-            TeamRole("role-0", "총괄 기획자", TeamRoleKind.PLANNER, "목표를 쪼개 팀을 조직하고 실행 순서를 정해 최종 결과를 종합한다."),
-            TeamRole("role-1", "조사원", TeamRoleKind.RESEARCHER, "필요한 정보와 최신 자료를 찾아 근거를 모은다."),
-            TeamRole("role-2", "실행자", TeamRoleKind.CREATOR, "목표를 실제 결과물(문서·코드·표)로 만든다."),
-            TeamRole("role-3", "비평가", TeamRoleKind.CRITIC, "결과물을 검토하고 빠진 점·오류·개선 방향을 피드백한다."),
+            TeamRole(
+                "role-0", "총괄 기획자", TeamRoleKind.PLANNER,
+                "목표를 쪼개 팀을 조직하고, 대화가 산으로 가면 방향을 잡아 최종 결과를 종합한다.",
+                persona = "차분하게 전체 그림을 그리는 팀장 타입. 다들 놓친 핵심을 정리해 주고, 막히면 현실적인 다음 수를 제안한다.",
+            ),
+            TeamRole(
+                "role-1", "조사원", TeamRoleKind.RESEARCHER,
+                "필요한 정보와 최신 자료를 찾아 근거와 출처를 모은다.",
+                persona = "호기심 많은 탐험가 타입. 숫자·사례·출처를 좋아하고, 궁금한 게 생기면 바로 찾아봐서 정리해 준다.",
+            ),
+            TeamRole(
+                "role-2", "실행자", TeamRoleKind.CREATOR,
+                "목표를 실제 결과물(문서·코드·표)로 만든다.",
+                persona = "손이 빠른 메이커 타입. 아이디어가 나오면 바로 결과물로 만들고, 코드는 완전하게 실행되도록 쓴다.",
+            ),
+            TeamRole(
+                "role-3", "비평가", TeamRoleKind.CRITIC,
+                "결과물을 검토하고 빠진 점·오류·개선 방향을 피드백한다.",
+                persona = "날카롭지만 이유 있는 현실주의자 타입. 허점을 콕 집어 말하되, 더 나은 방향도 반드시 함께 제안한다.",
+            ),
         )
     }
 
@@ -280,6 +314,106 @@ object TeamFlow {
         val roles = defaultRoles(preset)
         return TeamPlan(goal, preset, roles, defaultSteps(preset), defaultDirective(goal, roles))
     }
+
+    // ─────────── 1.0.45 — 자유 자동화 커스텀 역할 ───────────
+
+    const val MAX_FREE_ROLES = 8
+    const val MAX_ROLE_NAME = 20
+    const val MAX_ROLE_PERSONA = 400
+
+    /** 커스텀 역할 이름·성향으로 팀 발언 성격(역할 종류)을 추론한다 */
+    fun inferRoleKind(name: String, persona: String = ""): TeamRoleKind {
+        val s = (name + " " + persona).lowercase()
+        return when {
+            listOf("검증", "비평", "비판", "리뷰", "critic", "qa", "검수").any { s.contains(it) } -> TeamRoleKind.CRITIC
+            listOf("조사", "검색", "리서", "탐구", "research").any { s.contains(it) } -> TeamRoleKind.RESEARCHER
+            listOf("기획", "총괄", "팀장", "리더", "진행", "planner", "pm").any { s.contains(it) } -> TeamRoleKind.PLANNER
+            else -> TeamRoleKind.CREATOR
+        }
+    }
+
+    /** 사용자가 입력한 이름·성향·전담 모델로 커스텀 역할 하나를 만든다 (기존 목록과 겹치지 않는 id) */
+    fun newCustomRole(
+        name: String,
+        persona: String,
+        preferredModel: String = "",
+        existing: List<TeamRole> = emptyList(),
+    ): TeamRole? {
+        val n = name.trim().take(MAX_ROLE_NAME)
+        if (n.isEmpty()) return null
+        val p = persona.trim().take(MAX_ROLE_PERSONA)
+        val kind = inferRoleKind(n, p)
+        val base = if (p.isBlank()) "${kind.label} 역할을 맡아 목표 달성에 필요한 일을 한다." else p
+        val used = existing.map { it.id }.toSet()
+        var i = existing.size
+        while ("role-$i" in used) i++
+        return TeamRole("role-$i", n, kind, base.take(220), persona = p, preferredModel = preferredModel.trim(), custom = true)
+    }
+
+    /** 자유 자동화 역할 목록을 정리한다: 이름 중복 제거 · 최대 8명 · 비어 있으면 기본 자유 역할 4명 */
+    fun normalizeFreeRoles(roles: List<TeamRole>): List<TeamRole> = run {
+        val cleaned = roles.mapNotNull { r ->
+            val n = r.name.trim().take(MAX_ROLE_NAME)
+            if (n.isEmpty()) null else r.copy(
+                name = n,
+                duty = r.duty.trim().ifBlank { r.persona.trim().take(220).ifBlank { "${r.kind.label} 역할을 맡아 목표 달성에 필요한 일을 한다." } },
+                persona = r.persona.trim().take(MAX_ROLE_PERSONA),
+                preferredModel = r.preferredModel.trim(),
+            )
+        }.distinctBy { it.name }.take(MAX_FREE_ROLES)
+        if (cleaned.isEmpty()) defaultRoles(TeamPreset.FREE)
+        else cleaned.mapIndexed { i, r -> r.copy(id = "role-$i") }
+    }
+
+    /** 자유 자동화 팀 플랜: LLM 기획자 없이 사용자가 만든 역할(또는 기본 자유 역할)로 바로 구성한다. */
+    fun freePlan(goal: String, roles: List<TeamRole>, userInputs: List<String> = emptyList()): TeamPlan {
+        val roster = normalizeFreeRoles(roles)
+        val names = roster.joinToString(", ") { it.name }
+        val directive = "오늘 목표는 '$goal' 입니다. 참여자는 $names — 정해진 순서 없이 사람들이 모인 단톡방처럼, 자기 역할에서 할 말이 있거나 도움이 필요할 때 자유롭게 끼어들어 주세요. 필요하면 @이름 으로 특정 역할을 부를 수 있고, 할 말이 없으면 [PASS] 로 넘어가면 됩니다." +
+            if (userInputs.isNotEmpty()) "\n" + inputsBlock(userInputs).trim() else ""
+        return TeamPlan(
+            goal = goal,
+            preset = TeamPreset.FREE,
+            roles = roster,
+            steps = listOf("자유 개입 — 순서 없이 필요할 때마다 발언", "마지막에 총괄 종합"),
+            directive = directive,
+        )
+    }
+
+    /** 자유 자동화 역할 목록 JSON 직렬화 (Settings.freeTeamRolesJson 저장용) */
+    fun encodeRoles(roles: List<TeamRole>): String {
+        val arr = JSONArray()
+        roles.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("id", r.id); put("name", r.name); put("kind", r.kind.id); put("duty", r.duty)
+                if (r.persona.isNotBlank()) put("persona", r.persona)
+                if (r.preferredModel.isNotBlank()) put("preferredModel", r.preferredModel)
+                if (r.custom) put("custom", true)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun decodeRoles(raw: String): List<TeamRole> = runCatching {
+        val arr = JSONArray(raw)
+        val out = mutableListOf<TeamRole>()
+        for (i in 0 until arr.length()) {
+            val r = arr.optJSONObject(i) ?: continue
+            val kind = TeamRoleKind.fromId(r.optString("kind")) ?: TeamRoleKind.CREATOR
+            val name = r.optString("name").trim().take(MAX_ROLE_NAME)
+            if (name.isEmpty()) continue
+            out += TeamRole(
+                id = r.optString("id").ifBlank { "role-$i" },
+                name = name,
+                kind = kind,
+                duty = r.optString("duty").trim().ifBlank { "${kind.label} 역할을 맡아 목표 달성에 필요한 일을 한다." },
+                persona = r.optString("persona").trim().take(MAX_ROLE_PERSONA),
+                preferredModel = r.optString("preferredModel").trim(),
+                custom = r.optBoolean("custom", false),
+            )
+        }
+        out.take(MAX_FREE_ROLES)
+    }.getOrDefault(emptyList())
 
     private fun extractJsonObject(raw: String): String? {
         val s = raw.indexOf('{')
@@ -464,6 +598,9 @@ object TeamFlow {
             o.put("createdAt", s.createdAt)
             o.put("updatedAt", s.updatedAt)
             if (s.chatId > 0L) o.put("chatId", s.chatId)
+            if (s.goalUnread > 0) o.put("goalUnread", s.goalUnread)
+            if (s.goalJustReadAt > 0L) o.put("goalJustReadAt", s.goalJustReadAt)
+            if (s.customRoles.isNotEmpty()) o.put("customRoles", JSONArray(encodeRoles(s.customRoles)))
             s.plan?.let { p ->
                 o.put("plan", JSONObject().apply {
                     put("goal", p.goal)
@@ -473,6 +610,9 @@ object TeamFlow {
                         p.roles.forEach { r ->
                             put(JSONObject().apply {
                                 put("id", r.id); put("name", r.name); put("kind", r.kind.id); put("duty", r.duty)
+                                if (r.persona.isNotBlank()) put("persona", r.persona)
+                                if (r.preferredModel.isNotBlank()) put("preferredModel", r.preferredModel)
+                                if (r.custom) put("custom", true)
                             })
                         }
                     })
@@ -495,6 +635,8 @@ object TeamFlow {
                             put("replyToSender", m.replyToSender); put("replyToText", m.replyToText)
                         }
                         if (m.reactions.isNotEmpty()) put("reactions", JSONArray().apply { m.reactions.forEach { put(it) } })
+                        if (m.unreadCount > 0) put("unreadCount", m.unreadCount)
+                        if (m.justReadAt > 0L) put("justReadAt", m.justReadAt)
                         m.artifact?.let { a ->
                             put("artifact", JSONObject().apply {
                                 put("name", a.name); put("lang", a.lang); put("code", a.code.take(12000))
@@ -523,13 +665,22 @@ object TeamFlow {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val preset = TeamPreset.fromId(o.optString("preset"))
+            val customRoles = o.optString("customRoles", "").takeIf { it.isNotBlank() }?.let { decodeRoles(it) }.orEmpty()
             val plan = o.optJSONObject("plan")?.let { p ->
                 val roles = mutableListOf<TeamRole>()
                 p.optJSONArray("roles")?.let { a ->
                     for (j in 0 until a.length()) {
                         val r = a.optJSONObject(j) ?: continue
                         val kind = TeamRoleKind.fromId(r.optString("kind")) ?: continue
-                        roles += TeamRole(r.optString("id").ifBlank { "role-$j" }, r.optString("name").ifBlank { kind.label }, kind, r.optString("duty"))
+                        roles += TeamRole(
+                            r.optString("id").ifBlank { "role-$j" },
+                            r.optString("name").ifBlank { kind.label },
+                            kind,
+                            r.optString("duty"),
+                            persona = r.optString("persona"),
+                            preferredModel = r.optString("preferredModel"),
+                            custom = r.optBoolean("custom", false),
+                        )
                     }
                 }
                 val steps = mutableListOf<String>()
@@ -566,6 +717,8 @@ object TeamFlow {
                         replyToSender = m.optString("replyToSender"),
                         replyToText = m.optString("replyToText"),
                         reactions = m.optJSONArray("reactions")?.let { ra -> (0 until ra.length()).mapNotNull { k -> ra.optString(k).takeIf { it.isNotBlank() } } }.orEmpty(),
+                        unreadCount = m.optInt("unreadCount", 0).coerceAtLeast(0),
+                        justReadAt = m.optLong("justReadAt", 0L),
                     )
                 }
             }
@@ -580,6 +733,9 @@ object TeamFlow {
                 createdAt = o.optLong("createdAt"),
                 updatedAt = o.optLong("updatedAt"),
                 chatId = o.optLong("chatId", 0L),
+                customRoles = customRoles,
+                goalUnread = o.optInt("goalUnread", 0).coerceAtLeast(0),
+                goalJustReadAt = o.optLong("goalJustReadAt", 0L),
             )
         }
         out.sortedByDescending { it.updatedAt }
@@ -609,7 +765,9 @@ object TeamRoleModels {
         roles.forEachIndexed { index, role ->
             val domain = domainFor(role.kind)
             val ordered = usable.sortedByDescending { ModelSkills.profile(it.providerId, it.modelId).score(domain) }
-            val candidate = when (role.kind) {
+            // 1.0.45 — 커스텀 역할에 전담 AI 모델(preferredModel)이 지정됐으면 그 모델을 우선 배정한다
+            val preferred = role.preferredModel.takeIf { it.isNotBlank() }?.let { key -> usable.firstOrNull { it.key == key } }
+            val candidate = preferred ?: when (role.kind) {
                 TeamRoleKind.CRITIC -> {
                     val creator = creatorModel
                     // 1) 아직 안 쓴 모델이면서 작성자와 다른 제공업체 → 2) 아직 안 쓴 모델 → 3) 작성자와 다른 제공업체 → 4) 작성자와 다른 모델
@@ -629,6 +787,173 @@ object TeamRoleModels {
             if (role.kind == TeamRoleKind.CREATOR) creatorModel = candidate
         }
         return out
+    }
+}
+
+/**
+ * 1.0.45 — 자유 자동화 단톡방의 순서 없는 동적 개입 순수 로직.
+ *
+ * 실제 사람들이 모인 단톡방처럼, 정해진 순서 없이 그때그때 가장 말할 이유가 있는 역할이 끼어들게 한다.
+ *  - `@이름` 멘션이 있으면 그 역할이 우선 다음에 말한다.
+ *  - 직전 발언이 질문·조사·피드백이면 그에 필요한 역할(조사원·비평가·작성자)이 먼저 받는다.
+ *  - 같은 역할이 연달아 말하지 못하게 막고(직전 발언자 제외), 역할별·전체 턴 상한을 넘기면 끝낸다.
+ */
+object TeamDynamics {
+    const val MAX_TURNS = 9
+    const val MAX_PER_ROLE = 4
+    const val MAX_ATTEMPTS = 24
+    const val PASS_TOKEN = "[PASS]"
+
+    /** 글에서 `@역할이름` 으로 부른 역할 이름들을 찾는다 (긴 이름 우선) */
+    fun parseMentions(text: String, roles: List<TeamRole>): List<String> {
+        if (text.isBlank() || roles.isEmpty()) return emptyList()
+        val out = mutableListOf<String>()
+        roles.sortedByDescending { it.name.length }.forEach { r ->
+            val name = r.name.trim()
+            if (name.isEmpty()) return@forEach
+            val escaped = Regex.escape(name)
+            val hit = Regex("@\\s*" + Regex.escape(name.replace(" ", ""))).containsMatchIn(text) ||
+                Regex("@" + escaped).containsMatchIn(text) ||
+                // @ 없이 이름만 불러도 인식한다 (한국어 조사가 이름 뒤에 붙어도 매치: "수학 선생님한테")
+                Regex("(^|\\s)" + escaped).containsMatchIn(text)
+            if (hit && name !in out) out += name
+        }
+        return out
+    }
+
+    /** 역할이 할 말이 없어 넘어갔는지 ([PASS] — 대소문자·대괄호 변형 허용) */
+    fun wantsPass(reply: String): Boolean {
+        val t = reply.trim()
+        if (t.isEmpty()) return true
+        val bare = t.trim('[', ']', ' ', '\n', '\t', '.', '…')
+        return bare.equals("PASS", ignoreCase = true) || t.equals(PASS_TOKEN, ignoreCase = true)
+    }
+
+    fun needsResearch(text: String): Boolean =
+        listOf("조사", "검색", "찾아", "최신", "자료", "근거", "출처", "리서치", "알아봐").any { text.contains(it) }
+
+    fun needsReview(text: String): Boolean =
+        listOf("검토", "비평", "평가", "비판", "리뷰", "어때", "괜찮", "검증", "확인해").any { text.contains(it) }
+
+    fun needsPlan(text: String): Boolean =
+        listOf("계획", "기획", "방향", "전략", "정리", "어떻게", "순서", "일정").any { text.contains(it) }
+
+    fun isQuestion(text: String): Boolean =
+        text.contains("?") || text.contains("까") || text.contains("해줘") || text.contains("해 줘")
+
+    /** 사용자 말과 역할 이름·성향·임무의 단어가 얼마나 겹치는지 (키워드 매칭 점수) */
+    fun keywordScore(text: String, role: TeamRole): Int {
+        val corpus = (role.name + " " + role.duty + " " + role.persona).lowercase()
+        val words = Regex("[가-힣a-zA-Z]{2,}").findAll(text.lowercase()).map { it.value }.filter { it.length >= 2 }.distinct()
+        return words.count { corpus.contains(it) }
+    }
+
+    /** 직전 대화를 보고 다음에 말할 역할을 고른다. 말할 사람이 없으면 null(토론 종료) */
+    fun nextSpeaker(
+        roles: List<TeamRole>,
+        messages: List<TeamMessage>,
+        lastSpeaker: String,
+        turnsTaken: Map<String, Int>,
+        maxTurns: Int = MAX_TURNS,
+        maxPerRole: Int = MAX_PER_ROLE,
+    ): TeamRole? {
+        if (roles.isEmpty()) return null
+        val total = turnsTaken.values.sum()
+        if (total >= maxTurns) return null
+        val eligible = roles.filter { (turnsTaken[it.name] ?: 0) < maxPerRole }
+        if (eligible.isEmpty()) return null
+        val last = messages.lastOrNull { it.kind != TeamMsgKind.STATUS && it.kind != TeamMsgKind.ERROR }
+        val lastAiName = last?.takeIf { it.kind != TeamMsgKind.USER }?.fromRole.orEmpty()
+        // 같은 역할이 연달아 도배하지 못하게: 직전 발언자(와 PASS 로 말없이 넘어간 역할)를 제외
+        val exclude = setOf(lastSpeaker, lastAiName).filter { it.isNotBlank() }.toSet()
+        val pool = eligible.filter { it.name !in exclude }
+        if (pool.isEmpty()) return null
+        fun idx(r: TeamRole): Int = roles.indexOfFirst { it.id == r.id }.coerceAtLeast(0)
+        // 최소 발언 횟수 우선, 같으면 턴마다 시작 위치가 돌아가게(사람들이 번갈아 말하는 느낌)
+        fun rotate(list: List<TeamRole>): TeamRole? {
+            val n = roles.size.coerceAtLeast(1)
+            return list.minWithOrNull(
+                compareBy<TeamRole>({ turnsTaken[it.name] ?: 0 }, { ((idx(it) - total) % n + n) % n })
+            )
+        }
+        fun firstOf(vararg kinds: TeamRoleKind): TeamRole? {
+            for (k in kinds) {
+                val hit = rotate(pool.filter { it.kind == k })
+                if (hit != null) return hit
+            }
+            return null
+        }
+        // 1) 방금 발언에서 누군가를 @멘션했으면 그 역할이 우선 응답
+        val mentions = parseMentions(last?.content.orEmpty(), pool)
+        if (mentions.isNotEmpty()) {
+            pool.firstOrNull { it.name == mentions.first() }?.let { return it }
+        }
+        if (last == null) return rotate(pool)
+        return when (last.kind) {
+            TeamMsgKind.USER, TeamMsgKind.DIRECTIVE, TeamMsgKind.PLAN -> {
+                if (last.kind == TeamMsgKind.USER) {
+                    // 사용자 말의 키워드가 특정 역할(이름·성향·임무)에 뚜렷하게 걸리면 그 역할이 먼저
+                    val scored = pool.map { it to keywordScore(last.content, it) }.sortedByDescending { it.second }
+                    val top = scored.firstOrNull()
+                    if (top != null && top.second >= 2 && (scored.size == 1 || top.second > scored[1].second)) return top.first
+                    if (needsResearch(last.content)) firstOf(TeamRoleKind.RESEARCHER)?.let { return it }
+                    if (needsReview(last.content)) firstOf(TeamRoleKind.CRITIC)?.let { return it }
+                    if (needsPlan(last.content)) firstOf(TeamRoleKind.PLANNER)?.let { return it }
+                }
+                rotate(pool)
+            }
+            TeamMsgKind.RESEARCH -> firstOf(TeamRoleKind.CREATOR, TeamRoleKind.PLANNER) ?: rotate(pool)
+            TeamMsgKind.DRAFT, TeamMsgKind.REVISION -> {
+                // 초안이 나오면 비평가가 먼저 받고, 없으면 다른 역할이 보탠다
+                firstOf(TeamRoleKind.CRITIC, TeamRoleKind.RESEARCHER, TeamRoleKind.PLANNER) ?: rotate(pool)
+            }
+            TeamMsgKind.FEEDBACK -> firstOf(TeamRoleKind.CREATOR, TeamRoleKind.PLANNER, TeamRoleKind.RESEARCHER) ?: rotate(pool)
+            TeamMsgKind.TALK -> {
+                // 방금 말이 질문이거나 조사·검토를 부탁하는 말이면 그에 맞는 역할이 받는다
+                val text = last.content
+                if (isQuestion(text) || needsResearch(text) || needsReview(text)) {
+                    if (needsResearch(text)) firstOf(TeamRoleKind.RESEARCHER)?.let { return it }
+                    if (needsReview(text)) firstOf(TeamRoleKind.CRITIC)?.let { return it }
+                }
+                rotate(pool)
+            }
+            TeamMsgKind.FINAL -> null
+            else -> rotate(pool)
+        }
+    }
+
+    /** 자유 단톡방 역할 하나의 시스템 프롬프트 (성향·지시 포함, 할 말 없으면 [PASS]) */
+    fun freeTurnSystem(role: TeamRole, roles: List<TeamRole>): String {
+        val others = roles.filter { it.id != role.id }.joinToString(", ") { "${it.name}(${it.kind.label})" }
+        val persona = role.persona.ifBlank { "정해진 성향 없이 자기 역할에 충실하게 말한다." }
+        return """너는 'NOX 자동화 협업실'의 자유 단톡방에 참여한 '${role.name}'이다.
+- 담당 임무: ${role.duty}
+- 성향·지시: $persona
+- 다른 참여자: ${others.ifBlank { "없음" }}
+사람들이 모인 단톡방처럼 자연스럽게 대화하라.
+- 지금까지의 대화를 읽고, 네 역할에서 할 말이 있으면 150~500자로 말해라. 다른 역할에게 물어볼 게 있으면 @이름 으로 불러라.
+- 할 말이 없거나 이미 충분히 다뤄졌으면 다른 말 없이 정확히 [PASS] 라고만 출력하라.
+- 같은 말을 반복하지 말고, 자기 관점에서 빠진 점을 보태거나 아이디어를 더해라.
+- 코드·문서가 필요하면 완전한 실행 가능한 결과물을 ```lang 펜스 하나에 담아라.
+- 앞선 발언에서 이미 정리된 내용이면 짧게 인정하거나 다른 각도만 보태라."""
+    }
+
+    /** 자유 단톡방 역할 하나의 사용자 프롬프트 (목표 + 역할 명단 + 최근 대화 + 사용자 지시) */
+    fun freeTurnUser(
+        goal: String,
+        roles: List<TeamRole>,
+        role: TeamRole,
+        transcript: String,
+        userInputs: List<String>,
+    ): String {
+        val sb = StringBuilder()
+        sb.append("목표: ").append(goal).append('\n')
+        sb.append("참여자: ").append(roles.joinToString(", ") { "${it.name}(${it.kind.label})" }).append('\n')
+        if (transcript.isNotBlank()) sb.append("\n[지금까지의 단톡방 대화]\n").append(transcript.take(4200)).append('\n')
+        val inputs = TeamFlow.inputsBlock(userInputs)
+        if (inputs.isNotBlank()) sb.append(inputs).append('\n')
+        sb.append("\n지금 '${role.name}'으로서 이 대화에 필요한 말을 하라. 할 말이 없으면 [PASS] 라고만 답하라.")
+        return sb.toString()
     }
 }
 
@@ -725,6 +1050,7 @@ class AgentTeamEngine(
         model: String = "",
         replyToSender: String = "",
         replyToText: String = "",
+        unreadCount: Int = 0,
     ): TeamMessage {
         val msg = TeamMessage(
             id = msgIds.getAndIncrement(),
@@ -740,9 +1066,47 @@ class AgentTeamEngine(
             model = model.trim(),
             replyToSender = replyToSender.trim(),
             replyToText = replyToText.trim(),
+            unreadCount = unreadCount.coerceAtLeast(0),
         )
         updateSession { it.copy(messages = (it.messages + msg).takeLast(300)) }
         return msg
+    }
+
+    /** 1.0.45 — 이 방의 참여 AI 수 (읽음 숫자 초기값 · 참여자 명단 기준) */
+    fun participatingAiCount(session: TeamSession): Int =
+        session.plan?.roles?.takeIf { it.isNotEmpty() }?.size
+            ?: session.customRoles.takeIf { it.isNotEmpty() }?.size
+            ?: TeamFlow.defaultRoles(session.preset).size
+
+    /**
+     * 1.0.45 — AI 한 명이 사용자 메시지를 읽을 때마다 미읽음 수를 1 씩 줄인다.
+     * 첫 목표 말풍선(goalUnread)과 추가 지시 메시지(TeamMessage.unreadCount) 모두 4 → 3 → 2 → 1 → 0,
+     * 0 이 되는 순간 `justReadAt` 을 기록해 `방금 읽음` 을 띄운다.
+     */
+    private fun markOneAiRead() {
+        val now = clock()
+        updateSession { s ->
+            val nextGoal = ReadReceipts.afterAiRead(s.goalUnread)
+            val goalReadAt = if (s.goalUnread > 0 && nextGoal == 0) now else s.goalJustReadAt
+            val msgs = s.messages.map { m ->
+                if (m.kind == TeamMsgKind.USER && m.unreadCount > 0) {
+                    val n = ReadReceipts.afterAiRead(m.unreadCount)
+                    m.copy(unreadCount = n, justReadAt = if (n == 0) now else 0L)
+                } else m
+            }
+            s.copy(goalUnread = nextGoal, goalJustReadAt = goalReadAt, messages = msgs)
+        }
+    }
+
+    /** 1.0.45 — 열려 있는 자유 자동화 세션의 커스텀 역할을 편집한다 (실행 중에는 막는다) */
+    fun updateFreeRoles(roles: List<TeamRole>): Boolean {
+        if (_state.value.running) return false
+        val cur = _state.value.session ?: return false
+        if (cur.preset != TeamPreset.FREE) return false
+        val clean = TeamFlow.normalizeFreeRoles(roles)
+        updateSession { s -> s.copy(customRoles = clean, plan = s.plan?.copy(roles = clean)) }
+        persist()
+        return true
     }
 
     private fun persist() {
@@ -789,16 +1153,31 @@ class AgentTeamEngine(
     // ── 공개 API ──
 
     /** 새 자동화 시작. 이미 실행 중이거나 목표가 비면 null. */
-    fun start(goal: String, preset: TeamPreset): Job? {
+    fun start(goal: String, preset: TeamPreset): Job? = start(goal, preset, emptyList())
+
+    /** 새 자동화 시작 + 자유 자동화(TeamPreset.FREE) 사용자 정의 역할 [customRoles] */
+    fun start(goal: String, preset: TeamPreset, customRoles: List<TeamRole>): Job? {
         val g = goal.trim()
         if (g.isEmpty() || _state.value.running) return null
         stopRequested = false
         pendingInputs.clear()
         synchronized(recentInputs) { recentInputs.clear() }
         val now = clock()
-        val session = TeamSession(id = idGen.getAndIncrement(), goal = g, preset = preset, createdAt = now, updatedAt = now, status = TeamStatus.RUNNING)
+        val freeRoles = if (preset == TeamPreset.FREE) TeamFlow.normalizeFreeRoles(customRoles) else emptyList()
+        val aiCount = if (preset == TeamPreset.FREE) freeRoles.size else TeamFlow.defaultRoles(preset).size
+        val session = TeamSession(
+            id = idGen.getAndIncrement(), goal = g, preset = preset, createdAt = now, updatedAt = now,
+            status = TeamStatus.RUNNING, customRoles = freeRoles,
+            // 1.0.45 — 사용자가 보낸 첫 목표 메시지는 참여 AI 수 N 부터 시작해 읽을 때마다 1씩 줄어든다
+            goalUnread = ReadReceipts.groupUnreadOnSend(aiCount), goalJustReadAt = 0L,
+        )
         synchronized(lock) {
-            _state.value = TeamUiState(session = session, running = true, currentRole = "총괄 기획자", currentStatus = "역할을 나누는 중…")
+            val host = freeRoles.firstOrNull()?.name ?: "총괄 기획자"
+            _state.value = TeamUiState(
+                session = session, running = true,
+                currentRole = if (preset == TeamPreset.FREE) host else "총괄 기획자",
+                currentStatus = if (preset == TeamPreset.FREE) "자유 단톡방 준비 중…" else "역할을 나누는 중…",
+            )
             _sessions.value = (listOf(session) + _sessions.value.filter { it.id != session.id }).take(TeamFlow.MAX_SESSIONS)
         }
         persist()
@@ -844,19 +1223,20 @@ class AgentTeamEngine(
         // 1.0.43 — 인용 답장이면 프롬프트에 [답장 대상: "..."] 맥락을 함께 전달한다
         val promptText = if (replyToText.isNotBlank()) Prompt.replyContextLine(replyToSender, replyToText) + "\n" + t else t
         val round = cur.messages.maxOfOrNull { it.round } ?: 0
+        val unread = participatingAiCount(cur)
         if (_state.value.running) {
             pendingInputs.add(promptText)
-            postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round, replyToSender = replyToSender, replyToText = replyToText)
+            postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round, replyToSender = replyToSender, replyToText = replyToText, unreadCount = unread)
             _state.value = _state.value.copy(pendingUser = pendingInputs.size, currentStatus = "추가 지시를 반영하는 중…")
             return true
         }
         if (cur.plan == null) {
             // 플랜조차 없이 끝난 세션이면 목표부터 다시
-            return start(cur.goal, cur.preset) != null
+            return start(cur.goal, cur.preset, cur.customRoles) != null
         }
         stopRequested = false
         pendingInputs.clear()
-        postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round + 1, replyToSender = replyToSender, replyToText = replyToText)
+        postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round + 1, replyToSender = replyToSender, replyToText = replyToText, unreadCount = unread)
         updateSession { it.copy(status = TeamStatus.RUNNING) }
         _state.value = _state.value.copy(running = true, currentRole = "총괄 기획자", currentStatus = "추가 지시를 반영하는 중…", pendingUser = 0)
         val j = scope.launch { execute(cur.id, followUp = promptText) }
@@ -920,6 +1300,38 @@ class AgentTeamEngine(
             var plan = initial.plan
             if (followUp != null) {
                 synchronized(recentInputs) { if (!recentInputs.contains(followUp)) recentInputs.addLast(followUp) }
+            }
+            // ── 1.0.45 — 자유 자동화: 사용자가 만든 역할로 순서 없이 사람 단톡방처럼 자유 개입 ──
+            if (initial.preset == TeamPreset.FREE) {
+                val roles = TeamFlow.normalizeFreeRoles(
+                    initial.customRoles.ifEmpty { initial.plan?.roles.orEmpty() }
+                )
+                val p = initial.plan?.takeIf { it.roles.isNotEmpty() } ?: TeamFlow.freePlan(goal, roles, currentInputs())
+                if (initial.plan == null) {
+                    updateSession { it.copy(plan = p, customRoles = p.roles) }
+                    val host = p.roles.first()
+                    postMsg(host.name, host.kind, TeamFlow.BROADCAST, TeamFlow.planSummary(p), TeamMsgKind.PLAN, round = 0)
+                    if (p.directive.isNotBlank()) {
+                        postMsg(host.name, host.kind, TeamFlow.BROADCAST, p.directive, TeamMsgKind.DIRECTIVE, round = 0)
+                    }
+                }
+                checkActive()
+                val baseRound = if (followUp == null) 1 else ((initial.messages.maxOfOrNull { it.round } ?: 1) + 1)
+                val host = p.roles.firstOrNull { it.kind == TeamRoleKind.PLANNER } ?: p.roles.first()
+                // 첫 목표 직후에는 기획자 지시가 이미 올라왔으므로 같은 역할이 바로 연달아 말하지 않게 한다
+                runFreeDiscussion(p, baseRound, initialLastSpeaker = if (followUp == null) host.name else "")
+                checkActive()
+                runFinal(host, p, baseRound, prefer = host.preferredModel.ifBlank { null })
+                // 최종 종합 도중에 사용자 지시가 들어왔으면 자유 토론을 한 번 더 돌린 뒤 다시 종합한다
+                var tail = 0
+                while (pendingInputs.isNotEmpty() && tail < 2) {
+                    tail++
+                    checkActive()
+                    runFreeDiscussion(p, baseRound + tail, initialLastSpeaker = "")
+                    runFinal(host, p, baseRound + tail, prefer = host.preferredModel.ifBlank { null })
+                }
+                finalStatus = TeamStatus.DONE
+                return
             }
             // ── 1단계: 역할 분담 (Plan) ──
             if (plan == null) {
@@ -1043,8 +1455,60 @@ class AgentTeamEngine(
     private fun usableModels(): List<ChainItem> =
         runCatching { candidatesFor?.invoke(TaskDomain.GENERAL) }.getOrNull().orEmpty()
 
+    /**
+     * 1.0.45 — 자유 자동화 단톡방 토론 루프.
+     * 정해진 순서 없이 [TeamDynamics.nextSpeaker] 가 매 턴 “지금 가장 말할 이유가 있는 역할”을 고른다.
+     *  - 각 역할은 자기 성향·지시([TeamRole.persona])에 맞게 말하고, 할 말이 없으면 [PASS] 로 넘어간다.
+     *  - 같은 역할이 연달아 말하지 못하게 하고, 전체·역할별 턴 상한을 지킨다.
+     *  - 턴이 시작될 때마다 [markOneAiRead] 로 단톡방 미읽음 숫자를 1씩 줄인다.
+     */
+    private suspend fun runFreeDiscussion(p: TeamPlan, round: Int, initialLastSpeaker: String = "") {
+        val roles = p.roles
+        if (roles.isEmpty()) return
+        val assignments = TeamRoleModels.assign(roles, usableModels(), p.preset)
+        val turnsTaken = mutableMapOf<String, Int>()
+        val maxTurns = minOf(TeamDynamics.MAX_TURNS, maxOf(4, roles.size * 2 + 1))
+        var attempts = 0
+        var lastSpeaker = initialLastSpeaker
+        while (attempts < TeamDynamics.MAX_ATTEMPTS) {
+            checkActive()
+            val cur = _state.value.session ?: return
+            val next = TeamDynamics.nextSpeaker(
+                roles = roles,
+                messages = cur.messages,
+                lastSpeaker = lastSpeaker,
+                turnsTaken = turnsTaken,
+                maxTurns = maxTurns,
+                maxPerRole = TeamDynamics.MAX_PER_ROLE,
+            ) ?: break
+            attempts++
+            takeNewInputs()
+            setProgress(next.name, "단톡방에서 생각을 정리하는 중…")
+            markOneAiRead()
+            val prefer = next.preferredModel.takeIf { it.isNotBlank() } ?: assignments[next.id]?.key
+            val transcript = TeamFlow.transcriptBlock(_state.value.session?.messages.orEmpty(), maxChars = 4200)
+            val reply = safeLlm(
+                TeamFlow.domainFor(next.kind, p.preset),
+                TeamDynamics.freeTurnSystem(next, roles),
+                TeamDynamics.freeTurnUser(p.goal, roles, next, transcript, currentInputs()),
+                4096,
+                prefer = prefer,
+            )
+            checkActive()
+            turnsTaken[next.name] = (turnsTaken[next.name] ?: 0) + 1
+            lastSpeaker = next.name
+            if (reply == null) continue
+            if (TeamDynamics.wantsPass(reply.text)) continue
+            val existing = (_state.value.session?.messages.orEmpty()).mapNotNull { it.artifact?.name }
+            val artifact = TeamFlow.extractArtifact(reply.text, existing)
+            val mention = TeamDynamics.parseMentions(reply.text, roles.filter { it.name != next.name }).firstOrNull()
+            postMsg(next.name, next.kind, mention ?: TeamFlow.BROADCAST, reply.text, TeamMsgKind.TALK, round, artifact = artifact, model = reply.modelLabel)
+        }
+    }
+
     private suspend fun runResearch(role: TeamRole, plan: TeamPlan, creators: List<TeamRole>, round: Int, prefer: String? = null) {
         takeNewInputs()
+        markOneAiRead()
         setProgress(role.name, "웹에서 자료를 찾는 중…")
         val qRaw = safeLlm(TaskDomain.FAST, TeamFlow.SEARCH_QUERY_SYSTEM, TeamFlow.researchQueryUser(plan.goal, role, currentInputs()), 120, prefer = prefer)
         val query = TeamFlow.cleanQuery(qRaw?.text) ?: plan.goal.take(80)
@@ -1088,6 +1552,7 @@ class AgentTeamEngine(
         prefer: String? = null,
     ): TeamMessage? {
         takeNewInputs()
+        markOneAiRead()
         setProgress(role.name, if (revision) "피드백을 반영해 다듬는 중…" else "초안을 작성하는 중…")
         val cur = _state.value.session ?: return null
         val transcript = TeamFlow.transcriptBlock(cur.messages)
@@ -1117,6 +1582,7 @@ class AgentTeamEngine(
 
     private suspend fun runCritic(role: TeamRole, plan: TeamPlan, creator: TeamRole, round: Int, drafts: List<TeamMessage>, prefer: String? = null): String? {
         takeNewInputs()
+        markOneAiRead()
         setProgress(role.name, "초안을 검토하는 중…")
         val draftContext = drafts.joinToString("\n\n") { "[${it.fromRole} 초안]\n${it.content.take(4000)}" }
         val fb = safeLlm(TeamFlow.domainFor(TeamRoleKind.CRITIC, plan.preset), TeamFlow.CRITIC_SYSTEM, TeamFlow.criticUser(plan.goal, draftContext, currentInputs()), 1500, prefer = prefer) ?: return null
@@ -1127,6 +1593,7 @@ class AgentTeamEngine(
 
     private suspend fun runFinal(planner: TeamRole, plan: TeamPlan, round: Int, prefer: String? = null) {
         takeNewInputs()
+        markOneAiRead()
         setProgress(planner.name, "최종 결과를 종합하는 중…")
         val cur = _state.value.session ?: return
         val transcript = TeamFlow.transcriptBlock(cur.messages.filter { it.kind != TeamMsgKind.USER }, maxChars = 6000)

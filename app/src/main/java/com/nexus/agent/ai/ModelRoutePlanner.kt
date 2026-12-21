@@ -116,3 +116,33 @@ object OfflineChat {
     /** 오프라인일 때 일반 채팅으로 직행할지 (온라인 전용 기능인 웹 검색·이미지·동영상·심층리서치 대신) */
     fun forceLocalChat(offline: Boolean, hasOfflineModel: Boolean): Boolean = offline && hasOfflineModel
 }
+
+/**
+ * 1.0.45 — 인터넷이 끊겼을 때의 전송 정책 (순수 로직).
+ *
+ *  - 일반(온라인) 채팅방에서 오프라인으로 보내면: AI 에게 넘기지 않고 말풍선을 `전송 실패`
+ *    (`sendFailed = true`) 로 남긴다. 사용자는 [↻ 재전송] 또는 [✕ 삭제] 를 고를 수 있고,
+ *    `인터넷 연결이 끊어졌어요… 로컬 AI로 전환할까요?` 안내와 [로컬 AI 새 채팅으로 전환] 버튼을 띄운다.
+ *  - 로컬 AI 전용 채팅방(`isLocalOnly = true`)에서는 언제나 온디바이스·LAN 로컬 AI 로만 답한다.
+ */
+object OfflineChatPolicy {
+    const val OFFLINE_TITLE = "인터넷 연결이 끊어졌어요"
+    const val OFFLINE_QUESTION = "온라인 AI는 기본적인 작업이 어려워 로컬 AI로 전환할까요?"
+    const val SWITCH_LOCAL_LABEL = "로컬 AI 새 채팅으로 전환"
+    const val LOCAL_CHAT_BADGE = "로컬 AI (오프라인)"
+    const val RESEND_LABEL = "↻ 재전송"
+    const val DELETE_LABEL = "✕ 삭제"
+    const val FAILED_STATUS = "send_failed"
+
+    /** 채팅방 종류와 현재 네트워크 상태로 이 메시지를 어디로 보낼지 결정한다. */
+    enum class Route { ONLINE_AI, LOCAL_AI, FAILED_OFFLINE }
+
+    fun route(isLocalOnly: Boolean, online: Boolean): Route = when {
+        isLocalOnly -> Route.LOCAL_AI
+        !online -> Route.FAILED_OFFLINE
+        else -> Route.ONLINE_AI
+    }
+
+    /** [↻ 재전송] 을 지금 누를 수 있는지: 로컬 전용 방이면 언제든, 온라인 방이면 인터넷이 붙었을 때만 */
+    fun canResend(isLocalOnly: Boolean, online: Boolean): Boolean = isLocalOnly || online
+}

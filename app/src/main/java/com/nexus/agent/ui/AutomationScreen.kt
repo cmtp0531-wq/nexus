@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,6 +61,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.agent.Prompt
+import com.nexus.agent.agent.ReadReceipts
+import com.nexus.agent.agent.TeamFlow
 import com.nexus.agent.agent.TeamMsgKind
 import com.nexus.agent.agent.TeamMessage
 import com.nexus.agent.agent.TeamPreset
@@ -87,14 +90,37 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
     val team = activity.app.team
     val ui by team.state.collectAsState()
     val sessions by team.sessions.collectAsState()
+    val settingsVer by activity.app.settings.version.collectAsState()
     var presetId by rememberSaveable { mutableStateOf(TeamPreset.RESEARCH.id) }
     var input by rememberSaveable { mutableStateOf("") }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
+    var roleEditorOpen by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<TeamReplyTarget?>(null) }
     val session = ui.session
     val currentPreset = session?.preset ?: TeamPreset.fromId(presetId)
     val msgCount = session?.messages?.size ?: 0
     val itemCount = if (session == null) 0 else 1 + msgCount + if (ui.running) 1 else 0
+    // 1.0.45 — 자유 자동화 커스텀 역할: 열린 세션이 있으면 그 세션 역할, 아니면 설정의 템플릿(없으면 기본 4명)
+    val freeTemplateRoles = remember(settingsVer) {
+        TeamFlow.decodeRoles(activity.app.settings.freeTeamRolesJson).ifEmpty { TeamFlow.defaultRoles(TeamPreset.FREE) }
+    }
+    val freeRoles = remember(session?.id, session?.customRoles, freeTemplateRoles) {
+        if (session?.preset == TeamPreset.FREE && session.customRoles.isNotEmpty()) session.customRoles else freeTemplateRoles
+    }
+    val modelOptions = remember(settingsVer) {
+        runCatching {
+            activity.app.settings.chain.filter { item ->
+                val p = activity.app.catalog.provider(item.providerId)
+                p != null && activity.app.catalog.hasKey(p)
+            }.map { it.key to activity.app.catalog.labelFor(it) }
+        }.getOrDefault(emptyList())
+    }
+    fun persistFreeRoles(list: List<TeamRole>) {
+        val clean = TeamFlow.normalizeFreeRoles(list)
+        activity.app.settings.freeTeamRolesJson = TeamFlow.encodeRoles(clean)
+        val s = session
+        if (s != null && s.preset == TeamPreset.FREE && !ui.running) team.updateFreeRoles(clean)
+    }
 
     // 세션을 바꾸면 그 세션의 팀 프리셋을 헤더에 바로 반영하고 인용 대상은 비운다
     LaunchedEffect(session?.id) {
@@ -134,7 +160,9 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
         if (t.isEmpty()) return
         if (session == null) {
             if (!ui.running) {
-                team.start(t, TeamPreset.fromId(presetId))
+                val p = TeamPreset.fromId(presetId)
+                if (p == TeamPreset.FREE) team.start(t, p, customRoles = freeRoles)
+                else team.start(t, TeamPreset.fromId(presetId))
                 input = ""
                 replyTarget = null
             }
@@ -163,6 +191,8 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
                             AutomationWelcome(
                                 presetId = presetId,
                                 onPickPreset = { p -> presetId = p.id },
+                                freeRoles = freeRoles,
+                                onEditRoles = { roleEditorOpen = true },
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
                         } else {
@@ -174,12 +204,14 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
                                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(18.dp),
                                 ) {
-                                    // 목표는 일반 채팅의 첫 사용자 말풍선처럼 맨 위에 표시한다
+                                    // 목표는 일반 채팅의 첫 사용자 말풍선처럼 맨 위에 표시한다 (1.0.45 — 단톡방 읽음 숫자)
                                     item(key = "team-goal-${session.id}") {
                                         Box(Modifier.animateItem(fadeInSpec = tween(260, easing = NexusMotion.EaseOut), placementSpec = NexusMotion.easeOut(260))) {
                                             TeamUserBubble(
                                                 text = session.goal,
                                                 time = session.createdAt,
+                                                unreadCount = session.goalUnread,
+                                                justReadAt = session.goalJustReadAt,
                                                 onReply = { replyTarget = TeamReplyTarget("나", session.goal) },
                                             )
                                         }
@@ -259,8 +291,9 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
         // ── `+` 팀 · 참여 AI · 최근 기록 보기 시트 ──
         if (toolsOpen) {
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            val roles = remember(session?.id, session?.plan, currentPreset, msgCount) {
-                session?.plan?.roles?.takeIf { it.isNotEmpty() } ?: TeamFlowRoles.defaultRoles(currentPreset)
+            val roles = remember(session?.id, session?.plan, session?.customRoles, currentPreset, msgCount, freeRoles) {
+                if (currentPreset == TeamPreset.FREE) freeRoles
+                else session?.plan?.roles?.takeIf { it.isNotEmpty() } ?: TeamFlowRoles.defaultRoles(currentPreset)
             }
             ModalBottomSheet(
                 onDismissRequest = { toolsOpen = false },
@@ -281,7 +314,27 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
                     Spacer(Modifier.height(6.dp))
                     Text(currentPreset.subtitle, color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp)
                     Spacer(Modifier.height(12.dp))
-                    roles.forEach { r -> RosterRow(r, active = ui.running && ui.currentRole == r.name) }
+                    if (currentPreset == TeamPreset.FREE) {
+                        // 1.0.45 — 자유 자동화: 역할 추가·편집·삭제 + 전담 모델 설정
+                        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("역할 ${roles.size}명 · 필요할 때 순서 없이 자유롭게 개입", color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                            Row(
+                                Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+                                    .bouncyClick(enabled = !ui.running) { toolsOpen = false; roleEditorOpen = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                GlyphIcon(Glyph.PENCIL, NexusColors.Mist, size = 12.dp)
+                                Spacer(Modifier.width(5.dp))
+                                Text("역할 만들기 · 편집", color = NexusColors.Mist, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        roles.forEach { r -> RosterRow(r, active = ui.running && ui.currentRole == r.name) }
+                        Spacer(Modifier.height(2.dp))
+                        Text("성향·지시와 전담 AI 모델은 역할 편집에서 바꿀 수 있어요.", color = NexusColors.Faint, fontSize = 11.sp)
+                    } else {
+                        roles.forEach { r -> RosterRow(r, active = ui.running && ui.currentRole == r.name) }
+                    }
                     Spacer(Modifier.height(8.dp))
                     Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     Spacer(Modifier.height(4.dp))
@@ -306,6 +359,17 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
                     }
                 }
             }
+        }
+
+        // ── 1.0.45 — 자유 자동화 역할 만들기 · 편집 · 삭제 시트 ──
+        if (roleEditorOpen) {
+            RoleManagerSheet(
+                roles = freeRoles,
+                modelOptions = modelOptions,
+                enabled = !ui.running,
+                onPersist = { persistFreeRoles(it) },
+                onDismiss = { roleEditorOpen = false },
+            )
         }
     }
 }
@@ -370,6 +434,8 @@ private fun AutomationTopBar(
 private fun AutomationWelcome(
     presetId: String,
     onPickPreset: (TeamPreset) -> Unit,
+    freeRoles: List<TeamRole> = emptyList(),
+    onEditRoles: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val greeting = "오늘은 어떤 팀으로 협업할까요?"
@@ -437,6 +503,30 @@ private fun AutomationWelcome(
             selected.subtitle, color = NexusColors.Dim, fontSize = 12.sp, textAlign = TextAlign.Center,
             lineHeight = 17.sp, modifier = Modifier.widthIn(max = 420.dp).padding(horizontal = 8.dp),
         )
+        // 1.0.45 — 자유 자동화를 고르면 바로 역할 만들기·편집 가능
+        if (selected == TeamPreset.FREE) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+                    .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(50))
+                    .bouncyClick { onEditRoles() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(Glyph.PENCIL, NexusColors.Mist, size = 13.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "역할 만들기 · 편집 · ${freeRoles.size}명",
+                    color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                freeRoles.joinToString(" · ") { it.name }.ifBlank { "기본 자유 역할 4명" },
+                color = NexusColors.Faint, fontSize = 11.sp, textAlign = TextAlign.Center,
+                lineHeight = 16.sp, modifier = Modifier.widthIn(max = 440.dp),
+            )
+        }
     }
 }
 
@@ -456,7 +546,16 @@ private fun RosterRow(r: TeamRole, active: Boolean = false) {
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
             Text(r.name, color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-            Text(r.duty, color = NexusColors.Dim, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (r.persona.isNotBlank()) r.persona else r.duty,
+                color = NexusColors.Dim, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (r.preferredModel.isNotBlank()) {
+            Text(
+                r.preferredModel.substringAfterLast('/').take(14),
+                color = NexusColors.Faint, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(end = 5.dp),
+            )
         }
         Badge(r.kind.label, color)
     }
@@ -470,13 +569,36 @@ private fun TeamUserBubble(
     replySender: String = "",
     replyText: String = "",
     reactions: List<String> = emptyList(),
+    unreadCount: Int = 0,
+    justReadAt: Long = 0L,
     onReply: (() -> Unit)? = null,
     onReact: ((String) -> Unit)? = null,
 ) {
     var pickerOpen by remember { mutableStateOf(false) }
     val noRipple = remember { MutableInteractionSource() }
+    // 1.0.45 — 카톡 단톡방식 읽음 숫자: 참여 AI 수 N → N-1 → … → 0 → `방금 읽음`
+    var nowMs by remember(time) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(unreadCount, justReadAt) {
+        nowMs = System.currentTimeMillis()
+        if (unreadCount == 0 && justReadAt > 0L) {
+            while (System.currentTimeMillis() - justReadAt <= ReadReceipts.JUST_READ_WINDOW_MS) {
+                delay(500L)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+    }
+    val receipt = ReadReceipts.groupBubbleLabel(unreadCount, justReadAt, nowMs)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 6.dp, bottom = 2.dp)) {
+            if (receipt != null) {
+                Text(
+                    receipt,
+                    color = if (unreadCount > 0) NexusColors.Amber else NexusColors.Faint,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (unreadCount > 0) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.padding(bottom = 1.dp),
+                )
+            }
             Text(formatChatTime(time), color = NexusColors.Faint, fontSize = 10.5.sp)
             if (onReply != null || onReact != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -537,6 +659,8 @@ private fun TeamMessageRow(
             replySender = m.replyToSender,
             replyText = m.replyToText,
             reactions = m.reactions,
+            unreadCount = m.unreadCount,
+            justReadAt = m.justReadAt,
             onReply = onReply,
             onReact = onReact,
         )
@@ -664,7 +788,7 @@ private fun HistoryList(
 
 private fun historyTime(ms: Long): String = SimpleDateFormat("MM-dd HH:mm", Locale.KOREAN).format(Date(ms))
 
-private fun roleColor(kind: TeamRoleKind?): Color = when (kind) {
+internal fun roleColor(kind: TeamRoleKind?): Color = when (kind) {
     TeamRoleKind.PLANNER -> NexusColors.Mist
     TeamRoleKind.RESEARCHER -> NexusColors.Cyan
     TeamRoleKind.CREATOR -> NexusColors.Accent
@@ -672,7 +796,7 @@ private fun roleColor(kind: TeamRoleKind?): Color = when (kind) {
     null -> NexusColors.Dim
 }
 
-private fun roleGlyph(kind: TeamRoleKind?): Glyph = when (kind) {
+internal fun roleGlyph(kind: TeamRoleKind?): Glyph = when (kind) {
     TeamRoleKind.PLANNER -> Glyph.AGENT
     TeamRoleKind.RESEARCHER -> Glyph.SEARCH
     TeamRoleKind.CREATOR -> Glyph.CODE

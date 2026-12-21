@@ -172,6 +172,12 @@ data class ChatSession(
      * 사이드바 대화 목록의 모드 배지와, 누를 때 해당 화면·모드로 복원하는 데 쓴다.
      */
     val mode: String = MODE_GENERAL,
+    /**
+     * 1.0.45 — 로컬 AI 전용 대화방인지. 인터넷이 끊겼을 때 `로컬 AI 새 채팅으로 전환` 으로 만든
+     * 별도 채팅방으로, 온라인 채팅방과 섞이지 않게 분리한다. 이 방에서는 인터넷이 다시 연결돼도
+     * 온디바이스·LAN 로컬 AI 로만 답한다.
+     */
+    val isLocalOnly: Boolean = false,
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray()
@@ -211,6 +217,10 @@ data class ChatSession(
                 val r = JSONArray(); m.reactions.forEach { r.put(it) }
                 o.put("reactions", r)
             }
+            // 1.0.45 — 카톡식 읽음 표시 · 전송 실패 상태도 대화방에 함께 저장한다
+            if (m.unreadCount > 0) o.put("unreadCount", m.unreadCount)
+            if (m.justReadAt > 0L) o.put("justReadAt", m.justReadAt)
+            if (m.sendFailed) o.put("sendFailed", true)
             arr.put(o)
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
@@ -220,6 +230,7 @@ data class ChatSession(
             .also { o -> if (rollingSummary.isNotBlank()) o.put("rollingSummary", rollingSummary) }
             .also { o -> if (summarizedCount > 0) o.put("summarizedCount", summarizedCount) }
             .also { o -> if (mode.isNotBlank() && mode != MODE_GENERAL) o.put("mode", cleanMode(mode)) }
+            .also { o -> if (isLocalOnly) o.put("localOnly", true) }
     }
 
     companion object {
@@ -314,6 +325,9 @@ data class ChatSession(
                     reactions = m.optJSONArray("reactions")?.let { a ->
                         (0 until a.length()).mapNotNull { i -> a.optString(i).takeIf { it.isNotBlank() } }
                     }.orEmpty(),
+                    unreadCount = m.optInt("unreadCount", 0).coerceAtLeast(0),
+                    justReadAt = m.optLong("justReadAt", 0L),
+                    sendFailed = m.optBoolean("sendFailed", false),
                 )
             }
             return ChatSession(
@@ -327,6 +341,7 @@ data class ChatSession(
                 rollingSummary = o.optString("rollingSummary", ""),
                 summarizedCount = o.optInt("summarizedCount", 0).coerceAtLeast(0),
                 mode = cleanMode(o.optString("mode", MODE_GENERAL)),
+                isLocalOnly = o.optBoolean("localOnly", false),
             )
         }
 
@@ -395,8 +410,8 @@ class ChatSessionStore(context: Context) {
     }
 
     @Synchronized
-    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL): ChatSession {
-        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode))
+    fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL, localOnly: Boolean = false): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode), isLocalOnly = localOnly)
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }
         save()
         setActive(s.id)
@@ -405,8 +420,8 @@ class ChatSessionStore(context: Context) {
 
     /** 1.0.23 — 예약 실행 결과처럼 보고 있지 않는 곳에 대화방을 만들 때 (현재 대화방은 그대로 둔다) */
     @Synchronized
-    fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL): ChatSession {
-        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode))
+    fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL, localOnly: Boolean = false): ChatSession {
+        val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode), isLocalOnly = localOnly)
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }.take(100)
         save()
         return s
