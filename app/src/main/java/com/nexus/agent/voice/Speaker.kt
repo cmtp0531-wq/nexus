@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -27,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -82,7 +84,20 @@ object VoiceTuning {
      * 1.0.37 — 첫 소리 지연(TTFA) 단축을 위한 첫 문장 최대 글자 수.
      * 클라우드 TTS(ElevenLabs · Typecast · Fish Audio)에서 맨 첫 조각만 짧게 잘라 즉시 요청해 1~2초 안에 첫 소리가 나오게 한다.
      */
-    const val FIRST_FAST_MAX_CHARS = 70
+    const val FIRST_FAST_MAX_CHARS = 45
+
+    /** 1.0.44 — 첫 조각을 자를 수 있는 최소 경계 위치 (10자 이상) */
+    const val FAST_MIN_CUT_CHARS = 10
+
+    /** 1.0.44 — 두 번째 조각 이후 묶음 기준 (220~350자) */
+    const val FOLLOWUP_MIN_CHARS = 220
+    const val FOLLOWUP_MAX_CHARS = 350
+
+    /** 1.0.44 — 클라우드 TTS 전용 타임아웃(초) · 미리 내려받을 다음 조각 수 */
+    const val CONNECT_TIMEOUT_SEC = 5L
+    const val READ_TIMEOUT_SEC = 20L
+    const val CALL_TIMEOUT_SEC = 45L
+    const val PREFETCH_AHEAD = 2
 
     private val FAST_CUT_PUNCT = ".!?。！？…,、;:"
 
@@ -98,26 +113,55 @@ object VoiceTuning {
         val list = chunks.map { it.trim() }.filter { it.isNotEmpty() }
         if (list.isEmpty()) return emptyList()
         val first = list[0]
-        if (first.length <= FIRST_FAST_MAX_CHARS) return list
         val max = FIRST_FAST_MAX_CHARS
-        val window = first.substring(0, max)
-        // 1.0.37 — 짧은 첫 문장(쉼표·마침표)이라도 빠르게 자를 수 있게 경계 하한을 낮춘다 (약 17자)
-        val minBoundary = (max / 4).coerceAtLeast(12)
-        val punct = window.indexOfLast { it in FAST_CUT_PUNCT }
-        var cut = if (punct >= minBoundary) punct + 1 else {
-            val space = window.lastIndexOf(' ')
-            if (space >= minBoundary) space else max
+        val out = mutableListOf<String>()
+        val rest = mutableListOf<String>()
+        if (first.length > max) {
+            val window = first.substring(0, max)
+            // 1.0.44 — 첫 조각은 45자 안팎, 경계는 최소 10자 이상인 구두점/어절에서 자른다
+            val punct = window.indexOfLast { it in FAST_CUT_PUNCT }
+            var cut = if (punct >= FAST_MIN_CUT_CHARS) punct + 1 else {
+                val space = window.lastIndexOf(' ')
+                if (space >= FAST_MIN_CUT_CHARS) space else max
+            }
+            cut = adjustCutForAudioTag(first, cut, max)
+            if (cut <= 0) cut = max
+            val head = first.substring(0, cut).trim()
+            val tail = first.substring(cut).trim()
+            if (head.isNotEmpty()) out += head
+            if (tail.isNotEmpty()) rest += tail
+        } else {
+            out += first
         }
-        cut = adjustCutForAudioTag(first, cut, max)
-        if (cut <= 0) cut = max
-        val head = first.substring(0, cut).trim()
-        val tail = first.substring(cut).trim()
-        if (head.isEmpty()) return list
-        return buildList {
-            add(head)
-            if (tail.isNotEmpty()) add(tail)
-            for (i in 1 until list.size) add(list[i])
+        for (i in 1 until list.size) rest += list[i]
+        // 1.0.44 — 두 번째 조각 이후는 220~350자 단위로 묶어 API 왕복 횟수를 줄인다
+        val restTotal = rest.sumOf { it.length }
+        out += if (restTotal > FOLLOWUP_MIN_CHARS) mergeFollowup(rest) else rest
+        return out
+    }
+
+    /** 1.0.44 — 첫 조각 뒤의 나머지들을 350자 안에서 최대한 묶는다 (350자가 넘는 v3 묶음은 그대로 둠) */
+    private fun mergeFollowup(chunks: List<String>): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        fun flush() {
+            if (cur.isNotBlank()) out += cur.toString().trim()
+            cur.clear()
         }
+        for (c in chunks) {
+            val t = c.trim()
+            if (t.isEmpty()) continue
+            if (t.length > FOLLOWUP_MAX_CHARS) {
+                flush()
+                out += t
+                continue
+            }
+            if (cur.isNotEmpty() && cur.length + 1 + t.length > FOLLOWUP_MAX_CHARS) flush()
+            if (cur.isNotEmpty()) cur.append(' ')
+            cur.append(t)
+        }
+        flush()
+        return out
     }
 
     /** [cut] 이 `[laughs]` 같은 오디오 태그 내부면 태그 경계로 옮긴다 (태그가 반토막 나지 않게) */
@@ -583,6 +627,34 @@ class Speaker(private val app: NexusApp) {
     /** 1.0.42 — 오프라인 한국어 신경망 TTS (Sherpa-ONNX + Supertonic-3 · 남/여 10인) */
     private val neural: OfflineNeuralTts by lazy { OfflineNeuralTts(app) }
 
+    /**
+     * 1.0.44 — 클라우드 TTS 전용 OkHttpClient.
+     *  - `app.http.newBuilder()` 로 만들어 IPv4 우선 DNS · 연결 풀(12개/5분) · 짧은 연결 타임아웃을 그대로 공유한다
+     *    (새 OkHttpClient 를 만들지 않아 TLS 핸드셰이크 재사용 · 연결 풀 격리 제거)
+     */
+    private val ttsHttp: OkHttpClient by lazy {
+        app.http.newBuilder()
+            .connectTimeout(VoiceTuning.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(VoiceTuning.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .callTimeout(VoiceTuning.CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
+    /** 1.0.44 — Fish Audio 전용 타임아웃(연결 5초 · 읽기 35초 · 전체 50초), 같은 연결 풀 공유 */
+    private val fishHttp: OkHttpClient by lazy {
+        ttsHttp.newBuilder()
+            .connectTimeout(FishTuning.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(FishTuning.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .callTimeout(FishTuning.CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** 1.0.44 — 앱 시작·모델 설치 직후 ONNX 세션을 백그라운드(IO)에서 미리 로드해 첫 소리 지연을 줄인다 */
+    fun warmUpNeuralTts() {
+        if (app.settings.offlineNeuralTts && app.offlineTts.isInstalled()) {
+            app.appScope.launch(Dispatchers.IO) { runCatching { neural.ensureLoaded() } }
+        }
+    }
+
     /** 1.0.42 — 모델을 삭제할 때 엔진을 메모리에서 해제한다 */
     fun releaseNeuralTts() { runCatching { neural.release() } }
 
@@ -782,11 +854,14 @@ class Speaker(private val app: NexusApp) {
 
     /**
      * 1.0.42 — 오프라인 한국어 신경망 TTS(Sherpa-ONNX + Supertonic-3) 재생.
-     *  - 조각을 모두 합성해 WAV 로 저장한 뒤 첫 조각부터 이어서 재생한다 (문장 사이 끊김 없음)
-     *  - 합성이 끝나면 파일을 지우고, 실패하면 기기 `TextToSpeech` 로 조용히 폴백한다
+     * 1.0.44 — 스트리밍/파이프라인 합성: 첫 문장(45자 안팎)만 합성되자마자 즉시 `playFile()` 로 재생을 시작하고,
+     *  - 재생되는 동안 다음 문장들을 백그라운드 `async(Dispatchers.Default)` 로 미리 합성한다.
+     *  - 합성이 끝나면 파일을 지우고, 실패하면 기기 `TextToSpeech` 로 조용히 폴백한다.
      */
     private fun speakNeuralChunks(chunks: List<String>, onDone: (() -> Unit)?) {
-        val sub = chunks.filter { it.isNotBlank() }.flatMap { c -> if (c.length > 3500) c.chunked(3500) else listOf(c) }
+        // 1.0.44 — 첫 조각을 45자 안팎으로 잘라 첫 합성·재생을 앞당긴다
+        val fast = VoiceTuning.splitFirstFast(chunks.filter { it.isNotBlank() })
+        val sub = fast.flatMap { c -> if (c.length > 3500) c.chunked(3500) else listOf(c) }
         if (sub.isEmpty()) { onDone?.invoke(); return }
         val speakerId = app.settings.offlineSpeakerId
         val speed = app.settings.speechRate
@@ -795,16 +870,38 @@ class Speaker(private val app: NexusApp) {
             try {
                 requestAudioFocus()
                 _speaking.value = true
-                for ((i, piece) in sub.withIndex()) {
-                    val audio = neural.synthesize(piece, speakerId, speed) ?: continue
-                    val f = File(app.cacheDir, "tts_off_${System.currentTimeMillis()}_$i.wav")
-                    f.writeBytes(OfflineNeuralTts.toWav(audio.samples, audio.sampleRate))
-                    files += f
-                }
-                if (files.isEmpty()) throw IllegalStateException("오프라인 신경망 TTS 빈 응답")
-                for ((i, f) in files.withIndex()) {
-                    // 합성 단계에서 speed 를 이미 반영했으므로 재생 배속은 1배속으로 둔다 (이중 가속 방지)
-                    playFile(f, isLast = i == files.lastIndex, speed = 1f)
+                coroutineScope {
+                    val synth = arrayOfNulls<Deferred<File?>>(sub.size)
+                    fun startSynth(i: Int) {
+                        if (i !in sub.indices || synth[i] != null) return
+                        val piece = sub[i]
+                        synth[i] = async(Dispatchers.Default) {
+                            val audio = neural.synthesize(piece, speakerId, speed) ?: return@async null
+                            val f = File(app.cacheDir, "tts_off_${System.currentTimeMillis()}_$i.wav")
+                            f.writeBytes(OfflineNeuralTts.toWav(audio.samples, audio.sampleRate))
+                            f
+                        }
+                    }
+                    startSynth(0)
+                    var played = 0
+                    var lastPlayed = -1
+                    for (i in sub.indices) {
+                        val f = synth[i]?.await()
+                        // 현재 조각을 재생하는 동안 다음 문장을 미리 합성해 둔다 (끊김 없는 연결)
+                        if (i + 1 < sub.size) startSynth(i + 1)
+                        if (f == null) continue
+                        files += f
+                        played++
+                        lastPlayed = i
+                        // 합성 단계에서 speed 를 이미 반영했으므로 재생 배속은 1배속으로 둔다 (이중 가속 방지)
+                        playFile(f, isLast = i == sub.lastIndex, speed = 1f)
+                    }
+                    if (played == 0) throw IllegalStateException("오프라인 신경망 TTS 빈 응답")
+                    if (lastPlayed != sub.lastIndex) {
+                        delay(VoiceTuning.TAIL_DELAY_MS)
+                        _speaking.value = false
+                        abandonAudioFocus()
+                    }
                 }
                 _lastError.value = ""
                 withContext(Dispatchers.Main) { onDone?.invoke() }
@@ -854,46 +951,86 @@ class Speaker(private val app: NexusApp) {
             .header("Accept", "audio/mpeg")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        return app.http.newCall(req).await().use { r ->
+        return ttsHttp.newCall(req).await().use { r ->
             if (!r.isSuccessful) throw IllegalStateException("ElevenLabs HTTP ${r.code}: ${r.body?.string()?.take(200)}")
             r.body?.bytes() ?: ByteArray(0)
         }
     }
 
-    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장을 미리 내려받는다 (TTFA 최소화). */
-    private fun speakEleven(chunks: List<String>, key: String, voiceId: String, modelId: String, onDone: (() -> Unit)?) {
+    /**
+     * 1.0.44 — 모든 클라우드 TTS(ElevenLabs · Typecast · Fish Audio) 공통 고속 파이프라인.
+     *  - 첫 조각은 즉시 요청·재생하고, 첫 조각이 도착하면 다음 2·3번째 조각을 `async(Dispatchers.IO)` 로
+     *    백그라운드 **병렬 프리패치**해서 첫 문장이 끝나자마자 0ms 간격으로 다음 문장을 재생한다.
+     *  - 실패하면 엔진 이름을 붙인 오류를 남기고 기기/오프라인 음성으로 폴백한다.
+     */
+    private fun <T : Any> speakCloudPipeline(
+        engine: String,
+        chunks: List<String>,
+        onDone: (() -> Unit)?,
+        speed: Float,
+        isEmpty: (T) -> Boolean,
+        saveFile: (T, Int) -> File,
+        fetch: suspend (String) -> T,
+    ) {
         val job = app.appScope.launch {
             val files = mutableListOf<File>()
             try {
                 coroutineScope {
-                    var prefetched: Deferred<ByteArray>? = async { fetchEleven(chunks[0], key, voiceId, modelId) }
+                    val pending = arrayOfNulls<Deferred<T>>(chunks.size)
+                    fun start(i: Int) {
+                        if (i !in chunks.indices || pending[i] != null) return
+                        val text = chunks[i]
+                        pending[i] = async(Dispatchers.IO) { fetch(text) }
+                    }
+                    start(0)
                     var played = 0
+                    var lastPlayed = -1
                     for (i in chunks.indices) {
-                        val bytes = prefetched!!.await()
-                        prefetched = if (i + 1 < chunks.size) async { fetchEleven(chunks[i + 1], key, voiceId, modelId) } else null
-                        if (bytes.isEmpty()) continue
-                        val f = File(app.cacheDir, "tts_${System.currentTimeMillis()}_$i.mp3")
-                        f.writeBytes(bytes)
+                        val result = pending[i]!!.await()
+                        // 1.0.44 — 첫 조각이 오면 다음 조각들을 백그라운드로 병렬 프리패치한다
+                        for (k in (i + 1)..minOf(i + VoiceTuning.PREFETCH_AHEAD, chunks.lastIndex)) start(k)
+                        if (isEmpty(result)) continue
+                        val f = saveFile(result, i)
                         files += f
-                        // 1.0.29 — 설정의 말하기 속도를 API 음성(ElevenLabs)에도 그대로 적용한다
-                        playFile(f, isLast = i == chunks.lastIndex, speed = app.settings.speechRate)
                         played++
+                        lastPlayed = i
+                        playFile(f, isLast = i == chunks.lastIndex, speed = speed)
                         if (i == chunks.lastIndex) _speaking.value = false
                     }
-                    if (played == 0) throw IllegalStateException("ElevenLabs 빈 응답")
+                    if (played == 0) throw IllegalStateException("$engine 빈 응답")
+                    if (lastPlayed != chunks.lastIndex) {
+                        delay(VoiceTuning.TAIL_DELAY_MS)
+                        _speaking.value = false
+                        abandonAudioFocus()
+                    }
                 }
                 _lastError.value = ""
                 withContext(Dispatchers.Main) { onDone?.invoke() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _lastError.value = "ElevenLabs 실패 → 기기 음성으로 대신 읽음: ${e.message}"
+                _lastError.value = "$engine 실패 → 기기 음성으로 대신 읽음: ${e.message}"
                 withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
             } finally {
                 files.forEach { runCatching { it.delete() } }
             }
         }
         cloudJob = job
+    }
+
+    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장들을 미리 내려받는다 (TTFA 최소화). */
+    private fun speakEleven(chunks: List<String>, key: String, voiceId: String, modelId: String, onDone: (() -> Unit)?) {
+        speakCloudPipeline(
+            engine = "ElevenLabs",
+            chunks = chunks,
+            onDone = onDone,
+            speed = app.settings.speechRate,
+            isEmpty = { it.isEmpty() },
+            saveFile = { bytes, i ->
+                File(app.cacheDir, "tts_${System.currentTimeMillis()}_$i.mp3").also { it.writeBytes(bytes) }
+            },
+            fetch = { text -> fetchEleven(text, key, voiceId, modelId) },
+        )
     }
 
     // ─────────── 1.0.25 — Typecast TTS (X-API-KEY, POST /v1/text-to-speech) ───────────
@@ -909,7 +1046,7 @@ class Speaker(private val app: NexusApp) {
             .header("Accept", "audio/mpeg, audio/wav")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        return app.http.newCall(req).await().use { r ->
+        return ttsHttp.newCall(req).await().use { r ->
             if (!r.isSuccessful) throw IllegalStateException("Typecast HTTP ${r.code}: ${r.body?.string()?.take(200)}")
             val ct = r.header("Content-Type").orEmpty().lowercase()
             val ext = if (ct.contains("wav")) "wav" else "mp3"
@@ -917,47 +1054,27 @@ class Speaker(private val app: NexusApp) {
         }
     }
 
-    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
+    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장들을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
     private fun speakTypecast(chunksIn: List<String>, key: String, onDone: (() -> Unit)?) {
-        // 1.0.37 — 첫 문장 프리패치
+        // 1.0.44 — 첫 문장(45자 안팎) 초고속 프리패치 + 이후 조각 병렬 프리패치
         val chunks = VoiceTuning.splitFirstFast(chunksIn)
         val s = app.settings
         val voiceId = s.typecastVoiceId
         val model = s.typecastModel
         val emotion = s.typecastEmotion
         val tempo = s.speechRate.toDouble().coerceIn(0.5, 2.0)
-        val job = app.appScope.launch {
-            val files = mutableListOf<File>()
-            try {
-                coroutineScope {
-                    var prefetched: Deferred<Pair<ByteArray, String>>? = async { fetchTypecast(chunks[0], key, voiceId, model, emotion, tempo) }
-                    var played = 0
-                    for (i in chunks.indices) {
-                        val (bytes, ext) = prefetched!!.await()
-                        prefetched = if (i + 1 < chunks.size) async { fetchTypecast(chunks[i + 1], key, voiceId, model, emotion, tempo) } else null
-                        if (bytes.isEmpty()) continue
-                        val f = File(app.cacheDir, "tts_tc_${System.currentTimeMillis()}_$i.$ext")
-                        f.writeBytes(bytes)
-                        files += f
-                        // Typecast 는 API 요청의 tempo 로 속도를 조절하므로 재생은 1배속 유지(이중 가속 방지)
-                        playFile(f, isLast = i == chunks.lastIndex, speed = 1f)
-                        played++
-                        if (i == chunks.lastIndex) _speaking.value = false
-                    }
-                    if (played == 0) throw IllegalStateException("Typecast 빈 응답")
-                }
-                _lastError.value = ""
-                withContext(Dispatchers.Main) { onDone?.invoke() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _lastError.value = "Typecast 실패 → 기기 음성으로 대신 읽음: ${e.message}"
-                withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
-            } finally {
-                files.forEach { runCatching { it.delete() } }
-            }
-        }
-        cloudJob = job
+        speakCloudPipeline(
+            engine = "Typecast",
+            chunks = chunks,
+            onDone = onDone,
+            // Typecast 는 API 요청의 tempo 로 속도를 조절하므로 재생은 1배속 유지(이중 가속 방지)
+            speed = 1f,
+            isEmpty = { it.first.isEmpty() },
+            saveFile = { res, i ->
+                File(app.cacheDir, "tts_tc_${System.currentTimeMillis()}_$i.${res.second}").also { it.writeBytes(res.first) }
+            },
+            fetch = { text -> fetchTypecast(text, key, voiceId, model, emotion, tempo) },
+        )
     }
 
     // ─────────── 1.0.32 — Fish Audio TTS (Bearer 키, POST /v1/tts, model 헤더) ───────────
@@ -971,54 +1088,29 @@ class Speaker(private val app: NexusApp) {
             .header("Accept", "audio/mpeg")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        // 1.0.36 — Fish 전용 타임아웃(연결 15초 · 읽기 45초 · 전체 60초). 초과하면 예외 → 즉시 기기 TTS 폴백
-        val fishHttp = app.http.newBuilder()
-            .connectTimeout(FishTuning.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-            .readTimeout(FishTuning.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
-            .callTimeout(FishTuning.CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
-            .build()
+        // 1.0.44 — Fish 전용 타임아웃은 fishHttp 가 app.http 의 IPv4 우선 DNS · 연결 풀을 공유해 TLS 핸드셰이크를 재사용한다
         return fishHttp.newCall(req).await().use { r ->
             if (!r.isSuccessful) throw IllegalStateException("Fish Audio HTTP ${r.code}: ${r.body?.string()?.take(200)}")
             r.body?.bytes() ?: ByteArray(0)
         }
     }
 
-    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
+    /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장들을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
     private fun speakFish(chunksIn: List<String>, key: String, voiceId: String, model: String, onDone: (() -> Unit)?) {
-        // 1.0.37 — 첫 문장 프리패치: 맨 첫 조각을 짧게 잘라 즉시 요청하고 나머지는 재생 중 async 로 미리 내려받는다
+        // 1.0.44 — 첫 문장(45자 안팎) 초고속 프리패치 + 이후 조각 병렬 프리패치
         val chunks = VoiceTuning.splitFirstFast(chunksIn)
-        val job = app.appScope.launch {
-            val files = mutableListOf<File>()
-            try {
-                coroutineScope {
-                    var prefetched: Deferred<ByteArray>? = async { fetchFish(chunks[0], key, voiceId, model) }
-                    var played = 0
-                    for (i in chunks.indices) {
-                        val bytes = prefetched!!.await()
-                        prefetched = if (i + 1 < chunks.size) async { fetchFish(chunks[i + 1], key, voiceId, model) } else null
-                        if (bytes.isEmpty()) continue
-                        val f = File(app.cacheDir, "tts_fish_${System.currentTimeMillis()}_$i.mp3")
-                        f.writeBytes(bytes)
-                        files += f
-                        // Fish Audio 는 ElevenLabs 처럼 MediaPlayer.playbackParams 로 재생 속도를 조절한다
-                        playFile(f, isLast = i == chunks.lastIndex, speed = app.settings.speechRate)
-                        played++
-                        if (i == chunks.lastIndex) _speaking.value = false
-                    }
-                    if (played == 0) throw IllegalStateException("Fish Audio 빈 응답")
-                }
-                _lastError.value = ""
-                withContext(Dispatchers.Main) { onDone?.invoke() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _lastError.value = "Fish Audio 실패 → 기기 음성으로 대신 읽음: ${e.message}"
-                withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
-            } finally {
-                files.forEach { runCatching { it.delete() } }
-            }
-        }
-        cloudJob = job
+        speakCloudPipeline(
+            engine = "Fish Audio",
+            chunks = chunks,
+            onDone = onDone,
+            // Fish Audio 는 ElevenLabs 처럼 MediaPlayer.playbackParams 로 재생 속도를 조절한다
+            speed = app.settings.speechRate,
+            isEmpty = { it.isEmpty() },
+            saveFile = { bytes, i ->
+                File(app.cacheDir, "tts_fish_${System.currentTimeMillis()}_$i.mp3").also { it.writeBytes(bytes) }
+            },
+            fetch = { text -> fetchFish(text, key, voiceId, model) },
+        )
     }
 
     /**

@@ -127,9 +127,14 @@ class Version129Test {
         assertTrue(speaker.contains("playbackParams = playbackParams.setSpeed(VoiceTuning.clampSpeed(speed))"))
         assertTrue(speaker.contains("abs(speed - 1f) > 0.01f"))
         assertTrue(speaker.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.M"))
-        // ElevenLabs 는 설정 speechRate, Typecast 는 API tempo 를 쓰므로 1배속 유지
-        assertTrue(speaker.contains("playFile(f, isLast = i == chunks.lastIndex, speed = app.settings.speechRate)"))
-        assertTrue(speaker.contains("playFile(f, isLast = i == chunks.lastIndex, speed = 1f)"))
+        // 1.0.44 — 클라우드 TTS 공통 파이프라인: ElevenLabs·Fish 는 설정 speechRate, Typecast 는 1배속
+        assertTrue(speaker.contains("playFile(f, isLast = i == chunks.lastIndex, speed = speed)"))
+        val elevenFn = speaker.substring(speaker.indexOf("private fun speakEleven("), speaker.indexOf("private fun speakEleven(") + 700)
+        assertTrue(elevenFn.contains("speed = app.settings.speechRate"))
+        val fishFn = speaker.substring(speaker.indexOf("private fun speakFish("), speaker.indexOf("private fun speakFish(") + 800)
+        assertTrue(fishFn.contains("speed = app.settings.speechRate"))
+        val tcFn = speaker.substring(speaker.indexOf("private fun speakTypecast("), speaker.indexOf("private fun speakTypecast(") + 1100)
+        assertTrue(tcFn.contains("speed = 1f"))
     }
 
     @Test fun agentEngineTrimsSpeechAtSentenceBoundaryInsteadOfHardCut() {

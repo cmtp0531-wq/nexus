@@ -1093,7 +1093,7 @@ class AgentEngine(private val app: NexusApp) {
                 val reply = app.router.complete(
                     requireVision = images.isNotEmpty(),
                     prefer = gemPrefer(),
-                    hedgeAfterMs = when { offline -> 0L; quick -> QUICK_HEDGE_MS; else -> 8_000L },
+                    hedgeAfterMs = when { offline -> -1L; quick -> QUICK_HEDGE_MS; else -> 6_000L },
                     attemptTimeoutMs = if (offline) 300_000L else 60_000L,
                     domain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL,
                     onPick = { reason -> set { it.copy(status = reason) } },
@@ -1290,7 +1290,7 @@ class AgentEngine(private val app: NexusApp) {
                 val reply = app.router.complete(
                     requireVision = images.isNotEmpty(),
                     prefer = gemPrefer(),
-                    hedgeAfterMs = 8_000L,
+                    hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = if (localOnly) 300_000L else 60_000L,
                     domain = TaskDomain.LEARNING,
                     onPick = { reason -> set { it.copy(status = reason) } },
@@ -1371,7 +1371,7 @@ class AgentEngine(private val app: NexusApp) {
                 val params = Prompt.ModeTuning.forMode("writing")
                 val reply = app.router.complete(
                     prefer = gemPrefer(),
-                    hedgeAfterMs = 10_000L,
+                    hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = if (voice) 45_000L else 90_000L,
                     domain = TaskDomain.WRITING,
                     onPick = { reason -> set { it.copy(status = reason) } },
@@ -1481,7 +1481,7 @@ class AgentEngine(private val app: NexusApp) {
                     val curPages = curSources.mapNotNull { s -> pageText[s.url]?.let { s to it } }
                     set { it.copy(status = "부족한 부분 후속 검색어 뽑는 중… ($round/$rounds)", stageMood = Mood.THINKING) }
                     val followUp = runCatching {
-                        app.router.complete(hedgeAfterMs = 10_000L, attemptTimeoutMs = 45_000L, domain = TaskDomain.FAST) { item ->
+                        app.router.complete(hedgeAfterMs = 2_500L, attemptTimeoutMs = 45_000L, domain = TaskDomain.FAST) { item ->
                             set { it.copy(activeModel = item.modelId) }
                             LlmRequest(
                                 system = WebAnswer.followUpSystem(app.settings.agentNameOr()),
@@ -1527,7 +1527,7 @@ class AgentEngine(private val app: NexusApp) {
                 val params = Prompt.ModeTuning.forMode(if (deep) "deep" else "search")
                 val reply = app.router.complete(
                     prefer = gemPrefer(),
-                    hedgeAfterMs = if (deep) 12_000L else 8_000L,
+                    hedgeAfterMs = if (deep) 6_000L else 2_500L,
                     attemptTimeoutMs = if (deep) 90_000L else 45_000L,
                     domain = if (deep) TaskDomain.LEARNING else TaskDomain.FAST,
                     onPick = { reason -> set { it.copy(status = reason) } },
@@ -1633,7 +1633,7 @@ class AgentEngine(private val app: NexusApp) {
                 val codeReply = app.router.complete(
                     prefer = gemPrefer(),
                     domain = TaskDomain.CODING,
-                    hedgeAfterMs = 10_000L,
+                    hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = 90_000L,
                     onPick = { reason -> set { it.copy(status = "2. $reason") } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
@@ -1670,7 +1670,7 @@ class AgentEngine(private val app: NexusApp) {
                     val criticReply = app.router.complete(
                         prefer = gemPrefer(),
                         domain = TaskDomain.CRITIC,
-                        hedgeAfterMs = 8_000L,
+                        hedgeAfterMs = 6_000L,
                         attemptTimeoutMs = 60_000L,
                         onPick = { reason -> set { it.copy(status = "4. $reason") } },
                         onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
@@ -1696,7 +1696,7 @@ class AgentEngine(private val app: NexusApp) {
                     val fixReply = app.router.complete(
                         prefer = gemPrefer(),
                         domain = TaskDomain.CODING,
-                        hedgeAfterMs = 10_000L,
+                        hedgeAfterMs = 6_000L,
                         attemptTimeoutMs = 90_000L,
                         onPick = { reason -> set { it.copy(status = "4. $reason") } },
                         onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
@@ -1886,7 +1886,7 @@ class AgentEngine(private val app: NexusApp) {
                 val top = jobs.firstOrNull()?.item
                 val reply = app.router.complete(
                     prefer = gemPrefer() ?: top?.key,
-                    hedgeAfterMs = 12_000L,
+                    hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = 70_000L,
                     onSwitch = { why -> set { it.copy(status = "종합 모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
@@ -2238,7 +2238,7 @@ class AgentEngine(private val app: NexusApp) {
                     val user = if (sources.isEmpty()) buildChatUser(goal, "", pluginData = pluginData)
                     else WebAnswer.searchUser(goal, sources, pages)
                     val sys = (if (sources.isEmpty()) chatSystem(false) else WebAnswer.searchSystem(name, app.settings.personalityInstruction())) + projectSuffix()
-                    val reply = app.router.complete(hedgeAfterMs = 10_000L, attemptTimeoutMs = 90_000L) {
+                    val reply = app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 90_000L) {
                         LlmRequest(system = sys, user = user, temperature = 0.4, maxTokens = 8192, json = false)
                     }
                     modelLabel = app.catalog.labelFor(reply.item)
@@ -2249,7 +2249,7 @@ class AgentEngine(private val app: NexusApp) {
                         append("사용자: ").append(goal)
                         append("\n\n(예약 실행 결과다. 사용자에게 전할 답변을 한국어로 정리하라. 대화방에 저장된다.)")
                     }
-                    val reply = app.router.complete(hedgeAfterMs = 10_000L, attemptTimeoutMs = 40_000L) {
+                    val reply = app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 40_000L) {
                         LlmRequest(system = chatSystem(false), user = user, temperature = 0.6, maxTokens = 1200, json = false)
                     }
                     modelLabel = app.catalog.labelFor(reply.item)

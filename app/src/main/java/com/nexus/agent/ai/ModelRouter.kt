@@ -41,10 +41,20 @@ data class RouterReply(val text: String, val item: ChainItem, val ms: Long, val 
 object FastChatRoute {
     const val HEDGE_MS = 2_500L
     const val MAX_TOKENS = 600
+    /** 1.0.44 — 일반·학습·글쓰기·검색 등 모든 AI 호출의 기본 헤지(병렬 경주) 시점: 6초 */
+    const val DEFAULT_HEDGE_MS = 6_000L
 
-    /** 요청된 hedge 가 없을 때 분야별 기본 hedge — FAST 만 2.5초, 나머지는 0(단독) */
-    fun hedgeFor(domain: TaskDomain, requestedMs: Long): Long =
-        if (requestedMs > 0L) requestedMs else if (domain == TaskDomain.FAST) HEDGE_MS else 0L
+    /**
+     * 요청된 hedge 가 없을 때 분야별 기본 hedge.
+     * 1.0.44 — FAST 2.5초, 나머지는 모두 6초에 백업 모델이 같이 뛰어 1분 대기를 막는다.
+     * 음수(-1)는 헤지 없음(오프라인 로컬 단독 등).
+     */
+    fun hedgeFor(domain: TaskDomain, requestedMs: Long): Long = when {
+        requestedMs < 0L -> 0L
+        requestedMs > 0L -> requestedMs
+        domain == TaskDomain.FAST -> HEDGE_MS
+        else -> DEFAULT_HEDGE_MS
+    }
 }
 
 /** 1.0.24 — 깊게 생각하기 병렬 호출 한 건의 결과 (실패는 예외 대신 이유 문자열) */

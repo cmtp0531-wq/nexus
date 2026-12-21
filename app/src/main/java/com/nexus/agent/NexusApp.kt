@@ -34,8 +34,36 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.OkHttpClient
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+
+/**
+ * 1.0.44 — 모든 API 의 1분 지연 근본 수리용 네트워크 튜닝 (순수 Kotlin · 단위 테스트 대상).
+ *  - 기숙사 와이파이·모바일 망에서 IPv6(AAAA) 연결이 먹통이면 OkHttp 가 IPv6 타임아웃(30~60초)까지
+ *    기다렸다가 IPv4 로 넘어가는 문제를 막기 위해 **IPv4 주소를 먼저** 시도한다.
+ *  - 연결 타임아웃을 6초로 줄이고, 연결 풀(12개 · 5분 유지)을 공유해 TLS 핸드셰이크를 재사용한다.
+ */
+object NetTuning {
+    const val CONNECT_TIMEOUT_SEC = 6L
+    const val READ_TIMEOUT_SEC = 90L
+    const val WRITE_TIMEOUT_SEC = 60L
+    const val CALL_TIMEOUT_SEC = 120L
+    const val POOL_MAX_IDLE = 12
+    const val POOL_KEEP_ALIVE_MIN = 5L
+
+    /** IPv4 주소를 앞으로, IPv6 를 뒤로 정렬한다 (같은 계열 안에서는 순서 유지) */
+    fun ipv4First(addresses: List<InetAddress>): List<InetAddress> =
+        addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
+
+    /** OkHttp Dns 구현 — IPv4 우선 정렬 */
+    val IPV4_FIRST: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> = ipv4First(Dns.SYSTEM.lookup(hostname))
+    }
+}
 
 /** 앱 전체에서 하나만 쓰는 객체들을 묶어 둔다. */
 class NexusApp : Application() {
@@ -50,10 +78,13 @@ class NexusApp : Application() {
 
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
-            .callTimeout(120, TimeUnit.SECONDS)
+            // 1.0.44 — IPv4 우선 DNS · 6초 연결 타임아웃 · 연결 풀 12개/5분 재사용으로 1분 딜레이 제거
+            .dns(NetTuning.IPV4_FIRST)
+            .connectionPool(ConnectionPool(NetTuning.POOL_MAX_IDLE, NetTuning.POOL_KEEP_ALIVE_MIN, TimeUnit.MINUTES))
+            .connectTimeout(NetTuning.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(NetTuning.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .writeTimeout(NetTuning.WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .callTimeout(NetTuning.CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -119,6 +150,8 @@ class NexusApp : Application() {
         catalog = ModelCatalog(this)
         router = ModelRouter(this)
         speaker = Speaker(this)
+        // 1.0.44 — 오프라인 신경망 TTS 모델이 설치돼 있으면 ONNX 세션을 백그라운드에서 미리 로드해 첫 소리 지연을 줄인다
+        appScope.launch(Dispatchers.IO) { runCatching { speaker.warmUpNeuralTts() } }
         voiceProfile = VoiceProfileStore(this)
         library = LibraryStore(this)
         projects = ProjectStore(this)

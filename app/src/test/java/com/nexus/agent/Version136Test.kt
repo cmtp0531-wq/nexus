@@ -739,10 +739,11 @@ class Version136Test {
     @Test fun voiceFallbackStripsAudioTagsAndHandlesFocus() {
         val clean = com.nexus.agent.voice.VoiceTuning.stripForSystemTts(listOf("[laughs] 안녕! [sighs]", "  ", "[whispers] 좋아"))
         assertEquals(listOf("안녕!", "좋아"), clean)
-        assertEquals(350, com.nexus.agent.voice.FishTuning.MAX_CHUNK_CHARS)
-        assertEquals(15L, com.nexus.agent.voice.FishTuning.CONNECT_TIMEOUT_SEC)
-        assertEquals(45L, com.nexus.agent.voice.FishTuning.READ_TIMEOUT_SEC)
-        assertEquals(60L, com.nexus.agent.voice.FishTuning.CALL_TIMEOUT_SEC)
+        // 1.0.44 — Fish 묶음 280자 · 전용 타임아웃(연결 5초 · 읽기 35초 · 전체 50초)
+        assertEquals(280, com.nexus.agent.voice.FishTuning.MAX_CHUNK_CHARS)
+        assertEquals(5L, com.nexus.agent.voice.FishTuning.CONNECT_TIMEOUT_SEC)
+        assertEquals(35L, com.nexus.agent.voice.FishTuning.READ_TIMEOUT_SEC)
+        assertEquals(50L, com.nexus.agent.voice.FishTuning.CALL_TIMEOUT_SEC)
         val sp = src("src/main/java/com/nexus/agent/voice/Speaker.kt")
         // 폴백 시 반드시 태그 제거
         assertTrue(sp.contains("speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone)"))
@@ -765,7 +766,7 @@ class Version136Test {
         assertTrue(sp.contains("connectTimeout(FishTuning.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)"))
         assertTrue(sp.contains("readTimeout(FishTuning.READ_TIMEOUT_SEC, TimeUnit.SECONDS)"))
         assertTrue(sp.contains("callTimeout(FishTuning.CALL_TIMEOUT_SEC, TimeUnit.SECONDS)"))
-        assertTrue(sp.contains("Fish Audio 실패 → 기기 음성으로 대신 읽음"))
+        assertTrue(sp.contains("\"Fish Audio\"") && sp.contains("실패 → 기기 음성으로 대신 읽음"))
     }
 
     // ─────────── 11. 친구 채팅 UX ───────────

@@ -566,11 +566,12 @@ class Version132Test {
         assertTrue(speaker.contains("FishTuning.TTS_URL"))
         assertTrue(speaker.contains("FishTuning.ttsHeaders(key, model)"))
         assertTrue(speaker.contains("FishTuning.requestBody(text, voiceId)"))
-        // MP3 응답을 speechRate 로 재생 (ElevenLabs 처럼 playbackParams 속도 조절)
+        // MP3 응답을 speechRate 로 재생 (1.0.44 — 공통 파이프라인 + Fish speed = app.settings.speechRate)
         assertTrue(speaker.contains("tts_fish_"))
-        assertTrue(speaker.contains("playFile(f, isLast = i == chunks.lastIndex, speed = app.settings.speechRate)"))
-        // 실패하면 기기 음성으로 폴백
-        assertTrue(speaker.contains("Fish Audio 실패 → 기기 음성으로 대신 읽음"))
+        val fishFn = speaker.substring(speaker.indexOf("private fun speakFish("), speaker.indexOf("private fun speakFish(") + 800)
+        assertTrue(fishFn.contains("speed = app.settings.speechRate"))
+        // 실패하면 기기 음성으로 폴백 (1.0.44 — 공통 파이프라인이 엔진 이름을 붙여 기록)
+        assertTrue(speaker.contains("engine = \"Fish Audio\"") && speaker.contains("실패 → 기기 음성으로 대신 읽음"))
         // 목소리 목록
         assertTrue(speaker.contains("suspend fun fishVoices("))
         assertTrue(speaker.contains("FishTuning.voicesUrl(language = language, selfOnly = selfOnly)"))

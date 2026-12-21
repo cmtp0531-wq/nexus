@@ -339,12 +339,13 @@ class Version137Test {
     // ─────────── 6. 음성 첫 문장 프리패치 ───────────
 
     @Test fun splitFirstFastCutsShortFirstSentenceAtBoundary() {
-        assertEquals(70, VoiceTuning.FIRST_FAST_MAX_CHARS)
+        // 1.0.44 — 첫 조각 목표가 70자 → 45자 안팎으로 단축
+        assertEquals(45, VoiceTuning.FIRST_FAST_MAX_CHARS)
         val firstSentence = "오늘 날씨가 정말 좋아서 산책하기 딱 좋은 날이야."
         val longText = firstSentence + " " + "가나다라마바사 아자차카타파하 ".repeat(12)
         val out = VoiceTuning.splitFirstFast(listOf(longText, "두 번째 문장이야."))
         assertTrue(out.size >= 3)
-        assertTrue("첫 조각은 70자 이하여야 한다: ${out.first().length}", out.first().length <= 70)
+        assertTrue("첫 조각은 45자 이하여야 한다: ${out.first().length}", out.first().length <= 45)
         assertTrue("짧은 첫 문장 경계에서 잘려야 한다: ${out.first()}", out.first().endsWith("."))
         assertTrue(out.contains("두 번째 문장이야."))
         // 전체 텍스트 보존 (공백 정리 외 손실 없음)
@@ -359,17 +360,28 @@ class Version137Test {
         // 쉼표 기준 빠른 절단
         val commaText = "안녕 친구들아 오늘은 정말 기분이 좋고, " + "가나다라마바사 ".repeat(10)
         val commaOut = VoiceTuning.splitFirstFast(listOf(commaText))
-        assertTrue(commaOut.first().length <= 70)
+        assertTrue(commaOut.first().length <= 45)
         assertTrue("쉼표에서 잘려야 한다: ${commaOut.first()}", commaOut.first().endsWith(","))
+
+        // 1.0.44 — 두 번째 조각 이후는 220~350자 단위로 묶어 API 왕복을 줄인다
+        val manySentences = List(12) { "이것은 ${it + 1}번째 문장이고 꽤 길게 이어지는 이야기야." }
+        val merged = VoiceTuning.splitFirstFast(manySentences)
+        assertTrue(merged.first().length <= 45)
+        assertTrue(merged.drop(1).all { it.length <= VoiceTuning.FOLLOWUP_MAX_CHARS })
+        assertTrue("긴 조각은 220자 이상으로 묶여야 한다", merged.drop(1).any { it.length >= 220 })
+        assertEquals(
+            manySentences.joinToString(" ").replace(Regex("\\s+"), " ").trim(),
+            merged.joinToString(" ").replace(Regex("\\s+"), " ").trim(),
+        )
     }
 
     @Test fun splitFirstFastProtectsAudioTagBoundary() {
-        // [excited] 태그가 70자 경계에 걸치도록 구성: 절대로 태그가 반토막 나면 안 된다
-        val tagText = "가".repeat(67) + "[excited]" + "나".repeat(80)
+        // [excited] 태그가 45자 경계에 걸치도록 구성: 절대로 태그가 반토막 나면 안 된다
+        val tagText = "가".repeat(42) + "[excited]" + "나".repeat(80)
         val out = VoiceTuning.splitFirstFast(listOf(tagText))
         assertTrue(out.size >= 2)
-        assertTrue(out.first().length <= 70)
-        assertEquals("가".repeat(67), out.first())
+        assertTrue(out.first().length <= 45)
+        assertEquals("가".repeat(42), out.first())
         assertTrue(out[1].startsWith("[excited]"))
         // 각 조각에서 대괄호 짝이 맞는다 (깨진 태그 없음)
         out.forEach { piece ->
@@ -388,11 +400,11 @@ class Version137Test {
 
         // 여러 조각이면 첫 조각만 짧게 자르고 나머지 조각은 순서대로 유지
         val many = VoiceTuning.splitFirstFast(listOf("가".repeat(120), "둘", "셋"))
-        assertTrue(many.first().length <= 70)
+        assertTrue(many.first().length <= 45)
         assertEquals("둘", many[many.size - 2])
         assertEquals("셋", many.last())
 
-        // Speaker 가 클라우드 TTS(ElevenLabs · Fish · Typecast)에서 splitFirstFast 를 실제로 쓴다
+        // Speaker 가 클라우드 TTS(ElevenLabs · Fish · Typecast)에서 splitFirstFast + 병렬 프리패치 파이프라인을 실제로 쓴다
         val sp = src("src/main/java/com/nexus/agent/voice/Speaker.kt")
         assertTrue(sp.contains("fun splitFirstFast(chunks: List<String>): List<String>"))
         assertTrue(sp.contains("val fastChunks = VoiceTuning.splitFirstFast(chunks)"))
@@ -401,8 +413,9 @@ class Version137Test {
         assertTrue(sp.contains("private fun speakFish(chunksIn: List<String>"))
         assertTrue(sp.contains("private fun speakTypecast(chunksIn: List<String>"))
         assertEquals(2, Regex("val chunks = VoiceTuning.splitFirstFast\\(chunksIn\\)").findAll(sp).count())
-        assertTrue(sp.contains("var prefetched: Deferred<ByteArray>? = async { fetchEleven("))
-        assertTrue(sp.contains("prefetched = if (i + 1 < chunks.size) async { fetchEleven("))
+        assertTrue(sp.contains("private fun <T : Any> speakCloudPipeline("))
+        assertTrue(sp.contains("pending[i] = async(Dispatchers.IO) { fetch(text) }"))
+        assertTrue(sp.contains("for (k in (i + 1)..minOf(i + VoiceTuning.PREFETCH_AHEAD, chunks.lastIndex)) start(k)"))
         assertTrue(sp.contains("val adj = ") || sp.contains("adjustCutForAudioTag"))
     }
 

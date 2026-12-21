@@ -64,6 +64,14 @@ class OfflineNeuralTts(private val app: NexusApp) {
     fun release() = releaseLocked()
 
     /**
+     * 1.0.44 — 경량 warm-up 훅: 최초 1회 ONNX 세션을 미리 로드해 둔다 (UI 렉 없게 Dispatchers.IO).
+     * 모델 7파일이 없거나 로드에 실패하면 false.
+     */
+    suspend fun ensureLoaded(): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock { engine() != null }
+    }
+
+    /**
      * 문장 하나를 합성한다. 실패하면 null.
      * [speakerId] 0~4 = 여성 F1~F5, 5~9 = 남성 M1~M5. [speed] 는 말하기 속도(0.5~2.0).
      */

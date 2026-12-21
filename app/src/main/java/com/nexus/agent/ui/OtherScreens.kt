@@ -557,6 +557,8 @@ fun SettingsScreen(activity: MainActivity) {
                             app.appScope.launch {
                                 withContext(Dispatchers.Main) { activity.toast("오프라인 음성 모델을 내려받는 중… Wi‑Fi 에서 받으세요") }
                                 val ok = app.offlineTts.download(s)
+                                // 1.0.44 — 모델 설치 직후 ONNX 세션을 백그라운드에서 미리 로드해 첫 소리를 빠르게
+                                if (ok) app.speaker.warmUpNeuralTts()
                                 withContext(Dispatchers.Main) {
                                     activity.toast(if (ok) "다운로드 완료 — 오프라인 신경망 TTS 를 켰어요" else "다운로드에 실패했어요. 다시 시도해 주세요.")
                                 }

@@ -45,12 +45,12 @@ object FishTuning {
     const val KEY_URL = "https://fish.audio/app/api-keys/"
     const val DEFAULT_MODEL = "s3-pro-free"
     const val MAX_TEXT = 2500
-    /** 1.0.36 — s3-pro-free 는 생성이 느려 1500자씩 묶으면 타임아웃이 났다. 2~3문장(약 350자)씩 묶어 첫 소리를 빠르게 받는다 */
-    const val MAX_CHUNK_CHARS = 350
-    /** Fish 전용 HTTP 타임아웃(초) — 타임아웃 시 즉시 기기 TTS 로 폴백한다 */
-    const val CONNECT_TIMEOUT_SEC = 15L
-    const val READ_TIMEOUT_SEC = 45L
-    const val CALL_TIMEOUT_SEC = 60L
+    /** 1.0.36 — s3-pro-free 는 생성이 느려 1500자씩 묶으면 타임아웃이 났다. 2~3문장(약 280자)씩 묶어 첫 소리를 빠르게 받는다 */
+    const val MAX_CHUNK_CHARS = 280
+    /** 1.0.44 — Fish 전용 HTTP 타임아웃(초): 연결 5초 · 읽기 35초 · 전체 50초. 타임아웃 시 즉시 기기 TTS 로 폴백한다 */
+    const val CONNECT_TIMEOUT_SEC = 5L
+    const val READ_TIMEOUT_SEC = 35L
+    const val CALL_TIMEOUT_SEC = 50L
     const val DEFAULT_LANGUAGE = "ko"
     const val DEFAULT_SORT = "score"
     const val DEFAULT_PAGE_SIZE = 30
