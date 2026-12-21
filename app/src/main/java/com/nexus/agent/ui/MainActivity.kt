@@ -460,6 +460,8 @@ fun NexusRoot(activity: MainActivity) {
             Crossfade(targetState = screen, animationSpec = NexusMotion.springLowBouncy(), label = "screen") { s ->
                 when {
                     s == Screen.HOME -> HomeScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
+                    // 1.0.43 — 자동화도 일반 채팅(HomeScreen)과 같은 ☰ · 자동화 팀 드롭다운 · ＋ 헤더를 직접 그린다
+                    s == Screen.AUTOMATION -> AutomationScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
                     s.depth >= 2 -> SubPage(s, s.parent, onBack = { go(s.parent) }) { ScreenBody(activity, s, go) }
                     else -> TopLevelPage(s, onMenu = { sidebarOpen = !sidebarOpen }) { ScreenBody(activity, s, go) }
                 }

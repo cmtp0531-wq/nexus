@@ -203,6 +203,14 @@ data class ChatSession(
                 val g = JSONArray(); m.generatedFiles.forEach { g.put(it.toJson()) }
                 o.put("generatedFiles", g)
             }
+            // 1.0.43 — 인용 답장 · 이모지 리액션을 대화방에 함께 저장한다
+            if (m.replyToId != 0L || m.replyToText.isNotBlank()) {
+                o.put("replyToId", m.replyToId).put("replyToSender", m.replyToSender).put("replyToText", m.replyToText)
+            }
+            if (m.reactions.isNotEmpty()) {
+                val r = JSONArray(); m.reactions.forEach { r.put(it) }
+                o.put("reactions", r)
+            }
             arr.put(o)
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
@@ -299,6 +307,12 @@ data class ChatSession(
                     }.orEmpty(),
                     generatedFiles = m.optJSONArray("generatedFiles")?.let { a ->
                         (0 until a.length()).mapNotNull { i -> com.nexus.agent.agent.GeneratedFileAttachment.fromJson(a.optJSONObject(i)) }
+                    }.orEmpty(),
+                    replyToId = m.optLong("replyToId", 0L),
+                    replyToSender = m.optString("replyToSender"),
+                    replyToText = m.optString("replyToText"),
+                    reactions = m.optJSONArray("reactions")?.let { a ->
+                        (0 until a.length()).mapNotNull { i -> a.optString(i).takeIf { it.isNotBlank() } }
                     }.orEmpty(),
                 )
             }

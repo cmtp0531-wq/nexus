@@ -684,10 +684,11 @@ class Version134Test {
         assertTrue(automation.contains("fromRole"))
         assertTrue(automation.contains("toRole"))
         assertTrue(automation.contains("→ @"))
-        assertTrue(automation.contains("팀 구성 시작"))
+        // 1.0.43 — 자동화 화면이 일반 채팅과 같은 AI 단톡방 UI 로 개편되며 첫 전송은 team.start, 산출물은 ChatCodeCard 로 연다
+        assertTrue(automation.contains("team.start(t, TeamPreset.fromId(presetId))"))
         assertTrue(automation.contains("team.stop()"))
         assertTrue(automation.contains("team.submitUser(t)"))
-        assertTrue(automation.contains("ArtifactSheet.open(name, code"))
+        assertTrue(automation.contains("ChatCodeCard("))
         assertTrue(automation.contains("TeamPreset.values().forEach"))
         assertTrue(automation.contains("최근 자동화 기록"))
 

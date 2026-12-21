@@ -105,6 +105,11 @@ data class TeamMessage(
     val sources: List<WebSource> = emptyList(),
     /** 1.0.41 — 이 메시지를 실제로 만든 AI 모델 이름 (예: "Gemini Flash (최신) · Google Gemini") */
     val model: String = "",
+    /** 1.0.43 — 특정 말풍선 인용 답장 */
+    val replyToSender: String = "",
+    val replyToText: String = "",
+    /** 1.0.43 — 이모지 리액션 */
+    val reactions: List<String> = emptyList(),
 )
 
 /** 1.0.41 — 역할별 모델 호출 결과: 응답 글 + 실제 응답한 모델 표시 이름 */
@@ -486,6 +491,10 @@ object TeamFlow {
                         put("round", m.round)
                         put("time", m.time)
                         if (m.model.isNotBlank()) put("model", m.model)
+                        if (m.replyToText.isNotBlank()) {
+                            put("replyToSender", m.replyToSender); put("replyToText", m.replyToText)
+                        }
+                        if (m.reactions.isNotEmpty()) put("reactions", JSONArray().apply { m.reactions.forEach { put(it) } })
                         m.artifact?.let { a ->
                             put("artifact", JSONObject().apply {
                                 put("name", a.name); put("lang", a.lang); put("code", a.code.take(12000))
@@ -554,6 +563,9 @@ object TeamFlow {
                         artifact = artifact,
                         sources = sources,
                         model = m.optString("model"),
+                        replyToSender = m.optString("replyToSender"),
+                        replyToText = m.optString("replyToText"),
+                        reactions = m.optJSONArray("reactions")?.let { ra -> (0 until ra.length()).mapNotNull { k -> ra.optString(k).takeIf { it.isNotBlank() } } }.orEmpty(),
                     )
                 }
             }
@@ -711,6 +723,8 @@ class AgentTeamEngine(
         artifact: TeamArtifact? = null,
         sources: List<WebSource> = emptyList(),
         model: String = "",
+        replyToSender: String = "",
+        replyToText: String = "",
     ): TeamMessage {
         val msg = TeamMessage(
             id = msgIds.getAndIncrement(),
@@ -724,6 +738,8 @@ class AgentTeamEngine(
             artifact = artifact,
             sources = sources,
             model = model.trim(),
+            replyToSender = replyToSender.trim(),
+            replyToText = replyToText.trim(),
         )
         updateSession { it.copy(messages = (it.messages + msg).takeLast(300)) }
         return msg
@@ -756,11 +772,11 @@ class AgentTeamEngine(
     private suspend fun safeLlm(domain: TaskDomain, system: String, user: String, maxTokens: Int, prefer: String? = null): TeamLlmReply? = try {
         if (llmForRole != null) {
             val reply = llmForRole.invoke(domain, prefer, system, user, maxTokens)
-            val clean = cleanModelText(reply.text)
+            val clean = Prompt.stripMoodTags(cleanModelText(reply.text))
             if (clean.isNotBlank()) TeamLlmReply(clean, reply.modelLabel) else null
         } else {
             val raw = llmForDomain?.invoke(domain, system, user, maxTokens) ?: llm(system, user, maxTokens)
-            val clean = cleanModelText(raw)
+            val clean = Prompt.stripMoodTags(cleanModelText(raw))
             if (clean.isNotBlank()) TeamLlmReply(clean, "") else null
         }
     } catch (e: CancellationException) {
@@ -818,14 +834,19 @@ class AgentTeamEngine(
      *  - 실행 중이면: 팀 대화에 사용자 메시지로 합류하고, 다음 단계의 프롬프트에 바로 반영한다.
      *  - 끝난 세션이면: 새 라운드를 시작해 수정본·최종 결과를 다시 만든다.
      */
-    fun submitUser(text: String): Boolean {
+    fun submitUser(text: String): Boolean = submitUser(text, "", "")
+
+    /** 1.0.43 — 인용 답장이면 [replyToSender]·[replyToText] 맥락을 함께 전달한다 */
+    fun submitUser(text: String, replyToSender: String, replyToText: String): Boolean {
         val t = text.trim()
         if (t.isEmpty()) return false
         val cur = _state.value.session ?: return false
+        // 1.0.43 — 인용 답장이면 프롬프트에 [답장 대상: "..."] 맥락을 함께 전달한다
+        val promptText = if (replyToText.isNotBlank()) Prompt.replyContextLine(replyToSender, replyToText) + "\n" + t else t
         val round = cur.messages.maxOfOrNull { it.round } ?: 0
         if (_state.value.running) {
-            pendingInputs.add(t)
-            postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round)
+            pendingInputs.add(promptText)
+            postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round, replyToSender = replyToSender, replyToText = replyToText)
             _state.value = _state.value.copy(pendingUser = pendingInputs.size, currentStatus = "추가 지시를 반영하는 중…")
             return true
         }
@@ -835,12 +856,27 @@ class AgentTeamEngine(
         }
         stopRequested = false
         pendingInputs.clear()
-        postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round + 1)
+        postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round + 1, replyToSender = replyToSender, replyToText = replyToText)
         updateSession { it.copy(status = TeamStatus.RUNNING) }
         _state.value = _state.value.copy(running = true, currentRole = "총괄 기획자", currentStatus = "추가 지시를 반영하는 중…", pendingUser = 0)
-        val j = scope.launch { execute(cur.id, followUp = t) }
+        val j = scope.launch { execute(cur.id, followUp = promptText) }
         job = j
         return true
+    }
+
+    /** 1.0.43 — 말풍선을 길게 눌러 붙인 이모지 리액션 추가/제거 (단톡방 메시지) */
+    fun toggleReaction(messageId: Long, emoji: String) {
+        val e = emoji.trim()
+        if (e.isEmpty()) return
+        synchronized(lock) {
+            val cur = _state.value.session ?: return
+            val next = cur.copy(messages = cur.messages.map { m ->
+                if (m.id != messageId) m else m.copy(reactions = if (e in m.reactions) m.reactions - e else (m.reactions + e).takeLast(6))
+            })
+            _state.value = _state.value.copy(session = next)
+            _sessions.value = (_sessions.value.filter { it.id != next.id } + next).sortedByDescending { it.updatedAt }
+        }
+        persist()
     }
 
     /** 기록에서 이전 세션 열기 (실행 중에는 막는다) */
@@ -1119,7 +1155,7 @@ private suspend fun appTeamLlm(app: NexusApp, system: String, user: String, maxT
     val reply = app.router.complete(attemptTimeoutMs = 90_000L, domain = domain) { _ ->
         LlmRequest(system = system, user = user, temperature = 0.5, maxTokens = maxTokens.coerceIn(120, 8192), json = false)
     }
-    return cleanModelText(reply.text)
+    return Prompt.stripMoodTags(cleanModelText(reply.text))
 }
 
 /** 1.0.41 — 역할에 배정된 모델([prefer])로 호출하고 실제 응답 모델명을 함께 돌려준다 */
@@ -1129,7 +1165,7 @@ private suspend fun appTeamLlmForRole(
     val reply = app.router.complete(prefer = prefer, attemptTimeoutMs = 90_000L, domain = domain) { _ ->
         LlmRequest(system = system, user = user, temperature = 0.5, maxTokens = maxTokens.coerceIn(120, 8192), json = false)
     }
-    return TeamLlmReply(cleanModelText(reply.text), app.catalog.labelFor(reply.item))
+    return TeamLlmReply(Prompt.stripMoodTags(cleanModelText(reply.text)), app.catalog.labelFor(reply.item))
 }
 
 /** 1.0.36 — 자동화 세션을 같은 대화 목록(ChatSessionStore)에 mode="team" 으로 동기화한다. */

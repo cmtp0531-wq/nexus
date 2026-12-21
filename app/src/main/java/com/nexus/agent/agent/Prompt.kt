@@ -572,8 +572,15 @@ $RICH_FORMAT_GUIDE
     }
 
     // ── 표정 태그 (1.0.19): AI 답변에 [mood:HAPPY] 처럼 붙이고, 화면에는 떼어 낸 뒤 캐릭터 표정으로 반영한다 ──
+    // 1.0.43 — [mood:...] 뿐 아니라 [표정:...] [감정:...] [기분:...] (mood: ...) <mood>...</mood> 줄 단위 mood: HAPPY / 기분: CURIOUS 변형까지 모두 추출·제거
 
-    private val moodTag = Regex("""\[\s*(?:mood|표정|감정)\s*[:=]\s*([A-Za-z_가-힣]+)\s*\]""", RegexOption.IGNORE_CASE)
+    private val moodLabel = "(?:mood|표정|감정|기분)"
+    private val moodTag = Regex("""[\[(（]\s*$moodLabel\s*[:=：]\s*([A-Za-z_가-힣]{2,20})\s*[\])）]""", RegexOption.IGNORE_CASE)
+    private val moodTagAngle = Regex("""<\s*$moodLabel\s*>\s*([^<]{1,24}?)\s*<\s*/\s*$moodLabel\s*>""", RegexOption.IGNORE_CASE)
+    private val moodTagAngleInline = Regex("""<\s*$moodLabel\s*[:=：]\s*([A-Za-z_가-힣]{2,20})\s*/?\s*>""", RegexOption.IGNORE_CASE)
+    private val moodTagLine = Regex("""(?m)^[ \t\r]*$moodLabel\s*[:=：]\s*([A-Za-z_가-힣]{2,20})[ \t.]*$""", RegexOption.IGNORE_CASE)
+    private val moodTagTailAscii = Regex("""(?m)(?:^|[\s.!?~）)\]】])+$moodLabel\s*[:=：]\s*([A-Za-z_]{2,20})[ \t.]*$""", RegexOption.IGNORE_CASE)
+    private val moodTagResidual = Regex("""[\[(（]\s*$moodLabel\s*[:=：][^\])）\n]{0,30}[\])）]|<\s*/?\s*$moodLabel[^>\n]{0,30}>""", RegexOption.IGNORE_CASE)
 
     /** 1.0.30 — [HAPPY] · [SAD] · [TSUNDERE] 처럼 대괄호만 단독으로 붙은 표정 태그 (대문자·한글 이름만 제거, 소문자 오디오 태그 [laughs]·[excited] 는 유지) */
     private val standaloneMoodTag = Regex("""\[\s*([A-Za-z_가-힣]{2,20})\s*\]""")
@@ -582,7 +589,8 @@ $RICH_FORMAT_GUIDE
     fun moodOf(raw: String?): Mood? = Mood.fromName(raw)
 
     /**
-     * 답변 글에서 `[mood:NAME]` 태그와 1.0.30의 단독 표정 태그(`[HAPPY]`, `[SAD]`, `[TSUNDERE]` …)를
+     * 답변 글에서 `[mood:NAME]` 태그와 1.0.30의 단독 표정 태그(`[HAPPY]`, `[SAD]`, `[TSUNDERE]` …),
+     * 1.0.43의 변형(`(mood: TSUNDERE)`, `<mood>WARM</mood>`, 별도 줄/문장 끝 `mood: HAPPY`·`기분: CURIOUS`)을
      * 모두 떼어 낸 깨끗한 글과 Mood 를 돌려준다.
      * 단, `Mood.fromName(...)` 이 null 인 대괄호(`[1]`, `[2]` 출처 번호, `[laughs]`·`[tts_script]` 같은
      * 오디오 태그·마크다운 표기)는 건드리지 않는다.
@@ -592,13 +600,18 @@ $RICH_FORMAT_GUIDE
      */
     fun extractMoodTag(text: String): Pair<String, Mood?> {
         var found: Mood? = null
-        val explicit = moodTag.replace(text) { m ->
-            val mm = Mood.fromName(m.groupValues[1])
+        fun note(raw: String) {
+            val mm = Mood.fromName(raw)
             if (mm != null) found = mm
-            ""
         }
+        var s = text
+        s = moodTagAngle.replace(s) { m -> note(m.groupValues[1]); "" }
+        s = moodTagAngleInline.replace(s) { m -> note(m.groupValues[1]); "" }
+        s = moodTag.replace(s) { m -> note(m.groupValues[1]); "" }
+        s = moodTagLine.replace(s) { m -> note(m.groupValues[1]); "" }
+        s = moodTagTailAscii.replace(s) { m -> note(m.groupValues[1]); "" }
         var standaloneFound: Mood? = null
-        val clean = standaloneMoodTag.replace(explicit) { m ->
+        val clean = standaloneMoodTag.replace(s) { m ->
             val token = m.groupValues[1]
             // [laughs]·[excited]·[curious] 같은 ElevenLabs 오디오 태그는 소문자다 — 대문자/한글 표정 태그만 떼어 낸다
             val audioLike = token.any { it in 'a'..'z' }
@@ -608,14 +621,78 @@ $RICH_FORMAT_GUIDE
                 ""
             } else m.value
         }
+        // 깨진/빈값 기분 태그 잔여물 방어 스트립
+        val residualCleaned = moodTagResidual.replace(clean) { m ->
+            val name = m.value.substringAfter(':').substringAfter('：').trim(' ', ']', ')', '）', '>', '/', '<', '}', '[')
+            if (name.isNotEmpty()) note(name)
+            ""
+        }
         val resultMood = found ?: standaloneFound
-        val tidy = clean
+        val tidy = residualCleaned
             .replace(Regex("""[ \t]{2,}"""), " ")
             .replace(Regex("""[ \t]+\n"""), "\n")
             .replace(Regex("""\n[ \t]{2,}"""), "\n")
             .replace(Regex("""\n{3,}"""), "\n\n")
             .trim()
         return tidy to resultMood
+    }
+
+    /** 1.0.43 — 표정·기분 태그가 말풍선에 새어 나오지 않도록 방어적으로 한 번 더 지운다 */
+    fun stripMoodTags(text: String): String = extractMoodTag(text).first
+
+    // ── 1.0.43 — AI 이모지 리액션 [react:😂] — 짧은 반응에는 긴 답장 대신 이모지 반응만 붙인다 ──
+
+    private val reactTag = Regex("""[\[(（<]\s*(?:react|리액션|반응)\s*[:=：]\s*([^\]\s)）>]{1,8})\s*[\])）>]""", RegexOption.IGNORE_CASE)
+
+    /** 응답에서 `[react:😂]` 태그를 뽑아내고 본문에서 제거한다 */
+    fun extractReacts(text: String): Pair<String, List<String>> {
+        val found = mutableListOf<String>()
+        val clean = reactTag.replace(text) { m -> found += m.groupValues[1].trim(); "" }
+        val tidy = clean
+            .replace(Regex("""[ \t]{2,}"""), " ")
+            .replace(Regex("""[ \t]+\n"""), "\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+        return tidy to found.filter { it.isNotBlank() }.distinct().take(3)
+    }
+
+    /** 짧은 감탄·인사·ㅋㅋ 같은 반응에는 말풍선 대신 [react:이모지] 만 써도 된다는 지침 */
+    fun reactInstruction(): String =
+        "# 이모지 리액션\n" +
+            "- 사용자가 단순 감탄·인사·'ㅋㅋ'·'ㅇㅋ'·짧은 반응만 보냈을 때는 굳이 긴 말풍선 답장을 쓰지 말고 [react:😂] / [react:👍] / [react:❤️] / [react:🔥] / [react:🥹] 처럼 [react:이모지]만 출력해 리액션으로만 반응해도 된다.\n" +
+            "- [react:...] 태그는 화면의 사용자 말풍선에 이모지 반응으로 붙는다. 본문을 쓸 때도 맨 끝에 붙이면 된다.\n" +
+            "- 쓸 수 있는 이모지: 😂 👍 ❤️ 🔥 🥹 😮"
+
+    /** 1.0.43 — 인용 답장일 때 프롬프트에 넣는 맥락 줄 `[답장 대상: "..."]` */
+    fun replyContextLine(sender: String, text: String): String {
+        val who = sender.trim().ifBlank { "상대" }
+        val quote = text.replace(Regex("\\s+"), " ").trim().take(160)
+        return "[답장 대상: \"$quote\" · $who]"
+    }
+
+    // ── 1.0.43 — 간단한 일상 대화 초고속 패스트트랙 판별 ──
+
+    const val QUICK_MAX_CHARS = 60
+    private val quickChatBlockWords = listOf(
+        "코드", "앱", "게임", "사이트", "웹", "html", "css", "javascript", "코딩", "프로그램", "함수",
+        "검색", "조사", "리서치", "보고서", "분석", "요약", "번역", "작성", "써줘", "만들어",
+        "설계", "계획", "풀이", "증명", "계산", "그래프", "이미지", "그림", "동영상", "영상",
+        "예약", "열어", "실행", "클릭", "code", "http", "url", "```",
+    )
+
+    /**
+     * 1.0.43 — 특수 능력이 꺼져 있고 60자 이내의 짧은 일상 대화·단답형 질문인지.
+     * 코딩·리서치·장문·목록 요구가 보이면 false (일반 대화 경로).
+     */
+    fun isQuickChat(goal: String, extraAbilities: Boolean = false): Boolean {
+        if (extraAbilities) return false
+        val g = goal.trim()
+        if (g.isEmpty() || g.length > QUICK_MAX_CHARS) return false
+        if (g.contains("```") || g.lines().size > 3) return false
+        val low = g.lowercase()
+        if (quickChatBlockWords.any { low.contains(it) }) return false
+        if (listOf("자세히", "길게", "설명해", "정리해", "단계별", "비교").any { low.contains(it) }) return false
+        return true
     }
 
     /** 대화용 시스템 프롬프트에 넣는 표정 태그 안내 */

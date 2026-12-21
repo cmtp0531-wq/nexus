@@ -252,3 +252,74 @@ fun SmallSpinner(color: androidx.compose.ui.graphics.Color = NexusColors.Mist, s
         drawSpinner(color, phase, 1.8.dp.toPx())
     }
 }
+
+// ─────────── 1.0.43 — 말풍선 시간 · 인용 답장 · 이모지 리액션 공용 UI ───────────
+
+/** 말풍선 옆에 붙는 전송 시각 (예: 오후 7:35) */
+fun formatChatTime(ms: Long): String =
+    java.text.SimpleDateFormat("a h:mm", java.util.Locale.KOREAN).format(java.util.Date(ms))
+
+/** 말풍선에 달 수 있는 이모지 리액션 5종 (사용자 선택 + AI [react:...] 공용) */
+val REACTION_EMOJIS = listOf("👍", "❤️", "😂", "🔥", "😮")
+
+/** 인용 답장 박스 — 말풍선 상단(또는 입력창 위 미리보기)에 붙는 작은 인용 줄 */
+@Composable
+fun QuoteBox(
+    sender: String,
+    text: String,
+    modifier: Modifier = Modifier,
+    tint: androidx.compose.ui.graphics.Color = NexusColors.Mist,
+) {
+    if (text.isBlank()) return
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .background(NexusColors.Panel3.copy(alpha = 0.55f))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            Modifier.padding(top = 1.dp).width(2.5.dp).height(26.dp)
+                .clip(RoundedCornerShape(2.dp)).background(tint)
+        )
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f)) {
+            Text(sender.ifBlank { "답장" }, color = tint, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(
+                text.replace("\n", " ").take(90), color = NexusColors.Dim, fontSize = 11.sp,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** 말풍선 아래에 붙는 이모지 리액션 칩 목록 */
+@Composable
+fun ReactionChips(reactions: List<String>, modifier: Modifier = Modifier) {
+    if (reactions.isEmpty()) return
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        reactions.forEach { e ->
+            Box(
+                Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+                    .border(0.5.dp, NexusColors.Hairline, RoundedCornerShape(50))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(e, fontSize = 12.sp, color = NexusColors.Text) }
+        }
+    }
+}
+
+/** 말풍선을 길게 누르거나 반응 버튼을 누르면 펼쳐지는 이모지 선택 줄 */
+@Composable
+fun ReactionPickerRow(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        REACTION_EMOJIS.forEach { e ->
+            Box(
+                Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+                    .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(50))
+                    .bouncyClick { onPick(e) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(e, fontSize = 14.sp) }
+        }
+    }
+}

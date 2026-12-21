@@ -31,7 +31,9 @@ enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH
     // 1.0.34 — 자동화 멀티 에이전트 협업실(세 에이전트 팀)
     TEAM,
     // 1.0.37 — 알림 감시
-    BELL }
+    BELL,
+    // 1.0.43 — 인용 답장 · 이모지 리액션
+    REPLY, REACTION }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -376,6 +378,25 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             // 가운데 에이전트와 양쪽을 잇는 연결선
             line(0.36f, 0.52f, 0.24f, 0.60f)
             line(0.64f, 0.52f, 0.76f, 0.60f)
+        }
+        Glyph.REPLY -> {
+            // 1.0.43 — 왼쪽으로 굽어 꺾이는 답장 화살표
+            val p = Path()
+            p.moveTo(w * 0.22f, h * 0.42f)
+            p.lineTo(w * 0.62f, h * 0.42f)
+            p.quadraticTo(w * 0.84f, h * 0.42f, w * 0.84f, h * 0.62f)
+            p.quadraticTo(w * 0.84f, h * 0.80f, w * 0.62f, h * 0.80f)
+            p.lineTo(w * 0.40f, h * 0.80f)
+            drawPath(p, color, style = st)
+            line(0.24f, 0.42f, 0.42f, 0.24f)
+            line(0.24f, 0.42f, 0.42f, 0.60f)
+        }
+        Glyph.REACTION -> {
+            // 1.0.43 — 웃는 얼굴 (이모지 리액션)
+            drawCircle(color, w * 0.36f, Offset(w * 0.50f, h * 0.50f), style = st)
+            drawCircle(color, w * 0.045f, Offset(w * 0.38f, h * 0.42f))
+            drawCircle(color, w * 0.045f, Offset(w * 0.62f, h * 0.42f))
+            drawArc(color, 20f, 140f, false, Offset(w * 0.34f, h * 0.46f), Size(w * 0.32f, h * 0.26f), style = st)
         }
     }
 }

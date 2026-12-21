@@ -33,6 +33,20 @@ data class ModelStatus(
 
 data class RouterReply(val text: String, val item: ChainItem, val ms: Long, val skipped: List<String>)
 
+/**
+ * 1.0.43 — 간단한 일상 대화 초고속 패스트트랙 라우팅 상수 (순수
+ * 로직이라 단위 테스트로 검증한다).
+ * FAST 분야는 2.5초 안에 답이 없으면 백업 모델과 즉시 병렬 경주해 1~2초 안에 즉답한다.
+ */
+object FastChatRoute {
+    const val HEDGE_MS = 2_500L
+    const val MAX_TOKENS = 600
+
+    /** 요청된 hedge 가 없을 때 분야별 기본 hedge — FAST 만 2.5초, 나머지는 0(단독) */
+    fun hedgeFor(domain: TaskDomain, requestedMs: Long): Long =
+        if (requestedMs > 0L) requestedMs else if (domain == TaskDomain.FAST) HEDGE_MS else 0L
+}
+
 /** 1.0.24 — 깊게 생각하기 병렬 호출 한 건의 결과 (실패는 예외 대신 이유 문자열) */
 data class ParallelResult(val text: String? = null, val error: String = "")
 
@@ -263,6 +277,7 @@ class ModelRouter(private val app: NexusApp) {
         build: suspend (ChainItem) -> LlmRequest,
     ): RouterReply {
         val effDomain = if (coding) TaskDomain.CODING else domain
+        val effHedge = FastChatRoute.hedgeFor(effDomain, hedgeAfterMs)
         var cands = candidates(effDomain, coding)
         if (requireVision) cands = cands.filter { it.vision }
         if (cands.isEmpty()) {
@@ -291,8 +306,8 @@ class ModelRouter(private val app: NexusApp) {
                         skipped += "${item.modelId}: 쉬는 중 ${(st.cooldownUntil - now) / 1000}초 (${st.lastError.take(60)})"
                         continue
                     }
-                    val backup = if (hedgeAfterMs > 0) cands.drop(idx + 1).firstOrNull { !isCooling(it, now) } else null
-                    val results = if (backup != null) race(item, backup, hedgeAfterMs, attemptTimeoutMs, onSwitch, build)
+                    val backup = if (effHedge > 0) cands.drop(idx + 1).firstOrNull { !isCooling(it, now) } else null
+                    val results = if (backup != null) race(item, backup, effHedge, attemptTimeoutMs, onSwitch, build)
                     else listOf(attempt(item, attemptTimeoutMs, build))
                     results.filterIsInstance<Attempt.Ok>().firstOrNull()?.let { ok ->
                         runCatching { onPick(ModelSkills.selectionReason(effDomain, ok.item)) }

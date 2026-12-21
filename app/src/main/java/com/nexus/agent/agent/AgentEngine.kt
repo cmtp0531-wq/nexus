@@ -81,6 +81,12 @@ data class ChatItem(
     val generatedFiles: List<GeneratedFileAttachment> = emptyList(),
     /** 1.0.35 — 사용자가 첨부한 사진의 말풍선 미리보기(메모리 전용 · HistoryStore 저장 JSON에는 넣지 않는다) */
     val userImageB64: String? = null,
+    /** 1.0.43 — 특정 말풍선 인용 답장 (원본 시각 · 화자 · 미리보기 글) */
+    val replyToId: Long = 0L,
+    val replyToSender: String = "",
+    val replyToText: String = "",
+    /** 1.0.43 — 이모지 리액션 (AI [react:😂] + 사용자 길게 눌러 붙인 👍❤️😂🔥😮) */
+    val reactions: List<String> = emptyList(),
 )
 
 data class AgentState(
@@ -368,6 +374,8 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 켜진 플러그인 중 문장에 맞는 것을 실제로 실행해 참고 자료 문장으로 만들어 준다. */
     private suspend fun pluginContext(goal: String): String {
+        // 1.0.43 — 간단한 일상 대화 초고속 패스트트랙이면 플러그인 호출을 생략한다
+        if (isQuickCandidate(goal, emptyList())) return ""
         val states = app.plugins.states.value
         val active = PluginRouter.activeRoute(goal, states) { n -> app.secure.has(n) }
         if (active.isEmpty()) return ""
@@ -452,6 +460,9 @@ class AgentEngine(private val app: NexusApp) {
      *    `app.router` LLM 증분 요약을 앱 스코프에서 비동기로 돌려 다음 요청부터 더 다듬어진 요약을 쓴다
      *    (키 없음·실패·타임아웃이면 폴백 요약이 그대로 유지된다).
      */
+    /** 1.0.43 — 간단한 대화 패스트트랙 빌드 동안 롤링 요약 LLM 호출을 건너뛴다 */
+    private var skipSummaryLlm: Boolean = false
+
     private fun buildConversationContext(): String {
         val turns = conversationTurns()
         val session = currentSession()
@@ -465,7 +476,8 @@ class AgentEngine(private val app: NexusApp) {
         val summary = if (newOlder.isNotEmpty()) {
             val fallback = ConversationMemory.fallbackSummary(newOlder, prevSummary)
             persistRollingSummary(session?.id, fallback, older.size)
-            launchIncrementalSummary(session?.id, prevSummary, newOlder, older.size)
+            // 1.0.43 — 간단한 대화 초고속 패스트트랙에서는 별도 요약 LLM 호출을 생략한다
+            if (!skipSummaryLlm) launchIncrementalSummary(session?.id, prevSummary, newOlder, older.size)
             fallback
         } else prevSummary
         return ConversationMemory.buildContextBlock(summary, recent)
@@ -506,22 +518,51 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 1.0.22 — 사진·파일 첨부와 함께 보내기 */
     fun submit(text: String, attachments: List<ChatAttachment>) {
+        submitWithReply(text, attachments)
+    }
+
+    /** 1.0.43 — 인용 답장 전송 */
+    fun submitWithReply(
+        text: String, attachments: List<ChatAttachment>, replyToId: Long = 0L,
+        replyToSender: String = "", replyToText: String = "",
+    ) {
         val t = text.trim().ifBlank { if (attachments.isNotEmpty()) "첨부한 내용을 확인해 줘" else "" }
         if (t.isEmpty()) return
         cancelProactive()
         consecutiveProactiveCount = 0
         lastUserActivityAt = System.currentTimeMillis()
         if (_state.value.running) {
-            // 1.0.36 — 피클식 친구 채팅: AI가 답하는 중에도 입력창을 막지 않고, 연달아 보낸 메시지는 큐에 쌓아 합쳐서 이어서 답한다
             if (_state.value.chatting && attachments.isEmpty()) {
-                addChat(ChatItem(Role.USER, t))
-                synchronized(pendingChatMessages) { pendingChatMessages.addLast(t) }
+                addChat(ChatItem(Role.USER, t, replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText))
+                if (replyToText.isNotBlank()) synchronized(pendingChatMessages) { pendingChatMessages.addLast(Prompt.replyContextLine(replyToSender, replyToText) + "\n" + t) }
+                else synchronized(pendingChatMessages) { pendingChatMessages.addLast(t) }
                 return
             }
             addChat(ChatItem(Role.SYSTEM, "이미 작업 중입니다. 먼저 중지하거나 끝날 때까지 기다려 주세요."))
             return
         }
-        start(t, attachments)
+        start(t, attachments, replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText)
+    }
+
+    /** 1.0.43 — 사용자가 말풍선을 길게 눌러 붙인 이모지 리액션 추가/제거 */
+    fun toggleReaction(itemIndex: Int, emoji: String) {
+        val list = _chat.value.toMutableList()
+        val item = list.getOrNull(itemIndex) ?: return
+        val next = if (emoji in item.reactions) item.reactions - emoji else (item.reactions + emoji).takeLast(6)
+        list[itemIndex] = item.copy(reactions = next)
+        _chat.value = list
+        persistCurrentSession()
+    }
+
+    /** 1.0.43 — AI [react:...] 리액션을 직전 사용자 말풍선에 붙인다 */
+    private fun reactToLastUser(emojis: List<String>) {
+        if (emojis.isEmpty()) return
+        val list = _chat.value.toMutableList()
+        val idx = list.indexOfLast { it.role == Role.USER }
+        if (idx < 0) return
+        list[idx] = list[idx].copy(reactions = (list[idx].reactions + emojis).distinct().takeLast(6))
+        _chat.value = list
+        persistCurrentSession()
     }
 
     /**
@@ -603,13 +644,19 @@ class AgentEngine(private val app: NexusApp) {
         if (app.settings.continuousVoice || app.voiceCallActive) app.speaker.requestListen()
     }
 
-    private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true) {
+    private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
         // 1.0.32 — 최근 5턴 원문 + 오래된 대화 롤링 요약(400자) → 최대 2,500자 컴팩트 컨텍스트 블록
         // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·학습·이미지·동영상·도구 루프)로 전환해도 이 맥락이 이어진다
         val imageModeOn = app.settings.imageMode
         val videoModeOn = app.settings.videoMode
         val learningModeOn = app.settings.learningMode
-        val conversation = buildConversationContext()
+        // 1.0.43 — 간단한 대화 초고속 패스트트랙이면 롤링 요약 LLM 호출을 생략한다
+        skipSummaryLlm = isQuickCandidate(goal, attachments)
+        // 1.0.43 — 인용 답장이면 [답장 대상: "..."] 맥락을 프롬프트에 함께 넣는다
+        val conversation = buildConversationContext().let { base ->
+            if (replyToText.isNotBlank()) Prompt.replyContextLine(replyToSender, replyToText) + "\n\n" + base else base
+        }
+        skipSummaryLlm = false
         app.speaker.stop()
 
         // 1.0.25 — 활성 에이전트(Gem)의 개별 권한을 실행 단계에서 강제한다
@@ -650,6 +697,7 @@ class AgentEngine(private val app: NexusApp) {
                 ChatItem(
                     Role.USER, goal, files = attachments.map { it.name },
                     userImageB64 = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } },
+                    replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText,
                 )
             )
         }
@@ -945,7 +993,7 @@ class AgentEngine(private val app: NexusApp) {
             " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. " + Prompt.EXECUTION_AGENT_LINE
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
-            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE
+            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
         // 1.0.36 — 에이전트 역할·지침·참고 자료는 시스템 프롬프트 최우선 상단에 배치한다
@@ -959,6 +1007,27 @@ class AgentEngine(private val app: NexusApp) {
         if (personality.isEmpty()) return withProject
         return withProject + "\n\n# 말투·성격\n" + personality +
             "\n- 위 말투·성격은 답변 말투에만 적용하고, $name 정체성과 권한 규칙은 그대로 지킨다."
+    }
+
+    /** 1.0.43 — 특수 능력이 모두 꺼져 있고 60자 이내의 짧은 일상 대화·단답형인지 (초고속 패스트트랙 후보) */
+    private fun isQuickCandidate(goal: String, attachments: List<ChatAttachment>): Boolean {
+        if (attachments.isNotEmpty()) return false
+        val s = app.settings
+        val extra = s.codingMode || s.writingMode || s.learningMode || s.deepThink ||
+            s.searchMode != Settings.SEARCH_OFF || s.imageMode || s.videoMode
+        return Prompt.isQuickChat(goal, extraAbilities = extra)
+    }
+
+    /**
+     * 1.0.43 — 간단한 일상 대화 초고속 패스트트랙용 초경량 시스템 프롬프트.
+     * 무거운 RICH_FORMAT_GUIDE·플러그인·금고·프로젝트 블록 없이 정체성·표정·리액션·말투만 넣는다.
+     */
+    private fun quickChatSystem(): String {
+        val name = app.settings.agentNameOr()
+        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction()
+        val personality = app.settings.personalityInstruction().trim()
+        return if (personality.isEmpty()) base else base + "\n\n# 말투·성격\n" + personality
     }
 
     private fun buildChatUser(goal: String, conversationContext: String, attachments: List<ChatAttachment> = emptyList(), pluginData: String = ""): String {
@@ -1006,13 +1075,15 @@ class AgentEngine(private val app: NexusApp) {
         var mood: Mood? = null
         val voice = app.voiceCallActive
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
+        // 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: FAST 모델 + 경량 프롬프트 + 2.5초 헷지 병렬 경주
+        val quick = isQuickCandidate(goal, attachments) && images.isEmpty() && !offline && !voice
         try {
             // 1.0.42 — 장문({boxstart}) 생성·모델 폴백·로컬 AI 추론이 중간에 끊기지 않게 타임아웃을 넉넉히
             //  (바깥 withTimeout: 온라인 3분 · 오프라인/로컬 6분)
             withTimeout(if (offline) 360_000L else 180_000L) {
                 if (!offline) app.router.prewarm()
                 // 1.0.23 — 켜 둔 플러그인 중 문장에 맞는 실시간 자료(날씨·GitHub·연락처·위치·클립보드)를 먼저 모은다
-                // 1.0.41 — 오프라인에선 외부 API 를 부르지 않는다
+                // 1.0.41 — 오프라인에선 외부 API 를 부르지 않는다 · 1.0.43 패스트트랙은 pluginContext 안에서 건너뛴다
                 val pluginData = if (offline) "" else runCatching { pluginContext(goal) }.getOrDefault("")
                 // 1.0.24 — 라이브 통화 카메라 프레임이 함께 오면 책·문제집 읽기·풀이 지침을 붙이고 답변 길이를 늘린다
                 val visionNote = if (images.isNotEmpty()) cameraFrameInstruction() else ""
@@ -1022,19 +1093,19 @@ class AgentEngine(private val app: NexusApp) {
                 val reply = app.router.complete(
                     requireVision = images.isNotEmpty(),
                     prefer = gemPrefer(),
-                    hedgeAfterMs = if (offline) 0L else 8_000L,
+                    hedgeAfterMs = when { offline -> 0L; quick -> QUICK_HEDGE_MS; else -> 8_000L },
                     attemptTimeoutMs = if (offline) 300_000L else 60_000L,
-                    domain = TaskDomain.GENERAL,
+                    domain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL,
                     onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = chatSystem(voice) + visionNote,
+                        system = if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote,
                         user = buildChatUser(goal, conversation, attachments, pluginData),
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = params.temperature,
-                        maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else params.maxTokens,
+                        maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else if (quick) QUICK_MAX_TOKENS else params.maxTokens,
                         json = false,
                     )
                 }
@@ -1717,10 +1788,10 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     private fun finishCoding(text: String, status: String, model: String, startedAt: Long, mood: Mood?) {
-        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
+        val clean = Prompt.stripMoodTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first)
         // 1.0.29 — 화면 표시용 본문과 숨은 음성 대본([tts_script])을 분리한다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
-        val display = parts.displayText.ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
+        val display = Prompt.stripMoodTags(parts.displayText).ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
         val speech = parts.ttsScript.ifBlank { display }
         val endMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC
         val now = System.currentTimeMillis()
@@ -1858,10 +1929,10 @@ class AgentEngine(private val app: NexusApp) {
     private fun finishDeepThink(
         text: String, status: String, model: String, startedAt: Long, mood: Mood?, opinions: List<DeepOpinion>,
     ) {
-        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
+        val clean = Prompt.stripMoodTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first)
         // 1.0.29 — 채팅에는 화면용 본문(displayText)만, 음성은 숨은 대본(ttsScript)으로 읽는다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
-        val display = parts.displayText.ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
+        val display = Prompt.stripMoodTags(parts.displayText).ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
         val speech = parts.ttsScript.ifBlank { display }
         val endMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC
         val now = System.currentTimeMillis()
@@ -1885,34 +1956,44 @@ class AgentEngine(private val app: NexusApp) {
         text: String, status: String, model: String, startedAt: Long, mood: Mood? = null,
         sources: List<WebSource> = emptyList(),
     ) {
-        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
-            .ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
+        // 1.0.43 — [react:😂] 이모지 리액션 추출 + 표정·기분 태그 방어 스트립
+        val (noReact, reacts) = Prompt.extractReacts(Prompt.stripJsonEnvelope(text))
+        val cleanRaw = Prompt.stripMoodTags(Prompt.extractMoodTag(noReact).first)
         // 1.0.29 — 채팅에는 화면용 본문만 저장·표시하고, 음성은 [tts_script] 대본을 읽는다
-        val parts = VoiceTuning.splitDisplayAndScript(clean)
-        val display = parts.displayText.ifBlank { if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요." }
-        val speech = parts.ttsScript.ifBlank { display }
+        val parts = VoiceTuning.splitDisplayAndScript(cleanRaw)
+        val onlyReaction = status == "done" && reacts.isNotEmpty() && parts.displayText.isBlank()
+        val display = Prompt.stripMoodTags(parts.displayText).ifBlank {
+            if (onlyReaction) "" else if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요."
+        }
+        val speech = if (onlyReaction) "" else parts.ttsScript.ifBlank { display }
         val endMood = mood ?: when (status) {
             "failed" -> Mood.APOLOGETIC
             "stopped" -> Mood.PAUSED
             else -> null
         }
         val now = System.currentTimeMillis()
-        // 1.0.36 — 피클식 친구 채팅: <bubble>…</bubble> 또는 --- 로 나뉜 여러 말풍선을 짧은 딜레이 간격으로 순차 전송
-        val bubbles = if (status == "done") Prompt.splitBubbles(display) else listOf(display)
-        val role = if (status == "done") Role.NEXUS else Role.SYSTEM
-        if (bubbles.size <= 1) {
-            addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources))
+        // 1.0.43 — AI가 이모지 리액션만 보냈으면 새 말풍선 없이 직전 사용자 말풍선에 반응만 붙인다
+        if (reacts.isNotEmpty()) reactToLastUser(reacts)
+        if (onlyReaction) {
+            completeRemote(RemoteOutcome(true, reacts.joinToString(" ")))
         } else {
-            bubbles.forEachIndexed { idx, b ->
-                val last = idx == bubbles.lastIndex
-                addChat(ChatItem(role, b, model = model, sources = if (last) sources else emptyList()))
-                if (!last) {
-                    set { it.copy(typing = true) }
-                    delay(BUBBLE_DELAY_MS)
+            // 1.0.36 — 피클식 친구 채팅: <bubble>…</bubble> 또는 --- 로 나뉜 여러 말풍선을 짧은 딜레이 간격으로 순차 전송
+            val bubbles = if (status == "done") Prompt.splitBubbles(display) else listOf(display)
+            val role = if (status == "done") Role.NEXUS else Role.SYSTEM
+            if (bubbles.size <= 1) {
+                addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources))
+            } else {
+                bubbles.forEachIndexed { idx, b ->
+                    val last = idx == bubbles.lastIndex
+                    addChat(ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList()))
+                    if (!last) {
+                        set { it.copy(typing = true) }
+                        delay(BUBBLE_DELAY_MS)
+                    }
                 }
             }
+            completeRemote(RemoteOutcome(status == "done", display))
         }
-        completeRemote(RemoteOutcome(status == "done", display))
         set {
             it.copy(
                 running = false, chatting = false, activeModel = "", typing = false,
@@ -1921,7 +2002,7 @@ class AgentEngine(private val app: NexusApp) {
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
             )
         }
-        if (status != "stopped" && app.settings.voiceFeedback != "off") {
+        if (status != "stopped" && speech.isNotBlank() && app.settings.voiceFeedback != "off") {
             app.speaker.say(VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
         }
         // 1.0.36 — 답하는 중에 연달아 보낸 메시지가 있으면 하나로 합쳐 이어서 응답한다
@@ -1994,7 +2075,7 @@ class AgentEngine(private val app: NexusApp) {
                     )
                 }
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
-                text = VoiceTuning.splitDisplayAndScript(clean).displayText.trim()
+                text = Prompt.stripMoodTags(VoiceTuning.splitDisplayAndScript(clean).displayText.trim())
                 mood = tagMood ?: Mood.INTERESTED
                 model = app.catalog.labelFor(reply.item)
             }
@@ -2224,6 +2305,9 @@ class AgentEngine(private val app: NexusApp) {
         const val MAX_FALSE_DONE_GUARDS = 2
         /** 1.0.36 — 여러 말풍선 순차 전송 간격 (280ms) */
         const val BUBBLE_DELAY_MS = 280L
+        /** 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: 짧은 입력은 FAST 모델로 즉시 답한다 */
+        const val QUICK_HEDGE_MS = 2_500L
+        const val QUICK_MAX_TOKENS = 600
 
         /** 이 말들이 있으면 화면 조작·기기 제어·웹 검색·파일·일정·알람이 필요한 작업으로 본다. */
         private val chatActionWords = listOf(
@@ -2803,7 +2887,7 @@ class AgentEngine(private val app: NexusApp) {
         val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
         val parts = VoiceTuning.splitDisplayAndScript(clean)
         // 1.0.37 — 답변에 금고 비밀번호 평문이 섞이면 •••• 로 정화
-        val answer = app.vault.scrub(parts.displayText).ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+        val answer = app.vault.scrub(parts.displayText).let { Prompt.stripMoodTags(it) }.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
         val speech = parts.ttsScript.ifBlank { answer }
         val safeSpeech = app.vault.scrub(speech)
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다

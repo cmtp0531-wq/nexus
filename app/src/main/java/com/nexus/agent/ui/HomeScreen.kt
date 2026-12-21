@@ -38,8 +38,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -129,6 +131,7 @@ import com.nexus.agent.agent.DeepThink
 import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.GeneratedFileAttachment
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.agent.Prompt
 import com.nexus.agent.agent.Role
 import com.nexus.agent.agent.WebAnswer
 import com.nexus.agent.agent.WebSource
@@ -332,6 +335,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     var input by rememberSaveable { mutableStateOf("") }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
     var attachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
+    // 1.0.43 — 특정 말풍선을 인용해 답장할 대상
+    var replyTarget by remember { mutableStateOf<ChatItem?>(null) }
 
     // `＋` 도구 시트: 사진·파일 첨부 (1.0.23 — 사용자가 준 첨부 자료는 라이브러리에도 저장)
     fun addAttachment(uri: Uri) {
@@ -398,7 +403,15 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     fun send() {
         val t = input.trim()
         if (t.isEmpty() && attachments.isEmpty()) return
-        app.agent.submit(t, attachments)
+        // 1.0.43 — 인용 답장이면 원문 맥락을 함께 AgentEngine 에 전달한다
+        val rep = replyTarget
+        if (rep != null && rep.text.isNotBlank()) {
+            val who = if (rep.role == Role.USER) "나" else agentName
+            app.agent.submitWithReply(t, attachments, rep.time, who, rep.text)
+        } else {
+            app.agent.submit(t, attachments)
+        }
+        replyTarget = null
         input = ""
         attachments = emptyList()
     }
@@ -472,6 +485,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         gems = gems,
                         activeGem = activeGem,
                         onSelectGem = { gemId -> app.agent.setActiveGem(gemId) },
+                        replyTarget = replyTarget,
+                        onReplyChange = { replyTarget = it },
                     )
                 }
             }
@@ -589,6 +604,8 @@ private fun ChatColumn(
     gems: List<AgentGem>,
     activeGem: AgentGem?,
     onSelectGem: (String?) -> Unit,
+    replyTarget: ChatItem? = null,
+    onReplyChange: (ChatItem?) -> Unit = {},
 ) {
     val app = activity.app
     // 1.0.41 — 대화방 전환·새 대화 때 이전 방의 스크롤 상태가 남지 않도록 세션별로 완전히 격리한다
@@ -628,6 +645,8 @@ private fun ChatColumn(
                                 canRegenerate = !state.running && idx == chat.lastIndex && item.role == Role.NEXUS,
                                 onRegenerate = { app.agent.regenerate() },
                                 allowTyping = idx == chat.lastIndex,
+                                onReply = { onReplyChange(item) },
+                                onReact = { e -> app.agent.toggleReaction(idx, e) },
                             )
                         }
                     }
@@ -794,6 +813,29 @@ private fun ChatColumn(
             onRemove = onRemoveAttachment,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
         )
+
+        // 1.0.43 — 인용 답장 미리보기 바 (입력창 바로 위 · ✕ 로 취소)
+        val rep = replyTarget
+        if (rep != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(NexusColors.Panel2)
+                    .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(12.dp))
+                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(2.5.dp).height(30.dp).clip(RoundedCornerShape(2.dp)).background(NexusColors.Mist))
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("${if (rep.role == Role.USER) "나" else agentName}에게 답장", color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(rep.text.replace("\n", " ").take(80), color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape).bouncyClick { onReplyChange(null) },
+                    contentAlignment = Alignment.Center,
+                ) { GlyphIcon(Glyph.CLOSE, NexusColors.Dim, size = 11.dp) }
+            }
+        }
 
         InputBar(
             input = input,
@@ -1012,10 +1054,16 @@ fun Bubble(
     canRegenerate: Boolean,
     onRegenerate: () -> Unit,
     allowTyping: Boolean = true,
+    onReply: (() -> Unit)? = null,
+    onReact: ((String) -> Unit)? = null,
 ) {
     val fresh = remember { System.currentTimeMillis() - item.time < 2500 }
     val vis = remember { MutableTransitionState(!fresh).apply { targetState = true } }
     val context = LocalContext.current
+    // 1.0.43 — 혹시 남아 있는 표정·기분 태그를 화면 표시 직전에 한 번 더 확실히 지운다
+    val displaySource = remember(item.text) { Prompt.stripMoodTags(item.text) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    val noRipple = remember { MutableInteractionSource() }
     AnimatedVisibility(
         visibleState = vis,
         // 1.0.38 — 말풍선 등장도 탄성 스프링(MediumBouncy)으로 톡 튀어 오르게
@@ -1024,26 +1072,52 @@ fun Bubble(
             scaleIn(NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow), initialScale = 0.9f, transformOrigin = TransformOrigin(if (item.role == Role.USER) 1f else 0f, 1f)),
     ) {
         when (item.role) {
-            Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Column(
-                    Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
-                        .background(NexusColors.UserBubble)
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                ) {
-                    // 1.0.35 — 사용자가 첨부한 사진을 말풍선에 바로 미리보기
-                    val previewB64 = item.userImageB64
-                    if (!previewB64.isNullOrBlank()) {
-                        ImagePreviewB64(previewB64, Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    if (item.files.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 3.dp)) {
-                            GlyphIcon(Glyph.ATTACH, NexusColors.Dim, size = 11.dp)
-                            Spacer(Modifier.width(5.dp))
-                            Text(item.files.joinToString(", ").take(60), color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
+                // 1.0.43 — 전송 시각 · 답장 · 이모지 반응 버튼 (말풍선 왼쪽 아래)
+                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 6.dp, bottom = 2.dp)) {
+                    Text(formatChatTime(item.time), color = NexusColors.Faint, fontSize = 10.5.sp)
+                    if (onReply != null || onReact != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
+                            if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
                         }
                     }
-                    SelectionContainer { Text(item.text, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Column(
+                        Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
+                            .background(NexusColors.UserBubble)
+                            .combinedClickable(
+                                interactionSource = noRipple, indication = null,
+                                onClick = {},
+                                onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
+                            )
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                    ) {
+                        // 1.0.43 — 인용 답장 박스
+                        if (item.replyToText.isNotBlank()) {
+                            QuoteBox(item.replyToSender.ifBlank { "나" }, item.replyToText, modifier = Modifier.padding(bottom = 6.dp), tint = NexusColors.Dim)
+                        }
+                        // 1.0.35 — 사용자가 첨부한 사진을 말풍선에 바로 미리보기
+                        val previewB64 = item.userImageB64
+                        if (!previewB64.isNullOrBlank()) {
+                            ImagePreviewB64(previewB64, Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        if (item.files.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 3.dp)) {
+                                GlyphIcon(Glyph.ATTACH, NexusColors.Dim, size = 11.dp)
+                                Spacer(Modifier.width(5.dp))
+                                Text(item.files.joinToString(", ").take(60), color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        SelectionContainer { Text(displaySource, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
+                    }
+                    // 1.0.43 — 이모지 리액션 칩 + 길게 눌러/반응 버튼으로 여는 선택 줄
+                    ReactionChips(item.reactions, Modifier.padding(top = 4.dp))
+                    if (pickerOpen && onReact != null) {
+                        ReactionPickerRow(onPick = { e -> onReact(e); pickerOpen = false }, modifier = Modifier.padding(top = 4.dp))
+                    }
                 }
             }
             Role.NEXUS -> {
@@ -1051,31 +1125,45 @@ fun Bubble(
                 //          히스토리를 다시 열거나 오래된 메시지는 item.time 이 오래돼 즉시 전체가 보인다.
                 val freshReply = remember(item.time) { System.currentTimeMillis() - item.time < Greetings.FRESH_REPLY_WINDOW_MS }
                 val typingEligible = allowTyping && freshReply && item.text.isNotBlank() && !item.text.contains("```") &&
-                    item.generatedFiles.isEmpty() && !RichBlockParser.hasRichContent(item.text)
-                var typedChars by remember(item.time) { mutableIntStateOf(if (typingEligible) 0 else item.text.length) }
+                    item.generatedFiles.isEmpty() && !RichBlockParser.hasRichContent(item.text) && !item.text.contains("[react:")
+                var typedChars by remember(item.time) { mutableIntStateOf(if (typingEligible) 0 else displaySource.length) }
                 LaunchedEffect(item.time, typingEligible) {
                     if (typingEligible) {
                         typedChars = 0
-                        while (typedChars < item.text.length) {
+                        while (typedChars < displaySource.length) {
                             delay(Greetings.REPLY_TYPING_INTERVAL_MS)
-                            typedChars = (typedChars + 1).coerceAtMost(item.text.length)
+                            typedChars = (typedChars + 1).coerceAtMost(displaySource.length)
                         }
-                    } else if (typedChars < item.text.length) {
-                        typedChars = item.text.length
+                    } else if (typedChars < displaySource.length) {
+                        typedChars = displaySource.length
                     }
                 }
-                val typingActive = typingEligible && typedChars < item.text.length
-                val shownText = if (typingActive) item.text.take(typedChars) else item.text
+                val typingActive = typingEligible && typedChars < displaySource.length
+                val shownText = if (typingActive) displaySource.take(typedChars) else displaySource
                 // 1.0.42 — LazyColumn 모든 말풍선에 animateContentSize 를 걸면 스크롤·타자 프레임을 깎아먹어 제거
-                Column(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().combinedClickable(
+                        interactionSource = noRipple, indication = null,
+                        onClick = {},
+                        onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
+                    )
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 타자 모션 동안 NOX 로고가 계속 굴러가고, 완료되면 부드럽게 제자리로 멈춘다
                         NoxTypingLogo(typing = typingActive, size = 15.dp)
                         Spacer(Modifier.width(5.dp))
                         Text(agentName, color = NexusColors.Faint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp, maxLines = 1)
                         if (item.model.isNotBlank()) {
-                            Text("  ${item.model}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("  ${item.model}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         }
+                        Spacer(Modifier.width(6.dp))
+                        // 1.0.43 — 전송 시각
+                        Text(formatChatTime(item.time), color = NexusColors.Faint, fontSize = 10.5.sp, maxLines = 1)
+                    }
+                    // 1.0.43 — 인용 답장 박스
+                    if (item.replyToText.isNotBlank()) {
+                        Spacer(Modifier.height(5.dp))
+                        QuoteBox(item.replyToSender.ifBlank { "답장" }, item.replyToText, tint = NexusColors.Mist)
                     }
                     Spacer(Modifier.height(5.dp))
                     if (typingActive) {
@@ -1090,7 +1178,7 @@ fun Bubble(
                             )
                         }
                     } else {
-                        val parts = remember(item.text) { splitMessage(item.text) }
+                        val parts = remember(item.text) { splitMessage(Prompt.stripMoodTags(item.text)) }
                         var codeNo = 0
                         parts.forEachIndexed { idx, part ->
                             when (part) {
@@ -1118,6 +1206,11 @@ fun Bubble(
                     if (item.deepOpinions.isNotEmpty()) DeepOpinionCard(item.deepOpinions)
                     // 1.0.25 — 생성된 문서·이미지·파일은 보관함에 자동 저장하지 않고 채팅에 다운로드 카드로 띄운다
                     item.generatedFiles.forEach { att -> GeneratedFileCard(att) }
+                    // 1.0.43 — 이모지 리액션 칩 + 선택 줄
+                    ReactionChips(item.reactions, Modifier.padding(top = 6.dp))
+                    if (pickerOpen && onReact != null) {
+                        ReactionPickerRow(onPick = { e -> onReact(e); pickerOpen = false }, modifier = Modifier.padding(top = 4.dp))
+                    }
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         MiniAction(Glyph.COPY, "복사") {
@@ -1126,13 +1219,15 @@ fun Bubble(
                                 cm?.setPrimaryClip(ClipData.newPlainText("NOX", item.text))
                             }
                         }
+                        if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
+                        if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
                         if (canRegenerate) MiniAction(Glyph.REFRESH, "다시 생성") { onRegenerate() }
                     }
                 }
             }
             Role.SYSTEM -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    item.text, color = NexusColors.Dim, fontSize = 12.5.sp, textAlign = TextAlign.Center,
+                    Prompt.stripMoodTags(item.text), color = NexusColors.Dim, fontSize = 12.5.sp, textAlign = TextAlign.Center,
                     lineHeight = 18.sp, modifier = Modifier.widthIn(max = 560.dp).padding(vertical = 2.dp),
                 )
             }
@@ -1226,9 +1321,9 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
     }
 }
 
-/** AI 답변 아래 작고 흐린 미니 액션 (복사 · 다시 생성) */
+/** AI 답변 아래 작고 흐린 미니 액션 (복사 · 답장 · 반응 · 다시 생성) */
 @Composable
-private fun MiniAction(glyph: Glyph, label: String, onClick: () -> Unit) {
+fun MiniAction(glyph: Glyph, label: String, onClick: () -> Unit) {
     Row(
         Modifier.clip(RoundedCornerShape(50)).bouncyClick(onClick = onClick).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1241,7 +1336,7 @@ private fun MiniAction(glyph: Glyph, label: String, onClick: () -> Unit) {
 
 /** 웹 검색 출처: 접히는 카드 (Perplexity식) */
 @Composable
-private fun SourceCard(sources: List<WebSource>) {
+fun SourceCard(sources: List<WebSource>) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 10.dp)) {
@@ -1537,7 +1632,7 @@ private fun StepLine(s: StepLog) {
 
 /** 바닥 고정 단일 캡슐 입력창 (1.0.23 — 46dp 슬림 캡슐): ＋ · 자동 확장 입력 · 상황별 단일 버튼 */
 @Composable
-private fun InputBar(
+fun InputBar(
     input: String,
     onInput: (String) -> Unit,
     placeholder: String,
@@ -1549,6 +1644,7 @@ private fun InputBar(
     onStopListening: () -> Unit,
     onCall: () -> Unit,
     onTools: () -> Unit,
+    showCallButton: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
     val borderAlpha by animateFloatAsState(if (focused) 0.30f else 0.0f, NexusMotion.easeOut(260), label = "border")
@@ -1600,7 +1696,8 @@ private fun InputBar(
             running -> CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 13.dp)
             input.isNotBlank() -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 16.dp)
             listening -> CircleButton(Glyph.STOP, onStopListening, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 13.dp)
-            else -> CircleButton(Glyph.PHONE, onCall, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 15.dp)
+            showCallButton -> CircleButton(Glyph.PHONE, onCall, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 15.dp)
+            else -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Panel2, fg = NexusColors.Faint, iconSize = 16.dp)
         }
     }
 }
@@ -1611,7 +1708,7 @@ private fun InputBar(
  * `편집`은 기존 코드 편집기(Screen.CODE)로 이어진다.
  */
 @Composable
-private fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
+fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
     val context = LocalContext.current
     val ext = remember(block) { codeExtension(block.lang, block.code) }
     val artifact = remember(ext) { isPreviewableExt(ext) }
@@ -1713,7 +1810,11 @@ private fun CardAction(text: String, glyph: Glyph? = null, primary: Boolean = fa
 
 /** 1.0.36 — 피클식 친구 채팅: AI가 응답을 생성하는 동안 점 3개가 통통 튀는 '입력 중…' 말풍선 */
 @Composable
-private fun TypingIndicatorBubble() {
+fun TypingIndicatorBubble() { TypingIndicatorBubble(label = "") }
+
+/** 1.0.43 — 자동화 단톡방용: '입력 중…' 옆에 현재 말하는 중인 AI 역할명·상태를 한 줄로 보여 준다 */
+@Composable
+fun TypingIndicatorBubble(label: String) {
     val transition = rememberInfiniteTransition(label = "typing")
     val phase by transition.animateFloat(
         initialValue = 0f,
@@ -1748,6 +1849,12 @@ private fun TypingIndicatorBubble() {
             }
         }
         Text("입력 중…", color = NexusColors.Faint, fontSize = 11.sp)
+        if (label.isNotBlank()) {
+            Text(
+                "· ${label}", color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+            )
+        }
     }
 }
 
