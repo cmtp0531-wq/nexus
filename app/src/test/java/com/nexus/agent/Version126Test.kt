@@ -34,14 +34,14 @@ class Version126Test {
     @Test fun cloudflareRequestJsonHasPromptNumStepsAndSizedWidthHeight() {
         val one = JSONObject(CloudflareImageApi.requestJson("우주복 입은 고양이", "1:1"))
         assertEquals("우주복 입은 고양이", one.getString("prompt"))
-        assertEquals(4, one.getInt("num_steps"))
+        assertEquals(CloudflareImageApi.NUM_STEPS, one.getInt("num_steps"))
         assertEquals(1024, one.getInt("width"))
         assertEquals(1024, one.getInt("height"))
 
         val wide = JSONObject(CloudflareImageApi.requestJson("네온 도시", "16:9"))
         assertEquals(1024, wide.getInt("width"))
         assertEquals(576, wide.getInt("height"))
-        assertEquals(4, wide.getInt("num_steps"))
+        assertEquals(CloudflareImageApi.NUM_STEPS, wide.getInt("num_steps"))
 
         val tall = JSONObject(CloudflareImageApi.requestJson("등대", "9:16"))
         assertEquals(576, tall.getInt("width"))

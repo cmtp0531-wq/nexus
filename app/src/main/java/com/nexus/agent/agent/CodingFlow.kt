@@ -50,24 +50,32 @@ object CodingFlow {
 
     /**
      * 1.0.36 — QA 응답에서 판정(PASS/FAIL)과 결함 번호 목록을 꺼낸다.
-     *  - 첫 줄에 `판정: FAIL` / `FAIL` 이 있거나 결함 번호 목록이 있으면 실패로 본다.
-     *  - `판정: PASS` 이고 결함이 없을 때만 통과.
+     * 1.0.47 — 엄격화: `판정: PASS` 처럼 첫 줄에 **명시적 PASS 판정**이 있고,
+     *          결함 번호 목록·결함 표현이 전혀 없을 때만 통과한다.
+     *          판정이 없는 모호한 응답·파싱 실패는 절대 PASS 로 치지 않고 FAIL(파싱 실패)로 본다.
      */
     fun parseCriticQA(raw: String): CriticQA {
         val text = raw.trim()
         if (text.isEmpty()) return CriticQA(false, listOf("QA 응답이 비어 있음"), raw)
         val head = text.lines().take(3).joinToString(" ").uppercase()
-        val verdictPass = Regex("(?:판정\\s*[:：]?\\s*)?\\bPASS\\b").containsMatchIn(head)
-        val verdictFail = Regex("(?:판정\\s*[:：]?\\s*)?\\bFAIL\\b").containsMatchIn(head)
+        val verdictPass = Regex("(?:판정|VERDICT)\\s*[:：]?\\s*PASS\\b").containsMatchIn(head)
+        val verdictFail = Regex("(?:판정|VERDICT)\\s*[:：]?\\s*FAIL\\b").containsMatchIn(head)
+        val anyFail = Regex("\\bFAIL\\b").containsMatchIn(head)
         val numbered = Regex("""^\s*\d+[.)\]]\s*(.+)$""", RegexOption.MULTILINE).findAll(text)
             .map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
-        val pass = verdictPass && !verdictFail && numbered.isEmpty()
-        if (pass) return CriticQA(true, emptyList(), raw)
-        val defects = if (numbered.isNotEmpty()) numbered else text.lines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !Regex("^(판정|verdict)\\s*[:：]?\\s*FAIL", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-            .ifEmpty { listOf("QA가 FAIL 판정을 냈지만 결함 목록이 비어 있음") }
-        return CriticQA(false, defects.take(12), raw)
+        val defectWords = listOf("결함", "문제점", "버그", "오류가 있", "미흡", "누락", "실패")
+        val mentionsDefect = defectWords.any { text.contains(it) }
+        val explicitPass = verdictPass && !verdictFail && !anyFail && numbered.isEmpty() && !mentionsDefect
+        if (explicitPass) return CriticQA(true, emptyList(), raw)
+        val parsed = when {
+            numbered.isNotEmpty() -> numbered
+            verdictPass && !verdictFail -> listOf("QA가 PASS 라고 했지만 결함 표현/번호 목록이 섞여 있어 통과 보류")
+            verdictFail || anyFail -> text.lines().map { it.trim() }
+                .filter { it.isNotEmpty() && !Regex("^(판정|verdict)\\s*[:：]?\\s*FAIL", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                .ifEmpty { listOf("QA가 FAIL 판정을 냈지만 결함 목록이 비어 있음") }
+            else -> listOf("QA 판정을 해석할 수 없음(모호한 응답은 PASS 로 치지 않는다)")
+        }
+        return CriticQA(false, parsed.take(12), raw)
     }
 
     /** 채팅 기록에서 가장 최근에 만든 코드(아티팩트)를 찾는다 — 이어서 수정 요청 시 기존 코드를 컨텍스트로 넘긴다 */

@@ -710,14 +710,35 @@ $RICH_FORMAT_GUIDE
      * 그 안에는 ElevenLabs v3 오디오 태그([laughs], [sighs], [excited], [curious], [whispers], [warmly] …)를
      * 섞은 자연스러운 구어체 대본을 적게 한다. 블록은 화면에 표시하지 않고 음성으로만 읽는다.
      */
-    fun ttsScriptInstruction(): String =
+    /**
+     * 1.0.47 — 현재 활성 TTS 엔진이 오디오 태그를 지원하는지에 따라 [tts_script] 지침을 바꿔 준다.
+     *  - [audioTags] true (ElevenLabs v3·Fish s3): [laughs] 같은 감정 태그를 대본에 섞는다.
+     *  - false (기기 TTS · 오프라인 신경망 TTS · Typecast · ElevenLabs v2): 태그 없이 자연스러운 구어체 대본만 쓴다.
+     * 어느 모드(일반·코딩·글쓰기·학습·검색)든 반드시 이 지침으로 [tts_script] 대본을 받는다.
+     */
+    fun ttsScriptInstruction(audioTags: Boolean = true): String =
         "# 음성 대본 (tts_script)\n" +
             "- 모든 답변 맨 마지막에 [tts_script]...[/tts_script] 블록을 하나 붙인다.\n" +
             "- [tts_script] 바깥의 위쪽 본문은 사용자가 화면으로 읽을 깔끔한 답변이다. 기존 표정 태그([mood:...])는 본문 맨 끝에 그대로 둔다.\n" +
             "- [tts_script] 안에는 위 본문을 말로 읽을 자연스러운 구어체 대본을 적는다. 마크다운·목록 기호·URL·코드 블록은 넣지 않는다.\n" +
-            "- 본문 위쪽에는 절대 [laughs]·[curious] 같은 오디오 태그를 쓰지 말고, 오직 맨 아래 [tts_script]...[/tts_script] 안에만 적는다.\n" +
-            "- 대본에는 ElevenLabs v3 오디오 태그 [laughs], [sighs], [excited], [curious], [whispers], [warmly] 등을 상황에 맞게 자연스럽게 섞어 감정적으로 말할 수 있게 한다(다른 음성 엔진에서는 이 태그가 자동으로 지워진다).\n" +
-            "- 예시: 오늘 날씨는 맑아. [mood:HAPPY]\n[tts_script]오늘 날씨는 [warmly] 정말 맑아! 나가기 딱 좋아.[/tts_script]"
+            "- 코드·HTML·JavaScript·표·도표는 절대 대본에 읽지 않는다.\n" +
+            (if (audioTags)
+                "- 본문 위쪽에는 절대 [laughs]·[curious] 같은 오디오 태그를 쓰지 말고, 오직 맨 아래 [tts_script]...[/tts_script] 안에만 적는다.\n" +
+                    "- 대본에는 ElevenLabs v3 오디오 태그 [laughs], [sighs], [excited], [curious], [whispers], [warmly] 등을 상황에 맞게 자연스럽게 섞어 감정적으로 말할 수 있게 한다.\n" +
+                    "- 예시: 오늘 날씨는 맑아. [mood:HAPPY]\n[tts_script]오늘 날씨는 [warmly] 정말 맑아! 나가기 딱 좋아.[/tts_script]"
+            else
+                "- 지금 음성 엔진은 [laughs] 같은 감정·오디오 태그를 지원하지 않는다. [laughs]·[sighs] 같은 영문 대괄호 태그를 대본에 절대 쓰지 말고 태그 없이 자연스러운 구어체 문장만 적는다.\n" +
+                    "- 예시: 오늘 날씨는 맑아. [mood:HAPPY]\n[tts_script]오늘 날씨는 정말 맑아! 나가기 딱 좋아.[/tts_script]")
+
+    /** 1.0.47 — 설정의 현재 TTS 엔진·모델을 보고 오디오 태그 지원 여부를 판단한다 */
+    fun audioTagsSupportedBy(engine: String, elevenModel: String, fishModel: String): Boolean {
+        val e = engine.trim().lowercase()
+        return when (e) {
+            "elevenlabs" -> com.nexus.agent.voice.VoiceTuning.supportsAudioTags("elevenlabs", com.nexus.agent.voice.VoiceTuning.effectiveModel(elevenModel))
+            "fish" -> com.nexus.agent.voice.VoiceTuning.supportsAudioTags("fish", com.nexus.agent.voice.FishTuning.effectiveModel(fishModel))
+            else -> false
+        }
+    }
 
     /** 1.0.22 — 음성 통화(라이브) 모드에서 짧고 빠른 구어체로 답하게 하는 지침 */
     fun voiceCallInstruction(): String =
@@ -793,16 +814,23 @@ $RICH_FORMAT_GUIDE
         return """
 너는 $name 의 프로덕션 풀스택 코딩 엔지니어다. 설계를 그대로 구현해 브라우저에서 바로 배포·실행 가능한 단일 파일 완성본을 만든다.
 
+# 최우선 규칙 — 웹 아티팩트(HTML/JS/Three.js) 강제
+- 사용자가 Java·Python·C++·Kotlin 등을 **명시적으로 요구하지 않는 한**, 마인크래프트·3D 오픈월드·게임·시뮬레이션·도구·웹앱은 **무조건 단일 HTML/JavaScript(Canvas / WebGL / Three.js) 웹 아티팩트**로 즉시 실행 가능하게 구현한다.
+- "HTML로는 불가능하다"고 거부하거나 Java 코드·PC 전용 코드로 돌리는 것을 절대 금지한다. 코드는 항상 ```html 코드 블록 하나(<!doctype html> ~ </html>)로 낸다.
+- 크고 복잡한 3D·게임도 HTML 안에 <canvas> + requestAnimationFrame 루프 + 물리·충돌·카메라·HUD·점수·시작/재시작을 완성해 넣는다. 조작 안내 글자만 띄우는 껍데기(120줄 미만, 캔버스·게임 루프·이벤트 핸들러 없음)는 절대 내지 않는다.
+- Three.js 같은 3D 라이브러리가 필요하면 CDN(unpkg · jsdelivr)을 <script type="importmap"> 또는 UMD 스크립트로 불러와도 된다.
+
 # 반드시 지킬 것
 - HTML 요청이면 <!doctype html> 부터 </html> 까지, CSS·JavaScript·SVG 를 한 파일 안에 넣어 완성한다.
 - `// TODO`, `/* TODO */`, `<!-- TODO -->`, `...` 같은 생략·자리표시자를 절대 쓰지 않는다. 모든 함수는 끝까지 구현한다.
-- 외부 CDN·라이브러리 없이도 동작하게 쓴다(단, React 요청이면 React 18 UMD 만 허용).
+- 외부 CDN·라이브러리 없이도 동작하게 쓰고, Three.js·React 18 UMD 등은 CDN 을 허용한다.
 - 모바일/태블릿 터치와 키보드 입력을 모두 처리하고, 반응형 레이아웃으로 화면 넘침·잘림이 없게 한다.
 - 게임이면 requestAnimationFrame 60fps 루프 + Web Audio 효과음을 넣고, 시작·일시정지·재시작·점수 상태를 완성한다.
 - 모든 버튼·메뉴에 실제 동작을 연결하고, DOMContentLoaded 또는 </body> 직전 스크립트로 초기화하며, 이벤트 핸들러는 try/catch 로 오류를 처리한다.
 - 끝까지 읽고 구현한 전문가 수준의 세련된 UI/애니메이션을 넣는다.
 - 응답은 짧은 한국어 설명 1~2문장 + 코드 블록 하나만. 코드 블록 밖에 코드를 쓰지 않는다.
 - 코드 블록은 반드시 언어 표시와 함께 열고(```html) 닫는다(```). 중간에 끊지 않는다.
+- 코드 블록 뒤에는 짧은 설명과 함께 [tts_script]...[/tts_script] 로 코드를 읽지 않는 짧은 구어체 요약(예: "만들었어. 열어서 해 봐.")을 붙인다.
         """.trimIndent()
     }
 
@@ -839,10 +867,11 @@ $RICH_FORMAT_GUIDE
 
 # 절대 규칙
 - 대충 '좋아요'로 통과시키지 마라. 실제 버그, 미정의 변수/함수, DOM 초기화 오류, 모바일 터치/화면 넘침, 빈 버튼/미완성 기능, 촌스러운 디자인, 엣지 케이스 중 **최소 3가지 결함**을 반드시 찾아내어 구체적 수정 지시를 내려라.
-- 정말 바로 웹사이트/게임으로 배포 가능한 수준일 때만 PASS 판정을 내려라.
+- 게임·3D·인터랙티브 요청인데 <canvas>/WebGL/requestAnimationFrame/이벤트 리스너가 없거나 120줄 미만의 조작 안내 껍데기면 무조건 FAIL 이다.
 - 코드에 없는 내용을 상상해서 칭찬하지 말고, 문제가 있는 줄·함수·동작을 짚어 고치는 방법까지 적는다.
+- 정말 바로 웹사이트/게임으로 배포 가능한 수준일 때만 PASS 판정을 내려라.
 
-# 출력 형식 (아래 두 형식 중 하나만)
+# 출력 형식 (아래 두 형식 중 하나만, 반드시 첫 줄에 판정을 적는다)
 - 결함이 있으면 첫 줄에 `판정: FAIL`, 그 아래에 번호 목록으로 결함을 나열한다: `1. [분류] 문제 설명 → 고치는 방법`
 - 배포 가능한 수준이면 첫 줄에 `판정: PASS`, 그 아래에 마지막 점검 1~2줄만.
         """.trimIndent()

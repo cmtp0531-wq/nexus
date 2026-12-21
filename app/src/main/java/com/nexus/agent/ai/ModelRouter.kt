@@ -122,7 +122,8 @@ class ModelRouter(private val app: NexusApp) {
      *  - CODING: codingCandidates(코딩 특화·폴백 보충) → 강점 순
      *  - WRITING / LEARNING / FAST / CRITIC: 등록된 모델을 분야 점수순으로 정렬
      */
-    fun candidates(domain: TaskDomain, coding: Boolean = false, localOnly: Boolean = false): List<ChainItem> {
+    /** 1.0.47 — 초고속 의도 분류 결과(IntentKind)에 맞춰 후보를 재정렬한다 (SMALL_TALK=가장 빠른 모델 · WORK=Gemini · CODING=Claude/GPT · WRITING=GPT/Claude) */
+    fun candidates(domain: TaskDomain, coding: Boolean = false, localOnly: Boolean = false, intent: IntentKind? = null): List<ChainItem> {
         val s = app.settings
         val effDomain = if (coding) TaskDomain.CODING else domain
         val chain = s.chain
@@ -148,8 +149,10 @@ class ModelRouter(private val app: NexusApp) {
         val enabled = usable.filter { it.enabled }
         val base = if (effDomain == TaskDomain.CODING) codingCandidates(enabled) else enabled
         val ordered = spread(base)
+        // 1.0.47 — 초고속 의도 분류에 맞는 전문 AI 를 맨 앞으로 (온라인일 때만 재정렬)
+        val byIntent = if (online && intent != null && intent != IntentKind.UNKNOWN) FastIntentRouter.order(ordered, intent) else ordered
         // 1.0.41 — 오프라인: 온라인 API(Gemini 등)를 불러 타임아웃 나지 않도록 온디바이스·LAN 로컬 서버만 남긴다
-        return ModelRoutePlanner.forNetwork(ordered, online, localItem, baseUrlOf)
+        return ModelRoutePlanner.forNetwork(byIntent, online, localItem, baseUrlOf)
     }
 
     /**
@@ -284,13 +287,15 @@ class ModelRouter(private val app: NexusApp) {
         domain: TaskDomain = TaskDomain.GENERAL,
         /** 1.0.45 — 로컬 AI 전용 대화방: 인터넷이 있어도 온디바이스·LAN 로컬 모델만 쓴다 */
         localOnly: Boolean = false,
+        /** 1.0.47 — 초고속 의도 분류 결과 (있으면 분야별 전문 AI 우선 배정) */
+        intent: IntentKind? = null,
         onPick: (String) -> Unit = {},
         onSwitch: (String) -> Unit = {},
         build: suspend (ChainItem) -> LlmRequest,
     ): RouterReply {
         val effDomain = if (coding) TaskDomain.CODING else domain
         val effHedge = FastChatRoute.hedgeFor(effDomain, hedgeAfterMs)
-        var cands = candidates(effDomain, coding, localOnly)
+        var cands = candidates(effDomain, coding, localOnly, intent)
         if (requireVision) cands = cands.filter { it.vision }
         if (cands.isEmpty()) {
             throw LlmException(
@@ -336,6 +341,113 @@ class ModelRouter(private val app: NexusApp) {
                 val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
                 val wait = soonest - now
                 if (rounds < 4 && wait in 0..25_000 && now - started + wait < 60_000) {
+                    onSwitch("모든 모델이 잠시 한도에 걸려 ${(wait / 1000) + 1}초 기다립니다")
+                    delay(wait.coerceAtLeast(500))
+                    continue
+                }
+                val summary = skipped.distinct().takeLast(8).joinToString("\n• ", prefix = "• ")
+                throw LlmException(ErrType.RATE_LIMIT, "사용 가능한 모델이 모두 실패했습니다.\n$summary")
+            }
+        } finally {
+            _active.value = ""
+        }
+    }
+
+    /**
+     * 1.0.47 — 실시간 SSE 스트리밍 라우팅. 조각이 도착하는 즉시 [onDelta] 로 흘려보낸다.
+     *  - 후보를 순서대로 시도하되, 첫 조각이 오기 전에 실패하면 다음 모델로 넘어간다(이때 [onRestart] 로 지금까지 버퍼를 비우게 알린다).
+     *  - 조각이 이미 흐르기 시작하면 같은 모델로 끝까지 받는다(중간에 다른 모델 글과 섞지 않는다).
+     */
+    suspend fun stream(
+        requireVision: Boolean = false,
+        prefer: String? = null,
+        attemptTimeoutMs: Long = 90_000L,
+        domain: TaskDomain = TaskDomain.GENERAL,
+        localOnly: Boolean = false,
+        intent: IntentKind? = null,
+        onPick: (String) -> Unit = {},
+        onSwitch: (String) -> Unit = {},
+        onRestart: () -> Unit = {},
+        onDelta: suspend (String) -> Unit,
+        build: suspend (ChainItem) -> LlmRequest,
+    ): RouterReply {
+        var cands = candidates(domain, false, localOnly, intent)
+        if (requireVision) cands = cands.filter { it.vision }
+            .ifEmpty { cands }
+        if (cands.isEmpty()) {
+            throw LlmException(ErrType.NO_KEY, "사용할 수 있는 모델이 없습니다. 설정 → AI 엔진에서 API 키를 넣고 모델을 켜 주세요.")
+        }
+        if (prefer != null) {
+            val i = cands.indexOfFirst { it.key == prefer }
+            if (i > 0) cands = listOf(cands[i]) + cands.filterIndexed { j, _ -> j != i }
+        }
+        runCatching { onPick(ModelSkills.selectionReason(domain, cands.first())) }
+        val skipped = mutableListOf<String>()
+        val started = System.currentTimeMillis()
+        var rounds = 0
+        try {
+            while (true) {
+                rounds++
+                for (item in cands) {
+                    val now = System.currentTimeMillis()
+                    if (isCooling(item, now)) {
+                        val st = _status.value[item.key]!!
+                        skipped += "${item.modelId}: 쉬는 중 ${(st.cooldownUntil - now) / 1000}초"
+                        continue
+                    }
+                    val p = app.catalog.provider(item.providerId) ?: continue
+                    _active.value = app.catalog.labelFor(item)
+                    val t0 = System.currentTimeMillis()
+                    var emitted = false
+                    var acc = StringBuilder()
+                    val effTimeout = if (item.providerId == Providers.LOCAL_ONDEVICE_ID) LocalLlmClient.localTimeout(attemptTimeoutMs) else attemptTimeoutMs
+                    try {
+                        val req = build(item)
+                        val text = withTimeout(effTimeout) {
+                            app.catalog.clientFor(p).stream(p, app.catalog.keyFor(p.id), item.modelId, req) { delta ->
+                                if (!emitted) { emitted = true }
+                                acc.append(delta)
+                                onDelta(delta)
+                            }
+                        }
+                        if (text.isBlank()) throw LlmException(ErrType.EMPTY, "응답이 비어 있음")
+                        val ms = System.currentTimeMillis() - t0
+                        update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
+                        app.settings.addUsage(item.key)
+                        runCatching { onPick(ModelSkills.selectionReason(domain, item)) }
+                        return RouterReply(text, item, ms, skipped)
+                    } catch (e: TimeoutCancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        markFail(item, ErrType.NETWORK, "응답이 ${effTimeout / 1000}초 넘게 없음", 20_000L)
+                        skipped += "${item.modelId}: 응답 시간 초과"
+                        if (emitted) {
+                            // 이미 조각이 나온 뒤 끊겼으면 지금까지 받은 내용으로 마무리한다
+                            val partial = cleanModelText(acc.toString())
+                            if (partial.isNotBlank()) return RouterReply(partial, item, System.currentTimeMillis() - t0, skipped)
+                        }
+                        onRestart(); if (cands.size > 1) onSwitch("${item.modelId} 응답 실패 · 다음 모델로 전환")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: LlmException) {
+                        markFail(item, e.type, e.message.orEmpty(), cooldownFor(e))
+                        skipped += "${item.modelId}: ${e.message.orEmpty().take(120)}"
+                        if (emitted) {
+                            val partial = cleanModelText(acc.toString())
+                            if (partial.isNotBlank()) return RouterReply(partial, item, System.currentTimeMillis() - t0, skipped)
+                        }
+                        onRestart(); if (cands.size > 1) onSwitch("${item.modelId} 실패 · 다음 모델로 전환")
+                    } catch (e: Exception) {
+                        markFail(item, ErrType.SERVER, e.message.orEmpty(), 5_000L)
+                        skipped += "${item.modelId}: ${e.javaClass.simpleName} ${e.message.orEmpty().take(100)}"
+                        onRestart(); if (cands.size > 1) onSwitch("${item.modelId} 오류 · 다음 모델로 전환")
+                    } finally {
+                        _active.value = ""
+                    }
+                }
+                val now = System.currentTimeMillis()
+                val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
+                val wait = soonest - now
+                if (rounds < 3 && wait in 0..20_000 && now - started + wait < 60_000) {
                     onSwitch("모든 모델이 잠시 한도에 걸려 ${(wait / 1000) + 1}초 기다립니다")
                     delay(wait.coerceAtLeast(500))
                     continue

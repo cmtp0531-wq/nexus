@@ -169,7 +169,7 @@ class Version129Test {
         val cat = ImagePromptHelper.fallbackTranslate("고양이 그려줘")
         assertEquals("cat, ${ImagePromptHelper.QUALITY_SUFFIX}", cat)
         assertTrue(cat.contains("cat"))
-        assertTrue(cat.contains("high quality"))
+        assertTrue(cat.contains("high detail"))
         assertFalse(cat.contains("그려"))
         assertFalse(ImagePromptHelper.needsTranslation(cat))
 
@@ -427,15 +427,15 @@ class Version129Test {
         assertTrue(engine.contains("VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600)"))
         assertFalse(engine.contains("VoiceTuning.trimForSpeech(clean, if (app.voiceCallActive)"))
         // 채팅·검색·깊게 생각하기 시스템 프롬프트에 tts_script 지시 포함
-        assertTrue(engine.contains("Prompt.chatMoodInstruction() + voice + \"\\n\\n\" + Prompt.ttsScriptInstruction()"))
-        assertTrue(engine.contains("DeepThink.synthSystem(agentName) + \"\\n\\n\" + Prompt.ttsScriptInstruction()"))
-        assertTrue(engine.contains("+ \"\\n\\n\" + Prompt.ttsScriptInstruction()).trim()"))
+        assertTrue(engine.contains("Prompt.chatMoodInstruction() + voice + \"\\n\\n\" + ttsScript()"))
+        assertTrue(engine.contains("DeepThink.synthSystem(agentName) + \"\\n\\n\" + ttsScript()"))
+        assertTrue(engine.contains("+ \"\\n\\n\" + ttsScript()).trim()"))
     }
 
     @Test fun speakerAppliesAudioTagPolicyPerEngine() {
         val speaker = File("src/main/java/com/nexus/agent/voice/Speaker.kt").readText()
         assertTrue(speaker.contains("val keepAudioTags = useEleven && VoiceTuning.supportsAudioTags(\"elevenlabs\", model)"))
-        assertTrue(speaker.contains("val t = VoiceTuning.cleanText(text, keepAudioTags)"))
+        assertTrue(speaker.contains("VoiceTuning.cleanText(strippedForSpeech.ifBlank { VoiceTuning.CODE_ONLY_SPEECH }, keepAudioTags)"))
         assertFalse(speaker.contains("private fun cleanText(text: String)"))
     }
 

@@ -223,7 +223,7 @@ class Version141Test {
         assertTrue(r.contains("NET_CAPABILITY_INTERNET"))
         assertTrue(r.contains("fun localOnDeviceItem(): ChainItem?"))
         assertTrue(r.contains("fun hasOfflineModel(): Boolean"))
-        assertTrue(r.contains("ModelRoutePlanner.forNetwork(ordered, online, localItem, baseUrlOf)"))
+        assertTrue(r.contains("ModelRoutePlanner.forNetwork(byIntent, online, localItem, baseUrlOf)"))
         assertTrue(plannerSrc().contains("object ModelRoutePlanner"))
         assertTrue(plannerSrc().contains("object OfflineChat"))
 

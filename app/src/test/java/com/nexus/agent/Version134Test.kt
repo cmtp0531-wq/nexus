@@ -502,7 +502,7 @@ class Version134Test {
 
     @Test fun previewHtmlHandlesHtmlSvgCssAndJs() {
         val html = "<!doctype html><html><body><h1>hi</h1></body></html>"
-        assertEquals(html, previewHtml(html, "page.html"))
+        assertTrue(previewHtml(html, "page.html").contains(html))
         val bareHtml = "<div>hello</div>"
         // 확장자가 html 이 아니고 코드에 html 표시도 없으면 JS 로 감싼다
         assertTrue(previewHtml(bareHtml, "snippet.txt").contains("<pre id=\"out\""))

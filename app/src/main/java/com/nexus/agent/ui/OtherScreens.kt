@@ -329,6 +329,8 @@ fun SettingsScreen(activity: MainActivity) {
     val typecastHas = remember(keyVer) { app.secure.has(TypecastTuning.KEY_NAME) }
     val typecastMasked = remember(keyVer) { app.secure.masked(TypecastTuning.KEY_NAME) }
     var typecastVoices by remember { mutableStateOf<List<TypecastVoice>>(emptyList()) }
+    // 1.0.47 — 설정 화면에서 filesDir/last_crash.txt 를 바로 열어 볼 수 있다
+    var crashLog by remember { mutableStateOf<String?>(null) }
     var typecastDialog by remember { mutableStateOf(false) }
     var typecastErr by remember { mutableStateOf("") }
     var typecastLoading by remember { mutableStateOf(false) }
@@ -892,6 +894,37 @@ fun SettingsScreen(activity: MainActivity) {
                     "시킨 일은 중간 승인 없이 바로 실행합니다. (설정한 에이전트 이름: ${app.settings.agentNameOr()})",
                 fontSize = 13.sp, color = NexusColors.Dim
             )
+        }
+
+        // 1.0.47 — 문제해결: 마지막 크래시 로그(last_crash.txt) 확인·복사 카드
+        SectionCard("문제해결 · 크래시 로그") {
+            val crashText = remember(crashLog) { crashLog ?: com.nexus.agent.data.CrashLog.read(app.filesDir) }
+            Text(
+                if (crashText.isBlank()) "앱이 강제 종료된 기록이 없어요." else "마지막 크래시 기록이 있어요 (${crashText.length}자).",
+                fontSize = 13.sp, color = NexusColors.Dim,
+            )
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    crashLog = com.nexus.agent.data.CrashLog.read(app.filesDir).ifBlank { "" }
+                    activity.toast(if ((crashLog ?: "").isBlank()) "크래시 기록이 없어요" else "마지막 크래시 로그를 불러왔어요")
+                }) { Text("마지막 크래시 로그 보기") }
+                OutlinedButton(enabled = crashText.isNotBlank(), onClick = {
+                    runCatching {
+                        val cm = activity.getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("NOX 크래시 로그", crashText))
+                    }
+                    activity.toast("크래시 로그를 복사했어요")
+                }) { Text("복사") }
+            }
+            if (!crashLog.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                SelectionContainer {
+                    Text(
+                        crashLog!!, fontSize = 11.5.sp, color = NexusColors.Text,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(40.dp))
     }

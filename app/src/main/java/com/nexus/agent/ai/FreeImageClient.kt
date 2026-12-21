@@ -48,8 +48,8 @@ object CloudflareImageApi {
     const val LABEL = "Cloudflare FLUX"
     const val MISSING_KEY_MESSAGE = "Cloudflare Workers AI(Account ID · API Token)가 필요해요"
 
-    /** FLUX.1 schnell 권장 스텝 수 */
-    const val NUM_STEPS = 4
+    /** FLUX.1 schnell 권장 스텝 수 — 1.0.47 이미지 품질 보강: 4 → 8 (최대 8스텝, 디테일·질감 향상) */
+    const val NUM_STEPS = 8
     const val DEFAULT_SIZE = 1024
     const val MIN_DIM = 512
     const val MAX_DIM = 1024
@@ -269,7 +269,8 @@ object PollinationsApi {
  *  - [fallbackTranslate]: 채팅 AI 호출이 실패하거나 키가 없을 때의 기본 한글→영어 단어 치환 폴백
  */
 object ImagePromptHelper {
-    const val QUALITY_SUFFIX = "clear subject, detailed, natural lighting, high quality"
+    /** 1.0.47 — 이미지 품질 보강: 조명·구도·질감 디테일 키워드 추가 */
+    const val QUALITY_SUFFIX = "sharp focus, rich fine texture, detailed materials, cinematic lighting, soft rim light, balanced rule-of-thirds composition, depth of field, volumetric atmosphere, 8k high detail, clear subject"
     const val DEFAULT_PROMPT = "a beautiful detailed illustration, $QUALITY_SUFFIX"
     /** 1.0.33 — 30~80단어 시각 묘사 확장 프롬프트를 담을 수 있게 600자로 확대 */
     const val MAX_PROMPT_CHARS = 600
@@ -285,7 +286,8 @@ Rules:
 1. Never translate a proper noun (character, Pokemon, anime/game character, brand, product, landmark) by its name alone — generic image/video models such as Cloudflare FLUX, Pollinations, Agnes and Zhipu do not know the name. Unpack it into what it actually looks like: body shape and proportions, colors, patterns and markings, eyes, ears, accessories and clothing, expression, pose, environment and mood. You may keep the name as a hint, but always follow it with the full visual description.
 2. Example: 블래키 -> Umbreon-like sleek black fox-like creature with long ears, glowing yellow circular rings on forehead, ears, legs and tail, crimson eyes, dark blue-black fur, standing in a moonlit forest, cinematic lighting, high detail
 3. Keep the main subject exactly as requested and preserve every detail (number, color, style, mood, background, composition, motion/camera movement for video). Never replace the subject with something else.
-4. Output ONLY the English prompt on a single line — no quotes, no explanation, no Korean, no prefix like "Prompt:"."""
+4. Output ONLY the English prompt on a single line — no quotes, no explanation, no Korean, no prefix like "Prompt:".
+5. Make the picture rich and beautiful: include lighting (cinematic, golden hour, soft rim light, dramatic glow), composition (close-up, wide shot, centered hero, dynamic angle), and texture/material detail (fluffy, glossy, brushed metal, wet reflections, intricate patterns)."""
 
     /** 동영상용 — 같은 외형 묘사 규칙에 자연스러운 움직임·카메라 무브를 한 줄 안에 덧붙이게 한다 */
     const val VIDEO_TRANSLATE_SYSTEM = TRANSLATE_SYSTEM +

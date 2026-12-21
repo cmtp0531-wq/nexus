@@ -476,9 +476,9 @@ class Version145Test {
         // ModelRouter: 로컬 전용 강제 + hasOfflineModel 정확 판정
         val r = routerSrc()
         assertTrue(r.contains("localOnly: Boolean = false"))
-        assertTrue(r.contains("fun candidates(domain: TaskDomain, coding: Boolean = false, localOnly: Boolean = false)"))
+        assertTrue(r.contains("fun candidates(domain: TaskDomain, coding: Boolean = false, localOnly: Boolean = false, intent: IntentKind? = null)"))
         assertTrue(r.contains("val online = runCatching { isOnline() }.getOrDefault(true) && !localOnly"))
-        assertTrue(r.contains("var cands = candidates(effDomain, coding, localOnly)"))
+        assertTrue(r.contains("var cands = candidates(effDomain, coding, localOnly, intent)"))
         assertTrue(r.contains("fun hasOfflineModel(): Boolean = candidates(TaskDomain.GENERAL, localOnly = true).isNotEmpty()"))
 
         // HistoryStore: isLocalOnly 직렬화

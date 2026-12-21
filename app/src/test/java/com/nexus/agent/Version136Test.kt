@@ -475,7 +475,7 @@ class Version136Test {
         val withTw = previewHtml(doc, "page.html")
         assertTrue(withTw.contains("cdn.tailwindcss.com"))
         val plain = "<!doctype html><html><body><h1>hi</h1></body></html>"
-        assertEquals(plain, previewHtml(plain, "page.html"))
+        assertTrue(previewHtml(plain, "page.html").contains(plain))
         // 부분 HTML 조각이 아닌 코드(JS)는 기존 JS 실행 래퍼 유지
         val js = "const a = 1;\ndocument.write(a);"
         assertFalse(looksLikeHtmlFragment(js))
@@ -782,7 +782,7 @@ class Version136Test {
         val sys = engineSrc()
         assertTrue(sys.contains("Prompt.multiBubbleInstruction()"))
         assertEquals(280L, AgentEngine.BUBBLE_DELAY_MS)
-        val fin = sys.substring(sys.indexOf("private suspend fun finishChat("), sys.indexOf("private suspend fun finishChat(") + 3200)
+        val fin = sys.substring(sys.indexOf("private suspend fun finishChat("), sys.indexOf("private suspend fun finishChat(") + 5200)
         assertTrue(fin.contains("Prompt.splitBubbles(display)"))
         assertTrue(fin.contains("delay(BUBBLE_DELAY_MS)"))
         assertTrue(fin.contains("typing = false"))

@@ -475,6 +475,37 @@ object VoiceTuning {
      *  - [keepAudioTags] 가 true(ElevenLabs v3 이상)일 때만 `[laughs]` 같은 오디오 태그를 살리고,
      *    아니면 [stripAudioTags] 로 지워 기계가 "레프스"라고 읽지 않게 한다.
      */
+    /**
+     * 1.0.47 — 음성 읽기 직전 코드 읽기 원천 차단 (순수 Kotlin · 단위 테스트 대상).
+     *  - 코딩 모드이거나 AI 가 [tts_script] 를 빼먹었더라도 코드 펜스(```...```), `{widget}...`, `{boxstart}...`,
+     *    HTML 태그(`<!doctype html>`, `<div …>`), URL, 코드 같은 줄을 싹 제거한다.
+     *  - 남은 본문이 비거나 코드뿐이면 "코드 작성 끝났어. 아티팩트 열어서 확인해 봐." 로 깔끔히 바꿔 절대 코드를 읽지 않는다.
+     */
+    const val CODE_ONLY_SPEECH = "코드 작성 끝났어. 아티팩트 열어서 확인해 봐."
+
+    private val CODE_FENCE_BLOCK = Regex("```[\\s\\S]*?```")
+    private val HTML_TAG_RE = Regex("(?i)</?[a-zA-Z][a-zA-Z0-9-]*(\\s[^>]*)?>")
+    private val URL_RE = Regex("https?://\\S+")
+    private val CODE_LINE_HINT = Regex("[{};=<>]|=>|\\b(function|const|let|var|return|import|class|public|private|def|if\\s*\\(|for\\s*\\(|while\\s*\\(|console\\.|document\\.|window\\.|addEventListener)\\b")
+
+    fun stripForSpeech(text: String): String {
+        if (text.isBlank()) return ""
+        var s = TTS_SCRIPT_BLOCK.replace(text, " ")
+        s = CODE_FENCE_BLOCK.replace(s, " ")
+        s = stripRichTags(s)
+        s = s.replace(Regex("(?s)<!--.*?-->"), " ")
+        s = URL_RE.replace(s, " ")
+        s = HTML_TAG_RE.replace(s, " ")
+        // 코드 같은 줄(중괄호·세미콜론·함수 선언 등)은 통째로 버린다
+        val kept = s.lines().filterNot { line ->
+            val t = line.trim()
+            t.isNotEmpty() && (CODE_LINE_HINT.containsMatchIn(t) || t.startsWith("/*") || t.startsWith("//") || t.startsWith("*") || t.length > 200)
+        }
+        s = kept.joinToString(" ")
+        s = s.replace(Regex("[{|}]+"), " ")
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
+
     fun cleanText(text: String, keepAudioTags: Boolean = false): String {
         var s = TTS_SCRIPT_OPEN.replace(text, " ")
         s = TTS_SCRIPT_CLOSE.replace(s, " ")
@@ -785,7 +816,9 @@ class Speaker(private val app: NexusApp) {
         // 1.0.32 — Fish Audio 의 s3-pro-free · s3-pro · s2.1-pro · drama-3 도 오디오 태그를 살린다
         val keepAudioTags = useEleven && VoiceTuning.supportsAudioTags("elevenlabs", model) ||
             (useFish && VoiceTuning.supportsAudioTags("fish", fishModel))
-        val t = VoiceTuning.cleanText(text, keepAudioTags)
+        // 1.0.47 — 코드 펜스·HTML 태그·URL·{widget} 은 읽기 직전에 싹 제거한다 (코드를 절대 읽지 않는다)
+        val strippedForSpeech = VoiceTuning.stripForSpeech(text)
+        val t = VoiceTuning.cleanText(strippedForSpeech.ifBlank { VoiceTuning.CODE_ONLY_SPEECH }, keepAudioTags)
         if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
         if (flush) stop()
         // 1.0.36 — 다른 오디오(음악·영상)에 묻히지 않게 말하는 동안 오디오 포커스를 잡는다
@@ -1176,6 +1209,14 @@ class Speaker(private val app: NexusApp) {
                 player = null
                 _speaking.value = false
             }
+        }
+    }
+
+    /** 1.0.47 — 음성 하나를 다 읽을 때까지 기다린다 (스트리밍 문장 순차 재생용) */
+    suspend fun sayAndWait(text: String, flush: Boolean = true) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            say(text, flush = flush) { if (cont.isActive) cont.resume(Unit) }
+            cont.invokeOnCancellation { runCatching { stop() } }
         }
     }
 

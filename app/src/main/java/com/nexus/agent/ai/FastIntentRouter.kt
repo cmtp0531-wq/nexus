@@ -1,0 +1,212 @@
+package com.nexus.agent.ai
+
+/**
+ * 1.0.47 — 초고속 의도 분류기 + 분야별 스마트 모델 배정 (Android 의존성 없는 순수 로직).
+ *
+ * 사용자 요청을 가장 빠르게 ① 일반 소통(SMALL_TALK) ② 업무·검색·학습(WORK) ③ 코딩·게임·웹 제작(CODING)
+ * ④ 글쓰기·문서(WRITING) 로 나눈다.
+ *  - SMALL_TALK: 등록된 활성 모델 중 가장 빠른 경량 모델(Cerebras → Groq → Gemini Flash-Lite → …)을 맨 앞으로
+ *  - WORK: Gemini 최우선
+ *  - CODING: Claude · ChatGPT(OpenAI GPT) 최우선, 그다음 Codestral·DeepSeek·Gemini 상위.
+ *            Llama 4 Scout·Flash-Lite·8B 같은 경량/비전 모델은 코딩 주력에서 제외(맨 끝)
+ *  - WRITING: ChatGPT(GPT) · Claude 최우선
+ */
+enum class IntentKind(val label: String) {
+    SMALL_TALK("일반 소통"),
+    WORK("업무·검색·학습"),
+    CODING("코딩·게임 제작"),
+    WRITING("글쓰기·문서"),
+    UNKNOWN("미정"),
+}
+
+/** 분류기 응답(JSON/한 단어)을 IntentKind 로 바꾼다 */
+object FastIntentRouter {
+
+    const val CLASSIFIER_MAX_TOKENS = 24
+    const val CLASSIFIER_TIMEOUT_MS = 650L
+
+    /** 규칙 기반 분류에 쓰는 키워드들 */
+    private val codingWords = listOf(
+        "코드", "코딩", "프로그램", "함수", "클래스", "html", "css", "javascript", "js", "typescript", "tsx", "jsx",
+        "react", "three.js", "threejs", "webgl", "canvas", "캔버스", "게임", "만들어", "구현", "버그", "오류 고쳐",
+        "아티팩트", "알고리즘", "파이썬", "python", "java", "자바", "코틀린", "kotlin", "앱", "웹사이트", "사이트",
+        "landing", "api", "sql", "스크립트", "마인크래프트", "fps", "rpg", "시뮬레이션", "3d", "쉐이더", "shader",
+        "code", "debug", "refactor", "fix this", "에서 오류", "실행했을 때", "런타임",
+    )
+    private val writingWords = listOf(
+        "글", "에세이", "독후감", "감상문", "보고서", "기사", "대본", "시나리오", "편지", "메일", "이메일",
+        "자기소개서", "소설", "시 ", "운문", "카피", "슬로건", "요약해서 써", "다듬어", "첨삭", "문장", "문단",
+        "블로그", "포스팅", "발표문", "연설", "초안", "작성해", "써 줘", "써줘", "글쓰기", "essay", "write ",
+    )
+    private val workWords = listOf(
+        "검색", "찾아", "알아봐", "조사", "리서치", "연구", "정리", "비교", "분석", "요약", "번역", "계산",
+        "설명", "가르쳐", "공부", "학습", "시험", "문제", "숙제", "과제", "일정", "예약", "알림", "메시지 보내",
+        "화면", "켜줘", "열어", "실행", "클릭", "설정", "날씨", "뉴스", "주가", "환율", "최신", "언제", "어디",
+        "얼마", "누가", "왜 ", "어떻게", "추천", "계획", "루틴", "확인해", "정리해", "search", "what is", "how to",
+    )
+    private val smallTalkWords = listOf(
+        "안녕", "하이", "반가", "고마워", "고맙", "감사", "미안", "ㅋㅋ", "ㅎㅎ", "ㅇㅋ", "ㅇㅇ", "응", "어", "맞아",
+        "그렇지", "좋아", "최고", "바보", "심심해", "뭐해", "잘 자", "잘자", "굿나잇", "굿모닝", "사랑", "힘들어",
+        "귀여워", "멋있", "웃겨", "배고파", "피곤", "hi", "hello", "hey", "thanks", "thx", "lol", "ok", "okay",
+        "good night", "morning",
+    )
+
+    /** 규칙만으로 빠르게 분류한다 (0ms · 네트워크 없음). 애매하면 UNKNOWN. */
+    fun classifyByRules(text: String): IntentKind {
+        val g = text.trim()
+        if (g.isEmpty()) return IntentKind.SMALL_TALK
+        val low = g.lowercase()
+        // 1) 코딩 — 코드 펜스·태그·명확한 제작 키워드
+        if (g.contains("```")) return IntentKind.CODING
+        if (Regex("(?i)<(html|!doctype|div|canvas|script)\\b").containsMatchIn(g)) return IntentKind.CODING
+        if (Regex("(?i)\\b(function|const |let |class [A-Z]|import |def |public static void|fun main)\\b").containsMatchIn(g)) {
+            return IntentKind.CODING
+        }
+        // 2) 글쓰기 — "시"·"글" 같은 한 글자 오탐을 막기 위해 '써줘/작성'과 함께일 때만 강한 신호
+        val strongWrite = listOf("독후감", "감상문", "에세이", "보고서", "자기소개서", "발표문", "대본", "시나리오", "첨삭", "글쓰기", "블로그", "포스팅", "기사 써", "메일 써", "편지 써")
+        if (strongWrite.any { low.contains(it) }) return IntentKind.WRITING
+        // 3) 코딩 키워드 (강한 것 우선)
+        val strongCode = listOf("코딩", "코드", "html", "javascript", "typescript", "react", "three.js", "threejs", "webgl", "canvas", "게임", "프로그램", "앱 만들어", "웹사이트", "사이트 만들어", "함수", "버그", "아티팩트", "python", "파이썬", "자바", "java", "kotlin", "코틀린", "마인크래프트", "시뮬레이션", "3d")
+        if (strongCode.any { low.contains(it) }) return IntentKind.CODING
+        // 4) 일반 소통 (짧고 인사·감정 위주)
+        if (g.length <= 30 && smallTalkWords.any { low.contains(it) }) return IntentKind.SMALL_TALK
+        if (g.length <= 12 && !workWords.any { low.contains(it) } && !writingWords.any { low.contains(it) }) return IntentKind.SMALL_TALK
+        // 5) 글쓰기 (약한 신호 — 요청 형태일 때)
+        if ((low.contains("써줘") || low.contains("써 줘") || low.contains("작성") || low.contains("write ")) &&
+            (low.contains("글") || low.contains("문서") || low.contains("메일") || low.contains("편지") || low.contains("요약") || low.contains("카피"))
+        ) return IntentKind.WRITING
+        // 6) 업무·검색·학습
+        if (workWords.any { low.contains(it) }) return IntentKind.WORK
+        if (g.endsWith("?")) return IntentKind.WORK
+        return if (g.length <= 20) IntentKind.SMALL_TALK else IntentKind.UNKNOWN
+    }
+
+    /** 분류기가 돌려준 짧은 응답을 IntentKind 로 해석한다 */
+    fun parseClassifierReply(reply: String): IntentKind {
+        val t = reply.trim().uppercase()
+        return when {
+            t.contains("CODING") || t.contains("코딩") || t.contains("CODE") -> IntentKind.CODING
+            t.contains("WRITING") || t.contains("글쓰기") || t.contains("WRITE") -> IntentKind.WRITING
+            t.contains("WORK") || t.contains("업무") || t.contains("검색") -> IntentKind.WORK
+            t.contains("SMALL") || t.contains("CHAT") || t.contains("소통") || t.contains("잡담") -> IntentKind.SMALL_TALK
+            else -> IntentKind.UNKNOWN
+        }
+    }
+
+    /** 경량 분류기용 시스템 프롬프트 (한 단어만 답하게 한다) */
+    fun classifierSystem(): String =
+        "You are an intent classifier. Reply with exactly ONE word: SMALL_TALK, WORK, CODING, or WRITING.\n" +
+            "SMALL_TALK = greetings, chit-chat, emotions. WORK = search, study, office, device control. " +
+            "CODING = write/fix code, games, websites, artifacts. WRITING = essays, reports, emails, scripts."
+
+    /** 모델이 가장 빠른 경량 모델인지 점수(높을수록 빠름) — Cerebras → Groq → Gemini Flash-Lite → Flash → Mini/Haiku/Instant */
+    fun speedScore(providerId: String, modelId: String): Int {
+        val p = providerId.trim().lowercase()
+        val m = modelId.trim().lowercase()
+        var s = 0
+        when (p) {
+            "cerebras" -> s += 220
+            "groq" -> s += 120
+            "gemini" -> s += 40
+            "openai", "anthropic", "mistral", "deepseek", "zai" -> s += 20
+            "openrouter" -> s += 10
+            "nvidia" -> s += 15
+            else -> s += 0
+        }
+        if (m.contains("flash-lite")) s += 60
+        else if (m.contains("flash")) s += 40
+        if (m.contains("instant") || m.contains("8b")) s += 55
+        else if (m.contains("lite") || m.contains("nano") || m.contains("small") || m.contains("mini") || m.contains("haiku") || m.contains("scout")) s += 30
+        if (m.contains("oss-20b") || m.contains("20b") || m.contains("7b") || m.contains("12b") || m.contains("3b") || m.contains("1b")) s += 25
+        if (m.contains("pro") || m.contains("opus") || m.contains("sonnet") || m.contains("r1") || m.contains("reasoner")) s -= 45
+        if (m.contains("coder") || m.contains("codestral")) s -= 10
+        return s
+    }
+
+    /** 가장 빠른 모델을 고른다 (등록된 후보 중) */
+    fun fastest(items: List<ChainItem>): ChainItem? =
+        items.maxByOrNull { speedScore(it.providerId, it.modelId) }
+
+    /** 이 모델이 경량/비전 모델이라 코딩 주력에서 빼야 하는지 (Llama 4 Scout·Flash-Lite·Haiku·Mini·8B…) */
+    fun isLightweightCodingWeak(providerId: String, modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        val p = providerId.trim().lowercase()
+        if (p == "groq" || p == "cerebras") return true
+        val weak = listOf("llama-4-scout", "llama-4-maverick", "scout", "flash-lite", "haiku", "mini", "nano", "instant", "-8b", "3b", "1b", "oss-20b", "20b", "flash")
+        // 'flash' 계열 중 Gemini Pro 급은 제외하지만 flash 는 코딩 주력이 아니다
+        return weak.any { m.contains(it) }
+    }
+
+    private fun isGemini(item: ChainItem): Boolean {
+        val p = item.providerId.lowercase()
+        val m = item.modelId.lowercase()
+        return p == "gemini" || m.contains("gemini")
+    }
+
+    private fun isClaude(item: ChainItem): Boolean = CodingRouting.isClaude(item)
+
+    private fun isGpt(item: ChainItem): Boolean {
+        val p = item.providerId.lowercase()
+        val m = item.modelId.lowercase()
+        return p == "openai" || m.contains("gpt-") || m.contains("chatgpt") || m.startsWith("openai/")
+    }
+
+    private fun isDeepCoder(item: ChainItem): Boolean {
+        val m = item.modelId.lowercase()
+        return CodingRouting.isCodingModel(m) || m.contains("deepseek") || m.contains("qwen") || m.contains("codestral") || m.contains("devstral")
+    }
+
+    /**
+     * 분류 결과에 맞춰 후보 순서를 재정렬한다 (안정 정렬 · 같은 그룹 안 원래 순서 유지).
+     */
+    fun order(items: List<ChainItem>, intent: IntentKind): List<ChainItem> {
+        if (items.size <= 1 || intent == IntentKind.UNKNOWN) return items
+        fun tier(item: ChainItem): Int = when (intent) {
+            IntentKind.SMALL_TALK -> -speedScore(item.providerId, item.modelId)
+            IntentKind.WORK -> when {
+                isGemini(item) && !item.modelId.lowercase().contains("pro") -> 0
+                isGemini(item) -> 1
+                else -> 2
+            }
+            IntentKind.CODING -> {
+                val weak = isLightweightCodingWeak(item.providerId, item.modelId)
+                when {
+                    weak -> 9
+                    isClaude(item) -> 0
+                    isGpt(item) -> 1
+                    isDeepCoder(item) -> 2
+                    isGemini(item) && item.modelId.lowercase().contains("pro") -> 3
+                    isGemini(item) -> 4
+                    else -> 5
+                }
+            }
+            IntentKind.WRITING -> when {
+                isGpt(item) -> 0
+                isClaude(item) -> 1
+                isGemini(item) && item.modelId.lowercase().contains("pro") -> 2
+                isGemini(item) -> 3
+                else -> 4
+            }
+            IntentKind.UNKNOWN -> 0
+        }
+        return items.sortedWith(compareBy<ChainItem> { tier(it) })
+    }
+
+    /** API 도메인(업무/학습/글쓰기/코딩)을 기존 TaskDomain 으로 옮긴다 */
+    fun domainFor(intent: IntentKind): TaskDomain = when (intent) {
+        IntentKind.SMALL_TALK -> TaskDomain.FAST
+        IntentKind.WORK -> TaskDomain.LEARNING
+        IntentKind.CODING -> TaskDomain.CODING
+        IntentKind.WRITING -> TaskDomain.WRITING
+        IntentKind.UNKNOWN -> TaskDomain.GENERAL
+    }
+
+    /** 상태 줄에 표시할 분류 안내 */
+    fun describe(intent: IntentKind, model: ChainItem): String = when (intent) {
+        IntentKind.SMALL_TALK -> "빠른 AI(${ModelSkills.shortName(model.modelId)}) 즉답"
+        IntentKind.WORK -> "업무·검색 AI(${ModelSkills.shortName(model.modelId)}) 선택"
+        IntentKind.CODING -> "코딩 전문 AI(${ModelSkills.shortName(model.modelId)}) 선택"
+        IntentKind.WRITING -> "글쓰기 AI(${ModelSkills.shortName(model.modelId)}) 선택"
+        IntentKind.UNKNOWN -> ModelSkills.selectionReason(TaskDomain.GENERAL, model)
+    }
+}

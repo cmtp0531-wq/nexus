@@ -238,7 +238,7 @@ class Version132Test {
         assertTrue(engine.contains("private suspend fun runWriting(goal: String, conversationContext: String)"))
         assertTrue(engine.contains("Prompt.writingSystem(app.settings.agentNameOr())"))
         assertTrue(engine.contains("Prompt.chatMoodInstruction()"))
-        assertTrue(engine.contains("Prompt.ttsScriptInstruction()"))
+        assertTrue(engine.contains("ttsScript()"))
         assertTrue(engine.contains("Prompt.writingUser(goal, conversationContext)"))
         assertTrue(engine.contains("runWriting(goal, conversation)"))
         assertTrue(engine.contains("app.settings.writingMode"))

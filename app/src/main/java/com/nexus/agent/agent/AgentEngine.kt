@@ -3,6 +3,10 @@ package com.nexus.agent.agent
 import android.content.Intent
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.ImageRouting
+import com.nexus.agent.ai.ChainItem
+import com.nexus.agent.ai.RouterReply
+import com.nexus.agent.ai.FastIntentRouter
+import com.nexus.agent.ai.IntentKind
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.ai.NanoBananaApi
@@ -33,12 +37,14 @@ import com.nexus.agent.device.NoxNotice
 import com.nexus.agent.device.NoxNotificationListener
 import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.ui.MainActivity
+import com.nexus.agent.voice.LiveSpeech
 import com.nexus.agent.voice.VoiceTuning
 import com.nexus.agent.ui.Mood
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -138,6 +144,14 @@ data class AgentState(
     val deepThink: Boolean = false,
     /** 병렬 분석에 참여하는 AI별 진행 상태 (관점 · 모델명 · 완료/실패) */
     val deepSteps: List<DeepStep> = emptyList(),
+    /** 1.0.47 — 실시간 SSE 스트리밍으로 지금 도착한 AI 말풍선 원문 (첫 조각 도착 즉시 화면에 타이핑) */
+    val streamText: String = "",
+    /** 1.0.47 — 음성 동기화(나오면서 읽기) 시작 시각 — 이 시각 기준으로 말한 만큼 글자가 흘러나온다 */
+    val streamSpeechAt: Long = 0L,
+    /** 1.0.47 — 지금 스트리밍 말풍선이 음성과 동기화되는 중인지 */
+    val streamVoice: Boolean = false,
+    /** 1.0.47 — 스트리밍 말풍선을 만들고 있는 모델 이름 */
+    val streamModel: String = "",
 )
 
 /**
@@ -242,6 +256,8 @@ class AgentEngine(private val app: NexusApp) {
     }
     /** 직전 요청이 작업(화면 조작·도구 사용)이었는지 — "계속", "그거 눌러" 같은 이어 가기 판단용 */
     private var lastWasTask = false
+    /** 1.0.47 — 초고속 의도 분류 결과 (일반 소통·업무·코딩·글쓰기 → 가장 빠른 AI / Gemini / Claude·GPT / GPT·Claude 배정) */
+    @Volatile private var fastIntent: IntentKind = IntentKind.UNKNOWN
     /** 직전 작업(run)에서 실제로 실행한 핵심 행동 요약 — 모델이 바뀌어도 앞 작업 맥락을 이어받게 */
     private var recentActions = ""
     /** 1.0.36 — 지금 대화방의 모드 (ChatSession.mode 로 저장되어 사이드바 배지·복원에 쓰인다) */
@@ -808,6 +824,8 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
+        // 1.0.47 — 초고속 의도 분류(규칙 0ms): ① 일반 소통 → 가장 빠른 AI ② 업무·검색·학습 → Gemini ③ 코딩 → Claude·GPT ④ 글쓰기 → GPT·Claude
+        fastIntent = FastIntentRouter.classifyByRules(goal)
         // 1.0.32 — 최근 5턴 원문 + 오래된 대화 롤링 요약(400자) → 최대 2,500자 컴팩트 컨텍스트 블록
         // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·학습·이미지·동영상·도구 루프)로 전환해도 이 맥락이 이어진다
         val imageModeOn = app.settings.imageMode
@@ -1160,6 +1178,99 @@ class AgentEngine(private val app: NexusApp) {
 
     // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
 
+    /** 1.0.47 — 현재 활성 TTS 엔진이 오디오 태그를 지원할 때만 감정 태그를 허용하는 [tts_script] 지침 */
+    private fun ttsScript(): String = Prompt.ttsScriptInstruction(
+        Prompt.audioTagsSupportedBy(app.settings.ttsEngine, app.settings.elevenModelId, app.settings.fishModel)
+    )
+
+    /** 1.0.47 — 스트리밍 결과 + 음성 동기화로 이미 읽었는지 */
+    private class StreamedReply(val reply: RouterReply, val raw: String, val spoken: Boolean)
+
+    /**
+     * 1.0.47 — 실시간 SSE 스트리밍 + 제미나이 라이브식 음성·글자 동기화.
+     *  - 조각이 도착하는 즉시 [AgentState.streamText] 를 갱신해 화면에 1500타 수준으로 타이핑된다.
+     *  - TTS 가 켜져 있으면 첫 문장이 완성되는 즉시 Speaker 로 넘겨 '나오면서 읽기' 를 시작하고,
+     *    문장 순서대로 하나씩 기다려 재생한다(큐).
+     */
+    private suspend fun streamReply(
+        intent: IntentKind?,
+        domain: TaskDomain,
+        prefer: String?,
+        attemptTimeoutMs: Long,
+        requireVision: Boolean,
+        onPick: (String) -> Unit,
+        onSwitch: (String) -> Unit,
+        build: suspend (ChainItem) -> LlmRequest,
+    ): StreamedReply {
+        val voiceOn = app.settings.voiceFeedback != "off"
+        val raw = StringBuilder()
+        var consumed = 0
+        var pending = ""
+        var firstSpeechAt = 0L
+        val queue = Channel<String>(Channel.UNLIMITED)
+        fun enqueue(part: String) {
+            val t = part.trim()
+            if (t.isEmpty()) return
+            if (firstSpeechAt == 0L) {
+                firstSpeechAt = System.currentTimeMillis()
+                set { it.copy(streamVoice = true, streamSpeechAt = firstSpeechAt) }
+            }
+            queue.trySend(t)
+        }
+        val speechJob: Job? = if (voiceOn) app.appScope.launch {
+            var first = true
+            for (sent in queue) {
+                if (sent.isBlank()) continue
+                runCatching { app.speaker.sayAndWait(sent, flush = first) }
+                first = false
+            }
+        } else null
+        fun feedDisplay(full: String) {
+            val display = VoiceTuning.splitDisplayAndScript(full).displayText
+            if (display.length > consumed) {
+                val fresh = display.substring(consumed)
+                consumed = display.length
+                if (voiceOn) {
+                    pending += fresh
+                    while (true) {
+                        val cut = LiveSpeech.takeSentence(pending) ?: break
+                        pending = cut.second
+                        enqueue(cut.first)
+                    }
+                }
+            }
+        }
+        try {
+            val reply = app.router.stream(
+                requireVision = requireVision, prefer = prefer, attemptTimeoutMs = attemptTimeoutMs,
+                domain = domain, intent = intent, onPick = onPick, onSwitch = onSwitch,
+                onRestart = {
+                    raw.setLength(0); consumed = 0; pending = ""
+                    set { it.copy(streamText = "", streamVoice = false, streamSpeechAt = 0L) }
+                },
+                onDelta = { delta ->
+                    raw.append(delta)
+                    set { it.copy(streamText = raw.toString(), streamModel = it.streamModel.ifBlank { it.activeModel }) }
+                    feedDisplay(raw.toString())
+                },
+                build = build,
+            )
+            val full = raw.toString()
+            feedDisplay(full)
+            val displayAll = VoiceTuning.splitDisplayAndScript(full).displayText
+            if (voiceOn) {
+                if (pending.isNotBlank()) { enqueue(pending); pending = "" }
+                if (firstSpeechAt == 0L && displayAll.isNotBlank()) enqueue(displayAll)
+            }
+            return StreamedReply(reply, full, voiceOn && firstSpeechAt != 0L)
+        } finally {
+            queue.close()
+            speechJob?.let { /* 백그라운드에서 남은 문장을 이어 읽는다 */ }
+            set { it.copy(streamText = "", streamVoice = false, streamSpeechAt = 0L, streamModel = "") }
+        }
+    }
+
+
     /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 성격·말투와 활성 에이전트(Gem)의 역할·지침·참고 자료를 반영한다. */
     private fun chatSystem(voiceCall: Boolean = false): String {
         val name = app.settings.agentNameOr()
@@ -1171,7 +1282,7 @@ class AgentEngine(private val app: NexusApp) {
             " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. " + Prompt.EXECUTION_AGENT_LINE
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
-            Prompt.chatMoodInstruction() + voice + "\n\n" + Prompt.ttsScriptInstruction() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE
+            Prompt.chatMoodInstruction() + voice + "\n\n" + ttsScript() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
         // 1.0.36 — 에이전트 역할·지침·참고 자료는 시스템 프롬프트 최우선 상단에 배치한다
@@ -1203,7 +1314,7 @@ class AgentEngine(private val app: NexusApp) {
     private fun quickChatSystem(): String {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
-            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction()
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript()
         val personality = app.settings.personalityInstruction().trim()
         return if (personality.isEmpty()) base else base + "\n\n# 말투·성격\n" + personality
     }
@@ -1255,6 +1366,7 @@ class AgentEngine(private val app: NexusApp) {
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
         // 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: FAST 모델 + 경량 프롬프트 + 2.5초 헷지 병렬 경주
         val quick = isQuickCandidate(goal, attachments) && images.isEmpty() && !offline && !voice
+        var streamSpoken = false
         try {
             // 1.0.42 — 장문({boxstart}) 생성·모델 폴백·로컬 AI 추론이 중간에 끊기지 않게 타임아웃을 넉넉히
             //  (바깥 withTimeout: 온라인 3분 · 오프라인/로컬 6분)
@@ -1268,16 +1380,10 @@ class AgentEngine(private val app: NexusApp) {
                 val params = Prompt.ModeTuning.forMode("general")
                 // 1.0.36 — 응답을 생성하는 동안 '입력 중…' 점 3개 말풍선을 띄운다
                 set { it.copy(typing = true) }
-                val reply = app.router.complete(
-                    requireVision = images.isNotEmpty(),
-                    prefer = gemPrefer(),
-                    hedgeAfterMs = when { offline -> -1L; quick -> QUICK_HEDGE_MS; else -> 6_000L },
-                    attemptTimeoutMs = if (offline) 300_000L else 60_000L,
-                    domain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL,
-                    localOnly = offline,
-                    onPick = { reason -> set { it.copy(status = reason) } },
-                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
-                ) { item ->
+                val chatDomain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL
+                val chatPick: (String) -> Unit = { reason -> set { it.copy(status = reason) } }
+                val chatSwitch: (String) -> Unit = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } }
+                val chatReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
                         system = if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote,
@@ -1288,6 +1394,24 @@ class AgentEngine(private val app: NexusApp) {
                         json = false,
                     )
                 }
+                // 1.0.47 — 온라인이면 실시간 SSE 스트리밍(+음성 동기화)으로 1500타 수준 즉시 출력
+                val streamed = if (!offline) streamReply(
+                    intent = fastIntent, domain = chatDomain, prefer = gemPrefer(), attemptTimeoutMs = 60_000L,
+                    requireVision = images.isNotEmpty(), onPick = chatPick, onSwitch = chatSwitch, build = chatReq,
+                ) else null
+                val reply = streamed?.reply ?: app.router.complete(
+                    requireVision = images.isNotEmpty(),
+                    prefer = gemPrefer(),
+                    hedgeAfterMs = when { offline -> -1L; quick -> QUICK_HEDGE_MS; else -> 6_000L },
+                    attemptTimeoutMs = if (offline) 300_000L else 60_000L,
+                    domain = chatDomain,
+                    localOnly = offline,
+                    intent = fastIntent,
+                    onPick = chatPick,
+                    onSwitch = chatSwitch,
+                    build = chatReq,
+                )
+                streamSpoken = streamed?.spoken == true
                 model = app.catalog.labelFor(reply.item)
                 // AI 가 답변 끝에 붙인 [mood:NAME] 태그를 떼어 내고 표정으로 반영한다 (1.0.19)
                 // 1.0.30 — 혹시 JSON 껍데기가 남았으면 answer 본문만 꺼낸 뒤 태그를 뗀다
@@ -1310,7 +1434,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood)
+            finishChat(finalText, status, model, startedAt, mood, suppressSpeech = streamSpoken)
         }
     }
 
@@ -1442,6 +1566,7 @@ class AgentEngine(private val app: NexusApp) {
         var briefSources: List<WebSource> = emptyList()
         // 1.0.42 — 인터넷이 끊겨 로컬 AI 로 답하는 경우를 대비해 넉넉한 타임아웃 (온라인 3분 · 로컬 6분)
         val localOnly = runCatching { app.router.isOffline() }.getOrDefault(false)
+        var learnSpoken = false
         try {
             withTimeout(if (localOnly) 360_000L else 180_000L) {
                 if (!localOnly) app.router.prewarm()
@@ -1456,7 +1581,7 @@ class AgentEngine(private val app: NexusApp) {
                     append(Prompt.learningSystem(app.settings.agentNameOr()))
                     append("\n\n").append(Prompt.chatMoodInstruction())
                     if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
-                    append("\n\n").append(Prompt.ttsScriptInstruction())
+                    append("\n\n").append(ttsScript())
                     append("\n\n").append(Prompt.chatArtifactInstruction())
                     append("\n\n").append(Prompt.RICH_FORMAT_GUIDE)
                     append(comboExtra)
@@ -1466,15 +1591,7 @@ class AgentEngine(private val app: NexusApp) {
                 val personality = app.settings.personalityInstruction().trim()
                 val sys = withGem + (if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality) + projectSuffix()
                 set { it.copy(status = "학습 코치가 준비하는 중…", stageMood = Mood.THINKING) }
-                val reply = app.router.complete(
-                    requireVision = images.isNotEmpty(),
-                    prefer = gemPrefer(),
-                    hedgeAfterMs = 6_000L,
-                    attemptTimeoutMs = if (localOnly) 300_000L else 60_000L,
-                    domain = TaskDomain.LEARNING,
-                    onPick = { reason -> set { it.copy(status = reason) } },
-                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
-                ) { item ->
+                val learnReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
                         system = sys + if (images.isNotEmpty()) cameraFrameInstruction() else "",
@@ -1485,6 +1602,26 @@ class AgentEngine(private val app: NexusApp) {
                         json = false,
                     )
                 }
+                // 1.0.47 — 실시간 SSE 스트리밍 + 음성 동기화
+                val learnStream = if (!localOnly) streamReply(
+                    intent = fastIntent, domain = TaskDomain.LEARNING, prefer = gemPrefer(), attemptTimeoutMs = 60_000L,
+                    requireVision = images.isNotEmpty(),
+                    onPick = { reason -> set { it.copy(status = reason) } },
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
+                    build = learnReq,
+                ) else null
+                val reply = learnStream?.reply ?: app.router.complete(
+                    requireVision = images.isNotEmpty(),
+                    prefer = gemPrefer(),
+                    hedgeAfterMs = 6_000L,
+                    attemptTimeoutMs = if (localOnly) 300_000L else 60_000L,
+                    domain = TaskDomain.LEARNING,
+                    intent = fastIntent,
+                    onPick = { reason -> set { it.copy(status = reason) } },
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
+                    build = learnReq,
+                )
+                learnSpoken = learnStream?.spoken == true
                 model = app.catalog.labelFor(reply.item)
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
@@ -1505,7 +1642,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList())
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), suppressSpeech = learnSpoken)
         }
     }
 
@@ -1526,6 +1663,7 @@ class AgentEngine(private val app: NexusApp) {
         val voice = app.voiceCallActive
         // 1.0.42 — 함께 켜진 검색으로 먼저 모은 웹 근거의 출처
         var briefSources: List<WebSource> = emptyList()
+        var writeSpoken = false
         try {
             withTimeout(2 * 60_000L) {
                 app.router.prewarm()
@@ -1542,20 +1680,13 @@ class AgentEngine(private val app: NexusApp) {
                         append("\n\n# 말투·성격 (글의 분위기에만 반영하고 글쓰기 원칙·형식은 그대로 지킨다)\n").append(p)
                     }
                     append("\n\n").append(Prompt.chatMoodInstruction())
-                    append("\n\n").append(Prompt.ttsScriptInstruction())
+                    append("\n\n").append(ttsScript())
                     append("\n\n").append(Prompt.RICH_FORMAT_GUIDE)
                     append(comboExtra)
                     if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
                 }.trim() + gemBlock() + projectSuffix()
                 val params = Prompt.ModeTuning.forMode("writing")
-                val reply = app.router.complete(
-                    prefer = gemPrefer(),
-                    hedgeAfterMs = 6_000L,
-                    attemptTimeoutMs = if (voice) 45_000L else 90_000L,
-                    domain = TaskDomain.WRITING,
-                    onPick = { reason -> set { it.copy(status = reason) } },
-                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
-                ) { item ->
+                val writeReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
                         system = sys,
@@ -1565,6 +1696,16 @@ class AgentEngine(private val app: NexusApp) {
                         json = false,
                     )
                 }
+                // 1.0.47 — 실시간 SSE 스트리밍 + 음성 동기화
+                val writeStream = streamReply(
+                    intent = fastIntent, domain = TaskDomain.WRITING, prefer = gemPrefer(),
+                    attemptTimeoutMs = if (voice) 45_000L else 90_000L, requireVision = false,
+                    onPick = { reason -> set { it.copy(status = reason) } },
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
+                    build = writeReq,
+                )
+                val reply = writeStream.reply
+                writeSpoken = writeStream.spoken
                 model = app.catalog.labelFor(reply.item)
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
@@ -1585,7 +1726,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList())
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), suppressSpeech = writeSpoken)
         }
     }
 
@@ -1612,6 +1753,7 @@ class AgentEngine(private val app: NexusApp) {
         val pageLimit = WebAnswer.pageCount(deep)
         val excerptChars = WebAnswer.pageExcerptChars(deep)
         val rounds = WebAnswer.followUpRounds(deep)
+        var answerSpoken = false
         try {
             // 1.0.25 — 다단계 심층 리서치: 검색(Tavily → Brave → DDG 폴백) + 상위 6페이지 병렬 정독(5500자) + 후속 재검색 최대 2라운드 + 출력 8192토큰
             // 1.0.32 — 빠른 검색(deep=false): 검색 1회 + 상위 3페이지 핵심(2500자)만 읽고 후속 재검색 0라운드로 빠르게 답한다
@@ -1696,7 +1838,7 @@ class AgentEngine(private val app: NexusApp) {
                 // 1.0.42 — 검색과 함께 켜진 학습·글쓰기·코딩·깊게 생각하기 지침을 함께 적용한다
                 val plan = CapabilityPlan.from(app.settings)
                 val comboExtra = CapabilityCombo.extraSystem(plan, "search")
-                val sys = ((baseSys + comboExtra + (if (voice) "\n\n" + Prompt.voiceCallInstruction() else "")) + "\n\n" + Prompt.ttsScriptInstruction()).trim() + gemBlock() + projectSuffix()
+                val sys = ((baseSys + comboExtra + (if (voice) "\n\n" + Prompt.voiceCallInstruction() else "")) + "\n\n" + ttsScript()).trim() + gemBlock() + projectSuffix()
                 // 1.0.32 — 검색·심층리서치 경로 모두에 롤링 요약 + 최근 대화 맥락을 반드시 넘긴다
                 val user = when {
                     sources.isEmpty() -> buildChatUser(goal, conversationContext)
@@ -1704,14 +1846,7 @@ class AgentEngine(private val app: NexusApp) {
                     else -> WebAnswer.quickUser(goal, sources, pages, conversationContext)
                 }
                 val params = Prompt.ModeTuning.forMode(if (deep) "deep" else "search")
-                val reply = app.router.complete(
-                    prefer = gemPrefer(),
-                    hedgeAfterMs = if (deep) 6_000L else 2_500L,
-                    attemptTimeoutMs = if (deep) 90_000L else 45_000L,
-                    domain = if (deep) TaskDomain.LEARNING else TaskDomain.FAST,
-                    onPick = { reason -> set { it.copy(status = reason) } },
-                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
-                ) { item ->
+                val webReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
                         system = sys,
@@ -1721,6 +1856,16 @@ class AgentEngine(private val app: NexusApp) {
                         json = false,
                     )
                 }
+                // 1.0.47 — 검색 답변도 실시간 SSE 스트리밍으로 바로 타이핑
+                val webStream = streamReply(
+                    intent = fastIntent, domain = if (deep) TaskDomain.LEARNING else TaskDomain.FAST, prefer = gemPrefer(),
+                    attemptTimeoutMs = if (deep) 90_000L else 45_000L, requireVision = false,
+                    onPick = { reason -> set { it.copy(status = reason) } },
+                    onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
+                    build = webReq,
+                )
+                val reply = webStream.reply
+                answerSpoken = webStream.spoken
                 model = app.catalog.labelFor(reply.item)
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
@@ -1741,7 +1886,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") sources else emptyList())
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") sources else emptyList(), suppressSpeech = answerSpoken)
         }
     }
 
@@ -1812,7 +1957,9 @@ class AgentEngine(private val app: NexusApp) {
                 val codeReply = app.router.complete(
                     prefer = gemPrefer(),
                     domain = TaskDomain.CODING,
-                    hedgeAfterMs = 6_000L,
+                    intent = IntentKind.CODING,
+                    // 1.0.47 — 진짜 코딩 전문 AI(Claude·GPT)가 긴 완성본을 끝까지 쓸 때까지 기다린다(6초 헷지 해제 · 28초)
+                    hedgeAfterMs = CODING_HEDGE_MS,
                     attemptTimeoutMs = 90_000L,
                     onPick = { reason -> set { it.copy(status = "2. $reason") } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
@@ -1835,7 +1982,7 @@ class AgentEngine(private val app: NexusApp) {
                 // 3. 정적 검사 (CodingValidator) + 4. 전담 QA AI 비판적 검수 & 수정 반복 (최대 2회)
                 publish(CodingFlow.update(steps, 3, CodingStageState.RUNNING, "정적 검사를 하는 중…"))
                 set { it.copy(status = "3. 정적 검사 중…", stageMood = Mood.SCRUTINIZING) }
-                var report = CodingValidator.validate(codeReply.text, piece.code, piece.lang)
+                var report = CodingValidator.validate(codeReply.text, piece.code, piece.lang, goal)
                 publish(CodingFlow.update(steps, 3, if (report.ok) CodingStageState.DONE else CodingStageState.RUNNING, report.summary))
 
                 val criticParams = Prompt.ModeTuning.forMode("critic")
@@ -1875,7 +2022,8 @@ class AgentEngine(private val app: NexusApp) {
                     val fixReply = app.router.complete(
                         prefer = gemPrefer(),
                         domain = TaskDomain.CODING,
-                        hedgeAfterMs = 6_000L,
+                        intent = IntentKind.CODING,
+                        hedgeAfterMs = CODING_HEDGE_MS,
                         attemptTimeoutMs = 90_000L,
                         onPick = { reason -> set { it.copy(status = "4. $reason") } },
                         onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
@@ -1894,7 +2042,7 @@ class AgentEngine(private val app: NexusApp) {
                         piece = fixedPiece
                         model = app.catalog.labelFor(fixReply.item)
                     }
-                    report = CodingValidator.validate(fixReply.text, piece.code, piece.lang)
+                    report = CodingValidator.validate(fixReply.text, piece.code, piece.lang, goal)
                     publish(CodingFlow.update(steps, 3, if (report.ok) CodingStageState.DONE else CodingStageState.RUNNING, report.summary))
                     set { it.copy(status = "4. QA 재검수 중…", stageMood = Mood.SCRUTINIZING) }
                 }
@@ -1966,6 +2114,19 @@ class AgentEngine(private val app: NexusApp) {
         return true
     }
 
+    /**
+     * 1.0.47 — 클로드식 아티팩트 오류 배너 탭: 실행 중 뜬 JS 오류를 그대로 현재 채팅방 AI 에게 보내
+     * "아티팩트 실행 중 이 오류가 떴어: <오류>\n이 오류를 바로 고쳐 줘." 로 즉시 수정 코드를 생성한다.
+     */
+    fun submitArtifactError(name: String, source: String, error: String): Boolean {
+        if (_state.value.running) return false
+        val msg = "아티팩트 실행 중 이 오류가 떴어: ${error.trim().take(400)}\n이 오류를 바로 고쳐 줘."
+        rememberArtifact(name, source)
+        app.settings.codingMode = true
+        start(msg)
+        return true
+    }
+
     private fun finishCoding(text: String, status: String, model: String, startedAt: Long, mood: Mood?) {
         val clean = Prompt.stripMoodTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first)
         // 1.0.29 — 화면 표시용 본문과 숨은 음성 대본([tts_script])을 분리한다
@@ -1984,7 +2145,9 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (status != "stopped" && app.settings.voiceFeedback != "off") {
-            val spoken = if (status == "done") "코드 완성했어. 아래 아티팩트 카드에서 바로 열어 봐." else speech.take(240)
+            // 1.0.47 — 코딩 결과는 코드를 절대 읽지 않는다(코드뿐이면 안내 문구로 바꿔 읽는다)
+            val spoken = if (status == "done") "코드 완성했어. 아래 아티팩트 카드에서 바로 열어 봐."
+                else VoiceTuning.stripForSpeech(speech).ifBlank { VoiceTuning.CODE_ONLY_SPEECH }.take(240)
             app.speaker.say(spoken, flush = true, onDone = { afterSpeech() })
         }
     }
@@ -2071,7 +2234,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = DeepThink.synthSystem(agentName) + "\n\n" + Prompt.ttsScriptInstruction() + gemBlock() + projectSuffix(),
+                        system = DeepThink.synthSystem(agentName) + "\n\n" + ttsScript() + gemBlock() + projectSuffix(),
                         user = DeepThink.synthUser(goal, opinions, context),
                         temperature = 0.45,
                         maxTokens = 8192,
@@ -2134,6 +2297,8 @@ class AgentEngine(private val app: NexusApp) {
     private suspend fun finishChat(
         text: String, status: String, model: String, startedAt: Long, mood: Mood? = null,
         sources: List<WebSource> = emptyList(),
+        /** 1.0.47 — 스트리밍 중 음성 동기화로 이미 읽었으면 끝난 뒤에 전체를 다시 읽지 않는다 */
+        suppressSpeech: Boolean = false,
     ) {
         // 1.0.43 — [react:😂] 이모지 리액션 추출 + 표정·기분 태그 방어 스트립
         val (noReact, reacts) = Prompt.extractReacts(Prompt.stripJsonEnvelope(text))
@@ -2181,8 +2346,8 @@ class AgentEngine(private val app: NexusApp) {
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
             )
         }
-        if (status != "stopped" && speech.isNotBlank() && app.settings.voiceFeedback != "off") {
-            app.speaker.say(VoiceTuning.trimForSpeech(speech, if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
+        if (!suppressSpeech && status != "stopped" && speech.isNotBlank() && app.settings.voiceFeedback != "off") {
+            app.speaker.say(VoiceTuning.trimForSpeech(VoiceTuning.stripForSpeech(speech), if (app.voiceCallActive) VoiceTuning.VOICE_CALL_MAX_CHARS else 600), flush = true, onDone = { afterSpeech() })
         }
         // 1.0.36 — 답하는 중에 연달아 보낸 메시지가 있으면 하나로 합쳐 이어서 응답한다
         if (status == "done") {
@@ -2487,6 +2652,8 @@ class AgentEngine(private val app: NexusApp) {
         /** 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: 짧은 입력은 FAST 모델로 즉시 답한다 */
         const val QUICK_HEDGE_MS = 2_500L
         const val QUICK_MAX_TOKENS = 600
+        /** 1.0.47 — 코딩 코드 작성·수정 호출의 헷지 지연: 6초 → 28초 (진짜 코딩 전문 AI 가 긴 완성본을 끝까지 쓰게 한다) */
+        const val CODING_HEDGE_MS = 28_000L
 
         /** 이 말들이 있으면 화면 조작·기기 제어·웹 검색·파일·일정·알람이 필요한 작업으로 본다. */
         private val chatActionWords = listOf(

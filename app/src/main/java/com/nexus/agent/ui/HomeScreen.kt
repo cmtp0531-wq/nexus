@@ -691,8 +691,12 @@ private fun ChatColumn(
                             )
                         }
                     }
+                    // 1.0.47 — 실시간 SSE 스트리밍 말풍선: 첫 토큰 도착 즉시 타이핑(1500타 수준), 음성 동기화 시 말한 만큼만 흘러나온다
+                    if (state.streamText.isNotBlank()) {
+                        item(key = "stream-bubble-$sessionId") { StreamingBubble(agentName = agentName, state = state) }
+                    }
                     // 1.0.36 — 응답을 생성·전송하는 동안 점 3개가 통통 튀는 '입력 중…' 말풍선
-                    val showTyping = state.typing || (state.running && state.chatting && !state.coding && !state.deepThink)
+                    val showTyping = (state.typing || (state.running && state.chatting && !state.coding && !state.deepThink)) && state.streamText.isBlank()
                     if (showTyping) {
                         item(key = "typing-bubble-$sessionId") { TypingIndicatorBubble() }
                     }
@@ -1114,6 +1118,55 @@ fun NoxTypingLogo(typing: Boolean, modifier: Modifier = Modifier, size: Dp = 16.
         contentAlignment = Alignment.Center,
     ) {
         NoxLogoMark(Modifier.fillMaxSize(), tint = if (typing) NexusColors.Mist else NexusColors.Faint)
+    }
+}
+
+/**
+ * 1.0.47 — 실시간 스트리밍 말풍선. 제미나이 라이브처럼:
+ *  - 음성이 꺼져 있으면 스트리밍으로 도착한 글자를 바로 전부(1500타 수준) 보여 준다.
+ *  - 음성이 켜져 있으면 첫 문장이 TTS 로 나가기 시작한 시각([AgentState.streamSpeechAt]) 기준으로
+ *    말하기 속도에 비례해 한 글자씩 같이 흘러나온다.
+ */
+@Composable
+private fun StreamingBubble(agentName: String, state: AgentState) {
+    val display = remember(state.streamText) {
+        Prompt.stripMoodTags(com.nexus.agent.voice.VoiceTuning.splitDisplayAndScript(state.streamText).displayText)
+    }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.streamVoice, state.streamSpeechAt, state.streamText) {
+        now = System.currentTimeMillis()
+        if (state.streamVoice) {
+            while (true) {
+                delay(33)
+                now = System.currentTimeMillis()
+            }
+        }
+    }
+    val voiceOn = state.streamVoice && state.streamSpeechAt > 0L
+    val shown = if (voiceOn) com.nexus.agent.voice.LiveSpeech.visibleText(display, true, state.streamSpeechAt, now) else display
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NoxTypingLogo(typing = true, size = 15.dp)
+            Spacer(Modifier.width(5.dp))
+            Text(agentName, color = NexusColors.Faint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp, maxLines = 1)
+            if (state.streamModel.isNotBlank()) {
+                Text("  ${state.streamModel}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            }
+            if (voiceOn) {
+                Spacer(Modifier.width(6.dp))
+                Text("🔊 말하는 중", color = NexusColors.Mist, fontSize = 10.5.sp, maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        SelectionContainer {
+            Text(
+                (if (shown.isEmpty()) "…" else shown) + "▍",
+                color = NexusColors.Text.copy(alpha = 0.95f),
+                fontSize = 14.sp,
+                lineHeight = 21.5.sp,
+                letterSpacing = (-0.15).sp,
+            )
+        }
     }
 }
 

@@ -108,6 +108,13 @@ object ModelSkills {
         if (oldMiniPattern.containsMatchIn(m) && !m.contains("flash-lite")) { add(TaskDomain.FAST, 12); add(TaskDomain.WRITING, -6) }
         if (m.endsWith(":free") || m == "openrouter/free") { add(TaskDomain.GENERAL, 4) }
         if (m.contains("pro") && (p == "openai" || p == "anthropic" || p == "gemini")) { add(TaskDomain.CRITIC, 6) }
+        // 1.0.47 — 사용자 지시: 코딩은 Claude·ChatGPT(GPT) 최우선, Llama 4 Scout·Flash-Lite 같은 경량/비전 모델은 코딩 주력에서 제외
+        if (p == "openai" || m.contains("gpt-") || m.contains("chatgpt")) { add(TaskDomain.CODING, 16); add(TaskDomain.WRITING, 10) }
+        if (m.contains("llama-4-scout") || m.contains("scout")) { add(TaskDomain.CODING, -28); add(TaskDomain.WRITING, -6) }
+        if (m.contains("llama-4") || m.contains("maverick")) { add(TaskDomain.CODING, -14) }
+        if (m.contains("flash-lite")) { add(TaskDomain.CODING, -8); add(TaskDomain.WRITING, -4) }
+        if (p == "groq" || p == "cerebras") { add(TaskDomain.CODING, -12) }
+        if (m.contains("qwen") || m.contains("deepseek-v") || m.contains("kimi") || m.contains("glm")) { add(TaskDomain.CODING, 8) }
 
         val clamped = s.mapValues { it.value.coerceIn(0, 100) }
         val domains = TaskDomain.values().filter { it != TaskDomain.GENERAL }
@@ -137,7 +144,7 @@ object ModelSkills {
         val strong = prof.isSpecialist(domain)
         return when (domain) {
             TaskDomain.CODING -> if (strong && (item.modelId.lowercase().contains("codestral") || item.modelId.lowercase().contains("hydrogen"))) "코딩 특화 모델($short) 선택"
-                else if (strong) "코딩 강점 모델($short) 선택" else "코딩 보조 모델($short) 선택"
+                else if (strong) "코딩 전문 AI($short) 선택" else "코딩 보조 모델($short) 선택"
             TaskDomain.WRITING -> if (strong) "글쓰기 특화 모델($short) 선택" else "글쓰기 모델($short) 선택"
             TaskDomain.LEARNING -> if (strong) "학습·추론 강점 모델($short) 선택" else "학습 모델($short) 선택"
             TaskDomain.FAST -> if (strong) "빠른 응답 모델($short) 선택" else "검색 모델($short) 선택"

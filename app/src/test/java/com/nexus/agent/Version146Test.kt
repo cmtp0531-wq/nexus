@@ -334,7 +334,7 @@ class Version146Test {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         assertTrue("versionCode 는 46 이상이어야 한다 (실제 $code)", code >= 46)
-        assertTrue(props.contains("versionName=1.0.46"))
+        assertTrue(Regex("versionName=1\\.0\\.(4[6-9]|[5-9]\\d)").containsMatchIn(props))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.46"))
         assertTrue(readme.contains("UniqueIds"))

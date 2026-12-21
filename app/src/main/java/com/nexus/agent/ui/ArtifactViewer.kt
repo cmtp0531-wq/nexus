@@ -268,6 +268,17 @@ fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
                                 html = previewHtml(request.source, request.name),
                                 modifier = Modifier.fillMaxSize(),
                                 refreshKey = refreshKey,
+                                // 1.0.47 — 빨간 오류 배너를 탭하면 뷰어가 닫히고 현재 채팅방 AI 에게 오류 수정을 바로 맡긴다
+                                onFixError = { msg ->
+                                    val a = app
+                                    if (a != null && a.agent.submitArtifactError(request.name, request.source, msg)) {
+                                        Toast.makeText(context, "AI가 오류를 수정하기 시작했어요", Toast.LENGTH_SHORT).show()
+                                        onClose()
+                                        ArtifactSheet.requestGoHome()
+                                    } else {
+                                        Toast.makeText(context, "지금은 다른 작업 중이에요", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                             )
                         }
                         else -> CodeTab(request.source)
@@ -401,7 +412,7 @@ private fun CodeTab(source: String) {
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun WebPreview(html: String, modifier: Modifier = Modifier, refreshKey: Int = 0) {
+fun WebPreview(html: String, modifier: Modifier = Modifier, refreshKey: Int = 0, onFixError: ((String) -> Unit)? = null) {
     var jsError by remember { mutableStateOf("") }
     val main = remember { Handler(Looper.getMainLooper()) }
     fun reportError(msg: String) {
@@ -428,6 +439,10 @@ fun WebPreview(html: String, modifier: Modifier = Modifier, refreshKey: Int = 0)
                     settings.setSupportZoom(true)
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.allowFileAccess = true
+                    // 1.0.47 — WebGL·하드웨어 가속·저장소를 확실히 켠다 (Three.js/3D 아티팩트가 검게 나오지 않게)
+                    settings.setSupportMultipleWindows(false)
+                    settings.allowContentAccess = true
+                    setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                     addJavascriptInterface(JsErrorBridge { reportError(it) }, "NoxBridge")
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
@@ -478,14 +493,28 @@ fun WebPreview(html: String, modifier: Modifier = Modifier, refreshKey: Int = 0)
             Row(
                 Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF3A1F24)).border(0.6.dp, NexusColors.Red.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .then(
+                        if (onFixError != null) Modifier.clickable {
+                            val msg = jsError
+                            jsError = ""
+                            onFixError(msg)
+                        } else Modifier
+                    )
                     .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    jsError, color = Color(0xFFFFD7D7), fontSize = 11.5.sp, lineHeight = 16.sp,
-                    fontFamily = FontFamily.Monospace, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        jsError, color = Color(0xFFFFD7D7), fontSize = 11.5.sp, lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onFixError != null) {
+                        Text(
+                            "⚡ 탭해서 AI에게 오류 수정 시키기", color = Color(0xFFFFE08A), fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
                 Box(
                     Modifier.size(28.dp).clip(CircleShape).clickable { jsError = "" },
                     contentAlignment = Alignment.Center,
@@ -514,6 +543,39 @@ const val BABEL_CDN_FALLBACK = "https://cdn.jsdelivr.net/npm/@babel/standalone@7
 
 /** 1.0.36 — Tailwind Play CDN 주소 */
 const val TAILWIND_CDN = "https://cdn.tailwindcss.com"
+
+/** 1.0.47 — Three.js importmap CDN 주소 (unpkg + jsdelivr 이중 폴백) */
+const val THREE_CDN_JSDELIVR = "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+const val THREE_ADDONS_CDN_JSDELIVR = "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+const val THREE_CDN_UNPKG = "https://unpkg.com/three@0.170.0/build/three.module.js"
+const val THREE_IMPORTMAP = """<script type="importmap">{"imports":{"three":"$THREE_CDN_JSDELIVR","three/addons/":"$THREE_ADDONS_CDN_JSDELIVR"}}</script>"""
+const val THREE_IMPORTMAP_FALLBACK = """<script type="importmap">{"imports":{"three":"$THREE_CDN_UNPKG","three/addons/":"https://unpkg.com/three@0.170.0/examples/jsm/"}}</script>"""
+
+/** HTML 에 Three.js 모듈 import 가 있는데 importmap 이 없으면 jsdelivr importmap 을 넣는다 (순수 로직) */
+fun withThreeImportMap(html: String): String {
+    val lower = html.lowercase()
+    val usesThree = Regex("""from\s+['"]three(?:/[^'"]*)?['"]|"three"\s*:""").containsMatchIn(html) || lower.contains("three.module.js")
+    if (!usesThree || lower.contains("importmap")) return html
+    val idx = html.indexOf("<script", ignoreCase = true)
+    return if (idx >= 0) html.substring(0, idx) + THREE_IMPORTMAP + "\n" + html.substring(idx) else THREE_IMPORTMAP + "\n" + html
+}
+
+/** 1.0.47 — 페이지 로드 전부터 JS 오류를 잡아 NoxBridge 로 보내는 훅을 <head> 맨 앞에 넣는다 (순수 로직) */
+const val ERROR_HOOK_SCRIPT = "<script>(function(){window.__noxErrHooked=true;function r(m){try{if(window.NoxBridge&&m)NoxBridge.report(String(m).slice(0,260));}catch(e){}}" +
+    "window.addEventListener('error',function(e){r('JS 오류: '+(e.message||e.error)+(e.lineno?' (line '+e.lineno+')':''));});" +
+    "window.addEventListener('unhandledrejection',function(e){r('Promise 오류: '+((e.reason&&e.reason.message)||e.reason||''));});" +
+    "var _ce=console.error;console.error=function(){try{r(Array.prototype.join.call(arguments,' '));}catch(e){}return _ce.apply(console,arguments);};})();</script>"
+
+fun withErrorHook(html: String): String {
+    if (html.contains("window.NoxBridge")) return html
+    val lower = html.lowercase()
+    val head = lower.indexOf("<head")
+    if (head >= 0) {
+        val close = html.indexOf('>', head)
+        if (close >= 0) return html.substring(0, close + 1) + ERROR_HOOK_SCRIPT + html.substring(close + 1)
+    }
+    return ERROR_HOOK_SCRIPT + html
+}
 
 private val tailwindClassPattern = Regex(
     """(?:^|\s)(?:flex|grid|hidden|inline-flex|inline-block|items-(?:center|start|end|stretch)|justify-(?:center|between|around|start|end)|gap-\d+|p[xytblr]?-\d+|m[xytblr]?-\d+|px-\d+|py-\d+|w-(?:\d+|full|screen|fit)|h-(?:\d+|full|screen|fit)|min-h-(?:screen|full)|max-w-[a-z0-9]+|text-(?:xs|sm|base|lg|xl|\d?xl|left|center|right|[a-z]+-\d{2,3})|font-(?:bold|semibold|medium|normal)|bg-[a-z]+-\d{2,3}|rounded(?:-[a-z]+|-\d+)?|shadow(?:-[a-z]+)?|border(?:-[a-z0-9]+)?|space-[xy]-\d+|animate-[a-z-]+|hover:[a-z-]+)"""
@@ -580,7 +642,7 @@ fun previewHtml(src: String, name: String): String {
     return when {
         // 1.0.36 — 확장자가 html 인데 <!doctype>/<html> 없이 <div>…</div><script>…</script> 조각만 오면 완전한 HTML5 문서로 감싼다
         htmlExt && !lower.startsWith("<!doctype", true) && !lower.startsWith("<html", true) && looksLikeHtmlFragment(src) -> wrapHtmlFragment(src)
-        htmlExt || lower.startsWith("<!doctype", true) || lower.startsWith("<html", true) -> withTailwindCdn(src)
+        htmlExt || lower.startsWith("<!doctype", true) || lower.startsWith("<html", true) -> withErrorHook(withThreeImportMap(withTailwindCdn(src)))
         ext == "svg" || lower.startsWith("<svg", true) ->
             """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#0b0e17}svg{max-width:96vw;max-height:92vh}</style></head><body>$src</body></html>"""
         ext == "css" ->

@@ -36,19 +36,22 @@ object CodingValidator {
     const val RULE_PLACEHOLDER = "생략자리표시자"
     const val RULE_DOM_READY = "DOM초기화"
     const val RULE_ERROR_HANDLING = "오류핸들링"
+    /** 1.0.47 — 게임·3D·인터랙티브 요청인데 캔버스·루프·이벤트 없이 120줄 미만 껍데기인 경우 */
+    const val RULE_INTERACTIVE = "게임상호작용"
+    const val MIN_INTERACTIVE_LINES = 120
 
-    /** 모델 응답 원문(코드 펜스 포함)과 추출된 코드를 함께 검사한다. */
-    fun validate(raw: String, code: String = "", lang: String = "html"): ValidationReport {
+    /** 모델 응답 원문(코드 펜스 포함)과 추출된 코드를 함께 검사한다. [goal] 이 있으면 게임·3D 요구사항도 검사한다. */
+    fun validate(raw: String, code: String = "", lang: String = "html", goal: String = ""): ValidationReport {
         val body = code.ifBlank { CodingFlow.extractCode(raw).code }
         val defects = mutableListOf<ValidationDefect>()
         if (raw.contains("```")) defects += checkCodeFenceClosed(raw)
-        defects += validateCode(body).defects
+        defects += validateCode(body, goal).defects
         val distinct = defects.distinctBy { it.rule to it.message }
         return ValidationReport(distinct, distinct.isEmpty(), summarize(distinct))
     }
 
     /** 코드 본문만 검사한다 (언어 추정 포함). */
-    fun validateCode(code: String): ValidationReport {
+    fun validateCode(code: String, goal: String = ""): ValidationReport {
         val c = code.trim()
         if (c.isBlank()) {
             val d = listOf(ValidationDefect(RULE_FENCE, "코드가 비어 있습니다."))
@@ -64,8 +67,38 @@ object CodingValidator {
         }
         defects += checkBracketBalance(c)
         defects += checkPlaceholders(c)
+        if (goal.isNotBlank()) defects += checkInteractiveGoal(c, goal)
         val distinct = defects.distinctBy { it.rule to it.message }
         return ValidationReport(distinct, distinct.isEmpty(), summarize(distinct))
+    }
+
+    /** 게임·3D·인터랙티브 앱·시뮬레이션 요청인지 */
+    fun looksLikeInteractiveGoal(goal: String): Boolean {
+        val g = goal.trim().lowercase()
+        if (g.isEmpty()) return false
+        val words = listOf(
+            "게임", "마인크래프트", "3d", "3디", "fps", "슈팅", "rpg", "레이싱", "퍼즐", "점프", "플레이", "오픈월드",
+            "시뮬레이션", "시뮬레이터", "물리", "설치", "조작", "컨트롤", "애니메이션", "캔버스", "canvas", "webgl", "three",
+            "game", "play", "interactive", "아케이드", "타워디펜스", "디펜스", "슈터", "미로", "테트리스", "뱀", "스네이크",
+        )
+        return words.any { g.contains(it) }
+    }
+
+    /** 코드가 실제로 동작하는 게임·3D·인터랙티브 구현인지 검사 (조작 안내만 있는 껍데기 FAIL) */
+    fun checkInteractiveGoal(code: String, goal: String): List<ValidationDefect> {
+        if (!looksLikeInteractiveGoal(goal)) return emptyList()
+        val lower = code.lowercase()
+        val lines = code.count { it == '\n' } + 1
+        val hasCanvas = lower.contains("<canvas") || lower.contains("webgl") || lower.contains("three.") || lower.contains("requestanimationframe") || lower.contains("<svg")
+        val hasLoop = lower.contains("requestanimationframe") || lower.contains("setinterval") || lower.contains("game loop") || lower.contains("gameloop")
+        val hasEvents = lower.contains("addeventlistener") || lower.contains("onclick") || lower.contains("ontouch") || lower.contains("onkey")
+        val out = mutableListOf<ValidationDefect>()
+        if (lines < MIN_INTERACTIVE_LINES) {
+            out += ValidationDefect(RULE_INTERACTIVE, "게임·3D 요청인데 코드가 ${lines}줄뿐이다(최소 ${MIN_INTERACTIVE_LINES}줄 이상의 실제 구현 필요).")
+        }
+        if (!hasCanvas) out += ValidationDefect(RULE_INTERACTIVE, "게임·3D 요청인데 <canvas>/WebGL/Three.js 같은 실제 렌더링 요소가 없다.")
+        if (!hasLoop && !hasEvents) out += ValidationDefect(RULE_INTERACTIVE, "게임·3D 요청인데 게임 루프(requestAnimationFrame)와 입력 이벤트 리스너가 없다.")
+        return out
     }
 
     private fun summarize(defects: List<ValidationDefect>): String =

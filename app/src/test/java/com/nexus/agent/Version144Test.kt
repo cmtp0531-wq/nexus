@@ -219,9 +219,11 @@ class Version144Test {
         assertFalse("8초 헤지가 남으면 안 된다", hedges.any { it.contains("8_000L") })
         assertFalse("10초 헤지가 남으면 안 된다", hedges.any { it.contains("10_000L") })
         assertFalse("12초 헤지가 남으면 안 된다", hedges.any { it.contains("12_000L") })
-        assertTrue("학습 6초", e.contains("hedgeAfterMs = 6_000L,\n                    attemptTimeoutMs = if (localOnly) 300_000L else 60_000L,\n                    domain = TaskDomain.LEARNING"))
-        assertTrue("글쓰기 6초", e.contains("hedgeAfterMs = 6_000L,\n                    attemptTimeoutMs = if (voice) 45_000L else 90_000L"))
-        assertTrue("검색 6초/빠른 검색 2.5초", e.contains("hedgeAfterMs = if (deep) 6_000L else 2_500L"))
+        assertTrue("학습 스트리밍 전환", e.contains("intent = fastIntent, domain = TaskDomain.LEARNING"))
+        assertTrue("글쓰기 스트리밍 전환", e.contains("intent = fastIntent, domain = TaskDomain.WRITING"))
+        assertTrue("검색 스트리밍 전환", e.contains("domain = if (deep) TaskDomain.LEARNING else TaskDomain.FAST"))
+        // 1.0.47 — 코딩은 긴 완성본을 위해 28초 헷지로 늘렸다
+        assertTrue("코딩 28초 헷지", e.contains("const val CODING_HEDGE_MS = 28_000L"))
     }
 
     // ─────────── 6. 버전 44 ───────────
