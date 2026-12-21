@@ -375,6 +375,53 @@ $filler
         assertTrue(rb.contains("InlineWidgetCard(title = b.title, source = b.source)"))
     }
 
+    // ─────────── 6-3. 모델 목록 모두 선택/해제 토글 ───────────
+
+    @Test fun modelsScreenBulkSelectToggle() {
+        val a = ChainItem("gemini", "gemini-2.5-flash", vision = true, enabled = false)
+        val b = ChainItem("gemini", "gemini-2.5-pro", vision = true, enabled = false)
+        val c = ChainItem("groq", "llama-3.1-8b-instant", vision = false, enabled = true)
+        val list = listOf(a, b, c)
+        assertEquals("모두 선택", com.nexus.agent.ui.ChainBulk.label(list))
+        val allOn = com.nexus.agent.ui.ChainBulk.setAll(list, true)
+        assertTrue(allOn.all { it.enabled })
+        assertEquals("모두 해제", com.nexus.agent.ui.ChainBulk.label(allOn))
+        assertTrue(com.nexus.agent.ui.ChainBulk.setAll(allOn, false).none { it.enabled })
+        // 제공업체별 토글
+        val provOn = com.nexus.agent.ui.ChainBulk.setProvider(list, "gemini", true)
+        assertTrue(provOn.filter { it.providerId == "gemini" }.all { it.enabled })
+        assertTrue(provOn.first { it.providerId == "groq" }.enabled)
+        assertFalse(com.nexus.agent.ui.ChainBulk.allEnabled(provOn.filter { it.providerId == "gemini" }).not())
+        assertEquals("모두 해제", com.nexus.agent.ui.ChainBulk.label(provOn.filter { it.providerId == "gemini" }))
+        val provOff = com.nexus.agent.ui.ChainBulk.setProvider(provOn, "gemini", false)
+        assertTrue(provOff.filter { it.providerId == "gemini" }.none { it.enabled })
+        assertTrue(provOff.first { it.providerId == "groq" }.enabled)
+        // 선택 창: 보이는 모델 일괄 추가·해제
+        val models = listOf(
+            com.nexus.agent.ai.ModelInfo("gemini-2.5-flash", "Flash", vision = true),
+            com.nexus.agent.ai.ModelInfo("gemini-2.5-flash-lite", "Lite", vision = true),
+            com.nexus.agent.ai.ModelInfo("gemini-2.5-pro", "Pro", vision = true),
+        )
+        val base = listOf(a)
+        val added = com.nexus.agent.ui.ChainBulk.addMissing(base, "gemini", models)
+        assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"), added.map { it.modelId })
+        assertEquals(added.size, com.nexus.agent.ui.ChainBulk.addMissing(added, "gemini", models).size)
+        val removed = com.nexus.agent.ui.ChainBulk.removeModels(added, "gemini", models.take(2))
+        assertEquals(listOf("gemini-2.5-pro"), removed.map { it.modelId })
+
+        // UI 소스 불변식
+        val m = src("src/main/java/com/nexus/agent/ui/ModelsScreen.kt")
+        assertTrue(m.contains("object ChainBulk"))
+        assertTrue(m.contains("fun setAll(chain: List<ChainItem>, on: Boolean)"))
+        assertTrue(m.contains("fun setProvider(chain: List<ChainItem>, providerId: String, on: Boolean)"))
+        assertTrue(m.contains("ChainBulk.label(chain)"))
+        assertTrue(m.contains("ChainBulk.setAll(chain, !ChainBulk.allEnabled(chain))"))
+        assertTrue(m.contains("ChainBulk.setProvider(app.settings.chain, p.id, !ChainBulk.allEnabled(provChain))"))
+        assertTrue(m.contains("ChainBulk.addMissing(app.settings.chain, p.id, shown)"))
+        assertTrue(m.contains("ChainBulk.removeModels(app.settings.chain, p.id, shown)"))
+        assertTrue(m.contains("\"모두 선택\"") && m.contains("\"모두 해제\""))
+    }
+
     // ─────────── 7. 버전 47 ───────────
 
     @Test fun versionBumpedTo147() {
@@ -391,5 +438,6 @@ $filler
         assertTrue(readme.contains("submitArtifactError"))
         assertTrue(readme.contains("InlineChartPolicy"))
         assertTrue(readme.contains("isGraphRequest"))
+        assertTrue(readme.contains("ChainBulk"))
     }
 }

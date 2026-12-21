@@ -77,6 +77,36 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
+ * 1.0.47 — 모델 한번에 모두 선택/해제 (순수 로직 · 단위 테스트 대상).
+ * API 키를 넣어 실제로 쓸 수 있는 모델 목록의 헤더·프로바이더 섹션·모델 선택 창 옆의 원터치 토글이 쓴다.
+ */
+object ChainBulk {
+    /** 전체 체인을 한 번에 켜거나 끈다 */
+    fun setAll(chain: List<ChainItem>, on: Boolean): List<ChainItem> = chain.map { it.copy(enabled = on) }
+
+    /** 한 제공업체의 모델만 한 번에 켜거나 끈다 */
+    fun setProvider(chain: List<ChainItem>, providerId: String, on: Boolean): List<ChainItem> =
+        chain.map { if (it.providerId == providerId) it.copy(enabled = on) else it }
+
+    fun allEnabled(items: List<ChainItem>): Boolean = items.isNotEmpty() && items.all { it.enabled }
+
+    /** 지금 누르면 될 토글 이름: 전부 켜져 있으면 "모두 해제", 아니면 "모두 선택" */
+    fun label(items: List<ChainItem>): String = if (allEnabled(items)) "모두 해제" else "모두 선택"
+
+    /** 불러온 모델 목록 중 체인에 없는 것을 추가한다 (이미 있는 모델은 그대로) */
+    fun addMissing(chain: List<ChainItem>, providerId: String, models: List<ModelInfo>): List<ChainItem> {
+        val have = chain.filter { it.providerId == providerId }.map { it.modelId }.toSet()
+        return chain + models.filter { it.id !in have }.map { ChainItem(providerId, it.id, it.vision) }
+    }
+
+    /** 이 제공업체 모델 중 [models] 에 해당하는 것만 체인에서 뺀다 */
+    fun removeModels(chain: List<ChainItem>, providerId: String, models: List<ModelInfo>): List<ChainItem> {
+        val drop = models.map { it.id }.toSet()
+        return chain.filterNot { it.providerId == providerId && it.modelId in drop }
+    }
+}
+
+/**
  * 1.0.19 — 설정(모델) 화면 렉 제거:
  *  - 전체를 LazyColumn 으로 바꿔 제공업체 카드는 보이는 것만 그린다 (고유 key).
  *  - 1초마다 화면 전체를 다시 그리던 시계를 없애고, '쉬는 중 N초'만 작은 컴포저블에서 따로 센다.
@@ -144,6 +174,17 @@ fun ModelsScreen(activity: MainActivity) {
         }
         item(key = "chain") {
             SectionCard("모델 순서", "위에 있을수록 먼저 씁니다. 키를 넣지 않은 회사의 모델은 건너뜁니다.") {
+                // 1.0.47 — API 키로 실제 쓸 수 있는 모델을 한 번에 모두 선택/해제
+                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "사용할 모델 ${chain.count { it.enabled }}/${chain.size}개",
+                        color = NexusColors.Dim, fontSize = 12.5.sp, modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = { s.chain = ChainBulk.setAll(chain, !ChainBulk.allEnabled(chain)) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) { Text(ChainBulk.label(chain), fontSize = 12.5.sp) }
+                }
                 chain.forEachIndexed { idx, item ->
                     key(item.key) {
                         ChainRow(
@@ -402,6 +443,8 @@ private fun SearchApiKeysCard(activity: MainActivity) {
 private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit, onAddManual: (String) -> Unit) {
     val app = activity.app
     val keyVer by app.secure.version.collectAsState()
+    val ver by app.settings.version.collectAsState()
+    val provChain = remember(ver, p.id) { app.settings.chain.filter { it.providerId == p.id } }
     var keyInput by remember(p.id) { mutableStateOf("") }
     var manual by remember(p.id) { mutableStateOf("") }
     // 1.0.19 — 키 복호화(Keystore)·보유 확인은 keyVer 가 바뀔 때만 한 번 한다 (예전엔 재그리기마다 호출)
@@ -451,6 +494,12 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
                 runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.keyUrl))) }
             }) { Text("키 발급 페이지 열기") }
             OutlinedButton(onClick = onPick) { Text("모델 목록 보기 (기본 ${p.defaultModels.size}개)") }
+            // 1.0.47 — 이 제공업체의 모델을 한 번에 모두 선택/해제
+            if (provChain.isNotEmpty()) {
+                OutlinedButton(onClick = {
+                    app.settings.chain = ChainBulk.setProvider(app.settings.chain, p.id, !ChainBulk.allEnabled(provChain))
+                }) { Text("${ChainBulk.label(provChain)} (${provChain.count { it.enabled }}/${provChain.size})", fontSize = 12.5.sp) }
+            }
             if (p.custom) TextButton(onClick = {
                 app.settings.customProviders = app.settings.customProviders.filterNot { it.id == p.id }
                 app.settings.chain = app.settings.chain.filterNot { it.providerId == p.id }
@@ -822,7 +871,11 @@ private fun ModelPickerDialog(activity: MainActivity, p: Provider, onDismiss: ()
     var query by remember { mutableStateOf("") }
     var freeOnly by remember { mutableStateOf(p.id == "openrouter") }
     var visionOnly by remember { mutableStateOf(false) }
+    var chainTick by remember { mutableStateOf(0) }
     val hasKey = remember(p.id) { app.catalog.hasKey(p) }
+    val chosen = remember(chainTick, models, p.id) {
+        app.settings.chain.filter { it.providerId == p.id }.map { it.modelId }.toSet()
+    }
 
     fun refresh() {
         loading = true; error = ""
@@ -864,6 +917,25 @@ private fun ModelPickerDialog(activity: MainActivity, p: Provider, onDismiss: ()
                     if (loading) { Spacer(Modifier.width(12.dp)); CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp) }
                 }
                 if (error.isNotBlank()) Text("불러오기 실패: $error", color = NexusColors.Red, fontSize = 13.sp)
+                // 1.0.47 — 보이는 모델을 한 번에 모두 선택(모델 순서에 추가)/해제
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("순서에 담김 ${shown.count { it.id in chosen }}/${shown.size}", fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            app.settings.chain = ChainBulk.addMissing(app.settings.chain, p.id, shown)
+                            chainTick++; activity.toast("보이는 모델 ${shown.size}개를 모두 선택했어요")
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) { Text("모두 선택", fontSize = 12.sp) }
+                    OutlinedButton(
+                        enabled = shown.any { it.id in chosen },
+                        onClick = {
+                            app.settings.chain = ChainBulk.removeModels(app.settings.chain, p.id, shown)
+                            chainTick++; activity.toast("보이는 모델을 모두 해제했어요")
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) { Text("모두 해제", fontSize = 12.sp) }
+                }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                     items(shown, key = { it.id }) { m ->
                         Card(
@@ -883,7 +955,10 @@ private fun ModelPickerDialog(activity: MainActivity, p: Provider, onDismiss: ()
                                 }
                                 Text(m.id, fontSize = 12.sp, color = NexusColors.Dim)
                                 if (m.note.isNotBlank()) Text(m.note, fontSize = 11.sp, color = NexusColors.Dim, maxLines = 2)
-                                Text("눌러서 모델 순서에 추가", fontSize = 11.sp, color = NexusColors.Cyan)
+                                Text(
+                                    if (m.id in chosen) "✓ 선택됨 — 모델 순서에서 빼려면 모두 해제" else "눌러서 모델 순서에 추가",
+                                    fontSize = 11.sp, color = if (m.id in chosen) NexusColors.Green else NexusColors.Cyan,
+                                )
                             }
                         }
                     }
