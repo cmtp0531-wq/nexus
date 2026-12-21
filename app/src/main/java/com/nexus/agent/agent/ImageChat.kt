@@ -18,7 +18,7 @@ import java.util.Locale
 /**
  * 1.0.35 — 제미나이(Gemini) 스타일 대화형 `이미지 만들기` 순수 로직.
  *
- * 사용자가 일반 채팅처럼 말하면("블래키 그려줘") 바로 이미지를 만들고,
+ * 사용자가 일반 채팅처럼 말하면("고양이 그려줘") 바로 이미지를 만들고,
  * 이어지는 후속 지시("이제 밤하늘 배경으로 바꿔줘", "모자 씌워줘")는 직전 이미지 요청·대화 맥락과
  * 합쳐 완성된 수정 요청문으로 만든 뒤 [com.nexus.agent.ai.ImageRouter.translatePromptIfNeeded] 가
  * 30~80단어 영어 시각 묘사 프롬프트로 번역하게 한다.
@@ -299,6 +299,8 @@ class ImageChatStore(private val app: NexusApp) {
         val preview = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } }
         _messages.value = _messages.value + ChatItem(Role.USER, t, files = attachments.map { it.name }, userImageB64 = preview)
         syncHistory()
+        // 1.0.46 — 새 요청을 보내는 순간 이 대화방의 updatedAt 을 지금 시각으로 찍어 `최근 대화` 맨 위로 올린다
+        sessionId?.let { app.sessionStore.touch(it, System.currentTimeMillis()) }
         _running.value = true
         _status.value = "이미지를 그리는 중…"
         job = app.appScope.launch {
@@ -319,6 +321,8 @@ class ImageChatStore(private val app: NexusApp) {
                 generatedFiles = listOfNotNull(out.file),
             )
             syncHistory()
+            // 1.0.46 — 생성이 끝나는 순간에도 이 대화방 updatedAt 을 지금 시각으로 갱신해 맨 위를 유지한다
+            sessionId?.let { app.sessionStore.touch(it, System.currentTimeMillis()) }
             _running.value = false
             _status.value = ""
         }

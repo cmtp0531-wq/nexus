@@ -294,7 +294,7 @@ fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
                             Box {
                                 if (editInput.isEmpty()) {
                                     Text(
-                                        "이 아티팩트 수정 지시… 예: 다크모드로 바꾸고 버튼 크기 키워줘",
+                                        "이 아티팩트 수정 지시…",
                                         color = NexusColors.Faint, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                 }

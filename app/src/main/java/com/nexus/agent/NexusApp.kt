@@ -13,6 +13,7 @@ import com.nexus.agent.ai.ModelCatalog
 import com.nexus.agent.ai.ModelRouter
 import com.nexus.agent.ai.NanoBananaClient
 import com.nexus.agent.data.ChatSessionStore
+import com.nexus.agent.data.CrashLog
 import com.nexus.agent.data.GemStore
 import com.nexus.agent.data.HistoryStore
 import com.nexus.agent.data.LibraryStore
@@ -30,9 +31,11 @@ import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.sync.FirebaseSync
 import com.nexus.agent.voice.Speaker
 import com.nexus.agent.voice.VoiceProfileStore
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dns
@@ -68,7 +71,14 @@ object NetTuning {
 /** 앱 전체에서 하나만 쓰는 객체들을 묶어 둔다. */
 class NexusApp : Application() {
 
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /**
+     * 1.0.46 — 백그라운드 코루틴(TTS·다운로드·네트워크)에서 터진 예외로 앱 프로세스가 죽지 않게
+     * `CoroutineExceptionHandler` 를 붙이고 `filesDir/last_crash.txt` 에 원인을 기록한다.
+     */
+    private val appCrashHandler = CoroutineExceptionHandler { _, t ->
+        runCatching { CrashLog.write(filesDir, CrashLog.format("coroutine", t)) }
+    }
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + appCrashHandler)
 
     /** 1.0.36 — 반복 화면 로컬 액션 캐시 (목표+패키지+signature LRU 40건 · 위험 동작 제외) */
     val actionCache = com.nexus.agent.agent.ActionRouteCache()
@@ -138,6 +148,14 @@ class NexusApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // 1.0.46 — 전역 UncaughtExceptionHandler: 마지막 크래시 시각·스택트레이스를 filesDir/last_crash.txt 에 저장한 뒤 기존 핸들러로 넘긴다
+        runCatching {
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                runCatching { CrashLog.write(filesDir, CrashLog.format("thread", throwable, threadName = thread.name)) }
+                previous?.uncaughtException(thread, throwable)
+            }
+        }
         settings = Settings(this)
         secure = SecureStore(this)
         vault = VaultStore(secure)
@@ -176,10 +194,17 @@ class NexusApp : Application() {
         // 예약 알림 채널 + 켜진 예약 알람 다시 걸기 (앱 업데이트·강제 종료 후 알람이 사라지는 것 대비)
         runCatching { ScheduleAlarm.ensureChannel(this) }
         runCatching { ScheduleAlarm.rescheduleAll(this, schedules) }
-        // 1.0.37 — 알림 감시: 중요 알림이 오면 앱 내 브리핑/채팅에 띄운다 (설정 토글 notificationWatch)
+        // 1.0.37 — 알림 감시: 놓친 중요 알림(15분 넘게 안 지운 알림)만 앱 내 채팅에 조용히 브리핑한다 (설정 토글 notificationWatch)
         appScope.launch {
             NoxNotificationListener.importantFlow.collect { n ->
                 if (settings.notificationWatch) runCatching { agent.onImportantNotification(n) }
+            }
+        }
+        // 1.0.46 — 새 알림이 오자마자 실시간으로 말하지 않는다. 1분마다 확인해 15분 넘게 지워지지 않은 놓친 중요 알림만 브리핑
+        appScope.launch {
+            while (true) {
+                delay(60_000L)
+                if (settings.notificationWatch) runCatching { NoxNotificationListener.flushDue() }
             }
         }
     }

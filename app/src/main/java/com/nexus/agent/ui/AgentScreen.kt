@@ -310,7 +310,7 @@ private fun GemEditor(
                     value = name, onValueChange = { name = it.take(AgentGem.MAX_NAME) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("① 에이전트 이름", fontSize = 12.sp) },
-                    placeholder = { Text("예: 심층 리서처 · 수학 튜터", fontSize = 12.5.sp) },
+                    placeholder = { Text("에이전트 이름", fontSize = 12.5.sp) },
                     textStyle = NexusType.Body.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
@@ -319,7 +319,7 @@ private fun GemEditor(
                     value = description, onValueChange = { description = it.take(AgentGem.MAX_DESC) },
                     modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
                     label = { Text("② 무엇을 하는 에이전트인지 (역할 설명)", fontSize = 12.sp) },
-                    placeholder = { Text("예: 최신 자료를 조사해 수치와 출처를 갖춘 보고서를 써 주는 에이전트", fontSize = 12.5.sp) },
+                    placeholder = { Text("에이전트 설명", fontSize = 12.5.sp) },
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
@@ -337,7 +337,7 @@ private fun GemEditor(
                 OutlinedTextField(
                     value = instructions, onValueChange = { instructions = it.take(AgentGem.MAX_INSTRUCTIONS) },
                     modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 10,
-                    placeholder = { Text("예: 항상 존댓말로, 핵심 요약 → 상세 분석 → 출처 순서로 답한다. 모르면 추정이라고 밝힌다.", fontSize = 12.5.sp) },
+                    placeholder = { Text("지침 (시스템 프롬프트)", fontSize = 12.5.sp) },
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
@@ -407,7 +407,7 @@ private fun GemEditor(
                 OutlinedTextField(
                     value = newTitle, onValueChange = { newTitle = it.take(80) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    placeholder = { Text("참고 자료 제목 (선택 · 예: 시험 범위 정리)", fontSize = 12.5.sp) },
+                    placeholder = { Text("참고 자료 제목 (선택)", fontSize = 12.5.sp) },
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )

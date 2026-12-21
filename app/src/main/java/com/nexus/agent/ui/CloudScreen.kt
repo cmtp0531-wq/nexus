@@ -247,7 +247,7 @@ fun CloudScreen(activity: MainActivity) {
                     value = prompt,
                     onValueChange = { prompt = it },
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    placeholder = { Text("예: 유튜브 열고 내가 좋아하는 노래 틀어줘") },
+                    placeholder = { Text("실행할 작업을 입력하세요") },
                     minLines = 1,
                     maxLines = 3,
                     shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),

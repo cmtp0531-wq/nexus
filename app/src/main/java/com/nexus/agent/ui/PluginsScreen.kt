@@ -105,7 +105,7 @@ fun PluginsScreen(activity: MainActivity, go: (Screen) -> Unit) {
             value = query, onValueChange = { query = it.take(40) },
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
             singleLine = true,
-            placeholder = { Text("서비스 검색 (예: 노션, 배달의민족, GitHub, 쿠팡)", fontSize = 12.5.sp) },
+            placeholder = { Text("서비스 검색", fontSize = 12.5.sp) },
             leadingIcon = { GlyphIcon(Glyph.SEARCH, NexusColors.Dim, size = 15.dp) },
             textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
             shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),

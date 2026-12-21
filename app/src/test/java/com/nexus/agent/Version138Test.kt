@@ -133,9 +133,10 @@ class Version138Test {
         assertTrue(home.contains("LaunchedEffect(chat.size, lastGeneratedCount)"))
         assertTrue(home.contains("val lastGeneratedCount = chat.lastOrNull()?.generatedFiles?.size ?: 0"))
         val e = engineSrc()
-        // addChat: _chat 즉시 emit → 세션 저장
-        val add = e.substring(e.indexOf("fun addChat(item: ChatItem)"), e.indexOf("fun addChat(item: ChatItem)") + 240)
-        assertTrue(add.indexOf("_chat.value =") in 0 until add.indexOf("persistCurrentSession()"))
+        // addChat: _chat 즉시 emit → 세션 저장 (1.0.46 — touch 파라미터 포함 · 전환된 이전 방 가드 뒤)
+        val addStart = e.indexOf("fun addChat(item: ChatItem)")
+        val add = e.substring(addStart, addStart + 600)
+        assertTrue(add.indexOf("_chat.value =") in 0 until add.indexOf("persistCurrentSession("))
         // runImageChat / runVideoChat: 결과 addChat 이 running=false 보다 먼저
         val img = e.substring(e.indexOf("private suspend fun runImageChat("), e.indexOf("private suspend fun runVideoChat("))
         assertTrue(img.contains("generatedFiles = listOfNotNull(out.file)"))

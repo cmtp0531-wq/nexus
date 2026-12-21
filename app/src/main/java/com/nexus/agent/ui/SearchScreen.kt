@@ -68,7 +68,7 @@ fun SearchScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 cursorBrush = SolidColor(NexusColors.Mist),
                 decorationBox = { inner ->
                     Box {
-                        if (query.isEmpty()) Text("대화 제목·내용 검색 (예: 개츠비, 숙제, 날씨)", color = NexusColors.Faint, fontSize = 13.5.sp, maxLines = 1)
+                        if (query.isEmpty()) Text("대화 제목·내용 검색", color = NexusColors.Faint, fontSize = 13.5.sp, maxLines = 1)
                         inner()
                     }
                 },

@@ -255,7 +255,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                                 else -> Badge("권한 꺼짐", NexusColors.Faint)
                             }
                         }
-                        Text("카톡 · Gmail · 클래스룸 · GitHub 등 주요 알림을 메모리 안 최근 50건까지 받아 브리핑해요.", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
+                        Text("카톡 · Gmail · 클래스룸 · GitHub 등 주요 알림을 메모리 안 최근 50건까지 받아, 15분 넘게 안 지운 놓친 알림만 조용히 브리핑해요.", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -269,7 +269,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("감시할 알림 요약", color = NexusColors.Text, fontSize = 13.sp)
-                        Text("중요 알림이 오면 앱 채팅에 브리핑을 띄우고 \"방금 온 알림 확인해 줘\"로 바로 물어볼 수 있어요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp)
+                        Text("새 알림이 와도 바로 말하지 않고 15분 넘게 지우지 않은 놓친 중요 알림만 채팅에 정리해요. \"놓친 알림 있어?\"로 바로 물어볼 수 있어요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp)
                     }
                     Spacer(Modifier.width(8.dp))
                     NexusSwitch(app.settings.notificationWatch) { app.settings.notificationWatch = it }

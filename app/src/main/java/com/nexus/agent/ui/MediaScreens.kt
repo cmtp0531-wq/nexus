@@ -193,7 +193,7 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
 
         // ── 가운데: 말풍선 리스트 (일반 채팅과 동일한 Bubble 재사용) ──
         if (messages.isEmpty() && !running) {
-            VideoEmptyState(Modifier.weight(1f).fillMaxWidth()) { prompt -> store.send(prompt, emptyList(), seconds, aspect) }
+            VideoEmptyState(Modifier.weight(1f).fillMaxWidth())
         } else {
             LazyColumn(
                 state = listState,
@@ -201,7 +201,7 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 contentPadding = PaddingValues(top = 10.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                itemsIndexed(messages, key = { i, it -> "$i-${it.time}" }) { _, item ->
+                itemsIndexed(messages, key = { i, it -> "${i}_${it.id}_${it.time}" }) { _, item ->
                     Bubble(
                         item = item,
                         agentName = agentName,
@@ -234,7 +234,7 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
             onInput = { input = it },
             running = running,
             enabled = input.isNotBlank() || attachments.isNotEmpty(),
-            placeholder = "무엇을 영상으로 만들어볼까요? 예: 비 젖은 미래 도시를 달리는 은색 스포츠카",
+            placeholder = "무엇을 영상으로 만들어볼까요?",
             onAttach = { runCatching { pickFile.launch(arrayOf("*/*")) } },
             onSend = { send() },
             onStop = { store.stop() },
@@ -289,17 +289,9 @@ private fun VideoAdvancedPanel(
     Spacer(Modifier.height(6.dp))
 }
 
-/** 1.0.36 — 빈 동영상 대화 화면: 새 영상 만들기 + 바로 눌러 볼 영상 제안 */
+/** 1.0.36 — 빈 동영상 대화 화면: 새 영상 만들기 안내 (1.0.46 — 예시 제안 제거) */
 @Composable
-private fun VideoEmptyState(modifier: Modifier = Modifier, onPick: (String) -> Unit) {
-    val suggestions = remember {
-        listOf(
-            "비 젖은 미래 도시를 달리는 은색 스포츠카",
-            "노을 진 바다 위를 나는 고래",
-            "블래키가 밤 숲을 달리는 모습",
-            "우주복 입은 고양이가 달 표면을 걷는 장면",
-        )
-    }
+private fun VideoEmptyState(modifier: Modifier = Modifier) {
     Column(
         modifier.padding(horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -316,21 +308,6 @@ private fun VideoEmptyState(modifier: Modifier = Modifier, onPick: (String) -> U
             "채팅하듯 말하면 바로 동영상을 만들고, 이어서 수정도 할 수 있어요",
             color = NexusColors.Dim, fontSize = 12.5.sp, lineHeight = 18.sp, textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(16.dp))
-        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            suggestions.forEach { s ->
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(12.dp))
-                        .background(NexusColors.Panel).bouncyClick { onPick(s) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(Glyph.VIDEO, NexusColors.Dim, size = 14.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(s, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 13.5.sp, letterSpacing = (-0.1).sp)
-                }
-            }
-        }
     }
 }
 
@@ -342,7 +319,7 @@ private fun VideoEmptyState(modifier: Modifier = Modifier, onPick: (String) -> U
  *  - 가운데: 일반 채팅과 같은 말풍선 목록(내가 친 요청 + 첨부 사진 미리보기 + AI가 만든 이미지 카드)
  *  - 하단: 일반 채팅과 같은 캡슐 입력 바(`+` 사진 첨부 · 텍스트 입력 · 전송)
  * 연속 대화는 [com.nexus.agent.agent.ImageChatStore] 가 [com.nexus.agent.agent.ImageChatRunner] 로 처리해
- * "블래키 그려줘" → "이제 밤하늘 배경으로 바꿔줘" 가 자연스럽게 이어진다.
+ * "그려줘" → "배경을 밤하늘로 바꿔줘" 같은 이어지는 수정이 자연스럽게 이어진다.
  */
 @Composable
 fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
@@ -425,7 +402,7 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
 
         // ── 가운데: 말풍선 리스트 (일반 채팅과 동일한 Bubble 재사용) ──
         if (messages.isEmpty() && !running) {
-            ImageEmptyState(Modifier.weight(1f).fillMaxWidth()) { prompt -> store.send(prompt, emptyList(), ratio) }
+            ImageEmptyState(Modifier.weight(1f).fillMaxWidth())
         } else {
             LazyColumn(
                 state = listState,
@@ -433,7 +410,7 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 contentPadding = PaddingValues(top = 10.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                itemsIndexed(messages, key = { i, it -> "$i-${it.time}" }) { _, item ->
+                itemsIndexed(messages, key = { i, it -> "${i}_${it.id}_${it.time}" }) { _, item ->
                     Bubble(
                         item = item,
                         agentName = agentName,
@@ -466,7 +443,7 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
             onInput = { input = it },
             running = running,
             enabled = input.isNotBlank() || attachments.isNotEmpty(),
-            placeholder = "무엇을 그려볼까요? 예: 블래키가 밤하늘 아래 서 있는 모습",
+            placeholder = "무엇을 그려볼까요?",
             onAttach = { runCatching { pickImage.launch("image/*") } },
             onSend = { send() },
             onStop = { store.stop() },
@@ -520,17 +497,9 @@ private fun ImageAdvancedPanel(
     Spacer(Modifier.height(6.dp))
 }
 
-/** 1.0.35 — 빈 이미지 대화 화면: 무엇을 그려볼까요? + 바로 눌러 볼 그림 제안 */
+/** 1.0.35 — 빈 이미지 대화 화면: 무엇을 그려볼까요? 안내 (1.0.46 — 예시 제안 제거) */
 @Composable
-private fun ImageEmptyState(modifier: Modifier = Modifier, onPick: (String) -> Unit) {
-    val suggestions = remember {
-        listOf(
-            "블래키가 밤 숲에 서 있는 모습",
-            "우주복 입은 고양이",
-            "노을 진 미래 도시",
-            "귀여운 아기 드래곤",
-        )
-    }
+private fun ImageEmptyState(modifier: Modifier = Modifier) {
     Column(
         modifier.padding(horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -547,21 +516,6 @@ private fun ImageEmptyState(modifier: Modifier = Modifier, onPick: (String) -> U
             "채팅하듯 말하면 바로 이미지를 그리고, 이어서 수정도 할 수 있어요",
             color = NexusColors.Dim, fontSize = 12.5.sp, lineHeight = 18.sp, textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(16.dp))
-        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            suggestions.forEach { s ->
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(12.dp))
-                        .background(NexusColors.Panel).bouncyClick { onPick(s) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(Glyph.PHOTO, NexusColors.Dim, size = 14.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(s, color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 13.5.sp, letterSpacing = (-0.1).sp)
-                }
-            }
-        }
     }
 }
 
@@ -575,7 +529,7 @@ fun ImageComposer(
     onAttach: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
-    placeholder: String = "무엇을 그려볼까요? 예: 블래키가 밤하늘 아래 서 있는 모습",
+    placeholder: String = "무엇을 그려볼까요?",
 ) {
     var focused by remember { mutableStateOf(false) }
     val borderAlpha by animateFloatAsState(if (focused) 0.30f else 0.0f, tween(260, easing = NexusMotion.EaseOut), label = "imgBorder")

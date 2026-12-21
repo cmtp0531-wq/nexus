@@ -102,7 +102,7 @@ fun SchedulesScreen(activity: MainActivity, go: (Screen) -> Unit = {}) {
                     OutlinedTextField(
                         value = title, onValueChange = { title = it.take(40) },
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        placeholder = { Text("제목 (예: 아침 날씨 요약)", fontSize = 12.5.sp) },
+                        placeholder = { Text("제목", fontSize = 12.5.sp) },
                         textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                         shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                     )
@@ -110,7 +110,7 @@ fun SchedulesScreen(activity: MainActivity, go: (Screen) -> Unit = {}) {
                     OutlinedTextField(
                         value = prompt, onValueChange = { prompt = it },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5,
-                        placeholder = { Text("실행할 내용 (프롬프트) — 예: 오늘 화성 날씨와 우산이 필요한지 짧게 알려줘", fontSize = 12.5.sp) },
+                        placeholder = { Text("실행할 내용 (프롬프트)", fontSize = 12.5.sp) },
                         textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                         shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                     )

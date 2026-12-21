@@ -424,7 +424,8 @@ fun NexusRoot(activity: MainActivity) {
                 onClose = { sidebarOpen = false },
                 onNew = {
                     closeIfNarrow()
-                    if (!state.running && chat.any { it.role == Role.USER }) app.agent.newSession()
+                    // 1.0.46 — 작업·생성이 진행 중이어도 `새 대화` 는 항상 눌린다 (AgentEngine 이 이전 작업을 안전하게 취소)
+                    if (state.running || chat.any { it.role == Role.USER }) app.agent.newSession()
                     screen = Screen.HOME
                 },
                 onSearch = { closeIfNarrow(); go(Screen.SEARCH) },
@@ -442,7 +443,8 @@ fun NexusRoot(activity: MainActivity) {
                     if (target == Screen.CODE) {
                         // `</> 코딩` — 편집기 화면 대신 코딩 능력이 켜진 새 일반 채팅을 연다 (1.0.24)
                         app.settings.codingMode = true
-                        if (!state.running && chat.any { it.role == Role.USER }) app.agent.newSession()
+                        // 1.0.46 — 진행 중이어도 코딩 새 대화를 바로 연다
+                        if (state.running || chat.any { it.role == Role.USER }) app.agent.newSession()
                         screen = Screen.HOME
                     } else go(target)
                 },

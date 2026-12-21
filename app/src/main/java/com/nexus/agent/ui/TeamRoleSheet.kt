@@ -179,7 +179,7 @@ internal fun RoleManagerSheet(
                     value = name, onValueChange = { name = it.take(TeamFlow.MAX_ROLE_NAME) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("역할 이름", fontSize = 12.sp) },
-                    placeholder = { Text("예: UX 디자이너 · 수학 선생님 · 마케터", fontSize = 12.5.sp) },
+                    placeholder = { Text("역할 이름", fontSize = 12.5.sp) },
                     textStyle = NexusType.Body.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
@@ -188,7 +188,7 @@ internal fun RoleManagerSheet(
                     value = persona, onValueChange = { persona = it.take(TeamFlow.MAX_ROLE_PERSONA) },
                     modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 8,
                     label = { Text("성향 · 지시 프롬프트", fontSize = 12.sp) },
-                    placeholder = { Text("예: 사용자 경험을 먼저 생각하는 디자이너. 화면이 왜 불편한지 구체적으로 짚고 더 나은 배치를 제안한다.", fontSize = 12.5.sp) },
+                    placeholder = { Text("성향 · 지시 프롬프트", fontSize = 12.5.sp) },
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )

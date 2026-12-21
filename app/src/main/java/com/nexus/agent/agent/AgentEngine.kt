@@ -26,6 +26,7 @@ import com.nexus.agent.data.ScheduleMath
 import com.nexus.agent.data.Settings
 import com.nexus.agent.data.StepLog
 import com.nexus.agent.data.TaskRecord
+import com.nexus.agent.data.UniqueIds
 import com.nexus.agent.data.VaultEntry
 import com.nexus.agent.data.VaultStore
 import com.nexus.agent.device.NoxNotice
@@ -41,6 +42,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -94,6 +96,8 @@ data class ChatItem(
     val justReadAt: Long = 0L,
     /** 1.0.45 — 오프라인에서 보낸 메시지가 AI 에게 가지 못하고 전송 실패로 남은 상태 */
     val sendFailed: Boolean = false,
+    /** 1.0.46 — 절대 겹치지 않는 단조 증가 메시지 ID (LazyColumn 중복 키 크래시 방지 · JSON 저장) */
+    val id: Long = UniqueIds.next(),
 )
 
 data class AgentState(
@@ -226,6 +230,16 @@ class AgentEngine(private val app: NexusApp) {
     val activeSessionId: StateFlow<Long?> = _activeSessionId
 
     private var job: Job? = null
+    /**
+     * 1.0.46 — 지금 실행 중인 코루틴이 어느 대화방에서 시작됐는지 (ThreadLocal + asContextElement).
+     * 사용자가 다른 대화방을 선택/새 대화를 만들어도 진행 중이던 이전 방 작업이 새 방 화면·기록을 더럽히지 않게
+     * `addChat`·`persistCurrentSession`·`set` 이 이 값과 현재 활성 대화방을 비교해 걸러 낸다.
+     */
+    private val callSessionId = ThreadLocal<Long>()
+    private fun isStaleBackgroundCall(): Boolean {
+        val sid = callSessionId.get() ?: return false
+        return sid > 0L && sid != (_activeSessionId.value ?: -1L)
+    }
     /** 직전 요청이 작업(화면 조작·도구 사용)이었는지 — "계속", "그거 눌러" 같은 이어 가기 판단용 */
     private var lastWasTask = false
     /** 직전 작업(run)에서 실제로 실행한 핵심 행동 요약 — 모델이 바뀌어도 앞 작업 맥락을 이어받게 */
@@ -253,7 +267,11 @@ class AgentEngine(private val app: NexusApp) {
     /** 원격 명령 실행 결과 */
     data class RemoteOutcome(val ok: Boolean, val text: String)
 
-    private fun set(f: (AgentState) -> AgentState) { _state.value = f(_state.value) }
+    private fun set(f: (AgentState) -> AgentState) {
+        // 1.0.46 — 다른 대화방으로 전환된 뒤 백그라운드에서 늦게 끝난 이전 작업의 상태 갱신은 새 방을 덮지 않는다
+        if (isStaleBackgroundCall()) return
+        _state.value = f(_state.value)
+    }
 
     init {
         // 앱을 다시 켜면 마지막으로 보던 대화방과 그 내용을 그대로 복원한다.
@@ -283,7 +301,8 @@ class AgentEngine(private val app: NexusApp) {
         app.sessionStore.sessions.value.firstOrNull { it.id == _activeSessionId.value }
 
     /** 지금 대화 내용을 현재 대화방에 저장한다. 첫 사용자 메시지면 제목도 자동으로 붙인다. */
-    private fun persistCurrentSession(titleHint: String? = null) {
+    private fun persistCurrentSession(titleHint: String? = null, touch: Boolean = true) {
+        if (isStaleBackgroundCall()) return
         val store = app.sessionStore
         val now = System.currentTimeMillis()
         val cur = currentSession()
@@ -299,15 +318,33 @@ class AgentEngine(private val app: NexusApp) {
             val s = store.create(msgs, title, now, mode = mode, localOnly = currentLocalOnly)
             _activeSessionId.value = s.id
         } else {
-            store.upsert(cur.copy(title = title, messages = msgs, updatedAt = now, mode = mode))
+            // 1.0.46 — touch=false (AI 답변·읽음 처리·백그라운드 보정)는 updatedAt 을 새로 찍지 않는다.
+            //          그래야 백그라운드에서 늦게 끝난 다른 방의 저장이 방금 보낸 방(이미지·동영상 스튜디오 등)을 아래로 밀어내지 않는다.
+            val stamp = if (touch) now else cur.updatedAt
+            store.upsert(cur.copy(title = title, messages = msgs, updatedAt = stamp, mode = mode))
         }
     }
 
+    /** 1.0.46 — 다른 방으로 전환된 뒤에 이전 방 작업이 끝나며 남긴 말풍선은 원래 방 기록에만 붙이고 새 방 화면은 건드리지 않는다 */
+    private fun appendToStoredSession(sessionId: Long, item: ChatItem) {
+        val store = app.sessionStore
+        val cur = store.sessions.value.firstOrNull { it.id == sessionId } ?: return
+        store.upsert(cur.copy(messages = (cur.messages + item).takeLast(200)))
+    }
+
     fun addChat(item: ChatItem) {
-        // 1.0.41 — 사용자가 말하면 연속 혼잣말 횟수를 초기화한다
         if (item.role == Role.USER) consecutiveProactiveCount = 0
+        if (routeStaleBackgroundChat(item)) return
         _chat.value = (_chat.value + item).takeLast(200)
-        persistCurrentSession()
+        persistCurrentSession(touch = item.role == Role.USER)
+    }
+
+    /** 1.0.46 — 다른 대화방으로 전환된 뒤 이전 방 작업이 늦게 부른 말풍선은 원래 방 저장소에만 붙이고 true (새 방 화면은 건드리지 않는다) */
+    private fun routeStaleBackgroundChat(item: ChatItem): Boolean {
+        val sid = callSessionId.get() ?: return false
+        if (sid <= 0L || sid == (_activeSessionId.value ?: -1L)) return false
+        appendToStoredSession(sid, item)
+        return true
     }
 
     /** 1.0.41 — 진행 중인 혼잣말(먼저 말 걸기) 작업을 즉시 취소한다 */
@@ -323,22 +360,32 @@ class AgentEngine(private val app: NexusApp) {
     private fun vaultPromptSuffix(): String =
         app.vault.promptSection().let { if (it.isBlank()) "" else "\n\n" + it }
 
-    /** 1.0.37 — 알림 감시: 중요 알림이 오면 채팅에 브리핑으로 띄운다 (NexusApp 이 notificationWatch 일 때 호출) */
+    /** 1.0.37 — 알림 감시: 놓친 중요 알림(15분 넘게 안 지운 알림)만 채팅에 조용히 브리핑으로 띄운다 (NexusApp 이 notificationWatch 일 때 호출) */
     @Volatile var lastNotificationBriefing: String = ""
     fun onImportantNotification(n: NoxNotice) {
         val line = "[${n.appLabel}] ${n.title.ifBlank { "(제목 없음)" }}" + if (n.text.isNotBlank()) " — ${n.text.take(120)}" else ""
         lastNotificationBriefing = line
-        addChat(ChatItem(Role.SYSTEM, "🔔 알림 브리핑 · $line"))
+        addChat(ChatItem(Role.SYSTEM, "🔔 놓친 알림 · $line"))
     }
 
-    /** + 새 대화: 빈 대화방을 만들어 연다. (작업 중에는 바꾸지 않는다). [projectId] 를 주면 그 프로젝트 대화로, [gemId] 를 주면 그 에이전트 대화로 만든다. */
+    /** 1.0.46 — 대화방 전환·새 대화 시 진행 중이던 작업을 안전하게 취소한다 (이전 방의 늦은 결과는 원래 방 기록에만 귀속) */
+    private fun cancelRunningForSwitch() {
+        cancelProactive()
+        synchronized(pendingChatMessages) { pendingChatMessages.clear() }
+        job?.cancel(CancellationException("다른 대화방으로 전환"))
+        job = null
+    }
+
+    /** + 새 대화: 빈 대화방을 만들어 연다. 작업 중이어도 즉시 전환하며 진행 중이던 작업은 안전하게 취소한다. [projectId] 를 주면 그 프로젝트 대화로, [gemId] 를 주면 그 에이전트 대화로 만든다. */
     fun newSession(projectId: Long? = null, gemId: String? = null): Boolean {
-        if (_state.value.running) return false
+        val wasRunning = _state.value.running
         cancelProactive()
         consecutiveProactiveCount = 0
         lastProactiveAt = 0L
         val s = app.sessionStore.create(listOf(greeting()), projectId = projectId, gemId = gemId)
+        // 1.0.46 — 새 방 ID 를 먼저 바꿔야 이전 방 작업의 늦은 addChat·set 이 새 방을 덮지 않는다
         _activeSessionId.value = s.id
+        if (wasRunning) cancelRunningForSwitch()
         currentMode = ChatSession.MODE_GENERAL
         currentLocalOnly = false
         lastArtifactName = ""
@@ -359,12 +406,13 @@ class AgentEngine(private val app: NexusApp) {
      * 별도 대화방(isLocalOnly = true)으로 저장된다. 이 방에서는 인터넷이 돌아와도 로컬 AI 로만 답한다.
      */
     fun newLocalChat(): Boolean {
-        if (_state.value.running) return false
+        val wasRunning = _state.value.running
         cancelProactive()
         consecutiveProactiveCount = 0
         lastProactiveAt = 0L
         val s = app.sessionStore.create(listOf(localGreeting()), title = "로컬 AI 대화", localOnly = true)
         _activeSessionId.value = s.id
+        if (wasRunning) cancelRunningForSwitch()
         currentMode = ChatSession.MODE_GENERAL
         currentLocalOnly = true
         lastArtifactName = ""
@@ -389,28 +437,33 @@ class AgentEngine(private val app: NexusApp) {
      * `unreadCount = 0`, `justReadAt = now` 로 바꿔 `1` 이 사라지고 `방금 읽음` 이 잠깐 뜨게 한다.
      */
     private fun markLastUserRead() {
+        if (isStaleBackgroundCall()) return
         val now = System.currentTimeMillis()
         val cur = _chat.value
         val idx = cur.indexOfLast { it.role == Role.USER && !it.sendFailed }
         if (idx < 0) return
         if (cur[idx].unreadCount == 0 && cur[idx].justReadAt > 0L) return
         _chat.value = cur.toMutableList().also { it[idx] = ReadReceipts.markRead(cur[idx], now) }
-        persistCurrentSession()
+        persistCurrentSession(touch = false)
     }
 
     /** 오프라인 일반 채팅방에서 보낸 메시지를 전송 실패 상태로 바꾼다 (unread 숨김 + sendFailed). */
     private fun markLastUserFailed() {
+        if (isStaleBackgroundCall()) return
         val cur = _chat.value
         val idx = cur.indexOfLast { it.role == Role.USER && !it.sendFailed }
         if (idx < 0) return
         _chat.value = cur.toMutableList().also { it[idx] = ReadReceipts.markSendFailed(cur[idx]) }
-        persistCurrentSession()
+        persistCurrentSession(touch = false)
     }
 
-    /** 처리 코루틴을 시작하면서 그 순간 AI 가 메시지를 읽었다고 표시한다. */
-    private fun launchProcessing(block: suspend () -> Unit): Job = app.appScope.launch {
-        markLastUserRead()
-        block()
+    /** 처리 코루틴을 시작하면서 그 순간 AI 가 메시지를 읽었다고 표시한다. (1.0.46 — 대화방 ID 를 코루틴 컨텍스트에 묶는다) */
+    private fun launchProcessing(block: suspend () -> Unit): Job {
+        val sid = _activeSessionId.value ?: -1L
+        return app.appScope.launch(callSessionId.asContextElement(sid)) {
+            markLastUserRead()
+            block()
+        }
     }
 
     /**
@@ -509,14 +562,16 @@ class AgentEngine(private val app: NexusApp) {
         return sb.toString().trim()
     }
 
-    /** 왼쪽 목록에서 대화방을 연다. */
+    /** 왼쪽 목록에서 대화방을 연다. 1.0.46 — 작업 중이어도 즉시 전환되고, 이전 방 작업은 안전하게 취소된다. */
     fun switchSession(id: Long): Boolean {
-        if (_state.value.running) return false
         val s = app.sessionStore.sessions.value.firstOrNull { it.id == id } ?: return false
+        val wasRunning = _state.value.running
         cancelProactive()
         consecutiveProactiveCount = 0
         lastProactiveAt = 0L
+        // 1.0.46 — 대상 방 ID 를 먼저 바꾼 뒤 취소해야 이전 방 코루틴의 늦은 기록이 대상 방이 아닌 원래 방에만 남는다
         _activeSessionId.value = id
+        if (wasRunning) cancelRunningForSwitch()
         currentMode = ChatSession.cleanMode(s.mode)
         currentLocalOnly = s.isLocalOnly
         val msgs = s.messages.ifEmpty { listOf(greeting()) }
@@ -670,7 +725,7 @@ class AgentEngine(private val app: NexusApp) {
         if (idx < 0) return
         list[idx] = list[idx].copy(reactions = (list[idx].reactions + emojis).distinct().takeLast(6))
         _chat.value = list
-        persistCurrentSession()
+        persistCurrentSession(touch = false)
     }
 
     /**
@@ -743,7 +798,7 @@ class AgentEngine(private val app: NexusApp) {
             running = true, goal = goal, status = "원격 명령을 ${target.deviceName}에 보내는 중",
             startedAt = now, requestSummary = goal.take(120), stageMood = Mood.WORKING,
         )
-        job = app.appScope.launch { runRemoteSend(target, t) }
+        job = app.appScope.launch(callSessionId.asContextElement(_activeSessionId.value ?: -1L)) { runRemoteSend(target, t) }
     }
 
     fun dismissOverlayResult() = set { it.copy(overlayResult = null) }
@@ -875,7 +930,7 @@ class AgentEngine(private val app: NexusApp) {
                     requestSummary = "원격 · ${route.target.deviceName}: ${route.prompt}".take(120),
                     stageMood = Mood.WORKING,
                 )
-                job = app.appScope.launch { runRemoteSend(route.target, route.prompt) }
+                job = app.appScope.launch(callSessionId.asContextElement(_activeSessionId.value ?: -1L)) { runRemoteSend(route.target, route.prompt) }
                 return
             }
             is RemoteRoute.Blocked -> {
@@ -2252,7 +2307,7 @@ class AgentEngine(private val app: NexusApp) {
             startedAt = System.currentTimeMillis(), requestSummary = goal.lineSequence().firstOrNull().orEmpty().take(120),
             stageMood = Mood.THINKING,
         )
-        job = app.appScope.launch { run(goal, conversation, maxSteps) }
+        job = app.appScope.launch(callSessionId.asContextElement(_activeSessionId.value ?: -1L)) { run(goal, conversation, maxSteps) }
         return withTimeoutOrNull(20 * 60_000L) { d.await() }
             ?: RemoteOutcome(false, "원격 명령이 시간 안에 끝나지 않았습니다.")
     }
@@ -3495,7 +3550,9 @@ class AgentEngine(private val app: NexusApp) {
                     }
                     val limit = (intArg("limit") ?: 12).coerceIn(1, 30)
                     val digest = NoxNotificationListener.digest(importantOnly, limit)
-                    ExecResult(true, "최근 알림 (${if (importantOnly) "중요" else "전체"}):\n$digest")
+                    // 1.0.46 — "놓친 알림 있어?" 질문에는 15분 넘게 안 지운 놓친 중요 알림을 먼저 짚어 준다
+                    val missed = NoxNotificationListener.missedDigest(limit.coerceAtMost(5))
+                    ExecResult(true, "최근 알림 (${if (importantOnly) "중요" else "전체"}):\n$digest\n\n놓친 알림:\n$missed")
                 }
 
                 // ── 화면 조작 ──

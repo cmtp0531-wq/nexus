@@ -588,44 +588,52 @@ private fun TeamUserBubble(
         }
     }
     val receipt = ReadReceipts.groupBubbleLabel(unreadCount, justReadAt, nowMs)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
-        Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 6.dp, bottom = 2.dp)) {
-            if (receipt != null) {
-                Text(
-                    receipt,
-                    color = if (unreadCount > 0) NexusColors.Amber else NexusColors.Faint,
-                    fontSize = 10.5.sp,
-                    fontWeight = if (unreadCount > 0) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.padding(bottom = 1.dp),
-                )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(horizontalAlignment = Alignment.End) {
+            // 1.0.46 — 카톡 단톡방처럼 말풍선 바닥 라인 왼쪽 하단에 `1`·`3` + 전송 시각을 나란히 둔다
+            Row(verticalAlignment = Alignment.Bottom) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(end = 6.dp, bottom = 2.dp),
+                ) {
+                    if (receipt != null) {
+                        Text(
+                            receipt,
+                            color = if (unreadCount > 0) NexusColors.Amber else NexusColors.Faint,
+                            fontSize = 10.5.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = if (unreadCount > 0) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    }
+                    Text(formatChatTime(time), color = NexusColors.Faint, fontSize = 10.5.sp, lineHeight = 13.sp)
+                }
+                Column(
+                    Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
+                        .background(NexusColors.UserBubble)
+                        .combinedClickable(
+                            interactionSource = noRipple, indication = null,
+                            onClick = {},
+                            onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    if (replyText.isNotBlank()) {
+                        QuoteBox(replySender.ifBlank { "나" }, replyText, modifier = Modifier.padding(bottom = 6.dp), tint = NexusColors.Dim)
+                    }
+                    SelectionContainer {
+                        Text(text, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp)
+                    }
+                }
             }
-            Text(formatChatTime(time), color = NexusColors.Faint, fontSize = 10.5.sp)
+            ReactionChips(reactions, Modifier.padding(top = 4.dp))
+            // 1.0.46 — 답장·반응 버튼은 말풍선 아래 작은 줄로 분리 (읽음 숫자가 말풍선 위로 붕 뜨지 않게)
             if (onReply != null || onReact != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
                     if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
                 }
             }
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Column(
-                Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
-                    .background(NexusColors.UserBubble)
-                    .combinedClickable(
-                        interactionSource = noRipple, indication = null,
-                        onClick = {},
-                        onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
-                    )
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-            ) {
-                if (replyText.isNotBlank()) {
-                    QuoteBox(replySender.ifBlank { "나" }, replyText, modifier = Modifier.padding(bottom = 6.dp), tint = NexusColors.Dim)
-                }
-                SelectionContainer {
-                    Text(text, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp)
-                }
-            }
-            ReactionChips(reactions, Modifier.padding(top = 4.dp))
             if (pickerOpen && onReact != null) {
                 ReactionPickerRow(onPick = { e -> onReact(e); pickerOpen = false }, modifier = Modifier.padding(top = 4.dp))
             }

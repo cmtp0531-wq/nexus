@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** 1.0.37 — 알림 감시가 수집한 알림 한 건 */
+/** 1.0.37 — 알림 감시가 수집한 알림 한 건. 1.0.46 — key·dismissed·briefed 추가(놓친 알림만 브리핑) */
 data class NoxNotice(
     val pkg: String,
     val appLabel: String,
@@ -20,6 +20,12 @@ data class NoxNotice(
     val text: String,
     val postedAt: Long,
     val important: Boolean,
+    /** 상태바 알림 고유 key (StatusBarNotification.key) — 사용자가 지우면 제거로 표시한다 */
+    val key: String = "",
+    /** 사용자가 탭해서 지웠거나 상태바에서 사라진 알림인지 */
+    val dismissed: Boolean = false,
+    /** 이미 놓친 알림 브리핑에 한 번 쓰였는지 */
+    val briefed: Boolean = false,
 )
 
 /**
@@ -31,6 +37,23 @@ data class NoxNotice(
 object NoticeRules {
     const val MAX_BUFFER = 50
     const val SELF_PACKAGE = "com.nexus.agent"
+    /** 1.0.46 — 놓친 알림 브리핑 기준: 이 시간(15분) 넘게 지우지 않고 남아 있는 중요 알림만 짚어 준다 */
+    const val BRIEFING_DELAY_MS = 15 * 60_000L
+
+    /** 1.0.46 — 알림 브리핑에서 제외할 시스템·광고성 패키지 */
+    val SYSTEM_PACKAGES: Set<String> = setOf(
+        "android", "com.android.systemui", "com.android.settings", "com.android.providers.downloads",
+        "com.google.android.gms", "com.google.android.gms.persistent", "com.google.android.apps.wellbeing",
+        "com.samsung.android.app.update", "com.samsung.android.settings", "com.sec.android.app.samsungapps",
+        "com.google.android.packageinstaller", "com.samsung.android.mobileservice",
+    )
+
+    /** 1.0.46 — 광고·이벤트·마케팅 알림을 걸러 내는 키워드 */
+    val AD_KEYWORDS: List<String> = listOf(
+        "광고", "할인", "쿠폰", "이벤트", "프로모션", "특가", "세일", "추천 상품", "신상품", "포인트 적립",
+        "리워드", "무료 체험", "구독 추천", "업데이트 안내", "앱 업데이트", "설치해", "지금 설치", "만나 보세요",
+        "놓치지 마세요", "마감 임박", "한정 판매", "최저가",
+    )
 
     val IMPORTANT_PACKAGES: Set<String> = setOf(
         "com.kakao.talk", "com.google.android.gm", "com.google.android.apps.classroom",
@@ -62,6 +85,13 @@ object NoticeRules {
     fun appLabelOf(pkg: String): String =
         APP_LABELS[pkg] ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }.ifBlank { pkg }
 
+    /** 1.0.46 — 시스템·광고·마케팅 알림인지 (브리핑에서 제외) */
+    fun isAdOrSystem(pkg: String, title: String, text: String, systemPkgs: Set<String> = SYSTEM_PACKAGES): Boolean {
+        if (pkg in systemPkgs) return true
+        val all = (title + " " + text).lowercase()
+        return AD_KEYWORDS.any { all.contains(it.lowercase()) }
+    }
+
     fun isImportant(
         pkg: String,
         title: String,
@@ -73,6 +103,7 @@ object NoticeRules {
         if (pkg == selfPkg) return false
         if (groupSummary) return false
         if (ongoing) return false
+        if (isAdOrSystem(pkg, title, text)) return false
         if (pkg in IMPORTANT_PACKAGES) return true
         val all = (title + " " + text).lowercase()
         return IMPORTANT_KEYWORDS.any { all.contains(it.lowercase()) }
@@ -82,6 +113,51 @@ object NoticeRules {
     fun push(list: List<NoxNotice>, n: NoxNotice, max: Int = MAX_BUFFER): List<NoxNotice> {
         val out = (list + n)
         return if (out.size > max) out.takeLast(max) else out
+    }
+
+    /** 1.0.46 — 같은 key 알림이 다시 올라오면(내용 갱신) 새 항목을 덧붙이지 않고 교체한다 */
+    fun upsert(list: List<NoxNotice>, n: NoxNotice, max: Int = MAX_BUFFER): List<NoxNotice> {
+        val base = if (n.key.isNotBlank()) list.filterNot { it.key == n.key } else list
+        return push(base, n, max)
+    }
+
+    /** 1.0.46 — 사용자가 탭해 지운(상태바에서 사라진) 알림을 dismissed 로 표시 */
+    fun markDismissed(list: List<NoxNotice>, key: String): List<NoxNotice> {
+        if (key.isBlank()) return list
+        return list.map { if (it.key == key) it.copy(dismissed = true) else it }
+    }
+
+    /**
+     * 1.0.46 — 지금 브리핑할 "놓친" 중요 알림만 골라낸다.
+     * 중요 + 사용자가 지우지 않음 + 아직 브리핑 안 함 + 올라온 지 [delayMs](15분) 이상 지남.
+     */
+    fun dueForBriefing(
+        list: List<NoxNotice>,
+        now: Long,
+        delayMs: Long = BRIEFING_DELAY_MS,
+        limit: Int = 5,
+    ): List<NoxNotice> = list.asReversed()
+        .filter { it.important && !it.dismissed && !it.briefed && now - it.postedAt >= delayMs }
+        .take(limit.coerceIn(1, 20))
+
+    /** 1.0.46 — 브리핑에 쓴 알림을 briefed 로 표시해 다시 반복하지 않는다 */
+    fun markBriefed(list: List<NoxNotice>, targets: List<NoxNotice>): List<NoxNotice> {
+        if (targets.isEmpty()) return list
+        val keys = targets.mapNotNull { t -> t.key.takeIf { it.isNotBlank() } }.toSet()
+        val stamps = targets.map { it.pkg to it.postedAt }.toSet()
+        return list.map { n ->
+            if (!n.briefed && ((n.key.isNotBlank() && n.key in keys) || (n.pkg to n.postedAt) in stamps)) n.copy(briefed = true) else n
+        }
+    }
+
+    /** 1.0.46 — 놓친 알림 브리핑용 요약문 (브리핑 시점에만 생성) */
+    fun missedDigest(list: List<NoxNotice>, limit: Int = 5): String {
+        if (list.isEmpty()) return "놓친 중요 알림이 없어요."
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.KOREAN)
+        return list.joinToString("\n") { n ->
+            val t = n.text.take(120)
+            "🔔 [${n.appLabel}] ${n.title.ifBlank { "(제목 없음)" }}" + (if (t.isNotBlank()) " — $t" else "") + " (${fmt.format(java.util.Date(n.postedAt))})"
+        }
     }
 
     /** AI·설정 화면에 보여 줄 알림 요약문 */
@@ -102,8 +178,9 @@ object NoticeRules {
  *
  *  - 사용자가 설정 → 알림 접근 권한(알림 감시)을 켜면 카톡·Gmail·클래스룸·GitHub 등 주요 알림을 수신한다.
  *  - 메모리 안 링버퍼(최대 50건)에만 보관하고 별도 저장·전송은 하지 않는다.
- *  - 중요 알림은 [important] SharedFlow 로 흘려 앱 내 브리핑/채팅에 띄우고,
- *    에이전트의 `read_notifications` 도구로 "방금 온 알림 확인해 줘" 에 바로 답할 수 있다.
+ *  - 1.0.46 — 새 알림이 오자마자 실시간으로 채팅에 말하지 않는다. 사용자가 15분 넘게 지우지 않고
+ *    남겨 둔(놓친) 중요 알림만 [flushDue] 가 [important] SharedFlow 로 흘려 브리핑한다.
+ *    에이전트의 `read_notifications` 도구로 "놓친 알림 있어?" 에 바로 답할 수 있다.
  */
 class NoxNotificationListener : NotificationListenerService() {
 
@@ -130,9 +207,11 @@ class NoxNotificationListener : NotificationListenerService() {
         val flags = n.flags
         val ongoing = flags and Notification.FLAG_ONGOING_EVENT != 0
         val summary = flags and Notification.FLAG_GROUP_SUMMARY != 0
-        val important = NoticeRules.isImportant(pkg, title, text, ongoing, summary, packageName)
-        if (ongoing && !important) return
+        // 1.0.46 — 진행 중 알림·그룹 요약·시스템·광고 알림은 기록하지 않는다
+        if (ongoing) return
         if (summary) return
+        if (NoticeRules.isAdOrSystem(pkg, title, text)) return
+        val important = NoticeRules.isImportant(pkg, title, text, ongoing, summary, packageName)
         val notice = NoxNotice(
             pkg = pkg,
             appLabel = NoticeRules.appLabelOf(pkg),
@@ -140,12 +219,17 @@ class NoxNotificationListener : NotificationListenerService() {
             text = text.take(240),
             postedAt = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis(),
             important = important,
+            key = sbn.key.orEmpty(),
         )
+        // 1.0.46 — 도착 즉시 채팅 브리핑을 띄우지 않고 링버퍼에만 기록한다 (15분 뒤에도 안 지웠으면 브리핑)
         record(notice)
-        if (important) _important.tryEmit(notice)
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) = Unit
+    /** 1.0.46 — 사용자가 알림을 탭해 지우거나 상태바에서 사라지면 놓친 알림 후보에서 제외한다 */
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        val k = sbn?.key.orEmpty()
+        if (k.isNotBlank()) dismiss(k)
+    }
 
     companion object {
         const val MAX_BUFFER = NoticeRules.MAX_BUFFER
@@ -156,15 +240,41 @@ class NoxNotificationListener : NotificationListenerService() {
         private val _recent = MutableStateFlow<List<NoxNotice>>(emptyList())
         val recent: StateFlow<List<NoxNotice>> = _recent
 
-        private val _important = MutableSharedFlow<NoxNotice>(extraBufferCapacity = 8)
+        private val _important = MutableSharedFlow<NoxNotice>(extraBufferCapacity = 16)
         val importantFlow: SharedFlow<NoxNotice> = _important
 
         /** 어느 기기/서비스에서든 링버퍼에 기록 (테스트에서도 사용) */
         fun record(n: NoxNotice): List<NoxNotice> = synchronized(lock) {
-            val next = NoticeRules.push(_recent.value, n, MAX_BUFFER)
+            val next = if (n.key.isBlank()) NoticeRules.push(_recent.value, n, MAX_BUFFER)
+            else NoticeRules.upsert(_recent.value, n, MAX_BUFFER)
             _recent.value = next
             next
         }
+
+        /** 1.0.46 — 사용자가 지운 알림을 dismissed 로 표시 */
+        fun dismiss(key: String): List<NoxNotice> = synchronized(lock) {
+            val next = NoticeRules.markDismissed(_recent.value, key)
+            _recent.value = next
+            next
+        }
+
+        /**
+         * 1.0.46 — 15분 넘게 지우지 않고 남은 놓친 중요 알림을 꺼내 briefed 로 표시하고
+         * importantFlow 로 흘려 보낸다 (NexusApp 이 주기적으로 호출).
+         */
+        fun flushDue(now: Long = System.currentTimeMillis()): List<NoxNotice> = synchronized(lock) {
+            val due = NoticeRules.dueForBriefing(_recent.value, now)
+            if (due.isEmpty()) return emptyList()
+            _recent.value = NoticeRules.markBriefed(_recent.value, due)
+            due.forEach { n -> _important.tryEmit(n) }
+            due
+        }
+
+        /** 1.0.46 — "놓친 알림 있어?" 에 바로 답할 때 쓰는 놓친 중요 알림 요약 */
+        fun missedDigest(limit: Int = 5, now: Long = System.currentTimeMillis()): String =
+            NoticeRules.missedDigest(NoticeRules.dueForBriefing(_recent.value, now).ifEmpty {
+                _recent.value.asReversed().filter { it.important && !it.dismissed }.take(limit.coerceIn(1, 20))
+            }, limit)
 
         fun clear() { synchronized(lock) { _recent.value = emptyList() } }
 

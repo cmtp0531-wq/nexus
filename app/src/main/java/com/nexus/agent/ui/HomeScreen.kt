@@ -259,7 +259,8 @@ internal val sidebarGroups = listOf(
  * 1.0.38 — 사이드바가 [NexusRoot] 최상위 푸시 분할 레이아웃으로 승격하면서 이 함수도 최상위로 옮겼다.
  */
 internal fun openSessionFromList(app: NexusApp, s: ChatSession, go: (Screen) -> Unit) {
-    if (app.agent.state.value.running) return
+    // 1.0.46 — AI 가 답변·생성 중이어도 사이드바에서 다른 대화를 바로 선택할 수 있다.
+    //          AgentEngine.switchSession 이 진행 중이던 이전 방 작업을 안전하게 취소하고 새 방으로 즉시 전환한다.
     when (s.mode) {
         ChatSession.MODE_IMAGE -> {
             if (app.agent.switchSession(s.id)) { app.imageChat.openSession(s); go(Screen.IMAGE) }
@@ -428,8 +429,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
 
     // 새 대화: 이미 빈 새 대화 화면이면 대화방을 또 만들지 않고 닫기만 한다
     fun startNewChat() {
-        if (state.running) return
-        if (chat.none { it.role == Role.USER }) return
+        if (chat.none { it.role == Role.USER } && !state.running) return
         app.agent.newSession()
     }
 
@@ -449,7 +449,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             TopBar(
                 activity,
-                newEnabled = !state.running,
+                newEnabled = true,
                 onMenu = onMenu,
                 onNew = { startNewChat() },
             )
@@ -533,7 +533,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                     }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     Text(
-                        "능력 · 여러 개를 동시에 켜서 조합할 수 있어요 (예: 학습 + 검색, 코딩 + 깊게 생각하기 + 검색)",
+                        "능력 · 여러 개를 동시에 켜서 조합할 수 있어요",
                         color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                         letterSpacing = 0.2.sp, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp),
                     )
@@ -675,7 +675,7 @@ private fun ChatColumn(
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    itemsIndexed(chat, key = { i, it -> "$sessionId-$i-${it.time}" }) { idx, item ->
+                    itemsIndexed(chat, key = { i, it -> "${sessionId}_${i}_${it.id}_${it.time}" }) { idx, item ->
                         Box(Modifier.animateItem(fadeInSpec = tween(260, easing = NexusMotion.EaseOut), placementSpec = NexusMotion.easeOut(260))) {
                             Bubble(
                                 item = item,
@@ -911,9 +911,11 @@ private fun ChatColumn(
             placeholder = when {
                 state.running -> if (state.chatting) "답하는 중… 계속 입력하면 이어서 답해요" else "작업 중이에요…"
                 localOnly -> "로컬 AI에게 물어보세요 (오프라인)"
-                imageMode -> "무엇이든 그려보세요 — 예: 블래키가 밤 숲에 서 있는 모습"
-                learningMode -> "무엇을 함께 공부해볼까요? — 예: 근의 공식이 왜 그렇게 되는지"
-                videoMode -> VideoChat.PLACEHOLDER
+                imageMode -> "무엇이든 그려보세요"
+                videoMode -> "무엇을 영상으로 만들어볼까요?"
+                codingMode -> "무엇을 만들어 볼까요?"
+                writingMode -> "무엇을 써 볼까요?"
+                learningMode -> "무엇을 함께 공부해볼까요?"
                 else -> "무엇이든 물어보세요"
             },
             running = state.running,
@@ -1155,58 +1157,58 @@ fun Bubble(
             scaleIn(NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow), initialScale = 0.9f, transformOrigin = TransformOrigin(if (item.role == Role.USER) 1f else 0f, 1f)),
     ) {
         when (item.role) {
-            Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
-                // 1.0.43 — 전송 시각 · 답장 · 이모지 반응 버튼 (말풍선 왼쪽 아래)
-                // 1.0.45 — 그 위에 카톡식 읽음 표시(`1` · `방금 읽음`) 또는 전송 실패 빨간 `!`
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 6.dp, bottom = 2.dp)) {
-                    if (item.sendFailed) {
-                        Text("!", color = NexusColors.Red, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 1.dp))
-                    } else if (receipt != null) {
-                        Text(
-                            receipt,
-                            color = if (ReadReceipts.isUnreadLabel(item.unreadCount)) NexusColors.Amber else NexusColors.Faint,
-                            fontSize = 10.5.sp,
-                            fontWeight = if (ReadReceipts.isUnreadLabel(item.unreadCount)) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.padding(bottom = 1.dp),
-                        )
-                    }
-                    Text(formatChatTime(item.time), color = NexusColors.Faint, fontSize = 10.5.sp)
-                    if (onReply != null || onReact != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
-                            if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
-                        }
-                    }
-                }
+            Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Column(horizontalAlignment = Alignment.End) {
-                    Column(
-                        Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
-                            .background(NexusColors.UserBubble)
-                            .combinedClickable(
-                                interactionSource = noRipple, indication = null,
-                                onClick = {},
-                                onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
-                            )
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                    ) {
-                        // 1.0.43 — 인용 답장 박스
-                        if (item.replyToText.isNotBlank()) {
-                            QuoteBox(item.replyToSender.ifBlank { "나" }, item.replyToText, modifier = Modifier.padding(bottom = 6.dp), tint = NexusColors.Dim)
-                        }
-                        // 1.0.35 — 사용자가 첨부한 사진을 말풍선에 바로 미리보기
-                        val previewB64 = item.userImageB64
-                        if (!previewB64.isNullOrBlank()) {
-                            ImagePreviewB64(previewB64, Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
-                            Spacer(Modifier.height(6.dp))
-                        }
-                        if (item.files.isNotEmpty()) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 3.dp)) {
-                                GlyphIcon(Glyph.ATTACH, NexusColors.Dim, size = 11.dp)
-                                Spacer(Modifier.width(5.dp))
-                                Text(item.files.joinToString(", ").take(60), color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // 1.0.46 — 카톡처럼 말풍선 바닥 라인에 맞춰 왼쪽 하단에 `1`·`방금 읽음` + 전송 시각을 나란히 둔다
+                    //          (답장·반응 버튼을 같은 세로줄에 쌓지 않아 `1` 이 말풍선 위 허공에 붕 뜨지 않는다)
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(end = 6.dp, bottom = 2.dp),
+                        ) {
+                            if (item.sendFailed) {
+                                Text("!", color = NexusColors.Red, fontSize = 13.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold)
+                            } else if (receipt != null) {
+                                Text(
+                                    receipt,
+                                    color = if (ReadReceipts.isUnreadLabel(item.unreadCount)) NexusColors.Amber else NexusColors.Faint,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = if (ReadReceipts.isUnreadLabel(item.unreadCount)) FontWeight.Bold else FontWeight.Normal,
+                                )
                             }
+                            Text(formatChatTime(item.time), color = NexusColors.Faint, fontSize = 10.5.sp, lineHeight = 13.sp)
                         }
-                        SelectionContainer { Text(displaySource, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
+                        Column(
+                            Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
+                                .background(NexusColors.UserBubble)
+                                .combinedClickable(
+                                    interactionSource = noRipple, indication = null,
+                                    onClick = {},
+                                    onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
+                                )
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                        ) {
+                            // 1.0.43 — 인용 답장 박스
+                            if (item.replyToText.isNotBlank()) {
+                                QuoteBox(item.replyToSender.ifBlank { "나" }, item.replyToText, modifier = Modifier.padding(bottom = 6.dp), tint = NexusColors.Dim)
+                            }
+                            // 1.0.35 — 사용자가 첨부한 사진을 말풍선에 바로 미리보기
+                            val previewB64 = item.userImageB64
+                            if (!previewB64.isNullOrBlank()) {
+                                ImagePreviewB64(previewB64, Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            if (item.files.isNotEmpty()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 3.dp)) {
+                                    GlyphIcon(Glyph.ATTACH, NexusColors.Dim, size = 11.dp)
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(item.files.joinToString(", ").take(60), color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            SelectionContainer { Text(displaySource, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
+                        }
                     }
                     // 1.0.45 — 전송 실패 말풍선: 카톡처럼 빨간 ! 옆에 [↻ 재전송] · [✕ 삭제]
                     if (item.sendFailed) {
@@ -1240,6 +1242,13 @@ fun Bubble(
                     }
                     // 1.0.43 — 이모지 리액션 칩 + 길게 눌러/반응 버튼으로 여는 선택 줄
                     ReactionChips(item.reactions, Modifier.padding(top = 4.dp))
+                    // 1.0.46 — 답장·반응 버튼은 말풍선 아래 작은 줄로 분리 (읽음 `1` 은 말풍선 바닥 옆에 고정)
+                    if (onReply != null || onReact != null) {
+                        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
+                            if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
+                        }
+                    }
                     if (pickerOpen && onReact != null) {
                         ReactionPickerRow(onPick = { e -> onReact(e); pickerOpen = false }, modifier = Modifier.padding(top = 4.dp))
                     }
@@ -2147,7 +2156,7 @@ fun ChatSidebar(
             ) {
                 // ── 그룹 1: 대화 (새 대화 + 최근 대화 목록 — 모드 배지) ──
                 item(key = "group-chat") { SectionLabel(SIDEBAR_GROUP_CHAT) }
-                item(key = "chat-new") { SidebarRow(Glyph.PLUS, "새 대화", enabled = !running, onClick = onNew) }
+                item(key = "chat-new") { SidebarRow(Glyph.PLUS, "새 대화", onClick = onNew) }
                 item(key = "chat-search") { SidebarRow(Glyph.SEARCH, "채팅 검색", onClick = onSearch) }
                 item(key = "chat-call") { SidebarRow(Glyph.PHONE, "음성 통화", onClick = onCall) }
                 item(key = "chat-label") {
@@ -2159,12 +2168,12 @@ fun ChatSidebar(
                         Text("아직 대화가 없어요", color = NexusColors.Dim, fontSize = 12.5.sp, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
                     }
                 } else {
-                    items(sessions, key = { it.id }) { s ->
+                    itemsIndexed(sessions, key = { i, s -> "${s.id}_$i" }) { _, s ->
                         val active = s.id == activeId
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
                                 .background(if (active) NexusColors.Panel2 else Color.Transparent)
-                                .clickable(enabled = !running) { onSelect(s) }
+                                .clickable { onSelect(s) }
                                 .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

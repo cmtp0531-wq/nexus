@@ -703,7 +703,7 @@ object TeamFlow {
                         }
                     }
                     messages += TeamMessage(
-                        id = m.optLong("id", j.toLong()),
+                        id = m.optLong("id", 0L).takeIf { it > 0L } ?: com.nexus.agent.data.UniqueIds.next(),
                         fromRole = m.optString("fromRole"),
                         fromKind = TeamRoleKind.fromId(m.optString("fromKind")),
                         toRole = m.optString("toRole").ifBlank { BROADCAST },

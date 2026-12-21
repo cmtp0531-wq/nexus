@@ -239,7 +239,7 @@ fun MemoryScreen(activity: MainActivity) {
         ScreenTitle("기억", "NOX 가 매번 참고하는 사용자 정보입니다. \"○○을 기억해\" 라고 말해도 추가됩니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f), singleLine = true,
-                placeholder = { Text("예: 보고서는 마크다운으로 저장해 줘") })
+                placeholder = { Text("기억할 내용을 입력하세요") })
             Spacer(Modifier.width(8.dp))
             Button(enabled = input.isNotBlank(), onClick = { app.memory.add(input); input = "" }) { Text("추가") }
         }
@@ -1080,7 +1080,7 @@ private fun PersonalityCustomField(s: AgentSettings) {
         value = draft,
         onValueChange = { draft = it },
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        placeholder = { Text("예: 반말 쓰는 츤데레, 가끔 유행어 섞기") },
+        placeholder = { Text("성격 · 말투를 적어 주세요") },
         minLines = 2,
         maxLines = 4,
     )

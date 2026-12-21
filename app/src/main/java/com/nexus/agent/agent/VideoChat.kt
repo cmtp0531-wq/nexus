@@ -119,7 +119,7 @@ object VideoChat {
     }
 
     /** 채팅·동형 화면 입력창 안내문 */
-    const val PLACEHOLDER = "무엇을 영상으로 만들어볼까요? 예: 비 젖은 미래 도시를 달리는 은색 스포츠카"
+    const val PLACEHOLDER = "무엇을 영상으로 만들어볼까요?"
 }
 
 /**
@@ -275,6 +275,8 @@ class VideoChatStore(private val app: NexusApp) {
         val preview = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } }
         _messages.value = _messages.value + ChatItem(Role.USER, t, files = attachments.map { it.name }, userImageB64 = preview)
         syncHistory()
+        // 1.0.46 — 새 요청을 보내는 순간 이 대화방의 updatedAt 을 지금 시각으로 찍어 `최근 대화` 맨 위로 올린다
+        sessionId?.let { app.sessionStore.touch(it, System.currentTimeMillis()) }
         _running.value = true
         _status.value = "동영상을 만드는 중…"
         job = app.appScope.launch {
@@ -296,6 +298,8 @@ class VideoChatStore(private val app: NexusApp) {
                 generatedFiles = listOfNotNull(out.file),
             )
             syncHistory()
+            // 1.0.46 — 생성이 끝나는 순간에도 이 대화방 updatedAt 을 지금 시각으로 갱신해 맨 위를 유지한다
+            sessionId?.let { app.sessionStore.touch(it, System.currentTimeMillis()) }
             _running.value = false
             _status.value = ""
         }

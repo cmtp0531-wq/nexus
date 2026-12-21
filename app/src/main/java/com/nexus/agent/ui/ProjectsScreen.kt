@@ -76,7 +76,7 @@ fun ProjectsScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     OutlinedTextField(
                         value = newName, onValueChange = { newName = it.take(40) },
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        placeholder = { Text("프로젝트 이름 (예: 과학 수행평가 · 웹게임 개발)", fontSize = 12.5.sp) },
+                        placeholder = { Text("프로젝트 이름", fontSize = 12.5.sp) },
                         textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                         shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                     )
@@ -84,7 +84,7 @@ fun ProjectsScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     OutlinedTextField(
                         value = newInstructions, onValueChange = { newInstructions = it },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6,
-                        placeholder = { Text("지시사항 (시스템 프롬프트) — 예: 항상 중학생 눈높이로, 표와 예시를 들어 설명해 줘", fontSize = 12.5.sp) },
+                        placeholder = { Text("지시사항 (시스템 프롬프트)", fontSize = 12.5.sp) },
                         textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                         shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                     )

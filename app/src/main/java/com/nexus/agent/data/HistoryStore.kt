@@ -183,7 +183,7 @@ data class ChatSession(
         val arr = JSONArray()
         messages.forEach { m ->
             val o = JSONObject().put("role", m.role.name).put("text", m.text)
-                .put("time", m.time).put("model", m.model)
+                .put("time", m.time).put("model", m.model).put("id", m.id)
             if (m.sources.isNotEmpty()) {
                 val src = JSONArray()
                 m.sources.forEach { s -> src.put(JSONObject().put("n", s.n).put("title", s.title).put("url", s.url).put("snippet", s.snippet)) }
@@ -298,6 +298,7 @@ data class ChatSession(
                     text = m.optString("text"),
                     time = m.optLong("time"),
                     model = m.optString("model"),
+                    id = m.optLong("id", 0L).takeIf { it > 0L } ?: UniqueIds.next(),
                     sources = m.optJSONArray("sources")?.let { a ->
                         (0 until a.length()).mapNotNull { i ->
                             val s = a.optJSONObject(i) ?: return@mapNotNull null
@@ -369,6 +370,17 @@ data class ChatSession(
 
 /** 세션 JSON 직렬화 (단위 테스트에서 파일 없이 검증할 수 있게 분리) */
 object SessionCodec {
+    /**
+     * 1.0.46 — 대화방 목록은 항상 `updatedAt` 내림차순. 같은 시각이면 더 늦게 만든/갱신한 쪽(createdAt·id)이 위로 온다.
+     * 호출 쪽이 갱신한 세션을 맨 앞에 넣고 stable 정렬하므로 같은 updatedAt 이어도 "나중에 갱신된 방"이 위에 남는다.
+     */
+    val ORDER: Comparator<ChatSession> = compareByDescending<ChatSession> { it.updatedAt }
+        .thenByDescending { it.createdAt }
+        .thenByDescending { it.id }
+
+    /** 중복 id 방어(같은 id 는 먼저 들어온 최신 항목만) + 최신순 정렬 */
+    fun sort(sessions: List<ChatSession>): List<ChatSession> = sessions.distinctBy { it.id }.sortedWith(ORDER)
+
     fun encode(sessions: List<ChatSession>): String {
         val arr = JSONArray()
         sessions.forEach { arr.put(it.toJson()) }
@@ -377,9 +389,8 @@ object SessionCodec {
 
     fun decode(json: String): List<ChatSession> = try {
         val arr = JSONArray(json)
-        (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { ChatSession.fromJson(it) } }
-            .filter { it.id != 0L }
-            .sortedByDescending { it.updatedAt }
+        sort((0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { ChatSession.fromJson(it) } }
+            .filter { it.id != 0L })
     } catch (e: Exception) {
         emptyList()
     }
@@ -391,6 +402,11 @@ class ChatSessionStore(context: Context) {
     private val activeFile = File(context.filesDir, "chat_active.txt")
     private val _sessions = MutableStateFlow(load())
     val sessions: StateFlow<List<ChatSession>> = _sessions
+
+    init {
+        // 1.0.46 — 불러온 기존 대화방의 최대 id 보다 새 id 가 반드시 커지게 보정해 중복 id 를 막는다
+        UniqueIds.ensureAbove(_sessions.value.maxOfOrNull { it.id } ?: 0L)
+    }
 
     var activeId: Long? = readActive()
 
@@ -404,15 +420,12 @@ class ChatSessionStore(context: Context) {
         if (!activeFile.exists()) null else activeFile.readText().trim().toLongOrNull()
     }.getOrNull()
 
-    private fun nextId(): Long {
-        val max = _sessions.value.maxOfOrNull { it.id } ?: 0L
-        return maxOf(System.currentTimeMillis(), max + 1)
-    }
+    private fun nextId(): Long = UniqueIds.next()
 
     @Synchronized
     fun create(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL, localOnly: Boolean = false): ChatSession {
         val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode), isLocalOnly = localOnly)
-        _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }
+        _sessions.value = SessionCodec.sort(listOf(s) + _sessions.value)
         save()
         setActive(s.id)
         return s
@@ -422,7 +435,7 @@ class ChatSessionStore(context: Context) {
     @Synchronized
     fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL, localOnly: Boolean = false): ChatSession {
         val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode), isLocalOnly = localOnly)
-        _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.updatedAt }.take(100)
+        _sessions.value = SessionCodec.sort(listOf(s) + _sessions.value).take(100)
         save()
         return s
     }
@@ -430,9 +443,19 @@ class ChatSessionStore(context: Context) {
     @Synchronized
     fun upsert(session: ChatSession) {
         val cur = _sessions.value
-        val merged = if (cur.any { it.id == session.id }) cur.map { if (it.id == session.id) session else it } else listOf(session) + cur
-        _sessions.value = merged.sortedByDescending { it.updatedAt }.take(100)
+        // 1.0.46 — 갱신된 방을 목록 맨 앞으로 꺼내 stable 정렬한다. 같은 updatedAt 이어도 방금 갱신한 방이 위로 온다.
+        val merged = listOf(session) + cur.filterNot { it.id == session.id }
+        _sessions.value = SessionCodec.sort(merged).take(100)
         save()
+    }
+
+    /** 1.0.46 — 이미지·동영상 스튜디오에서 새 요청/생성 시작·완료 시 그 방을 즉시 맨 위로 올린다 */
+    @Synchronized
+    fun touch(id: Long, now: Long = System.currentTimeMillis()): ChatSession? {
+        val cur = _sessions.value.firstOrNull { it.id == id } ?: return null
+        val next = cur.copy(updatedAt = now)
+        upsert(next)
+        return next
     }
 
     @Synchronized
