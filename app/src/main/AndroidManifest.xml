@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 1.0.41 — 상시 마이크 대기(무음 절전모드) 포그라운드 서비스 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
@@ -81,6 +84,12 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- 1.0.41 — 상시 마이크 대기: 조용할 땐 200ms 간격 dB 만 보다가 큰 소리에 1.2초 캡처→화자 분석→앱 깨우기 -->
+        <service
+            android:name=".voice.AlwaysOnVoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- 1.0.37 — 알림 감시: 카톡·Gmail·클래스룸·GitHub 등 주요 알림을 메모리 안 최근 50건까지 받아 브리핑한다 -->
         <service

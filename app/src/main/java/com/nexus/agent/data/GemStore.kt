@@ -131,18 +131,23 @@ data class AgentGem(
     /** 개별 권한 6종 */
     val permissions: GemPermissions = GemPermissions.ALL_ON,
     val updatedAt: Long = 0L,
+    /** 1.0.41 — 이 에이전트 전용 AI 모델 키 ("providerId/modelId", 비어 있으면 자동 = 기본 라우팅) */
+    val preferredModelKey: String = "",
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray(); knowledgeItems.forEach { arr.put(it.toJson()) }
         return JSONObject().put("id", id).put("name", name).put("description", description)
             .put("instructions", instructions).put("knowledge", arr)
             .put("permissions", permissions.toJson()).put("updatedAt", updatedAt)
+            .put("preferredModel", preferredModelKey)
     }
 
     companion object {
         const val MAX_NAME = 40
         const val MAX_DESC = 600
         const val MAX_INSTRUCTIONS = 6000
+        /** 1.0.41 — 전용 모델 키 정리 (비어 있으면 자동, 너무 길면 자름) */
+        fun cleanPreferredModelKey(v: String?): String = v?.trim().orEmpty().take(160)
         fun fromJson(o: JSONObject?): AgentGem? {
             if (o == null) return null
             val id = o.optString("id").trim()
@@ -157,6 +162,7 @@ data class AgentGem(
                 knowledgeItems = knowledge,
                 permissions = GemPermissions.fromJson(o.optJSONObject("permissions")),
                 updatedAt = o.optLong("updatedAt"),
+                preferredModelKey = cleanPreferredModelKey(o.optString("preferredModel")),
             )
         }
     }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,8 +29,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.ai.ChainItem
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.GemContext
 import com.nexus.agent.data.GemKnowledge
@@ -215,6 +220,24 @@ private fun GemEditor(
     var instructions by remember(gem.id) { mutableStateOf(gem.instructions) }
     var knowledge by remember(gem.id) { mutableStateOf(gem.knowledgeItems) }
     var perms by remember(gem.id) { mutableStateOf(gem.permissions) }
+    // 1.0.41 — Gem 전용 AI 모델 지정
+    var preferredModelKey by remember(gem.id) { mutableStateOf(gem.preferredModelKey) }
+    var modelDialog by remember(gem.id) { mutableStateOf(false) }
+    val settingsVer by app.settings.version.collectAsState()
+    val modelOptions = remember(settingsVer, gem.id) {
+        val seen = HashSet<String>()
+        val list = mutableListOf<Pair<String, String>>()
+        app.settings.chain.forEach { item ->
+            if (seen.add(item.key)) list += item.key to app.catalog.labelFor(item)
+        }
+        list
+    }
+    fun modelLabelOf(key: String): String {
+        if (key.isBlank()) return "자동 (기본)"
+        val providerId = key.substringBefore('/')
+        val modelId = key.substringAfter('/', "")
+        return runCatching { app.catalog.labelFor(ChainItem(providerId, modelId, vision = false)) }.getOrDefault(key)
+    }
     var newTitle by remember(gem.id) { mutableStateOf("") }
     var newText by remember(gem.id) { mutableStateOf("") }
     var status by remember(gem.id) { mutableStateOf("") }
@@ -228,6 +251,7 @@ private fun GemEditor(
             instructions = instructions.trim(),
             knowledgeItems = knowledge,
             permissions = perms,
+            preferredModelKey = AgentGem.cleanPreferredModelKey(preferredModelKey),
         )
         app.gems.save(updated)
         name = updated.name
@@ -317,6 +341,39 @@ private fun GemEditor(
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
+            }
+
+            // ③-b 전용 AI 모델 (1.0.41)
+            ClaudeCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("③-b 전용 AI 모델", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                        Text("이 에이전트와 대화할 때 다른 모델보다 먼저 쓰는 AI 입니다. 자동(기본)이면 등록된 모델을 상황에 맞춰 자동 배정해요.", color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(NexusColors.Panel2)
+                        .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(11.dp))
+                        .bouncyClick { modelDialog = true }.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(modelLabelOf(preferredModelKey), color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (preferredModelKey.isBlank()) "상황에 맞춰 자동 배정" else preferredModelKey,
+                            color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 14.dp)
+                }
+                if (preferredModelKey.isNotBlank()) {
+                    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Badge("전용 모델 지정됨", NexusColors.Mist)
+                        TextButton(onClick = { preferredModelKey = "" }) { Text("자동으로 되돌리기", fontSize = 12.sp) }
+                    }
+                }
             }
 
             // ④ 참고 자료
@@ -410,6 +467,44 @@ private fun GemEditor(
 
             DeviceAdvancedCard(activity, go)
         }
+    }
+
+    if (modelDialog) {
+        AlertDialog(
+            onDismissRequest = { modelDialog = false },
+            confirmButton = { TextButton(onClick = { modelDialog = false }) { Text("닫기") } },
+            title = { Text("전용 AI 모델 고르기 (${modelOptions.size}개 등록됨)") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    item(key = "auto") {
+                        Column(Modifier.fillMaxWidth().clickable {
+                            preferredModelKey = ""
+                            modelDialog = false
+                        }.padding(vertical = 9.dp)) {
+                            Text("자동 (기본)", color = NexusColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                            Text("등록된 모델을 상황에 맞춰 자동 배정", color = NexusColors.Dim, fontSize = 11.5.sp)
+                        }
+                        HorizontalDivider(color = NexusColors.Line)
+                    }
+                    val options = if (preferredModelKey.isNotBlank() && modelOptions.none { it.first == preferredModelKey }) {
+                        modelOptions + (preferredModelKey to modelLabelOf(preferredModelKey))
+                    } else modelOptions
+                    items(options, key = { it.first }) { (key, label) ->
+                        Column(Modifier.fillMaxWidth().clickable {
+                            preferredModelKey = key
+                            modelDialog = false
+                        }.padding(vertical = 9.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(label, color = NexusColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, modifier = Modifier.weight(1f, fill = false))
+                                if (key == preferredModelKey) Badge("선택됨", NexusColors.Mist)
+                            }
+                            Text(key, color = NexusColors.Dim, fontSize = 11.5.sp)
+                        }
+                        HorizontalDivider(color = NexusColors.Line)
+                    }
+                }
+            },
+        )
     }
 }
 

@@ -28,6 +28,7 @@ import com.nexus.agent.device.NoxNotificationListener
 import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.sync.FirebaseSync
 import com.nexus.agent.voice.Speaker
+import com.nexus.agent.voice.VoiceProfileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,6 +73,8 @@ class NexusApp : Application() {
     /** 1.0.40 — 온디바이스 로컬 AI 추론 클라이언트 (MediaPipe tasks-genai) */
     lateinit var localLlm: LocalLlmClient; private set
     lateinit var speaker: Speaker; private set
+    /** 1.0.41 — 내 목소리 특징 프로필 (3초 녹음 등록 · 상시 대기 화자 분석) */
+    lateinit var voiceProfile: VoiceProfileStore; private set
     lateinit var agent: AgentEngine; private set
     lateinit var sync: FirebaseSync; private set
 
@@ -112,6 +115,7 @@ class NexusApp : Application() {
         catalog = ModelCatalog(this)
         router = ModelRouter(this)
         speaker = Speaker(this)
+        voiceProfile = VoiceProfileStore(this)
         library = LibraryStore(this)
         projects = ProjectStore(this)
         schedules = ScheduleStore(this)

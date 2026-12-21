@@ -387,6 +387,32 @@ class Settings(context: Context) {
         get() = p.getFloat("speech_rate", 1.05f)
         set(v) { p.edit().putFloat("speech_rate", v.coerceIn(0.5f, 2.0f)).apply(); bump() }
 
+    // ───────── 1.0.41: 기기 TTS 목소리 · 얼굴인식 잠금 · 상시 마이크 대기 ─────────
+
+    /**
+     * 1.0.41 — 인터넷이 없을 때(기기 TTS 폴백 포함) 쓸 기본 목소리.
+     *  "" = 자동, "male_tone" = 남성 톤(pitch 0.78), "female_tone" = 여성 톤(pitch 1.05),
+     *  또는 기기에 설치된 한국어 voice 의 실제 이름.
+     */
+    var systemTtsVoice: String
+        get() = cleanSystemTtsVoice(p.getString("system_tts_voice", SYSTEM_TTS_VOICE_AUTO))
+        set(v) { p.edit().putString("system_tts_voice", cleanSystemTtsVoice(v)).apply(); bump() }
+
+    /** 1.0.41 — 앱을 열거나 배경에서 돌아올 때 얼굴인식·생체인증으로 잠금 해제 */
+    var biometricLock: Boolean
+        get() = p.getBoolean("biometric_lock", false)
+        set(v) { p.edit().putBoolean("biometric_lock", v).apply(); bump() }
+
+    /** 1.0.41 — 상시 마이크 대기(무음 절전모드): 조용할 땐 dB 만 확인하다 큰 소리에 화자 분석 후 바로 듣기 */
+    var alwaysOnVoice: Boolean
+        get() = p.getBoolean("always_on_voice", false)
+        set(v) { p.edit().putBoolean("always_on_voice", v).apply(); bump() }
+
+    /** 1.0.41 — 상시 대기 감지 감도 (dB · 기본 52, 30~85) */
+    var wakeDbThreshold: Int
+        get() = clampWakeDb(p.getInt("wake_db_threshold", WAKE_DB_DEFAULT))
+        set(v) { p.edit().putInt("wake_db_threshold", clampWakeDb(v)).apply(); bump() }
+
     // ───────── 화면 글씨 크기 ─────────
 
     /**
@@ -546,6 +572,27 @@ class Settings(context: Context) {
     companion object {
         /** 1.0.35 — 대화형 이미지 만들기 기본 비율과 컴팩트 비율 칩 */
         const val IMAGE_RATIO_DEFAULT = "1:1"
+
+        /** 1.0.41 — 기기 TTS 목소리 프리셋 */
+        const val SYSTEM_TTS_VOICE_AUTO = ""
+        const val SYSTEM_TTS_VOICE_MALE = "male_tone"
+        const val SYSTEM_TTS_VOICE_FEMALE = "female_tone"
+
+        fun cleanSystemTtsVoice(v: String?): String {
+            val t = v?.trim().orEmpty()
+            return when {
+                t.isEmpty() -> SYSTEM_TTS_VOICE_AUTO
+                t == SYSTEM_TTS_VOICE_MALE || t == SYSTEM_TTS_VOICE_FEMALE -> t
+                else -> t.take(120)
+            }
+        }
+
+        /** 1.0.41 — 상시 마이크 대기 감지 dB (기본 52 · 30~85) */
+        const val WAKE_DB_DEFAULT = 52
+        const val WAKE_DB_MIN = 30
+        const val WAKE_DB_MAX = 85
+        fun clampWakeDb(v: Int): Int = v.coerceIn(WAKE_DB_MIN, WAKE_DB_MAX)
+
 
         /** 1.0.36 — 분야별 스마트 모델 자동 배정 (기본 켜짐) */
         const val SMART_ROUTING_DEFAULT = true

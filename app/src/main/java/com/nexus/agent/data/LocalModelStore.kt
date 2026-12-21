@@ -256,20 +256,29 @@ class LocalModelStore(context: Context) {
         const val STATUS_CANCELLED = "cancelled"
 
         /**
-         * 추천 경량 오픈 모델 카탈로그.
-         * Hugging Face `litert-community` 의 MediaPipe LLM Inference 호환 `.task` 모델 중
-         * 로그인 없이 바로 내려받히는 것(HTTP 200 확인)만 직접 다운로드로 넣었고,
-         * Gemma 처럼 라이선스 동의(로그인)가 필요한 모델은 공식 페이지 링크로 안내한다.
+         * 추천 오픈 모델 카탈로그 (1.0.41 — 기본 추천을 Gemma 4 E2B 로).
+         * 1순위 추천은 Hugging Face `litert-community/gemma-4-E2B-it-litert-lm` 의 공개 Gemma 4 E2B
+         * (`gemma-4-E2B-it.litertlm`, Apache-2.0, 로그인 없이 다운로드 · HTTP 206 확인, 약 2.3GB).
+         * 태블릿 용량이 적을 때를 대비해 Qwen2.5 0.5B / 1.5B / SmolLM 135M 을 대안으로 함께 두고,
+         * 라이선스 동의가 필요한 Gemma 3 1B 는 공식 페이지 링크로 안내한다.
          */
         val CATALOG: List<LocalModelPreset> = listOf(
+            LocalModelPreset(
+                id = "gemma-4-e2b",
+                label = "Gemma 4 E2B IT (litertlm)",
+                fileName = "gemma-4-E2B-it.litertlm",
+                url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+                sizeMb = 2367,
+                note = "추천 · Google 공식 Gemma 4 E2B (Apache-2.0) · 한국어·대화 품질 좋음 · 약 2.3GB · Wi‑Fi 에서 받으세요",
+                recommended = true,
+            ),
             LocalModelPreset(
                 id = "qwen25_05b",
                 label = "Qwen2.5 0.5B Instruct (Q8)",
                 fileName = "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
                 url = "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
                 sizeMb = 547,
-                note = "추천 · 가볍고 빠름 · 한국어 대화 가능 · RAM 약 1GB · 547MB",
-                recommended = true,
+                note = "용량 적은 대안 · 가볍고 빠름 · 한국어 대화 가능 · RAM 약 1GB · 547MB",
             ),
             LocalModelPreset(
                 id = "qwen25_15b",
@@ -300,6 +309,9 @@ class LocalModelStore(context: Context) {
         )
 
         fun presetById(id: String): LocalModelPreset? = CATALOG.firstOrNull { it.id == id }
+
+        /** 1.0.41 — 카탈로그 별칭 (PRESETS.first() 가 기본 추천 모델) */
+        val PRESETS: List<LocalModelPreset> get() = CATALOG
 
         /** 지원 확장자인지 (.task / .litertlm / .bin) */
         fun isSupportedFile(fileName: String): Boolean {

@@ -32,6 +32,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -61,8 +62,10 @@ import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.data.Settings as AgentSettings
 import com.nexus.agent.data.StepLog
+import com.nexus.agent.voice.AlwaysOnVoiceService
 import com.nexus.agent.voice.FishTuning
 import com.nexus.agent.voice.FishVoice
+import com.nexus.agent.voice.SystemVoiceTuning
 import com.nexus.agent.voice.TypecastTuning
 import com.nexus.agent.voice.TypecastVoice
 import kotlinx.coroutines.Dispatchers
@@ -335,6 +338,24 @@ fun SettingsScreen(activity: MainActivity) {
     var fishDialog by remember { mutableStateOf(false) }
     var fishErr by remember { mutableStateOf("") }
     var fishLoading by remember { mutableStateOf(false) }
+    // 1.0.41 — 기기 기본 목소리(인터넷 없을 때) · 얼굴인식 잠금 · 상시 마이크 대기(내 목소리 등록)
+    val systemVoices by app.speaker.systemVoices.collectAsState()
+    var ttsVoiceDraft by remember { mutableStateOf(s.systemTtsVoice) }
+    var ttsVoiceSaved by remember { mutableStateOf(false) }
+    var bioDraft by remember { mutableStateOf(s.biometricLock) }
+    var bioSaved by remember { mutableStateOf(false) }
+    val voiceProfile by app.voiceProfile.profile.collectAsState()
+    val enrolling by app.voiceProfile.enrolling.collectAsState()
+    val enrollProgress by app.voiceProfile.progress.collectAsState()
+    val enrollErr by app.voiceProfile.lastError.collectAsState()
+    var alwaysOnDraft by remember { mutableStateOf(s.alwaysOnVoice) }
+    var wakeDbDraft by remember { mutableFloatStateOf(s.wakeDbThreshold.toFloat()) }
+    var alwaysSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(ttsVoiceSaved) { if (ttsVoiceSaved) { delay(2400); ttsVoiceSaved = false } }
+    LaunchedEffect(bioSaved) { if (bioSaved) { delay(2400); bioSaved = false } }
+    LaunchedEffect(alwaysSaved) { if (alwaysSaved) { delay(2400); alwaysSaved = false } }
+    // 기기 TTS 를 미리 깨워 설치된 한국어 음성 목록을 불러온다
+    LaunchedEffect(Unit) { runCatching { app.speaker.primeSystemTts() } }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("성격·음성·동작", "에이전트 이름, 성격·말투, 움직이는 방식과 목소리")
@@ -412,6 +433,139 @@ fun SettingsScreen(activity: MainActivity) {
                 Text("미리 듣기")
             }
             if (ttsErr.isNotBlank()) Text(ttsErr, color = NexusColors.Amber, fontSize = 12.sp)
+        }
+
+        // 1.0.41 — 기기 기본 목소리(인터넷 없을 때): 남성/여성 톤 또는 설치된 한국어 음성 선택
+        SectionCard(
+            "기기 기본 목소리 (인터넷 없을 때)",
+            "인터넷이 없거나 클라우드 TTS 가 실패해 기기 TTS 로 읽을 때 쓰는 목소리예요. 실제 남성 음성이 기기에 없으면 피치 0.78 로 남성 톤을 만듭니다."
+        ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    SystemVoiceTuning.AUTO to "자동 (기기 기본)",
+                    SystemVoiceTuning.MALE to "남성 톤",
+                    SystemVoiceTuning.FEMALE to "여성 톤",
+                ).forEach { (key, label) ->
+                    FilterChip(selected = ttsVoiceDraft == key, onClick = { ttsVoiceDraft = key }, label = { Text(label) })
+                }
+            }
+            if (systemVoices.isNotEmpty()) {
+                Text(
+                    "기기에 설치된 한국어 음성 ${systemVoices.size}개 · 실제 음성을 고르면 그 목소리로 읽어요",
+                    fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    systemVoices.take(8).forEach { name ->
+                        FilterChip(
+                            selected = ttsVoiceDraft == name, onClick = { ttsVoiceDraft = name },
+                            label = { Text(name.take(24), fontSize = 11.5.sp) },
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    "한국어 음성 목록을 읽는 중이에요… (기기 TTS 엔진에 따라 목록이 비어 있을 수 있어요)",
+                    fontSize = 12.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    s.systemTtsVoice = ttsVoiceDraft
+                    ttsVoiceSaved = true
+                    activity.toast("저장됐어요")
+                    runCatching { app.speaker.primeSystemTts() }
+                    app.speaker.say("안녕하세요. 지금 선택한 기기 목소리로 읽고 있어요.")
+                }) { Text("저장") }
+                OutlinedButton(onClick = { app.speaker.say("안녕하세요. 지금 선택한 기기 목소리로 읽고 있어요.") }) { Text("미리 듣기") }
+                if (ttsVoiceSaved) Badge("저장됐어요", NexusColors.Green)
+            }
+            Text(
+                "지금 설정: ${SystemVoiceTuning.label(s.systemTtsVoice)}",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        // 1.0.41 — 얼굴인식 · 생체인증 앱 잠금
+        SectionCard(
+            "앱 잠금 (얼굴인식 · 생체인증)",
+            "켜 두면 앱을 새로 열거나 백그라운드에서 돌아올 때 얼굴인식·생체인증(또는 기기 화면 잠금)으로 잠금을 풉니다."
+        ) {
+            val bioAvailable = remember { runCatching { BiometricLock.canAuthenticate(activity) }.getOrDefault(false) }
+            ToggleRow(
+                "앱 잠금 사용",
+                if (bioAvailable) "이 기기에서 생체인증·화면 잠금을 쓸 수 있어요" else BiometricLock.UNAVAILABLE_MESSAGE,
+                bioDraft,
+            ) { bioDraft = it }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    s.biometricLock = bioDraft
+                    bioSaved = true
+                    activity.toast("저장됐어요")
+                }) { Text("저장") }
+                if (bioSaved) Badge("저장됐어요", NexusColors.Green)
+            }
+            Text(
+                "지금 설정: ${if (s.biometricLock) "켜짐 — 앱을 다시 열 때 얼굴인식으로 잠금 해제" else "꺼짐"}",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        // 1.0.41 — 내 목소리 등록(3초) + 상시 마이크 대기(무음 절전모드)
+        SectionCard(
+            "상시 마이크 대기 (무음 절전모드)",
+            "조용할 땐 200ms 간격으로 음압(dB)만 확인해 배터리를 아끼고, 설정 데시벨 이상의 큰 소리가 나면 1.2초를 담아 내 목소리인지 비교한 뒤 바로 듣고 답해요. 켜져 있는 동안 알림 바에 'NOX 상시 대기 중'이 표시됩니다."
+        ) {
+            if (voiceProfile != null) {
+                Badge("내 목소리 등록됨 · 평균 피치 ${String.format(Locale.US, "%.0f", voiceProfile!!.avgPitchHz)}Hz", NexusColors.Green)
+            } else {
+                Badge("내 목소리 미등록 — 누구 목소리든 큰 소리면 반응해요", NexusColors.Amber)
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !enrolling, onClick = {
+                    if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        activity.permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    } else {
+                        scope.launch {
+                            val ok = app.voiceProfile.enroll(3)
+                            activity.toast(if (ok) "내 목소리를 등록했어요" else app.voiceProfile.lastError.value.ifBlank { "등록에 실패했어요" })
+                        }
+                    }
+                }) { Text(if (enrolling) "녹음 중… ${(enrollProgress * 100).toInt()}%" else "내 목소리 등록 (3초 녹음)") }
+                if (voiceProfile != null) OutlinedButton(enabled = !enrolling, onClick = {
+                    app.voiceProfile.clear()
+                    activity.toast("등록한 목소리를 삭제했어요")
+                }) { Text("삭제") }
+            }
+            if (enrolling) LinearProgressIndicator(progress = { enrollProgress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            if (enrollErr.isNotBlank()) Text(enrollErr, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            Spacer(Modifier.height(8.dp))
+            ToggleRow("상시 마이크 대기 사용", "끄면 서비스가 바로 종료돼요", alwaysOnDraft) { alwaysOnDraft = it }
+            Text("감지 감도: ${wakeDbDraft.toInt()} dB (낮을수록 작은 소리에도 반응 · 기본 ${AgentSettings.WAKE_DB_DEFAULT})", fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            Slider(
+                value = wakeDbDraft,
+                onValueChange = { v -> wakeDbDraft = v.toInt().coerceIn(AgentSettings.WAKE_DB_MIN, AgentSettings.WAKE_DB_MAX).toFloat() },
+                valueRange = AgentSettings.WAKE_DB_MIN.toFloat()..AgentSettings.WAKE_DB_MAX.toFloat(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    val micGranted = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (alwaysOnDraft && !micGranted) {
+                        activity.permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
+                        activity.toast("마이크 권한을 허용한 뒤 다시 [저장]을 눌러 주세요")
+                        return@Button
+                    }
+                    s.wakeDbThreshold = wakeDbDraft.toInt()
+                    s.alwaysOnVoice = alwaysOnDraft
+                    runCatching { AlwaysOnVoiceService.sync(activity) }
+                    alwaysSaved = true
+                    activity.toast("저장됐어요")
+                }) { Text("저장") }
+                if (alwaysSaved) Badge("저장됐어요", NexusColors.Green)
+            }
+            Text(
+                "지금 설정: ${if (s.alwaysOnVoice) "켜짐 · ${s.wakeDbThreshold}dB 이상에서 반응" else "꺼짐"}",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
         }
 
         SectionCard(

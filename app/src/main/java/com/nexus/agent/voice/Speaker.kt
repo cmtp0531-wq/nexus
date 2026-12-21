@@ -443,6 +443,56 @@ object VoiceTuning {
 }
 
 /**
+ * 1.0.41 — 기기 기본 TTS 목소리(인터넷이 없을 때) 선택 로직 (순수 Kotlin · 단위 테스트 대상).
+ *  - "" 자동 / "male_tone" 남성 톤 / "female_tone" 여성 톤 / 또는 설치된 한국어 voice 실제 이름
+ *  - 실제 남성 음성이 기기에 없으면 pitch 0.78 로 자연스러운 남성 톤을 만든다
+ */
+object SystemVoiceTuning {
+    const val AUTO = ""
+    const val MALE = "male_tone"
+    const val FEMALE = "female_tone"
+    const val MALE_PITCH = 0.78f
+    const val FEMALE_PITCH = 1.05f
+    const val AUTO_PITCH = 1.0f
+
+    data class Pick(val voiceName: String = "", val pitch: Float = AUTO_PITCH)
+
+    /** 목소리 이름에서 성별 힌트 추정 ("female" 안의 "male" 을 먼저 걸러낸다) */
+    fun genderOf(voiceName: String): String {
+        val n = voiceName.lowercase()
+        if (n.contains("female") || n.contains("woman") || n.contains("여")) return FEMALE
+        if (n.contains("male") || n.contains("man") || n.contains("남")) return MALE
+        return ""
+    }
+
+    /** 설정값과 기기에 설치된 한국어 voice 목록으로 실제 voice 이름과 pitch 를 정한다. */
+    fun resolve(setting: String?, installedKoreanVoices: List<String>): Pick {
+        val voices = installedKoreanVoices.filter { it.isNotBlank() }.distinct()
+        val s = setting?.trim().orEmpty()
+        return when {
+            s.isEmpty() -> Pick("", AUTO_PITCH)
+            s == MALE -> {
+                val male = voices.firstOrNull { genderOf(it) == MALE }
+                if (male != null) Pick(male, AUTO_PITCH) else Pick("", MALE_PITCH)
+            }
+            s == FEMALE -> {
+                val female = voices.firstOrNull { genderOf(it) == FEMALE }
+                if (female != null) Pick(female, AUTO_PITCH) else Pick("", FEMALE_PITCH)
+            }
+            voices.contains(s) -> Pick(s, AUTO_PITCH)
+            else -> Pick("", AUTO_PITCH)
+        }
+    }
+
+    fun label(setting: String?): String = when (val s = setting?.trim().orEmpty()) {
+        "" -> "자동 (기기 기본)"
+        MALE -> "남성 톤"
+        FEMALE -> "여성 톤"
+        else -> s
+    }
+}
+
+/**
  * 음성 출력.
  *  - 기본: 기기 내장 TTS (무료, 오프라인 가능)
  *  - 선택: ElevenLabs / Typecast (설정에서 키·Voice ID·모델 입력). 실패하면 자동으로 기기 TTS 로 이어서 읽는다.
@@ -476,6 +526,10 @@ class Speaker(private val app: NexusApp) {
 
     private val _lastError = MutableStateFlow("")
     val lastError: StateFlow<String> = _lastError
+
+    /** 1.0.41 — 기기에 설치된 한국어 TTS voice 이름 목록 (설정 화면 선택 피커용) */
+    private val _systemVoices = MutableStateFlow<List<String>>(emptyList())
+    val systemVoices: StateFlow<List<String>> = _systemVoices
 
     fun requestListen() { _listen.tryEmit(Unit) }
 
@@ -532,9 +586,44 @@ class Speaker(private val app: NexusApp) {
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) { finished(utteranceId) }
                 })
+                // 1.0.41 — 초기화되면 한국어 음성 목록을 스캔하고 저장된 기본 목소리(남/여 톤·실제 voice)를 적용한다
+                scanSystemVoices()
+                applySystemVoice()
                 val copy = pending.toList(); pending.clear()
                 copy.forEach { (t, cb) -> speakSystem(t, cb) }
             }
+        }
+    }
+
+    /** 1.0.41 — 설정 화면이 열릴 때 기기 TTS 를 미리 초기화해 한국어 voice 목록을 노출한다 */
+    fun primeSystemTts() {
+        ensureTts()
+        if (ttsReady) main.post { scanSystemVoices(); applySystemVoice() }
+    }
+
+    /** 1.0.41 — 기기에 설치된 한국어(ko) voice 이름을 스캔해 노출한다 */
+    private fun scanSystemVoices() {
+        val t = tts ?: return
+        val names = runCatching {
+            t.voices.orEmpty()
+                .filter { it.locale.language.equals("ko", ignoreCase = true) }
+                .map { it.name }
+                .filter { it.isNotBlank() }
+                .sorted()
+        }.getOrDefault(emptyList())
+        _systemVoices.value = names
+    }
+
+    /** 1.0.41 — 저장된 기기 기본 목소리 설정을 실제 voice 와 pitch 로 적용한다 */
+    private fun applySystemVoice() {
+        val t = tts ?: return
+        val pick = SystemVoiceTuning.resolve(app.settings.systemTtsVoice, _systemVoices.value)
+        runCatching {
+            if (pick.voiceName.isNotBlank()) {
+                val chosen = t.voices?.firstOrNull { it.name == pick.voiceName }
+                if (chosen != null) t.voice = chosen
+            }
+            t.setPitch(pick.pitch)
         }
     }
 
@@ -622,6 +711,9 @@ class Speaker(private val app: NexusApp) {
         val id = "nexus_${seq++}"
         val lastId = "${id}_${sub.lastIndex}"
         onDone?.let { callbacks[lastId] = it }
+        // 1.0.41 — 기기 기본 목소리(남성/여성 톤·실제 voice) 적용
+        if (_systemVoices.value.isEmpty()) scanSystemVoices()
+        applySystemVoice()
         tts?.setSpeechRate(app.settings.speechRate)
         queued = sub.size
         sub.forEachIndexed { idx, piece ->

@@ -298,6 +298,8 @@ class FirebaseSync(private val app: NexusApp) {
         uploadJob = ui.launch {
             delay(1200)
             if (applyingRemote) return@launch
+            // 1.0.41 — 오프라인일 때는 동기화 실패를 내지 않고 조용히 건너뛴다 (인터넷이 돌아오면 다음에 올린다)
+            if (!runCatching { app.router.isOnline() }.getOrDefault(true)) return@launch
             runCatching { pushSettings(localSnapshot()) }.onFailure { _syncStatus.value = "동기화 실패: ${it.message?.take(120)}" }
         }
     }

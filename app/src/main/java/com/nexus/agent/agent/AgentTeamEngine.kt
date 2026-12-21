@@ -1,7 +1,9 @@
 package com.nexus.agent.agent
 
 import com.nexus.agent.NexusApp
+import com.nexus.agent.ai.ChainItem
 import com.nexus.agent.ai.LlmRequest
+import com.nexus.agent.ai.ModelSkills
 import com.nexus.agent.ai.TaskDomain
 import com.nexus.agent.ai.cleanModelText
 import com.nexus.agent.ui.MessagePart
@@ -101,7 +103,12 @@ data class TeamMessage(
     val time: Long = System.currentTimeMillis(),
     val artifact: TeamArtifact? = null,
     val sources: List<WebSource> = emptyList(),
+    /** 1.0.41 — 이 메시지를 실제로 만든 AI 모델 이름 (예: "Gemini Flash (최신) · Google Gemini") */
+    val model: String = "",
 )
+
+/** 1.0.41 — 역할별 모델 호출 결과: 응답 글 + 실제 응답한 모델 표시 이름 */
+data class TeamLlmReply(val text: String, val modelLabel: String = "")
 
 enum class TeamStatus(val label: String) {
     RUNNING("협업 중"),
@@ -210,11 +217,13 @@ object TeamFlow {
         val out = mutableListOf<ChatItem>()
         session.messages.forEach { m ->
             val tag = if (m.toRole.isNotBlank() && m.toRole != BROADCAST && m.toRole != FINAL_TARGET) "${m.fromRole} → @${m.toRole}" else m.fromRole
+            // 1.0.41 — 말풍선 모델 줄에 역할 태그와 실제 응답 모델명을 함께 남긴다
+            val modelTag = listOf(tag, m.model).filter { it.isNotBlank() }.joinToString(" · ")
             when (m.kind) {
                 TeamMsgKind.USER -> out += ChatItem(Role.USER, m.content, time = m.time)
                 TeamMsgKind.STATUS, TeamMsgKind.ERROR -> out += ChatItem(Role.SYSTEM, m.content, time = m.time)
-                TeamMsgKind.FINAL -> out += ChatItem(Role.NEXUS, m.content, time = m.time, model = tag, sources = m.sources)
-                else -> out += ChatItem(Role.NEXUS, "[$tag] ${m.content}", time = m.time, sources = m.sources)
+                TeamMsgKind.FINAL -> out += ChatItem(Role.NEXUS, m.content, time = m.time, model = modelTag, sources = m.sources)
+                else -> out += ChatItem(Role.NEXUS, "[$tag] ${m.content}", time = m.time, model = modelTag, sources = m.sources)
             }
         }
         return out
@@ -476,6 +485,7 @@ object TeamFlow {
                         put("kind", m.kind.name)
                         put("round", m.round)
                         put("time", m.time)
+                        if (m.model.isNotBlank()) put("model", m.model)
                         m.artifact?.let { a ->
                             put("artifact", JSONObject().apply {
                                 put("name", a.name); put("lang", a.lang); put("code", a.code.take(12000))
@@ -543,6 +553,7 @@ object TeamFlow {
                         time = m.optLong("time"),
                         artifact = artifact,
                         sources = sources,
+                        model = m.optString("model"),
                     )
                 }
             }
@@ -565,6 +576,50 @@ object TeamFlow {
 
 // ─────────────────────────── 실행 엔진 ───────────────────────────
 
+/**
+ * 1.0.41 — 자동화 협업실 역할별 모델 분산 배정 (순수 로직).
+ *
+ * 모든 역할이 같은 1순위 모델(Gemini) 하나만 쓰던 문제를 고쳐,
+ *  - 역할 분야(기획→LEARNING · 조사→FAST · 작성/개발→WRITING/CODING · 비평→CRITIC) 점수가 높은 모델부터 고르되
+ *  - 아직 안 쓴 제공업체 → 아직 안 쓴 모델 → 순환 순으로 서로 다른 AI 를 배정한다
+ *  - CRITIC(비평가)은 CREATOR(작성자)와 반드시 다른 모델(가능하면 다른 제공업체)을 쓴다
+ */
+object TeamRoleModels {
+    fun assign(roles: List<TeamRole>, usable: List<ChainItem>, preset: TeamPreset): Map<String, ChainItem> =
+        assign(roles, usable) { kind -> TeamFlow.domainFor(kind, preset) }
+
+    fun assign(roles: List<TeamRole>, usable: List<ChainItem>, domainFor: (TeamRoleKind) -> TaskDomain): Map<String, ChainItem> {
+        if (roles.isEmpty() || usable.isEmpty()) return emptyMap()
+        val usedProviders = mutableSetOf<String>()
+        val usedKeys = mutableSetOf<String>()
+        val out = LinkedHashMap<String, ChainItem>()
+        var creatorModel: ChainItem? = null
+        roles.forEachIndexed { index, role ->
+            val domain = domainFor(role.kind)
+            val ordered = usable.sortedByDescending { ModelSkills.profile(it.providerId, it.modelId).score(domain) }
+            val candidate = when (role.kind) {
+                TeamRoleKind.CRITIC -> {
+                    val creator = creatorModel
+                    // 1) 아직 안 쓴 모델이면서 작성자와 다른 제공업체 → 2) 아직 안 쓴 모델 → 3) 작성자와 다른 제공업체 → 4) 작성자와 다른 모델
+                    ordered.firstOrNull { it.key !in usedKeys && (creator == null || (it.key != creator.key && it.providerId != creator.providerId)) }
+                        ?: ordered.firstOrNull { it.key !in usedKeys && (creator == null || it.key != creator.key) }
+                        ?: ordered.firstOrNull { creator == null || (it.key != creator.key && it.providerId != creator.providerId) }
+                        ?: ordered.firstOrNull { creator == null || it.key != creator.key }
+                        ?: ordered.first()
+                }
+                else -> ordered.firstOrNull { it.providerId !in usedProviders }
+                    ?: ordered.firstOrNull { it.key !in usedKeys }
+                    ?: ordered[index % ordered.size]
+            }
+            out[role.id] = candidate
+            usedProviders += candidate.providerId
+            usedKeys += candidate.key
+            if (role.kind == TeamRoleKind.CREATOR) creatorModel = candidate
+        }
+        return out
+    }
+}
+
 class AgentTeamEngine(
     private val llm: suspend (system: String, user: String, maxTokens: Int) -> String,
     private val search: suspend (query: String) -> List<WebSource>,
@@ -574,6 +629,10 @@ class AgentTeamEngine(
     private val clock: () -> Long = { System.currentTimeMillis() },
     /** 1.0.36 — 역할 분야별 강점 모델 호출 (없으면 [llm] 사용) */
     private val llmForDomain: (suspend (TaskDomain, String, String, Int) -> String)? = null,
+    /** 1.0.41 — 역할별 배정 모델([prefer]) 로 호출하고 실제 응답 모델명까지 돌려준다 */
+    private val llmForRole: (suspend (TaskDomain, String?, String, String, Int) -> TeamLlmReply)? = null,
+    /** 1.0.41 — 지금 사용 가능한 모델 목록 (역할별로 서로 다른 AI 배정) */
+    private val candidatesFor: ((TaskDomain) -> List<ChainItem>)? = null,
     /** 1.0.36 — 자동화 대화를 같은 대화 목록(ChatSessionStore)에 동기화하는 콜백. 반환값은 저장된 ChatSession id */
     private val historySync: ((TeamSession, Long?) -> Long)? = null,
 ) {
@@ -585,6 +644,8 @@ class AgentTeamEngine(
         scope = app.appScope,
         storage = TeamFileStorage(File(app.filesDir, "nexus_team_sessions.json")),
         llmForDomain = { domain, system, user, maxTokens -> appTeamLlm(app, system, user, maxTokens, domain) },
+        llmForRole = { domain, prefer, system, user, maxTokens -> appTeamLlmForRole(app, domain, prefer, system, user, maxTokens) },
+        candidatesFor = { domain -> app.router.candidates(domain) },
         historySync = { session, existingId -> appTeamHistorySync(app, session, existingId) },
     )
 
@@ -649,6 +710,7 @@ class AgentTeamEngine(
         round: Int,
         artifact: TeamArtifact? = null,
         sources: List<WebSource> = emptyList(),
+        model: String = "",
     ): TeamMessage {
         val msg = TeamMessage(
             id = msgIds.getAndIncrement(),
@@ -661,6 +723,7 @@ class AgentTeamEngine(
             time = clock(),
             artifact = artifact,
             sources = sources,
+            model = model.trim(),
         )
         updateSession { it.copy(messages = (it.messages + msg).takeLast(300)) }
         return msg
@@ -690,9 +753,16 @@ class AgentTeamEngine(
         currentCoroutineContext().ensureActive()
     }
 
-    private suspend fun safeLlm(domain: TaskDomain, system: String, user: String, maxTokens: Int): String? = try {
-        val raw = llmForDomain?.invoke(domain, system, user, maxTokens) ?: llm(system, user, maxTokens)
-        cleanModelText(raw).takeIf { it.isNotBlank() }
+    private suspend fun safeLlm(domain: TaskDomain, system: String, user: String, maxTokens: Int, prefer: String? = null): TeamLlmReply? = try {
+        if (llmForRole != null) {
+            val reply = llmForRole.invoke(domain, prefer, system, user, maxTokens)
+            val clean = cleanModelText(reply.text)
+            if (clean.isNotBlank()) TeamLlmReply(clean, reply.modelLabel) else null
+        } else {
+            val raw = llmForDomain?.invoke(domain, system, user, maxTokens) ?: llm(system, user, maxTokens)
+            val clean = cleanModelText(raw)
+            if (clean.isNotBlank()) TeamLlmReply(clean, "") else null
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -818,11 +888,14 @@ class AgentTeamEngine(
             // ── 1단계: 역할 분담 (Plan) ──
             if (plan == null) {
                 setProgress("총괄 기획자", "역할을 나누는 중…")
-                val raw = safeLlm(TeamFlow.domainFor(TeamRoleKind.PLANNER, initial.preset), TeamFlow.PLAN_SYSTEM, TeamFlow.planUser(goal, initial.preset, currentInputs()), 1500)
-                plan = if (raw != null) TeamFlow.parsePlan(raw, goal, initial.preset) else TeamFlow.defaultPlan(goal, initial.preset)
+                // 1.0.41 — 기획 단계부터 역할별 분산 배정 모델(기획자 전용)을 쓴다
+                val planAssignment = TeamRoleModels.assign(TeamFlow.defaultRoles(initial.preset), usableModels(), initial.preset)
+                val planPrefer = planAssignment[TeamFlow.defaultRoles(initial.preset).first().id]?.key
+                val raw = safeLlm(TeamFlow.domainFor(TeamRoleKind.PLANNER, initial.preset), TeamFlow.PLAN_SYSTEM, TeamFlow.planUser(goal, initial.preset, currentInputs()), 1500, prefer = planPrefer)
+                plan = if (raw != null) TeamFlow.parsePlan(raw.text, goal, initial.preset) else TeamFlow.defaultPlan(goal, initial.preset)
                 updateSession { it.copy(plan = plan) }
                 val planner = plan.roles.first { it.kind == TeamRoleKind.PLANNER }
-                postMsg(planner.name, planner.kind, TeamFlow.BROADCAST, TeamFlow.planSummary(plan), TeamMsgKind.PLAN, round = 0)
+                postMsg(planner.name, planner.kind, TeamFlow.BROADCAST, TeamFlow.planSummary(plan), TeamMsgKind.PLAN, round = 0, model = raw?.modelLabel.orEmpty())
                 if (plan.directive.isNotBlank()) {
                     postMsg(planner.name, planner.kind, TeamFlow.BROADCAST, plan.directive, TeamMsgKind.DIRECTIVE, round = 1)
                 }
@@ -834,6 +907,8 @@ class AgentTeamEngine(
             val researchers = p.roles.filter { it.kind == TeamRoleKind.RESEARCHER }
             val creators = p.roles.filter { it.kind == TeamRoleKind.CREATOR }
             val critics = p.roles.filter { it.kind == TeamRoleKind.CRITIC }
+            // 1.0.41 — 역할마다 서로 다른 AI 모델을 배정한다 (특히 CREATOR 와 CRITIC 은 다른 제공업체/모델)
+            val assignments = TeamRoleModels.assign(p.roles, usableModels(), p.preset)
 
             var round = if (followUp == null) 1 else ((initial.messages.maxOfOrNull { it.round } ?: 1) + 1)
             val baseRound = if (followUp == null) 1 else (initial.messages.maxOfOrNull { it.round } ?: 1) + 1
@@ -847,7 +922,7 @@ class AgentTeamEngine(
                 if (researchers.isNotEmpty()) {
                     for (r in researchers) {
                         checkActive()
-                        runResearch(r, p, creators, round)
+                        runResearch(r, p, creators, round, assignments[r.id]?.key)
                     }
                 }
                 if (creators.isEmpty()) {
@@ -856,13 +931,13 @@ class AgentTeamEngine(
                 val drafts = mutableListOf<TeamMessage>()
                 for (c in creators) {
                     checkActive()
-                    runCreator(c, p, planner, critics.firstOrNull(), round, revision = false)?.let { drafts += it }
+                    runCreator(c, p, planner, critics.firstOrNull(), round, revision = false, prefer = assignments[c.id]?.key)?.let { drafts += it }
                 }
                 if (critics.isNotEmpty() && drafts.isNotEmpty()) {
                     val target = leadCreator ?: planner
                     for (k in critics) {
                         checkActive()
-                        runCritic(k, p, target, round, drafts)
+                        runCritic(k, p, target, round, drafts, prefer = assignments[k.id]?.key)
                     }
                 }
             } else {
@@ -870,7 +945,7 @@ class AgentTeamEngine(
                 if (researchers.isNotEmpty() && currentInputs().any { TeamFlow.needsFreshResearch(it) }) {
                     for (r in researchers) {
                         checkActive()
-                        runResearch(r, p, creators, round)
+                        runResearch(r, p, creators, round, assignments[r.id]?.key)
                     }
                 }
             }
@@ -883,13 +958,13 @@ class AgentTeamEngine(
                 guard++
                 checkActive()
                 round = if (followUp == null) baseRound + guard else baseRound + guard - 1
-                runCreator(leadCreator, p, planner, critics.firstOrNull(), round, revision = true)
+                runCreator(leadCreator, p, planner, critics.firstOrNull(), round, revision = true, prefer = assignments[leadCreator.id]?.key)
                 if (pendingInputs.isEmpty()) break
             }
 
             // ── 3단계: 최종 종합 (기획자) ──
             checkActive()
-            runFinal(planner, p, round)
+            runFinal(planner, p, round, prefer = assignments[planner.id]?.key)
 
             // 최종 호출 도중에 사용자 지시가 들어왔으면 한 번 더 반영
             var tail = 0
@@ -897,8 +972,8 @@ class AgentTeamEngine(
                 tail++
                 checkActive()
                 round++
-                if (leadCreator != null) runCreator(leadCreator, p, planner, critics.firstOrNull(), round, revision = true)
-                runFinal(planner, p, round)
+                if (leadCreator != null) runCreator(leadCreator, p, planner, critics.firstOrNull(), round, revision = true, prefer = assignments[leadCreator.id]?.key)
+                runFinal(planner, p, round, prefer = assignments[planner.id]?.key)
             }
             finalStatus = TeamStatus.DONE
         } catch (e: CancellationException) {
@@ -929,11 +1004,14 @@ class AgentTeamEngine(
         }
     }
 
-    private suspend fun runResearch(role: TeamRole, plan: TeamPlan, creators: List<TeamRole>, round: Int) {
+    private fun usableModels(): List<ChainItem> =
+        runCatching { candidatesFor?.invoke(TaskDomain.GENERAL) }.getOrNull().orEmpty()
+
+    private suspend fun runResearch(role: TeamRole, plan: TeamPlan, creators: List<TeamRole>, round: Int, prefer: String? = null) {
         takeNewInputs()
         setProgress(role.name, "웹에서 자료를 찾는 중…")
-        val qRaw = safeLlm(TaskDomain.FAST, TeamFlow.SEARCH_QUERY_SYSTEM, TeamFlow.researchQueryUser(plan.goal, role, currentInputs()), 120)
-        val query = TeamFlow.cleanQuery(qRaw) ?: plan.goal.take(80)
+        val qRaw = safeLlm(TaskDomain.FAST, TeamFlow.SEARCH_QUERY_SYSTEM, TeamFlow.researchQueryUser(plan.goal, role, currentInputs()), 120, prefer = prefer)
+        val query = TeamFlow.cleanQuery(qRaw?.text) ?: plan.goal.take(80)
         val hits = try {
             search(query)
         } catch (e: CancellationException) {
@@ -952,15 +1030,16 @@ class AgentTeamEngine(
             TeamFlow.RESEARCH_SYSTEM,
             TeamFlow.researchUser(plan.goal, role, hits, pages, prior, currentInputs()),
             2500,
+            prefer = prefer,
         )
         checkActive()
         val target = creators.firstOrNull()?.name ?: TeamFlow.BROADCAST
-        val content = notes ?: if (hits.isEmpty()) {
+        val content = notes?.text ?: if (hits.isEmpty()) {
             "검색 결과를 찾지 못했어요 (검색어: $query). 다른 각도로 다시 찾아볼게요."
         } else {
             "검색 결과 ${hits.size}건을 찾았어요. " + hits.take(5).joinToString(", ") { it.title }
         }
-        postMsg(role.name, role.kind, target, content, TeamMsgKind.RESEARCH, round, sources = hits)
+        postMsg(role.name, role.kind, target, content, TeamMsgKind.RESEARCH, round, sources = hits, model = notes?.modelLabel.orEmpty())
     }
 
     private suspend fun runCreator(
@@ -970,6 +1049,7 @@ class AgentTeamEngine(
         critic: TeamRole?,
         round: Int,
         revision: Boolean,
+        prefer: String? = null,
     ): TeamMessage? {
         takeNewInputs()
         setProgress(role.name, if (revision) "피드백을 반영해 다듬는 중…" else "초안을 작성하는 중…")
@@ -985,6 +1065,7 @@ class AgentTeamEngine(
             TeamFlow.creatorSystem(role),
             TeamFlow.creatorUser(plan.goal, role, plan, transcript, research, feedback, previous, currentInputs(), revision),
             8192,
+            prefer = prefer,
         )
         checkActive()
         if (draft == null) {
@@ -992,39 +1073,39 @@ class AgentTeamEngine(
             return null
         }
         val existing = cur.messages.mapNotNull { it.artifact?.name }
-        val artifact = TeamFlow.extractArtifact(draft, existing)
+        val artifact = TeamFlow.extractArtifact(draft.text, existing)
         val kind = if (revision) TeamMsgKind.REVISION else TeamMsgKind.DRAFT
         val to = if (revision) planner.name else (critic?.name ?: planner.name)
-        return postMsg(role.name, role.kind, to, draft, kind, round, artifact = artifact)
+        return postMsg(role.name, role.kind, to, draft.text, kind, round, artifact = artifact, model = draft.modelLabel)
     }
 
-    private suspend fun runCritic(role: TeamRole, plan: TeamPlan, creator: TeamRole, round: Int, drafts: List<TeamMessage>): String? {
+    private suspend fun runCritic(role: TeamRole, plan: TeamPlan, creator: TeamRole, round: Int, drafts: List<TeamMessage>, prefer: String? = null): String? {
         takeNewInputs()
         setProgress(role.name, "초안을 검토하는 중…")
         val draftContext = drafts.joinToString("\n\n") { "[${it.fromRole} 초안]\n${it.content.take(4000)}" }
-        val fb = safeLlm(TeamFlow.domainFor(TeamRoleKind.CRITIC, plan.preset), TeamFlow.CRITIC_SYSTEM, TeamFlow.criticUser(plan.goal, draftContext, currentInputs()), 1500) ?: return null
+        val fb = safeLlm(TeamFlow.domainFor(TeamRoleKind.CRITIC, plan.preset), TeamFlow.CRITIC_SYSTEM, TeamFlow.criticUser(plan.goal, draftContext, currentInputs()), 1500, prefer = prefer) ?: return null
         checkActive()
-        postMsg(role.name, role.kind, creator.name, fb, TeamMsgKind.FEEDBACK, round)
-        return fb
+        postMsg(role.name, role.kind, creator.name, fb.text, TeamMsgKind.FEEDBACK, round, model = fb.modelLabel)
+        return fb.text
     }
 
-    private suspend fun runFinal(planner: TeamRole, plan: TeamPlan, round: Int) {
+    private suspend fun runFinal(planner: TeamRole, plan: TeamPlan, round: Int, prefer: String? = null) {
         takeNewInputs()
         setProgress(planner.name, "최종 결과를 종합하는 중…")
         val cur = _state.value.session ?: return
         val transcript = TeamFlow.transcriptBlock(cur.messages.filter { it.kind != TeamMsgKind.USER }, maxChars = 6000)
-        val finalText = safeLlm(TeamFlow.finalDomain(plan.preset), TeamFlow.FINAL_SYSTEM, TeamFlow.finalUser(plan.goal, plan, transcript, currentInputs()), 8192)
+        val finalReply = safeLlm(TeamFlow.finalDomain(plan.preset), TeamFlow.FINAL_SYSTEM, TeamFlow.finalUser(plan.goal, plan, transcript, currentInputs()), 8192, prefer = prefer)
         checkActive()
         val existing = cur.messages.mapNotNull { it.artifact?.name }
         val lastCreatorMsg = cur.messages.lastOrNull { it.kind == TeamMsgKind.REVISION || it.kind == TeamMsgKind.DRAFT }
-        if (finalText != null) {
-            val artifact = TeamFlow.extractArtifact(finalText, existing) ?: lastCreatorMsg?.artifact
-            postMsg(planner.name, planner.kind, TeamFlow.FINAL_TARGET, finalText, TeamMsgKind.FINAL, round, artifact = artifact)
+        if (finalReply != null) {
+            val artifact = TeamFlow.extractArtifact(finalReply.text, existing) ?: lastCreatorMsg?.artifact
+            postMsg(planner.name, planner.kind, TeamFlow.FINAL_TARGET, finalReply.text, TeamMsgKind.FINAL, round, artifact = artifact, model = finalReply.modelLabel)
         } else if (lastCreatorMsg != null) {
             postMsg(
                 planner.name, planner.kind, TeamFlow.FINAL_TARGET,
                 "팀이 완성한 결과물이에요. (최종 종합 문장은 모델 응답 실패로 생략했어요)\n\n" + lastCreatorMsg.content,
-                TeamMsgKind.FINAL, round, artifact = lastCreatorMsg.artifact,
+                TeamMsgKind.FINAL, round, artifact = lastCreatorMsg.artifact, model = lastCreatorMsg.model,
             )
         } else {
             postMsg(planner.name, planner.kind, TeamFlow.FINAL_TARGET, "최종 결과를 만들지 못했어요. 모델 키·한도를 확인한 뒤 다시 시도해 주세요.", TeamMsgKind.ERROR, round)
@@ -1039,6 +1120,16 @@ private suspend fun appTeamLlm(app: NexusApp, system: String, user: String, maxT
         LlmRequest(system = system, user = user, temperature = 0.5, maxTokens = maxTokens.coerceIn(120, 8192), json = false)
     }
     return cleanModelText(reply.text)
+}
+
+/** 1.0.41 — 역할에 배정된 모델([prefer])로 호출하고 실제 응답 모델명을 함께 돌려준다 */
+private suspend fun appTeamLlmForRole(
+    app: NexusApp, domain: TaskDomain, prefer: String?, system: String, user: String, maxTokens: Int,
+): TeamLlmReply {
+    val reply = app.router.complete(prefer = prefer, attemptTimeoutMs = 90_000L, domain = domain) { _ ->
+        LlmRequest(system = system, user = user, temperature = 0.5, maxTokens = maxTokens.coerceIn(120, 8192), json = false)
+    }
+    return TeamLlmReply(cleanModelText(reply.text), app.catalog.labelFor(reply.item))
 }
 
 /** 1.0.36 — 자동화 세션을 같은 대화 목록(ChatSessionStore)에 mode="team" 으로 동기화한다. */

@@ -376,6 +376,13 @@ private fun TeamMessageRow(m: TeamMessage) {
                 Text("→ @${m.toRole}", color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1)
                 Badge(m.kind.label, kindColor(m.kind))
                 if (m.round > 0) Text("R${m.round}", color = NexusColors.Faint, fontSize = 10.5.sp)
+                // 1.0.41 — 실제 응답한 AI 모델명 표시 (역할마다 다른 모델이 답한다)
+                if (m.model.isNotBlank()) {
+                    Text(
+                        "· ${m.model}", color = NexusColors.Faint, fontSize = 10.5.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
             Column(

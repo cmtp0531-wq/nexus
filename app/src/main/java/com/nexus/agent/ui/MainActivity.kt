@@ -1,10 +1,10 @@
 package com.nexus.agent.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -58,10 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
 import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
 import com.nexus.agent.data.ChatSession
+import com.nexus.agent.voice.AlwaysOnVoiceService
 import com.nexus.agent.voice.SpeechInput
 import com.nexus.agent.voice.SpeechTuning
 
@@ -95,7 +97,7 @@ enum class Screen(val title: String, val depth: Int) {
     }
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     val app: NexusApp get() = application as NexusApp
 
@@ -112,6 +114,14 @@ class MainActivity : ComponentActivity() {
     /** 1.0.24 — 라이브 통화 + 카메라 통합: 카메라가 켜져 있는지와 지금 비추는 화면의 최신 고해상도 JPEG 프레임(Base64) */
     val callCameraOn = mutableStateOf(false)
     @Volatile var callFrameJpegB64: String? = null
+
+    /** 1.0.41 — 얼굴인식·생체인증 앱 잠금 상태와 안내 문구 */
+    val locked = mutableStateOf(false)
+    val lockNotice = mutableStateOf("")
+    private var lockPrompting = false
+    private var backgroundedAt = 0L
+    /** 1.0.41 — 상시 마이크 대기가 깨운 경우 잠금 해제 뒤 바로 듣기 시작 */
+    private var pendingVoiceWake = false
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private lateinit var speech: SpeechInput
@@ -146,7 +156,7 @@ class MainActivity : ComponentActivity() {
                 // 1.0.24 — 통화 중 카메라가 켜져 있으면 그 순간의 고해상도 프레임을 함께 보내 비전 모델이 책·문제를 읽게 한다
                 if (callActive.value) app.agent.submitVoice(text, if (callCameraOn.value) callFrameJpegB64 else null) else app.agent.submit(text)
             },
-            onListening = { listening.value = it },
+            onListening = { listening.value = it; listeningActive = it },
             onError = { msg, code ->
                 partial.value = ""; level.floatValue = 0f
                 val silence = SpeechTuning.isSilenceError(code)
@@ -184,8 +194,82 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTick.intValue++
+        resumed = true
         app.router.prewarm()
         app.sync.onForeground()
+        // 1.0.41 — 앱 시작·백그라운드 복귀 시 얼굴인식 잠금 오버레이 + 생체인증 프롬프트
+        val bgMs = backgroundedAt.takeIf { it > 0L }?.let { System.currentTimeMillis() - it } ?: Long.MAX_VALUE
+        if (LockPolicy.shouldLockOnResume(app.settings.biometricLock, locked.value, bgMs)) lockApp()
+        else if (!app.settings.biometricLock && locked.value) locked.value = false
+        // 1.0.41 — 상시 마이크 대기 설정·마이크 권한에 맞춰 서비스를 유지/종료한다
+        runCatching { AlwaysOnVoiceService.sync(this) }
+        // 1.0.41 — 상시 대기가 깨운 앱이면(잠금이 풀린 상태) 바로 듣기 시작
+        handleWakeIntent(intent)
+        tryConsumeVoiceWake()
+    }
+
+    override fun onPause() {
+        resumed = false
+        backgroundedAt = System.currentTimeMillis()
+        super.onPause()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWakeIntent(intent)
+        tryConsumeVoiceWake()
+    }
+
+    private fun handleWakeIntent(intent: Intent?) {
+        if (intent?.action == AlwaysOnVoiceService.ACTION_WAKE) {
+            pendingVoiceWake = true
+            // 한 번 처리한 깨우기 액션이 다음 onResume 에서 다시 소비되지 않게 지운다
+            intent.action = ""
+        }
+    }
+
+    private fun tryConsumeVoiceWake() {
+        if (!pendingVoiceWake || locked.value) return
+        pendingVoiceWake = false
+        if (!callActive.value && !app.agent.state.value.running) startListening()
+    }
+
+    /** 1.0.41 — 잠금 오버레이를 띄우고 생체인증 프롬프트를 요청한다 */
+    fun lockApp() {
+        if (!app.settings.biometricLock) { locked.value = false; return }
+        locked.value = true
+        requestUnlock()
+    }
+
+    /** 1.0.41 — 얼굴인식·생체인증·기기 화면 잠금으로 잠금 해제 */
+    fun requestUnlock() {
+        if (lockPrompting) return
+        if (!BiometricLock.canAuthenticate(this)) {
+            // 기기에 화면 잠금이 전혀 없으면 해제할 수 없으므로 앱이 먹통이 되지 않게 안내만 하고 통과시킨다
+            locked.value = false
+            backgroundedAt = 0L
+            lockNotice.value = ""
+            toast(BiometricLock.UNAVAILABLE_MESSAGE)
+            tryConsumeVoiceWake()
+            return
+        }
+        lockPrompting = true
+        lockNotice.value = ""
+        BiometricLock.prompt(
+            this,
+            onSuccess = {
+                lockPrompting = false
+                locked.value = false
+                backgroundedAt = 0L
+                lockNotice.value = ""
+                tryConsumeVoiceWake()
+            },
+            onError = { msg ->
+                lockPrompting = false
+                lockNotice.value = msg.ifBlank { BiometricLock.FAILED_MESSAGE }
+            },
+        )
     }
 
     override fun onDestroy() {
@@ -280,6 +364,10 @@ class MainActivity : ComponentActivity() {
         const val RETRY_DELAY_FATAL_MS = 750L
         const val RETRY_DELAY_SILENCE_MS = 300L
         const val RETRY_DELAY_ERROR_MS = 600L
+
+        /** 1.0.41 — 앱이 화면에 있는지 · 마이크로 듣는 중인지 (상시 대기 서비스가 자기 목소리에 반응하지 않게) */
+        @Volatile var resumed: Boolean = false
+        @Volatile var listeningActive: Boolean = false
     }
 }
 
@@ -324,6 +412,8 @@ fun NexusRoot(activity: MainActivity) {
                 else -> sidebarOpen = false
             }
         }
+        // 1.0.41 — 잠금 중에는 맨 나중에 등록한 이 핸들러가 뒤로가기를 가로채 빠져나가지 못하게 한다
+        BackHandler(enabled = activity.locked.value) { /* 잠금 중에는 뒤로가기로 빠져나가지 않는다 */ }
         val closeIfNarrow: () -> Unit = { if (!wide) sidebarOpen = false }
         val sidebar: @Composable () -> Unit = {
             ChatSidebar(
@@ -412,6 +502,15 @@ fun NexusRoot(activity: MainActivity) {
         // 1.0.36 — 뷰어의 [AI로 수정] 으로 코딩 모드가 시작되면 홈 채팅으로 이동해 진행 상황을 보여 준다
         LaunchedEffect(ArtifactSheet.goHomeSignal) {
             if (ArtifactSheet.goHomeSignal > 0) screen = Screen.HOME
+        }
+        // 1.0.41 — 얼굴인식·생체인증 잠금: 잠긴 동안 어떤 화면·뷰어 위에도 잠금 오버레이를 덮는다
+        val locked by activity.locked
+        if (locked) {
+            AppLockOverlay(
+                agentName = agentName,
+                notice = activity.lockNotice.value,
+                onUnlock = { activity.requestUnlock() },
+            )
         }
     }
 }

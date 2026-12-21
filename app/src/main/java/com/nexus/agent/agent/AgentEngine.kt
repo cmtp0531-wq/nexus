@@ -6,6 +6,7 @@ import com.nexus.agent.ai.ImageRouting
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.ai.NanoBananaApi
+import com.nexus.agent.ai.OfflineChat
 import com.nexus.agent.ai.TaskDomain
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.ChatSession
@@ -152,6 +153,10 @@ class AgentEngine(private val app: NexusApp) {
     @Volatile private var lastUserActivityAt: Long = System.currentTimeMillis()
     @Volatile private var lastProactiveAt: Long = 0L
     private val proactiveLock = Any()
+    /** 1.0.41 — 진행 중인 먼저 말 걸기(혼잣말) 작업. 대화방 전환·새 대화·전송·중지 때 즉시 취소한다 */
+    private var proactiveJob: Job? = null
+    /** 1.0.41 — 마지막 사용자 발화 뒤 AI 가 연달아 혼잣말한 횟수 (최대 [ProactiveChat.MAX_CONSECUTIVE]) */
+    @Volatile private var consecutiveProactiveCount: Int = 0
     /** 다른 기기에서 받은 원격 명령의 결과를 기다리는 곳 (FirebaseSync) */
     private var remoteWaiter: CompletableDeferred<RemoteOutcome>? = null
 
@@ -201,9 +206,20 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     fun addChat(item: ChatItem) {
+        // 1.0.41 — 사용자가 말하면 연속 혼잣말 횟수를 초기화한다
+        if (item.role == Role.USER) consecutiveProactiveCount = 0
         _chat.value = (_chat.value + item).takeLast(200)
         persistCurrentSession()
     }
+
+    /** 1.0.41 — 진행 중인 혼잣말(먼저 말 걸기) 작업을 즉시 취소한다 */
+    private fun cancelProactive() {
+        proactiveJob?.cancel()
+        proactiveJob = null
+    }
+
+    /** 1.0.41 — 활성 에이전트(Gem)에 전용 모델이 지정돼 있으면 그 모델을 1순위로 쓴다 */
+    private fun gemPrefer(): String? = activeGem()?.preferredModelKey?.takeIf { it.isNotBlank() }
 
     /** 1.0.37 — 암호화 금고 자리표시자 안내를 시스템 프롬프트 끝에 붙일 문자열 (항목이 없으면 빈 문자열) */
     private fun vaultPromptSuffix(): String =
@@ -220,6 +236,9 @@ class AgentEngine(private val app: NexusApp) {
     /** + 새 대화: 빈 대화방을 만들어 연다. (작업 중에는 바꾸지 않는다). [projectId] 를 주면 그 프로젝트 대화로, [gemId] 를 주면 그 에이전트 대화로 만든다. */
     fun newSession(projectId: Long? = null, gemId: String? = null): Boolean {
         if (_state.value.running) return false
+        cancelProactive()
+        consecutiveProactiveCount = 0
+        lastProactiveAt = 0L
         val s = app.sessionStore.create(listOf(greeting()), projectId = projectId, gemId = gemId)
         _activeSessionId.value = s.id
         currentMode = ChatSession.MODE_GENERAL
@@ -304,6 +323,9 @@ class AgentEngine(private val app: NexusApp) {
     fun switchSession(id: Long): Boolean {
         if (_state.value.running) return false
         val s = app.sessionStore.sessions.value.firstOrNull { it.id == id } ?: return false
+        cancelProactive()
+        consecutiveProactiveCount = 0
+        lastProactiveAt = 0L
         _activeSessionId.value = id
         currentMode = ChatSession.cleanMode(s.mode)
         val msgs = s.messages.ifEmpty { listOf(greeting()) }
@@ -411,6 +433,8 @@ class AgentEngine(private val app: NexusApp) {
     fun submit(text: String, attachments: List<ChatAttachment>) {
         val t = text.trim().ifBlank { if (attachments.isNotEmpty()) "첨부한 내용을 확인해 줘" else "" }
         if (t.isEmpty()) return
+        cancelProactive()
+        consecutiveProactiveCount = 0
         lastUserActivityAt = System.currentTimeMillis()
         if (_state.value.running) {
             // 1.0.36 — 피클식 친구 채팅: AI가 답하는 중에도 입력창을 막지 않고, 연달아 보낸 메시지는 큐에 쌓아 합쳐서 이어서 답한다
@@ -433,6 +457,8 @@ class AgentEngine(private val app: NexusApp) {
         val t = text.trim()
         if (t.isEmpty()) return
         if (_state.value.running) return
+        cancelProactive()
+        consecutiveProactiveCount = 0
         val atts = if (!frameJpegB64.isNullOrBlank()) {
             listOf(ChatAttachment("카메라 화면", "image/jpeg", imageJpegB64 = frameJpegB64))
         } else emptyList()
@@ -454,6 +480,7 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     fun stop() {
+        cancelProactive()
         synchronized(pendingChatMessages) { pendingChatMessages.clear() }
         job?.cancel(CancellationException("사용자가 중지함"))
     }
@@ -548,6 +575,33 @@ class AgentEngine(private val app: NexusApp) {
                     userImageB64 = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } },
                 )
             )
+        }
+
+        // 1.0.41 — 오프라인 채팅 직행: 인터넷이 끊겨 있으면 웹 검색·클라우드·외부 API 때문에 막히거나 에러 내지 않고
+        //          바로 로컬 AI(온디바이스 local-ondevice 또는 LAN PC Ollama/LM Studio)로 일반 채팅 응답을 만든다
+        val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
+        if (offline) {
+            val localReady = runCatching { app.router.hasOfflineModel() }.getOrDefault(false)
+            if (!localReady) {
+                val now = System.currentTimeMillis()
+                addChat(ChatItem(Role.NEXUS, OfflineChat.NO_MODEL_MESSAGE, model = OfflineChat.LOCAL_LABEL))
+                _state.value = AgentState(
+                    running = false, goal = goal, status = "오프라인", lastStatus = "failed",
+                    startedAt = now, finishedAt = now, responseMood = Mood.APOLOGETIC, responseMoodAt = now,
+                )
+                if (app.settings.voiceFeedback != "off") app.speaker.say(OfflineChat.NO_MODEL_MESSAGE, flush = true)
+                return
+            }
+            currentMode = ChatSession.MODE_GENERAL
+            lastWasTask = false
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "오프라인 · 로컬 AI가 답하는 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = true, stageMood = Mood.THINKING,
+            )
+            job = app.appScope.launch { runChat(goal, conversation, attachments, offline = true) }
+            return
         }
 
         // 다른 기기를 지목한 명령("휴대폰에서 유튜브 틀어줘", "SM-X810에서 …")이면 이 기기에서 실행하지 않고 원격으로 보낸다
@@ -802,8 +856,13 @@ class AgentEngine(private val app: NexusApp) {
         return sb.toString()
     }
 
-    /** 화면·도구를 전혀 쓰지 않는 대화: 접근성 트리·스크린샷·에이전트 프롬프트 없이 1회 LLM 호출로 답한다. */
-    private suspend fun runChat(goal: String, conversation: String, attachments: List<ChatAttachment> = emptyList()) {
+    /**
+     * 화면·도구를 전혀 쓰지 않는 대화: 접근성 트리·스크린샷·에이전트 프롬프트 없이 1회 LLM 호출로 답한다.
+     * 1.0.41 — [offline] 이면 외부 플러그인·prewarm 을 건너뛰고 로컬 AI 타임아웃을 넉넉히 준다.
+     */
+    private suspend fun runChat(
+        goal: String, conversation: String, attachments: List<ChatAttachment> = emptyList(), offline: Boolean = false,
+    ) {
         val startedAt = System.currentTimeMillis()
         var finalText = ""
         var status = "failed"
@@ -812,10 +871,11 @@ class AgentEngine(private val app: NexusApp) {
         val voice = app.voiceCallActive
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
         try {
-            withTimeout(60_000L) {
-                app.router.prewarm()
+            withTimeout(if (offline) 300_000L else 60_000L) {
+                if (!offline) app.router.prewarm()
                 // 1.0.23 — 켜 둔 플러그인 중 문장에 맞는 실시간 자료(날씨·GitHub·연락처·위치·클립보드)를 먼저 모은다
-                val pluginData = runCatching { pluginContext(goal) }.getOrDefault("")
+                // 1.0.41 — 오프라인에선 외부 API 를 부르지 않는다
+                val pluginData = if (offline) "" else runCatching { pluginContext(goal) }.getOrDefault("")
                 // 1.0.24 — 라이브 통화 카메라 프레임이 함께 오면 책·문제집 읽기·풀이 지침을 붙이고 답변 길이를 늘린다
                 val visionNote = if (images.isNotEmpty()) cameraFrameInstruction() else ""
                 val params = Prompt.ModeTuning.forMode("general")
@@ -823,8 +883,9 @@ class AgentEngine(private val app: NexusApp) {
                 set { it.copy(typing = true) }
                 val reply = app.router.complete(
                     requireVision = images.isNotEmpty(),
-                    hedgeAfterMs = 8_000L,
-                    attemptTimeoutMs = 30_000L,
+                    prefer = gemPrefer(),
+                    hedgeAfterMs = if (offline) 0L else 8_000L,
+                    attemptTimeoutMs = if (offline) 240_000L else 30_000L,
                     domain = TaskDomain.GENERAL,
                     onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = "모델 전환: ${why.take(80)}", stageMood = Mood.CAUTIOUS) } },
@@ -1009,6 +1070,7 @@ class AgentEngine(private val app: NexusApp) {
                 set { it.copy(status = "학습 코치가 준비하는 중…", stageMood = Mood.THINKING) }
                 val reply = app.router.complete(
                     requireVision = images.isNotEmpty(),
+                    prefer = gemPrefer(),
                     hedgeAfterMs = 8_000L,
                     attemptTimeoutMs = 45_000L,
                     domain = TaskDomain.LEARNING,
@@ -1081,6 +1143,7 @@ class AgentEngine(private val app: NexusApp) {
                 }.trim() + gemBlock() + projectSuffix()
                 val params = Prompt.ModeTuning.forMode("writing")
                 val reply = app.router.complete(
+                    prefer = gemPrefer(),
                     hedgeAfterMs = 10_000L,
                     attemptTimeoutMs = if (voice) 45_000L else 90_000L,
                     domain = TaskDomain.WRITING,
@@ -1233,6 +1296,7 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 val params = Prompt.ModeTuning.forMode(if (deep) "deep" else "search")
                 val reply = app.router.complete(
+                    prefer = gemPrefer(),
                     hedgeAfterMs = if (deep) 12_000L else 8_000L,
                     attemptTimeoutMs = if (deep) 90_000L else 45_000L,
                     domain = if (deep) TaskDomain.LEARNING else TaskDomain.FAST,
@@ -1305,6 +1369,7 @@ class AgentEngine(private val app: NexusApp) {
                 publish(CodingFlow.update(steps, 1, CodingStageState.RUNNING, "아키텍처를 설계하는 중…"))
                 set { it.copy(status = "1. 아키텍처 설계 중…", stageMood = Mood.THINKING) }
                 val planReply = app.router.complete(
+                    prefer = gemPrefer(),
                     domain = TaskDomain.LEARNING,
                     hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = 45_000L,
@@ -1331,6 +1396,7 @@ class AgentEngine(private val app: NexusApp) {
                 set { it.copy(status = "2. 코드 작성 중…", stageMood = Mood.WORKING) }
                 val codeParams = Prompt.ModeTuning.forMode("coding")
                 val codeReply = app.router.complete(
+                    prefer = gemPrefer(),
                     domain = TaskDomain.CODING,
                     hedgeAfterMs = 10_000L,
                     attemptTimeoutMs = 90_000L,
@@ -1367,6 +1433,7 @@ class AgentEngine(private val app: NexusApp) {
                     publish(CodingFlow.update(steps, 4, CodingStageState.RUNNING, if (round == 0) "QA 비평가가 비판적으로 검수하는 중…" else "수정 ${fixes}건 반영 후 재검수 중…"))
                     set { it.copy(status = "4. QA 비판적 검수 ${round + 1}라운드…", stageMood = Mood.SCRUTINIZING) }
                     val criticReply = app.router.complete(
+                        prefer = gemPrefer(),
                         domain = TaskDomain.CRITIC,
                         hedgeAfterMs = 8_000L,
                         attemptTimeoutMs = 60_000L,
@@ -1392,6 +1459,7 @@ class AgentEngine(private val app: NexusApp) {
                     fixes += defects.size
                     set { it.copy(status = "4. QA 결함 ${defects.size}건 수정 중… (${round}/${MAX_QA_ROUNDS})", stageMood = Mood.FOCUSED) }
                     val fixReply = app.router.complete(
+                        prefer = gemPrefer(),
                         domain = TaskDomain.CODING,
                         hedgeAfterMs = 10_000L,
                         attemptTimeoutMs = 90_000L,
@@ -1582,7 +1650,7 @@ class AgentEngine(private val app: NexusApp) {
                 _state.update { it.copy(status = "종합 정리 중… · ${opinions.size}개 AI 의견 통합", stageMood = Mood.FOCUSED) }
                 val top = jobs.firstOrNull()?.item
                 val reply = app.router.complete(
-                    prefer = top?.key,
+                    prefer = gemPrefer() ?: top?.key,
                     hedgeAfterMs = 12_000L,
                     attemptTimeoutMs = 70_000L,
                     onSwitch = { why -> set { it.copy(status = "종합 모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
@@ -1722,21 +1790,27 @@ class AgentEngine(private val app: NexusApp) {
         val threshold = ProactiveChat.thresholdFor(_chat.value.size)
         val cooldown = lastProactiveAt > 0L && now - lastProactiveAt < ProactiveChat.COOLDOWN_MS
         val lastWasUser = _chat.value.lastOrNull()?.role == Role.USER
+        // 1.0.41 — 빈 채팅/새 채팅에서는 혼잣말 금지 · 연속 혼잣말 최대 1회
+        val userCount = _chat.value.count { it.role == Role.USER }
         if (!ProactiveChat.shouldNudge(
                 enabled = true, running = st.running, idleMs = now - base,
                 thresholdMs = threshold, lastWasUser = lastWasUser, cooldownActive = cooldown,
+                userMessageCount = userCount, consecutiveProactive = consecutiveProactiveCount,
             )
         ) return
+        // 1.0.41 — 지금 대화방 ID 를 붙잡아 두고, 응답이 돌아왔을 때 그대로인지 확인한다
+        val targetSid = _activeSessionId.value
         val claimed = synchronized(proactiveLock) {
             if (now - lastProactiveAt < ProactiveChat.COOLDOWN_MS && lastProactiveAt > 0L) false
             else { lastProactiveAt = now; true }
         }
         if (!claimed) return
-        app.appScope.launch { runProactiveNudge() }
+        cancelProactive()
+        proactiveJob = app.appScope.launch { runProactiveNudge(targetSid) }
     }
 
     /** 가볍게 먼저 말 거는 한마디를 생성해 채팅에 띄운다 (말소리 없이 조용히) */
-    private suspend fun runProactiveNudge() {
+    private suspend fun runProactiveNudge(targetSid: Long?) {
         var text = ""
         var model = ""
         var mood: Mood? = null
@@ -1765,12 +1839,26 @@ class AgentEngine(private val app: NexusApp) {
         } catch (e: Exception) {
             return
         }
-        if (text.isNotBlank() && !_state.value.running) {
+        // 1.0.41 — 응답이 오는 사이 대화방이 바뀌었거나 새 작업이 시작됐으면 결과를 완전히 버린다
+        if (ProactiveChat.isStale(targetSid, _activeSessionId.value, _state.value.running)) {
+            resetProactiveClaim()
+            return
+        }
+        // 1.0.41 — 빈 채팅에는 절대 올리지 않는다 · 연속 혼잣말은 1회까지만
+        if (_chat.value.count { it.role == Role.USER } == 0) { resetProactiveClaim(); return }
+        if (consecutiveProactiveCount >= ProactiveChat.MAX_CONSECUTIVE) return
+        if (text.isNotBlank()) {
             lastUserActivityAt = System.currentTimeMillis()
+            consecutiveProactiveCount++
             addChat(ChatItem(Role.NEXUS, text, model = model))
             val at = System.currentTimeMillis()
             set { it.copy(responseMood = mood, responseMoodAt = at) }
         }
+    }
+
+    /** 1.0.41 — 버려진 혼잣말 쿨다운을 풀어 새 대화방에서 곧바로 다시 판단하게 한다 */
+    private fun resetProactiveClaim() {
+        synchronized(proactiveLock) { lastProactiveAt = 0L }
     }
 
     // ─────────── 다른 기기에서 받은 원격 명령 ───────────
@@ -2239,7 +2327,7 @@ class AgentEngine(private val app: NexusApp) {
                     } else {
                     // 1.0.36 — 고속 화면 조작: 저지연 모델(TaskDomain.FAST) 우선 + hedge 3.5초 + 경량 캡처(960·55) + 짧은 JSON(1024토큰)
                     val reply = app.router.complete(
-                        prefer = sticky,
+                        prefer = gemPrefer() ?: sticky,
                         hedgeAfterMs = FAST_STEP_HEDGE_MS,
                         attemptTimeoutMs = 75_000L,
                         domain = TaskDomain.FAST,

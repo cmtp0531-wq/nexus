@@ -58,10 +58,12 @@ class Version140Test {
             assertFalse("공개 모델은 gated 가 아니다: ${p.label}", p.gated)
             assertTrue("설명이 있어야 한다", p.note.isNotBlank())
         }
-        // 추천 모델은 정확히 1개, 경량(600MB 미만)
+        // 추천 모델은 정확히 1개 — 1.0.41 부터는 Gemma 4 E2B(2.3GB)가 1순위 추천이고,
+        // 가벼운 대안(Qwen2.5 0.5B)이 함께 남아 있다
         val rec = catalog.filter { it.recommended }
         assertEquals(1, rec.size)
-        assertTrue("추천 모델은 경량이어야 한다", rec.first().sizeMb < 600)
+        assertEquals("gemma-4-e2b", rec.first().id)
+        assertTrue("용량 적은 대안 모델이 함께 있어야 한다", catalog.any { it.id == "qwen25_05b" && !it.recommended && it.sizeMb < 600 })
 
         // 라이선스 동의가 필요한 Gemma 는 직접 URL 없이 공식 페이지 링크만 제공
         val gated = catalog.filter { it.gated }
@@ -356,8 +358,8 @@ class Version140Test {
 
     @Test fun versionBumpedTo140() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=40"))
-        assertTrue(props.contains("versionName=1.0.40"))
+        val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        assertTrue("versionCode 는 40 이상이어야 합니다 (실제 $code)", code >= 40)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.40"))
         assertTrue(readme.contains("## NOX 1.0.39"))

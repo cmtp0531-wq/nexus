@@ -583,8 +583,10 @@ private fun ChatColumn(
     onSelectGem: (String?) -> Unit,
 ) {
     val app = activity.app
-    // 1.0.25 — 채팅방에 들어가거나 세션을 바꿔도 맨 위가 아니라 '가장 최근 메시지(맨 아래)' 위치에서 바로 시작한다
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = chat.lastIndex.coerceAtLeast(0))
+    // 1.0.41 — 대화방 전환·새 대화 때 이전 방의 스크롤 상태가 남지 않도록 세션별로 완전히 격리한다
+    val listState = androidx.compose.runtime.key(sessionId) {
+        rememberLazyListState(initialFirstVisibleItemIndex = chat.lastIndex.coerceAtLeast(0))
+    }
     LaunchedEffect(sessionId) {
         // 세션 전환·재진입: 애니메이션 없이 즉시 현재 대화 위치(맨 아래)로 점프
         if (chat.isNotEmpty()) listState.scrollToItem(chat.lastIndex)
@@ -601,28 +603,31 @@ private fun ChatColumn(
         if (!started) {
             WelcomeView(Modifier.weight(1f).fillMaxWidth())
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                itemsIndexed(chat, key = { i, it -> "$i-${it.time}" }) { idx, item ->
-                    Box(Modifier.animateItem(fadeInSpec = tween(260, easing = NexusMotion.EaseOut), placementSpec = NexusMotion.easeOut(260))) {
-                        Bubble(
-                            item = item,
-                            agentName = agentName,
-                            go = go,
-                            canRegenerate = !state.running && idx == chat.lastIndex && item.role == Role.NEXUS,
-                            onRegenerate = { app.agent.regenerate() },
-                            allowTyping = idx == chat.lastIndex,
-                        )
+            // 1.0.41 — LazyColumn 전체를 세션 ID 로 key 처리해 이전 채팅방의 animateItem·타이핑(typedChars)·스크롤이 절대 겹치지 않게 한다
+            androidx.compose.runtime.key("chat-$sessionId") {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    itemsIndexed(chat, key = { i, it -> "$sessionId-$i-${it.time}" }) { idx, item ->
+                        Box(Modifier.animateItem(fadeInSpec = tween(260, easing = NexusMotion.EaseOut), placementSpec = NexusMotion.easeOut(260))) {
+                            Bubble(
+                                item = item,
+                                agentName = agentName,
+                                go = go,
+                                canRegenerate = !state.running && idx == chat.lastIndex && item.role == Role.NEXUS,
+                                onRegenerate = { app.agent.regenerate() },
+                                allowTyping = idx == chat.lastIndex,
+                            )
+                        }
                     }
-                }
-                // 1.0.36 — 응답을 생성·전송하는 동안 점 3개가 통통 튀는 '입력 중…' 말풍선
-                val showTyping = state.typing || (state.running && state.chatting && !state.coding && !state.deepThink)
-                if (showTyping) {
-                    item(key = "typing-bubble") { TypingIndicatorBubble() }
+                    // 1.0.36 — 응답을 생성·전송하는 동안 점 3개가 통통 튀는 '입력 중…' 말풍선
+                    val showTyping = state.typing || (state.running && state.chatting && !state.coding && !state.deepThink)
+                    if (showTyping) {
+                        item(key = "typing-bubble-$sessionId") { TypingIndicatorBubble() }
+                    }
                 }
             }
         }

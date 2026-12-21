@@ -1,5 +1,8 @@
 package com.nexus.agent.ai
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +52,33 @@ class ModelRouter(private val app: NexusApp) {
     private val _active = MutableStateFlow("")
     val active: StateFlow<String> = _active
 
+    /**
+     * 1.0.41 — 실시간 인터넷 연결 여부. 기본은 ConnectivityManager 로 확인하고,
+     * 단위 테스트에서는 이 람다를 직접 바꿔 끼워 오프라인 상황을 재현한다.
+     */
+    @Volatile var isOnline: () -> Boolean = { detectOnline() }
+
+    /** 1.0.41 — 지금 오프라인인지 (웹 검색·외부 API 대신 로컬 채팅으로 직행하는 판단) */
+    fun isOffline(): Boolean = !runCatching { isOnline() }.getOrDefault(true)
+
+    private fun detectOnline(): Boolean = runCatching {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val n = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(n) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
+
+    /** 1.0.41 — 지금 실행 가능한 온디바이스 로컬 모델 항목 (모델 파일이 준비됐을 때만). 체인에 없어도 라우팅에 넣는다 */
+    fun localOnDeviceItem(): ChainItem? {
+        val file = runCatching {
+            app.localModels.resolveReadyFile(app.settings.localModelPath, app.settings.localModelName)
+        }.getOrNull() ?: return null
+        return ChainItem(Providers.LOCAL_ONDEVICE_ID, file.name, vision = false)
+    }
+
+    /** 1.0.41 — 오프라인에서도 응답할 수 있는 모델이 있는지 */
+    fun hasOfflineModel(): Boolean = candidates(TaskDomain.GENERAL).isNotEmpty()
+
     private fun update(key: String, f: (ModelStatus) -> ModelStatus) {
         val m = _status.value.toMutableMap()
         m[key] = f(m[key] ?: ModelStatus())
@@ -76,16 +106,26 @@ class ModelRouter(private val app: NexusApp) {
             val p = app.catalog.provider(item.providerId)
             p != null && app.catalog.hasKey(p)
         }
+        val online = runCatching { isOnline() }.getOrDefault(true)
+        val localItem = localOnDeviceItem()
+        val baseUrlOf: (String) -> String? = { id -> runCatching { app.catalog.provider(id)?.baseUrl }.getOrNull() }
+        val spread: (List<ChainItem>) -> List<ChainItem> = { list ->
+            if (s.smartRouting) ModelRoutePlanner.spread(list, effDomain) { item -> s.usageToday(item.key) } else list
+        }
         if (s.routingMode == "single") {
             val one = usable.firstOrNull { it.key == s.singleModelKey }
                 ?: chain.firstOrNull { it.key == s.singleModelKey }
                 ?: usable.firstOrNull { it.enabled }
-            return listOfNotNull(one)
+            val list = listOfNotNull(one)
+            // 1.0.41 — 오프라인인데 고른 모델이 인터넷 전용이면 로컬 모델로 대체한다
+            if (!online) return ModelRoutePlanner.forNetwork(spread(list), online = false, localItem = localItem, baseUrlOf = baseUrlOf)
+            return spread(list)
         }
         val enabled = usable.filter { it.enabled }
         val base = if (effDomain == TaskDomain.CODING) codingCandidates(enabled) else enabled
-        if (s.smartRouting) return ModelSkills.order(base, effDomain)
-        return base
+        val ordered = spread(base)
+        // 1.0.41 — 오프라인: 온라인 API(Gemini 등)를 불러 타임아웃 나지 않도록 온디바이스·LAN 로컬 서버만 남긴다
+        return ModelRoutePlanner.forNetwork(ordered, online, localItem, baseUrlOf)
     }
 
     /**
