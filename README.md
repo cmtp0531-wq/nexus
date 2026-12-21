@@ -20,3 +20,7 @@ NOX 앱을 웹으로 옮긴 개인 AI 비서 웹 앱입니다. GitHub Pages(`htt
 - 이미지 스튜디오: 나노바나나(Gemini) → Cloudflare FLUX → Pollinations 자동 폴백
 - 음성: Web Speech 인식 · TTS(ElevenLabs / Fish Audio / 브라우저 기본 음성 남·여 피치)
 - Gem별 전용 AI 모델 지정 · 오프라인 안내
+
+## 참고
+- PC 로컬 AI(Ollama · LM Studio)는 PC 쪽에서 `OLLAMA_HOST=0.0.0.0`, `OLLAMA_ORIGINS=*`(또는 LM Studio 의 네트워크·CORS 허용)가 필요합니다. GitHub Pages 는 HTTPS라서 브라우저가 `http://192.168.x.x` 요청을 막으면 주소창 자물쇠 › 사이트 설정 › 안전하지 않은 콘텐츠 허용을 켜거나 HTTPS 터널(cloudflared 등) 주소를 사용하세요.
+- 브라우저 온디바이스 로컬 AI(WebLLM)는 WebGPU를 지원하는 Chrome·Edge에서만 동작합니다.

@@ -168,14 +168,14 @@ export const PC_PRESETS: PcPreset[] = [
     label: 'Ollama (11434)',
     port: OLLAMA_PORT,
     serverName: 'PC Ollama',
-    hint: 'PC 에서 Ollama 실행 → `OLLAMA_HOST=0.0.0.0` 로 열고 방화벽에서 11434 포트를 허용하세요. 브라우저(HTTPS 사이트)에서 연결이 차단되면 Ollama 의 CORS 설정(`OLLAMA_ORIGINS=*`)도 함께 켜 주세요.',
+    hint: 'PC 에서 Ollama 실행 → `OLLAMA_HOST=0.0.0.0` 로 열고 방화벽에서 11434 포트를 허용하세요. CORS(`OLLAMA_ORIGINS=*`)도 켜 주세요. 이 사이트는 HTTPS라서 브라우저가 http:// PC 주소를 막으면 주소창 자물쇠 › 사이트 설정 › 안전하지 않은 콘텐츠 허용을 켜거나 HTTPS 터널(cloudflared 등) 주소를 넣으세요.',
   },
   {
     id: LMSTUDIO,
     label: 'LM Studio (1234)',
     port: LMSTUDIO_PORT,
     serverName: 'PC LM Studio',
-    hint: "LM Studio → Developer → Local Server 시작(포트 1234), '네트워크에서 접속 허용(같은 네트워크 기기 허용)'과 CORS 를 켜세요.",
+    hint: "LM Studio → Developer → Local Server 시작(포트 1234), '네트워크에서 접속 허용(같은 네트워크 기기 허용)'과 CORS 를 켜세요. HTTPS 사이트에서 http:// PC 주소가 막히면 주소창 자물쇠 › 사이트 설정 › 안전하지 않은 콘텐츠 허용을 켜거나 HTTPS 터널 주소를 쓰세요.",
   },
 ]
 

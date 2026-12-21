@@ -328,7 +328,7 @@ function PcLocalCard() {
         />
         {baseUrl && <div className="ok-text">주소: {baseUrl}</div>}
         <div className="muted small" style={{ marginTop: 4 }}>
-          {PC_PRESETS.find((p) => p.id === preset)?.hint || 'OpenAI 호환(/v1/chat/completions) 서버 주소를 직접 입력하세요.'}
+          {PC_PRESETS.find((p) => p.id === preset)?.hint || 'OpenAI 호환(/v1/chat/completions) 서버 주소를 직접 입력하세요. HTTPS 사이트에서 http:// 주소가 차단되면 사이트 설정 › 안전하지 않은 콘텐츠 허용 또는 HTTPS 터널 주소를 쓰세요.'}
         </div>
       </div>
       <div className="row gap8 wrap mt8">
