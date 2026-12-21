@@ -67,6 +67,10 @@ export const DEFAULT_SETTINGS: Settings = {
   learningMode: false,
   imageMode: false,
   imageRatio: '1:1',
+  promptAssistEnabled: true,
+  deepThink: false,
+  searchMode: 'off',
+  freeTeamRoles: [],
 }
 
 export function loadSettings(): Settings {
@@ -105,7 +109,9 @@ export function loadGems(): Gem[] {
 
 export function loadTeam(): TeamSession[] {
   const list = loadJSON<TeamSession[]>(LS.team, [])
-  return Array.isArray(list) ? list : []
+  if (!Array.isArray(list)) return []
+  // 1.0.49 — 이전 버전에서 저장된 '협업 중' 상태 세션은 앱을 다시 열면 실행 중이 아니므로 멈춤으로 표시
+  return list.map((t) => (t && t.status === 'running' ? { ...t, status: 'stopped' as const } : t))
 }
 
 export function loadImages(): ImageStudioItem[] {

@@ -83,8 +83,25 @@ export function ModelsScreen() {
           </div>
 
           <div className="section-card">
-            <div className="section-title">AI 엔진 (모델 라우팅)</div>
-            <div className="section-sub">한도에 걸리거나 실패하면 다음 모델로 이어서 자동 전환해요. 지금 사용 가능한 모델 {availableModels.length}개.</div>
+            <div className="section-title-row">
+              <div>
+                <div className="section-title">✨ 프롬프트 보조</div>
+                <div className="section-sub">목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 전달합니다. 화면 말풍선과 대화 기록에는 사용자가 쓴 원문이 그대로 남아요. (기본 켜짐 · 채팅 <b>+</b> 시트에서도 켜고 끌 수 있어요)</div>
+              </div>
+              <label className="toggle-row">
+                <input
+                  type="checkbox"
+                  checked={s.settings.promptAssistEnabled !== false}
+                  onChange={(e) => s.updateSettings({ promptAssistEnabled: e.target.checked })}
+                />
+                <span>{s.settings.promptAssistEnabled !== false ? '켜짐' : '꺼짐'}</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="section-card">
+            <div className="section-title">AI 엔진 (2단계 초고속 판별 → 전문 AI 협업 라우팅)</div>
+            <div className="section-sub">질문이 들어오면 0ms 규칙 판별로 목적을 나눠 <b>일상 대화는 가장 빠른 모델</b>로 즉답하고, <b>자료조사·코딩·글쓰기·학습은 분야별 전문 모델</b>로 보내요. 한도에 걸리거나 실패하면 다음 모델로 이어서 자동 전환해요. 지금 사용 가능한 모델 {availableModels.length}개.</div>
             <div className="segmented full" style={{ marginTop: 10 }}>
               <button className={s.settings.routingMode === 'auto' ? 'active' : ''} onClick={() => s.updateSettings({ routingMode: 'auto' })}>
                 자동 (체인 순서)

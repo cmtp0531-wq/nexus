@@ -207,6 +207,40 @@ export function subjectiveMatches(input: string, modelAnswer: string): boolean {
 
 export const BOX_COLLAPSE_CHARS = 1400
 
+// ───────── 1.0.47 — 말풍선 안 인라인 그래프·차트·SVG 승격 판정 (Android InlineChartPolicy 이식) ─────────
+
+export const INLINE_CHART_MAX_LINES = 120
+const CHART_HINTS = [
+  'chart', 'graph', 'plot', 'svg', 'canvas', '시각화', '그래프', '차트', '도표', '포물선', '파동', '함수', '시뮬레이션',
+  'axis', '좌표', 'x축', 'y축', 'sin', 'cos', 'sine', 'wave', 'parabola', 'slider', 'input type="range"',
+]
+
+/** 짧은 SVG·HTML 차트/시뮬레이션 코드 블록을 아티팩트 카드 대신 말풍선 안에 바로 그릴지 */
+export function isInlineChart(lang: string, code: string): boolean {
+  const c = code.trim()
+  if (!c) return false
+  const lines = c.split('\n').length
+  if (lines > INLINE_CHART_MAX_LINES) return false
+  const l = lang.trim().toLowerCase()
+  const lower = c.toLowerCase()
+  // 1) SVG 코드 블록은 항상 말풍선 안에 바로 그린다
+  if (l === 'svg' || lower.startsWith('<svg')) return true
+  // 2) 짧은 HTML 코드 블록 중 캔버스·SVG·스크립트 그래프/시뮬레이션인 것만 인라인 승격 (Three.js·큰 앱은 아티팩트로)
+  const htmlLike = l === 'html' || l === 'htm' || lower.startsWith('<!doctype') || lower.startsWith('<html') || lower.startsWith('<div') || lower.startsWith('<canvas')
+  if (!htmlLike) return false
+  if (lower.includes('three.module') || lower.includes('import * as three') || lower.includes('webgl')) return false
+  const visual = lower.includes('<canvas') || lower.includes('<svg') || lower.includes('<script')
+  const charty = CHART_HINTS.some((h) => lower.includes(h))
+  return visual && charty
+}
+
+/** 인라인 카드 제목: <title> · <h1> · <h2> 순으로 꺼내고 없으면 "그래프" */
+export function inlineChartTitle(code: string): string {
+  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(code)?.[1]?.trim() || ''
+  const h1 = /<h[12][^>]*>([\s\S]*?)<\/h[12]>/i.exec(code)?.[1]?.replace(/<[^>]+>/g, '').trim() || ''
+  return (title || h1 || '그래프').slice(0, 40)
+}
+
 export function describeForVoice(block: RichBlock): string {
   switch (block.type) {
     case 'text': return block.text

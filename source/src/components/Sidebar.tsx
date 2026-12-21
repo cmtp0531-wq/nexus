@@ -48,7 +48,7 @@ export function Sidebar() {
             <NoxLogo size={30} />
             <div className="brand-text">
               <div className="brand-name">NOX</div>
-              <div className="brand-sub">Web · v1.0.41</div>
+              <div className="brand-sub">Web · v1.0.49</div>
             </div>
             <button className="icon-btn" onClick={() => s.setSidebarOpen(false)} title="사이드바 접기">
               <Icon name="menu" size={18} />
@@ -57,7 +57,7 @@ export function Sidebar() {
 
           <div className="sidebar-scroll">
             <div className="side-group-label">대화</div>
-            <button className="side-row" disabled={!!s.busySession} onClick={() => s.newChat()}>
+            <button className="side-row" onClick={() => s.newChat()}>
               <Icon name="plus" size={17} />
               <span>새 대화</span>
             </button>
@@ -83,7 +83,7 @@ export function Sidebar() {
                       {sess.messages.length ? `${sess.messages.length}개 메시지 · ${relTime(sess.updatedAt)}` : `빈 대화 · ${relTime(sess.createdAt)}`}
                     </div>
                   </div>
-                  {s.busySession === sess.id && <span className="mini-spinner" />}
+                  {s.busySessions.has(sess.id) && <span className="mini-spinner" />}
                   <button
                     className="row-del"
                     title="대화 삭제"
@@ -97,6 +97,12 @@ export function Sidebar() {
                 </div>
               ))}
             </div>
+
+            {s.busySessions.size > 0 && (
+              <div className="side-running-hint">
+                <span className="mini-spinner" /> {s.busySessions.size}개 방 답변 생성 중 — 다른 방으로 옮겨도 계속돼요
+              </div>
+            )}
 
             <div className="side-group-label">스튜디오</div>
             <SideItem icon="team" label="자동화" sub="멀티 에이전트 협업실" active={s.screen === 'automation'} onClick={() => go('automation')} />

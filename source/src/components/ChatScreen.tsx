@@ -1,17 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { joinKey, splitKey, useStore } from '../store'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { REACTION_EMOJIS, joinKey, useStore } from '../store'
 import type { ChatMessage, ChatSession } from '../types'
 import { Icon } from './Icons'
 import { NoxLogo } from './Sidebar'
 import { pickGreeting } from '../lib/greetings'
-import { RichMessage } from './RichBlocks'
+import { InlineChartCard, RichMessage } from './RichBlocks'
 import { ArtifactCard } from './ArtifactViewer'
-import { artifactFileName, codeExtension, copyToClipboard, downloadTextFile, splitMessage } from '../lib/artifacts'
-import { renderMarkdown } from '../lib/markdown'
+import { artifactFileName, codeExtension, copyToClipboard, splitMessage } from '../lib/artifacts'
+import { hasRichContent, inlineChartTitle, isInlineChart } from '../lib/rich'
 import { IMAGE_RATIOS } from '../lib/image'
-import { recognitionSupported, startRecognition, stopSpeaking } from '../lib/tts'
+import { recognitionSupported, startRecognition, getSpeechProgress, subscribeSpeech, mapSpokenToDisplay } from '../lib/tts'
+import { PURPOSE_COLOR, type PromptPurpose } from '../lib/routing'
 
-const SUGGESTIONS = ['오늘 할 일 계획 짜줘', '도표로 비교해 줘', '객관식 퀴즈 3문제 내줘', '슬라이더로 조작하는 시뮬레이션 만들어 줘']
+const SUGGESTIONS = ['오늘 할 일 계획 짜줘', 'AI 트렌드 자료조사 보고서 써줘', '도표로 비교해 줘', '객관식 퀴즈 3문제 내줘']
+
+const VOICE_SYNC_WAIT_MS = 5000
+/** 1.0.49 — 타이핑이 끝난 말풍선 키(메시지 id+시각). 화면을 다시 열어도 다시 타이핑하지 않는다 */
+const finishedTyping = new Set<string>()
+
+/** 1.0.49 — 타이핑 글자 수 단조 증가 (썼다 지워졌다 하는 현상 방지) */
+function monotonicTyped(current: number, target: number, max: number): number {
+  return Math.max(current, Math.max(0, Math.min(max, target)))
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms))
 
 function timeStr(t: number): string {
   const d = new Date(t)
@@ -34,6 +46,7 @@ function ChatView({ session }: { session: ChatSession }) {
   const [modelMenu, setModelMenu] = useState(false)
   const [gemMenu, setGemMenu] = useState(false)
   const [listening, setListening] = useState(false)
+  const [replyTo, setReplyTo] = useState<{ sender: string; text: string } | null>(null)
   const [greeting] = useState(() => pickGreeting(new Date().getHours()))
   const [greetShown, setGreetShown] = useState(0)
   const recRef = useRef<{ stop: () => void } | null>(null)
@@ -41,7 +54,7 @@ function ChatView({ session }: { session: ChatSession }) {
   const taRef = useRef<HTMLTextAreaElement | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
 
-  const busy = s.busySession === sessionId
+  const busy = s.busySessions.has(sessionId)
   const effectiveGemId = session.gemId || s.settings.activeGemId || ''
   const gem = s.gems.find((g) => g.id === effectiveGemId) || null
 
@@ -79,10 +92,12 @@ function ChatView({ session }: { session: ChatSession }) {
       setInput('')
       setImages([])
       setPlusOpen(false)
+      const rt = replyTo
+      setReplyTo(null)
       s.updateDraft(sessionId, '')
-      s.sendMessage(sessionId, text, images.length ? images : undefined)
+      s.sendMessage(sessionId, text, images.length ? images : undefined, rt ? { replyTo: rt } : undefined)
     },
-    [input, busy, images, s, sessionId],
+    [input, busy, images, replyTo, s, sessionId],
   )
 
   const autoResize = () => {
@@ -142,21 +157,20 @@ function ChatView({ session }: { session: ChatSession }) {
   })()
   const autoCandidates = s.candidates('')
 
-  const activeModes: { key: 'writingMode' | 'codingMode' | 'learningMode' | 'imageMode'; label: string }[] = [
-    { key: 'writingMode', label: '글쓰기' },
-    { key: 'codingMode', label: '코딩' },
-    { key: 'learningMode', label: '학습' },
-    { key: 'imageMode', label: '이미지 만들기' },
-  ]
+  // 1.0.42 — 능력 중복 선택: 각 능력은 서로 독립적으로 켜고 끌 수 있다
+  const st = s.settings
+  const assistOn = st.promptAssistEnabled !== false
+  const abilities: { key: string; label: string; on: boolean; off: () => void }[] = [
+    { key: 'coding', label: '코딩 모드', on: !!st.codingMode, off: () => s.updateSettings({ codingMode: false }) },
+    { key: 'deep', label: '깊게 생각하기', on: !!st.deepThink, off: () => s.updateSettings({ deepThink: false }) },
+    { key: 'writing', label: '글쓰기 켜짐', on: !!st.writingMode, off: () => s.updateSettings({ writingMode: false }) },
+    { key: 'search', label: '검색 켜짐', on: st.searchMode === 'search', off: () => s.updateSettings({ searchMode: 'off' }) },
+    { key: 'research', label: '심층리서치 켜짐', on: st.searchMode === 'deep', off: () => s.updateSettings({ searchMode: 'off' }) },
+    { key: 'learning', label: '학습 켜짐', on: !!st.learningMode, off: () => s.updateSettings({ learningMode: false }) },
+  ].filter((a) => a.on)
 
-  const toggleMode = (key: 'writingMode' | 'codingMode' | 'learningMode' | 'imageMode') => {
-    const on = !s.settings[key]
-    s.updateSettings({
-      writingMode: key === 'writingMode' && on,
-      codingMode: key === 'codingMode' && on,
-      learningMode: key === 'learningMode' && on,
-      imageMode: key === 'imageMode' && on,
-    })
+  const toggleSearch = (mode: 'search' | 'deep') => {
+    s.updateSettings({ searchMode: s.settings.searchMode === mode ? 'off' : mode })
   }
 
   return (
@@ -183,8 +197,8 @@ function ChatView({ session }: { session: ChatSession }) {
                     }}
                   >
                     <div>
-                      <div className="menu-item-title">자동 (체인 순서)</div>
-                      <div className="menu-item-sub">한도에 걸리면 다음 모델로 이어서</div>
+                      <div className="menu-item-title">자동 (2단계 판별 → 전문 모델 라우팅)</div>
+                      <div className="menu-item-sub">일상 대화는 가장 빠른 모델 · 조사·코딩·글쓰기·학습은 전문 모델로</div>
                     </div>
                     {s.settings.routingMode === 'auto' && <Icon name="check" size={15} />}
                   </button>
@@ -223,7 +237,7 @@ function ChatView({ session }: { session: ChatSession }) {
             )}
           </div>
         </div>
-        <button className="icon-btn" disabled={!!s.busySession} onClick={() => s.newChat()} title="새 대화">
+        <button className="icon-btn" onClick={() => s.newChat()} title="새 대화 (다른 방이 답변 중이어도 새 대화를 열 수 있어요)">
           <Icon name="plus" size={20} />
         </button>
       </header>
@@ -318,7 +332,7 @@ function ChatView({ session }: { session: ChatSession }) {
         ) : (
           <div className="messages">
             {session.messages.map((m) => (
-              <MessageRow key={m.id} msg={m} />
+              <MessageRow key={m.id} msg={m} onReply={(msg) => setReplyTo({ sender: msg.role === 'user' ? '나' : (s.settings.agentName || 'NOX'), text: msg.text.replace(/\s+/g, ' ').slice(0, 140) })} />
             ))}
             {busy && (
               <div className="msg assistant">
@@ -339,30 +353,36 @@ function ChatView({ session }: { session: ChatSession }) {
       </div>
 
       <div className="composer-wrap">
-        {activeModes.some((m) => s.settings[m.key]) && (
+        {abilities.length > 0 && (
           <div className="mode-badges">
-            {activeModes.map((m) =>
-              s.settings[m.key] ? (
-                <span key={m.key} className="mode-badge">
-                  {m.label} 켜짐
-                  <button onClick={() => s.updateSettings({ [m.key]: false } as any)} title="끄기">
+            {abilities.map((a) => (
+              <span key={a.key} className="mode-badge">
+                {a.label}
+                <button onClick={a.off} title="끄기">
+                  <Icon name="close" size={11} />
+                </button>
+              </span>
+            ))}
+            {s.settings.imageMode && (
+              <>
+                <span className="mode-badge">
+                  이미지 만들기 켜짐
+                  <button onClick={() => s.updateSettings({ imageMode: false })} title="끄기">
                     <Icon name="close" size={11} />
                   </button>
                 </span>
-              ) : null,
-            )}
-            {s.settings.imageMode && (
-              <span className="ratio-chips">
-                {Object.keys(IMAGE_RATIOS).map((r) => (
-                  <button
-                    key={r}
-                    className={`ratio-chip ${(s.settings.imageRatio || '1:1') === r ? 'active' : ''}`}
-                    onClick={() => s.updateSettings({ imageRatio: r })}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </span>
+                <span className="ratio-chips">
+                  {Object.keys(IMAGE_RATIOS).map((r) => (
+                    <button
+                      key={r}
+                      className={`ratio-chip ${(s.settings.imageRatio || '1:1') === r ? 'active' : ''}`}
+                      onClick={() => s.updateSettings({ imageRatio: r })}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </span>
+              </>
             )}
           </div>
         )}
@@ -384,11 +404,21 @@ function ChatView({ session }: { session: ChatSession }) {
           <>
             <div className="menu-backdrop" onClick={() => setPlusOpen(false)} />
             <div className="plus-sheet">
-              <div className="plus-sheet-title">능력 · 도구</div>
-              <PlusRow icon="edit" title="글쓰기" sub="독후감·에세이·보고서·기사·대본·메일 — 문서 박스로 완성" on={!!s.settings.writingMode} onClick={() => toggleMode('writingMode')} />
-              <PlusRow icon="code" title="코딩" sub="요구사항 분석 → 설계 → 코드 → 아티팩트" on={!!s.settings.codingMode} onClick={() => toggleMode('codingMode')} />
-              <PlusRow icon="agent" title="학습" sub="답을 바로 주지 않고 로드맵·힌트로 스스로 풀게 이끄는 학습 코치" on={!!s.settings.learningMode} onClick={() => toggleMode('learningMode')} />
-              <PlusRow icon="image" title="이미지 만들기" sub="채팅처럼 말하면 바로 이미지를 만들고 이어서 수정해요" on={!!s.settings.imageMode} onClick={() => toggleMode('imageMode')} />
+              <div className="plus-sheet-title">능력 · 여러 개를 동시에 켜서 조합할 수 있어요</div>
+              <PlusRow icon="edit" title="글쓰기" sub="독후감·에세이·보고서·기사·대본·메일 — 문체와 구성을 다듬어 써요" on={!!st.writingMode} onClick={() => s.updateSettings({ writingMode: !st.writingMode })} />
+              <PlusRow icon="search" title="검색" sub="빠른 웹 검색 — 상위 2~3개 자료의 핵심만 읽고 출처 번호로 답해요" on={st.searchMode === 'search'} onClick={() => toggleSearch('search')} />
+              <PlusRow icon="doc" title="심층리서치" sub="여러 자료를 정독 → 4단 구조(요약·분석·리스크·출처)의 리서치 보고서" on={st.searchMode === 'deep'} onClick={() => toggleSearch('deep')} />
+              <PlusRow icon="sparkle" title="깊게 생각하기" sub="여러 AI가 병렬로 분석하고 하나로 종합해요" on={!!st.deepThink} onClick={() => s.updateSettings({ deepThink: !st.deepThink })} />
+              <PlusRow icon="code" title="코딩" sub="요구사항 분석 → 설계 → 코드 → 아티팩트" on={!!st.codingMode} onClick={() => s.updateSettings({ codingMode: !st.codingMode })} />
+              <PlusRow icon="image" title="이미지 만들기" sub="채팅처럼 말하면 바로 이미지를 만들고 이어서 수정해요" on={!!st.imageMode} onClick={() => s.updateSettings({ imageMode: !st.imageMode })} />
+              <PlusRow icon="agent" title="학습" sub="답을 바로 주지 않고 2~3단계 로드맵·힌트로 스스로 풀게 이끄는 학습 코치" on={!!st.learningMode} onClick={() => s.updateSettings({ learningMode: !st.learningMode })} />
+              <PlusRow
+                icon="sparkle"
+                title="✨ 프롬프트 보조"
+                sub="목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 넘겨요 · 화면 말풍선엔 원문 그대로"
+                on={assistOn}
+                onClick={() => s.updateSettings({ promptAssistEnabled: !assistOn })}
+              />
               <div className="plus-divider" />
               <PlusRow icon="plus" title="사진·파일 첨부" sub="이미지는 비전 모델에 함께 보내요" on={false} onClick={() => { fileRef.current?.click(); setPlusOpen(false) }} />
             </div>
@@ -396,8 +426,20 @@ function ChatView({ session }: { session: ChatSession }) {
         )}
         <input ref={fileRef} type="file" accept="image/*,.txt,text/plain" multiple hidden onChange={(e) => { attachFiles(e.target.files); e.target.value = '' }} />
 
+        {replyTo && (
+          <div className="reply-bar">
+            <div className="reply-bar-main">
+              <span className="reply-bar-who">↩ {replyTo.sender}</span>
+              <span className="reply-bar-text">{replyTo.text}</span>
+            </div>
+            <button className="icon-btn" onClick={() => setReplyTo(null)} title="답장 취소">
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        )}
+
         <div className="composer">
-          <button className="icon-btn composer-plus" onClick={() => setPlusOpen((v) => !v)} title="도구">
+          <button className="icon-btn composer-plus" onClick={() => setPlusOpen((v) => !v)} title="능력 · 도구">
             <Icon name="plus" size={20} />
           </button>
           <textarea
@@ -425,7 +467,9 @@ function ChatView({ session }: { session: ChatSession }) {
             {busy ? <span className="mini-spinner light" /> : <Icon name="send" size={18} />}
           </button>
         </div>
-        <div className="composer-hint">Enter 전송 · Shift+Enter 줄바꿈 · 모든 설정은 이 브라우저에만 저장돼요</div>
+        <div className="composer-hint">
+          Enter 전송 · Shift+Enter 줄바꿈 · ✨ 프롬프트 보조 {assistOn ? '켜짐' : '꺼짐'} · 모든 설정은 이 브라우저에만 저장돼요
+        </div>
       </div>
     </div>
   )
@@ -446,40 +490,137 @@ function PlusRow({ icon, title, sub, on, onClick }: { icon: any; title: string; 
   )
 }
 
-function MessageRow({ msg }: { msg: ChatMessage }) {
+function QuoteBlock({ who, text }: { who: string; text: string }) {
+  return (
+    <div className="quote-block">
+      <div className="quote-who">↩ {who}</div>
+      <div className="quote-text">{text}</div>
+    </div>
+  )
+}
+
+function ReactionBar({ reactions, onToggle }: { reactions?: string[]; onToggle: (emoji: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const list = reactions || []
+  return (
+    <div className="reaction-bar">
+      {list.map((e) => (
+        <button key={e} className="reaction-chip on" onClick={() => onToggle(e)} title="눌러서 반응 빼기">
+          {e}
+        </button>
+      ))}
+      <div className="reaction-add-wrap">
+        <button className="reaction-chip add" onClick={() => setOpen((v) => !v)} title="이모지 반응 달기">
+          ＋
+        </button>
+        {open && (
+          <>
+            <div className="menu-backdrop" onClick={() => setOpen(false)} />
+            <div className="reaction-picker">
+              {REACTION_EMOJIS.map((e) => (
+                <button key={e} onClick={() => { onToggle(e); setOpen(false) }}>
+                  {e}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function MessageRow({ msg, onReply }: { msg: ChatMessage; onReply: (m: ChatMessage) => void }) {
   const s = useStore()
+  const sessionId = s.activeSession?.id || ''
+  const clearFresh = s.clearFresh
+  const toggleReaction = s.toggleReaction
+  const agentName = s.settings.agentName || 'NOX'
+  const voiceOn = !!s.settings.autoReadReplies
+
   const fresh = s.freshIds.has(msg.id) && msg.role === 'assistant' && msg.text.length > 0
-  const [shown, setShown] = useState(fresh ? 0 : msg.text.length)
+  const typingKey = `${msg.id}_${msg.time}`
+  const eligible = useMemo(
+    () => fresh && !!msg.text && !finishedTyping.has(typingKey) && !msg.text.includes('```') && !hasRichContent(msg.text) && !(msg.generated && msg.generated.length),
+    [fresh, msg.text, typingKey],
+  )
+  const [shown, setShown] = useState(eligible ? 0 : msg.text.length)
+  const typedRef = useRef(eligible ? 0 : msg.text.length)
+  const speech = useSyncExternalStore(subscribeSpeech, getSpeechProgress, getSpeechProgress)
 
   useEffect(() => {
     if (msg.role !== 'assistant') return
     if (!fresh) {
+      typedRef.current = msg.text.length
       setShown(msg.text.length)
       return
     }
+    if (!eligible) {
+      typedRef.current = msg.text.length
+      setShown(msg.text.length)
+      finishedTyping.add(typingKey)
+      clearFresh(msg.id)
+      return
+    }
+    let cancelled = false
     const len = msg.text.length
-    const ticks = Math.min(len, 450)
-    const step = Math.max(1, Math.ceil(len / ticks))
-    const interval = len <= 450 ? 22 : 14
-    let i = 0
-    setShown(0)
-    const t = setInterval(() => {
-      i += step
-      if (i >= len) {
-        clearInterval(t)
-        setShown(len)
-        s.clearFresh(msg.id)
-      } else {
-        setShown(i)
+    const setTyped = (target: number) => {
+      const next = monotonicTyped(typedRef.current, target, len)
+      if (next !== typedRef.current) {
+        typedRef.current = next
+        setShown(next)
       }
-    }, interval)
-    return () => clearInterval(t)
-  }, [fresh, msg.id, msg.text, msg.role, s])
+      return next
+    }
+    ;(async () => {
+      let synced = false
+      // 1.0.49 — 음성이 켜져 있으면 실제 재생이 시작될 때까지 최대 5초 기다렸다가,
+      //          실제 재생 위치(spokenChars)를 화면 본문에 비율 매핑해 한 글자씩 따라간다.
+      if (voiceOn) {
+        const deadline = Date.now() + VOICE_SYNC_WAIT_MS
+        while (!cancelled) {
+          const st = getSpeechProgress()
+          if (st.finishedMessageId === msg.id) {
+            setTyped(len)
+            synced = true
+            break
+          }
+          if (st.messageId !== msg.id) break
+          if (st.startedAt > 0) {
+            const target = mapSpokenToDisplay(msg.text, st.spokenChars, st.totalChars)
+            setTyped(target)
+            if (typedRef.current >= len) { synced = true; break }
+          } else if (Date.now() > deadline) {
+            break
+          }
+          await sleep(33)
+        }
+      }
+      if (!cancelled && !synced && typedRef.current < len) {
+        // 음성이 꺼졌거나 5초 안에 시작되지 않으면 빠른 타자(22ms/14ms)로 폴백
+        const ticks = Math.min(len, 450)
+        const step = Math.max(1, Math.ceil(len / ticks))
+        const interval = len <= 450 ? 22 : 14
+        while (!cancelled && typedRef.current < len) {
+          await sleep(interval)
+          setTyped(typedRef.current + step)
+        }
+      }
+      if (!cancelled) {
+        setTyped(len)
+        finishedTyping.add(typingKey)
+        clearFresh(msg.id)
+      }
+    })()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eligible, fresh, msg.id, msg.text, msg.role, typingKey, clearFresh, voiceOn])
 
   if (msg.role === 'user') {
     return (
       <div className="msg user">
         <div className="bubble user-bubble">
+          {msg.replyTo && <QuoteBlock who={msg.replyTo.sender} text={msg.replyTo.text} />}
           {msg.images && msg.images.length > 0 && (
             <div className="bubble-images">
               {msg.images.map((src, i) => (
@@ -489,14 +630,20 @@ function MessageRow({ msg }: { msg: ChatMessage }) {
           )}
           <div className="bubble-text">{msg.text}</div>
         </div>
-        <div className="msg-time">{timeStr(msg.time)}</div>
+        <div className="msg-user-foot">
+          <ReactionBar reactions={msg.reactions} onToggle={(e) => toggleReaction(sessionId, msg.id, e)} />
+          <button className="msg-reply-btn" onClick={() => onReply(msg)}>↩ 답글</button>
+          <span className="msg-time">{timeStr(msg.time)}</span>
+        </div>
       </div>
     )
   }
 
-  const typing = fresh && shown < msg.text.length
+  const typing = eligible && shown < msg.text.length
   const parts = useMemo(() => (typing ? [] : splitMessage(msg.text)), [typing, msg.text])
   let codeIdx = 0
+  const speaking = speech.speaking && speech.messageId === msg.id
+  const purposeColor = msg.purposeKey ? PURPOSE_COLOR[msg.purposeKey as PromptPurpose] || 'green' : ''
 
   return (
     <div className={`msg assistant ${msg.error ? 'error' : ''}`}>
@@ -530,6 +677,10 @@ function MessageRow({ msg }: { msg: ChatMessage }) {
           <>
             {parts.map((p, i) => {
               if (p.kind === 'text') return <RichMessage key={i} text={p.text} onToast={s.showToast} />
+              // 1.0.47 — 짧은 SVG·HTML 차트/시뮬레이션 코드는 말풍선 안에 바로 그린다
+              if (isInlineChart(p.block.lang, p.block.code)) {
+                return <InlineChartCard key={i} title={inlineChartTitle(p.block.code)} source={p.block.code} />
+              }
               const ext = codeExtension(p.block.lang, p.block.code)
               if (ext !== 'txt' && p.block.code.trim().length >= 24) {
                 const name = artifactFileName(p.block, codeIdx++)
@@ -543,17 +694,33 @@ function MessageRow({ msg }: { msg: ChatMessage }) {
             })}
           </>
         )}
+        {msg.sources && msg.sources.length > 0 && (
+          <details className="sources-box">
+            <summary>
+              <Icon name="search" size={12} /> 웹 검색 출처 {msg.sources.length}개
+            </summary>
+            {msg.sources.map((src, i) => (
+              <div key={i} className="source-row">
+                <a href={src.url} target="_blank" rel="noreferrer">
+                  [{i + 1}] {src.title}
+                </a>
+                <div className="source-snippet">{src.snippet}</div>
+              </div>
+            ))}
+          </details>
+        )}
         {msg.notes && msg.notes.length > 0 && (
           <details className="notes-box">
-            <summary>다른 모델 {msg.notes.length}개는 건너뛰었어요</summary>
+            <summary>참여 AI 분석·건너뜀 {msg.notes.length}건</summary>
             {msg.notes.map((n, i) => (
               <div key={i} className="note-row">
-                <b>{n.label}</b> — {n.text}
+                <b>{n.label}</b> — {n.text.slice(0, 400)}
               </div>
             ))}
           </details>
         )}
         <div className="msg-meta">
+          {msg.purposeLabel && <span className={`purpose-tag ${purposeColor}`}>{msg.purposeLabel}</span>}
           {msg.modelLabel && <span className="model-tag">{msg.modelLabel}</span>}
           <span className="msg-time">{timeStr(msg.time)}</span>
           {msg.text && (
@@ -561,11 +728,15 @@ function MessageRow({ msg }: { msg: ChatMessage }) {
               <button className="meta-btn" title="복사" onClick={async () => { const ok = await copyToClipboard(msg.text); s.showToast(ok ? '복사했어요' : '복사하지 못했어요') }}>
                 <Icon name="copy" size={13} />
               </button>
-              <button className="meta-btn" title="음성으로 듣기" onClick={() => s.speakReply(msg)}>
+              <button className={`meta-btn ${speaking ? 'speaking' : ''}`} title="음성으로 듣기" onClick={() => s.speakReply(msg)}>
                 <Icon name="speaker" size={13} />
+              </button>
+              <button className="meta-btn" title="답글" onClick={() => onReply(msg)}>
+                ↩
               </button>
             </>
           )}
+          <ReactionBar reactions={msg.reactions} onToggle={(e) => toggleReaction(sessionId, msg.id, e)} />
         </div>
       </div>
     </div>

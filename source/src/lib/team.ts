@@ -11,7 +11,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
   { id: 'research', label: '리서치 팀', subtitle: '자료 조사원이 근거를 모으고 기획·작성·비평이 함께 보고서로 정리해요.' },
   { id: 'build', label: '개발/제작 팀', subtitle: '설계 → 개발 → 검증 순서로 실제 실행되는 코드·앱을 만들어요.' },
   { id: 'writing', label: '글쓰기/발표 팀', subtitle: '자료 조사 → 초안 → 비평·퇴고로 발표문·보고서를 완성해요.' },
-  { id: 'free', label: '자유 자동화', subtitle: '목표에 맞춰 총괄 기획자가 팀 구성을 스스로 정해요.' },
+  { id: 'free', label: '자유 자동화', subtitle: '사람들이 모인 단톡방처럼 순서 없이 자유롭게 개입해요. 내가 만든 커스텀 역할로 팀을 꾸릴 수 있어요.' },
 ]
 
 export const ROLE_KIND_LABEL: Record<TeamRoleKind, string> = {
@@ -27,6 +27,11 @@ export const ROLE_KIND_COLOR: Record<TeamRoleKind, string> = {
   creator: 'green',
   critic: 'amber',
 }
+
+/** 1.0.45 — 자유 자동화 커스텀 역할 제한 */
+export const MAX_FREE_ROLES = 8
+export const MAX_ROLE_NAME = 20
+export const MAX_ROLE_PERSONA = 400
 
 function role(name: string, kind: TeamRoleKind, duty: string): Omit<TeamRole, 'modelKey'> {
   return { id: 'role-' + kind, name, kind, duty }
@@ -64,4 +69,53 @@ export function rolesForPreset(presetId: string): Omit<TeamRole, 'modelKey'>[] {
         role('검증 비평가', 'critic', '보고서의 사실 오류·빠진 내용·근거 부족을 검토하고 고칠 점을 제시한다.'),
       ]
   }
+}
+
+// ─────────── 1.0.45 — 자유 자동화 커스텀 역할 ───────────
+
+/** 커스텀 역할 이름·성향으로 팀 발언 성격(역할 종류)을 추론한다 */
+export function inferRoleKind(name: string, persona = ''): TeamRoleKind {
+  const s = (name + ' ' + persona).toLowerCase()
+  if (['검증', '비평', '비판', '리뷰', 'critic', 'qa', '검수'].some((w) => s.includes(w))) return 'critic'
+  if (['조사', '검색', '리서', '탐구', 'research'].some((w) => s.includes(w))) return 'researcher'
+  if (['기획', '총괄', '팀장', '리더', '진행', 'planner', 'pm'].some((w) => s.includes(w))) return 'planner'
+  return 'creator'
+}
+
+/** 사용자가 입력한 이름·성향·전담 모델로 커스텀 역할 하나를 만든다 */
+export function newCustomRole(name: string, persona: string, modelKey = '', existing: TeamRole[] = []): TeamRole | null {
+  const n = name.trim().slice(0, MAX_ROLE_NAME)
+  if (!n) return null
+  const p = persona.trim().slice(0, MAX_ROLE_PERSONA)
+  const kind = inferRoleKind(n, p)
+  const base = p || `${ROLE_KIND_LABEL[kind]} 역할을 맡아 목표 달성에 필요한 일을 한다.`
+  const used = new Set(existing.map((r) => r.id))
+  let i = existing.length
+  while (used.has(`role-${i}`)) i++
+  return { id: `role-${i}`, name: n, kind, duty: base.slice(0, 220), persona: p, modelKey, custom: true }
+}
+
+/** 자유 자동화 역할 목록 정리: 이름 중복 제거 · 최대 8명 · 비어 있으면 기본 자유 역할 4명 */
+export function normalizeFreeRoles(roles: TeamRole[]): TeamRole[] {
+  const cleaned: TeamRole[] = []
+  const seen = new Set<string>()
+  for (const r of roles) {
+    const n = (r.name || '').trim().slice(0, MAX_ROLE_NAME)
+    if (!n || seen.has(n)) continue
+    seen.add(n)
+    const persona = (r.persona || '').trim().slice(0, MAX_ROLE_PERSONA)
+    const duty = (r.duty || '').trim() || persona.slice(0, 220) || `${ROLE_KIND_LABEL[r.kind] || '역할'} 역할을 맡아 목표 달성에 필요한 일을 한다.`
+    cleaned.push({
+      ...r,
+      name: n,
+      duty,
+      persona,
+      modelKey: (r.modelKey || '').trim(),
+    })
+    if (cleaned.length >= MAX_FREE_ROLES) break
+  }
+  if (cleaned.length === 0) {
+    return rolesForPreset('free').map((r, i) => ({ ...r, id: `role-${i}`, modelKey: '', custom: false }))
+  }
+  return cleaned.map((r, i) => ({ ...r, id: `role-${i}` }))
 }

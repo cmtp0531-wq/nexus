@@ -376,3 +376,51 @@ function WidgetView({ block }: { block: Extract<RichBlock, { type: 'widget' }> }
     </div>
   )
 }
+
+
+// ───── 1.0.47 — 짧은 SVG/HTML 차트 말풍선 인라인 렌더링 ─────
+
+export function InlineChartCard({ title, source }: { title: string; source: string }) {
+  const [enlarged, setEnlarged] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const doc = useMemo(() => widgetDoc(source), [source, refreshKey])
+  return (
+    <div className="rich-card inline-chart-card">
+      <div className="widget-bar">
+        <span className="widget-title">
+          <Icon name="sparkle" size={14} /> {title}
+        </span>
+        <span className="row gap4">
+          <button className="cbtn compact" onClick={() => setRefreshKey((k) => k + 1)} title="새로고침">
+            <Icon name="refresh" size={12} />
+          </button>
+          <button className="cbtn compact" onClick={() => setEnlarged(true)}>
+            <Icon name="external" size={12} /> 크게 보기
+          </button>
+        </span>
+      </div>
+      <iframe
+        key={refreshKey}
+        className="widget-frame inline-chart-frame"
+        sandbox="allow-scripts allow-forms allow-modals allow-popups"
+        srcDoc={doc}
+        title={title}
+      />
+      {enlarged && (
+        <div className="modal-backdrop" onClick={() => setEnlarged(false)}>
+          <div className="modal widget-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <span className="modal-title">
+                <Icon name="sparkle" size={15} /> {title}
+              </span>
+              <button className="icon-btn" onClick={() => setEnlarged(false)} title="닫기">
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <iframe className="widget-frame enlarged" sandbox="allow-scripts allow-forms allow-modals allow-popups" srcDoc={doc} title={title + ' 크게'} />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
