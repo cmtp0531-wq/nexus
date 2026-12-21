@@ -327,6 +327,54 @@ $filler
         assertTrue(o.contains("last_crash.txt"))
     }
 
+    // ─────────── 6-2. 그래프·차트는 패스트트랙 제외 + 말풍선 안 인라인 SVG/차트 렌더링 ───────────
+
+    @Test fun graphRequestsSkipFastTrackAndRenderInlineInBubble() {
+        // 그래프·차트·도표·시각화·시뮬레이션·포물선·파동·SVG·함수 는 절대 패스트트랙(경량 프롬프트) 금지
+        for (q in listOf("그래프 그려줘", "차트 보여줘", "도표 만들어줘", "데이터 시각화", "포물선 운동 시뮬레이션", "사인 파동", "SVG로 그려줘", "함수 그래프 그려줘")) {
+            assertFalse("패스트트랙 금지: $q", Prompt.isQuickChat(q))
+            assertTrue("그래프 요청 판별: $q", Prompt.isGraphRequest(q))
+        }
+        assertFalse(Prompt.isGraphRequest("안녕"))
+        assertFalse(Prompt.isGraphRequest("오늘 날씨 알려줘"))
+        assertEquals(IntentKind.WORK, FastIntentRouter.classifyByRules("포물선 그래프 그려줘"))
+        assertEquals(IntentKind.WORK, FastIntentRouter.classifyByRules("차트 그려줘"))
+        assertEquals(IntentKind.WORK, FastIntentRouter.classifyByRules("함수 그래프 보여줘"))
+
+        // 엔진: 그래프 요청은 코딩(아티팩트)이 아니라 RICH_FORMAT_GUIDE 가 있는 일반 채팅으로
+        val e = engineSrc()
+        assertTrue(e.contains("val graphPre = Prompt.isGraphRequest(goal)"))
+        assertTrue(e.contains("val codingPre = attachments.isEmpty() && !schedulePre && !openPre && !graphPre"))
+        assertTrue(e.contains("val codingRequested = attachments.isEmpty() && !scheduleIntent && !openOrBg && !Prompt.isGraphRequest(goal)"))
+        assertTrue(e.contains("isQuickCandidate(goal, attachments) && !Prompt.isGraphRequest(goal)"))
+        assertTrue(e.contains("isPureChat(goal) || Prompt.isGraphRequest(goal) || attachments.isNotEmpty()"))
+        assertTrue(Prompt.GRAPH_KEYWORDS.containsAll(listOf("그래프", "차트", "도표", "시각화", "시뮬레이션", "포물선", "파동", "svg")))
+        assertTrue(Prompt.isQuickChat("짧은 잡담") || Prompt.QUICK_MAX_CHARS == 60)
+
+        // 인라인 그래프·SVG 승격 (순수)
+        val svg = "<svg viewBox=\"0 0 100 100\"><polyline points=\"0,0 50,50 100,0\"/></svg>"
+        assertTrue(com.nexus.agent.ui.InlineChartPolicy.isInlineChart("svg", svg))
+        val shortHtml = "<!doctype html><html><body><canvas id=\"c\"></canvas><script>function draw(){ chart(ctx); } draw();</script></body></html>"
+        assertTrue(com.nexus.agent.ui.InlineChartPolicy.isInlineChart("html", shortHtml))
+        val bigHtml = "<!doctype html><html><body><canvas id=\"c\"></canvas><script>" + (1..150).joinToString("\n") { "// $it" } + "</script></body></html>"
+        assertFalse("120줄 넘는 코드는 아티팩트로", com.nexus.agent.ui.InlineChartPolicy.isInlineChart("html", bigHtml))
+        val threeHtml = "<!doctype html><html><body><script type=\"module\">import * as THREE from 'three';</script></body></html>"
+        assertFalse("Three.js 3D 는 아티팩트로", com.nexus.agent.ui.InlineChartPolicy.isInlineChart("html", threeHtml))
+        assertFalse(com.nexus.agent.ui.InlineChartPolicy.isInlineChart("html", "<html><body><h1>게임</h1><script>startGame();</script></body></html>"))
+        assertFalse(com.nexus.agent.ui.InlineChartPolicy.isInlineChart("python", "print(1)"))
+        assertEquals("포물선 그래프", com.nexus.agent.ui.InlineChartPolicy.titleFor("<html><head><title>포물선 그래프</title></head><body><canvas></canvas></body></html>"))
+        assertEquals("그래프", com.nexus.agent.ui.InlineChartPolicy.titleFor(svg))
+
+        // 말풍선 안에서 InlineWidgetCard 로 바로 렌더링 + 아티팩트 카드로 빼지 않는다
+        val h = homeSrc()
+        assertTrue(h.contains("InlineChartPolicy.isInlineChart(part.block.lang, part.block.code)"))
+        assertTrue(h.contains("InlineWidgetCard(title = InlineChartPolicy.titleFor(part.block.code), source = part.block.code)"))
+        val rb = src("src/main/java/com/nexus/agent/ui/RichBlocks.kt")
+        assertTrue(rb.contains("object InlineChartPolicy"))
+        assertTrue(rb.contains("fun InlineWidgetCard(title: String, source: String)"))
+        assertTrue(rb.contains("InlineWidgetCard(title = b.title, source = b.source)"))
+    }
+
     // ─────────── 7. 버전 47 ───────────
 
     @Test fun versionBumpedTo147() {
@@ -341,5 +389,7 @@ $filler
         assertTrue(readme.contains("LiveSpeech"))
         assertTrue(readme.contains("stripForSpeech"))
         assertTrue(readme.contains("submitArtifactError"))
+        assertTrue(readme.contains("InlineChartPolicy"))
+        assertTrue(readme.contains("isGraphRequest"))
     }
 }

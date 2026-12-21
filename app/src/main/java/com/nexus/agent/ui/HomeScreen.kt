@@ -1382,7 +1382,12 @@ fun Bubble(
                                 is MessagePart.Code -> {
                                     if (part.block.code.isNotBlank()) {
                                         if (idx > 0) Spacer(Modifier.height(10.dp))
-                                        ChatCodeCard(part.block, codeNo, go)
+                                        // 1.0.47 — 클로드처럼 짧은 그래프·차트·SVG 코드 블록(≤120줄)은 아티팩트 카드 대신 말풍선 안에서 바로 렌더링
+                                        if (InlineChartPolicy.isInlineChart(part.block.lang, part.block.code)) {
+                                            InlineWidgetCard(title = InlineChartPolicy.titleFor(part.block.code), source = part.block.code)
+                                        } else {
+                                            ChatCodeCard(part.block, codeNo, go)
+                                        }
                                         codeNo++
                                     }
                                 }

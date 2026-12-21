@@ -849,7 +849,9 @@ class AgentEngine(private val app: NexusApp) {
         val schedulePre = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
         val openPre = attachments.isEmpty() && !schedulePre && Prompt.isOpenRequest(goal)
         val hasArtifactContext = lastArtifactCode.isNotBlank()
-        val codingPre = attachments.isEmpty() && !schedulePre && !openPre &&
+        // 1.0.47 — 그래프·차트·도표·시각화·시뮬레이션·SVG 요청은 코딩(아티팩트)이 아닌 일반 채팅으로 보내 RICH_FORMAT_GUIDE({chart}/{widget}) 를 쓰게 한다
+        val graphPre = Prompt.isGraphRequest(goal)
+        val codingPre = attachments.isEmpty() && !schedulePre && !openPre && !graphPre &&
             !imageModeOn && !videoModeOn && !learningModeOn &&
             (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && (!isPureChat(goal) || hasArtifactContext || CodingFlow.looksLikeArtifactEdit(goal))))
         val writingPre = attachments.isEmpty() && !schedulePre && !codingPre && !openPre && app.settings.writingMode
@@ -1017,7 +1019,7 @@ class AgentEngine(private val app: NexusApp) {
         val openOrBg = openIntent || backgroundWeb
 
         // 1.0.42 — 코딩 주 능력: 자연어 코딩 요청 또는 코딩 토글(코딩이 켜져 있으면 글쓰기·검색보다 먼저, 검색 근거는 조합해 먼저 모은다)
-        val codingRequested = attachments.isEmpty() && !scheduleIntent && !openOrBg &&
+        val codingRequested = attachments.isEmpty() && !scheduleIntent && !openOrBg && !Prompt.isGraphRequest(goal) &&
             (CodingFlow.isCodingRequest(goal) || (app.settings.codingMode && (!isPureChat(goal) || lastArtifactCode.isNotBlank() || CodingFlow.looksLikeArtifactEdit(goal))))
 
         // 1.0.32 — 글쓰기 모드: 독후감·에세이·보고서·기사·대본·메일 등 글쓰기 전용 경로 (1.0.42 — 코딩이 함께 켜지면 코딩 우선)
@@ -1108,7 +1110,7 @@ class AgentEngine(private val app: NexusApp) {
 
         // 순수 대화(인사·잡담·일반 지식)는 화면 읽기·스크린샷·에이전트 프롬프트를 전혀 타지 않고 바로 대화 경로로
         // 사진·파일 첨부가 있으면 화면 조작이 아닌 대화(분석) 경로로 보낸다 (예약·열기 요청은 항상 에이전트 도구로)
-        val pure = !scheduleIntent && !openOrBg && (isPureChat(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
+        val pure = !scheduleIntent && !openOrBg && (isPureChat(goal) || Prompt.isGraphRequest(goal) || attachments.isNotEmpty()) && !(lastWasTask && looksLikeContinuation(goal))
         lastWasTask = !pure
         if (pure) {
             _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
@@ -1365,7 +1367,7 @@ class AgentEngine(private val app: NexusApp) {
         val voice = app.voiceCallActive
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
         // 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: FAST 모델 + 경량 프롬프트 + 2.5초 헷지 병렬 경주
-        val quick = isQuickCandidate(goal, attachments) && images.isEmpty() && !offline && !voice
+        val quick = isQuickCandidate(goal, attachments) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline && !voice
         var streamSpoken = false
         try {
             // 1.0.42 — 장문({boxstart}) 생성·모델 폴백·로컬 AI 추론이 중간에 끊기지 않게 타임아웃을 넉넉히

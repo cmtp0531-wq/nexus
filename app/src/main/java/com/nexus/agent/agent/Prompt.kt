@@ -670,6 +670,24 @@ $RICH_FORMAT_GUIDE
         return "[답장 대상: \"$quote\" · $who]"
     }
 
+    // ── 1.0.47 — 인라인 그래프·차트·시각화·시뮬레이션 요청 판별 (일반 채팅 + RICH_FORMAT_GUIDE 로 보낸다) ──
+
+    /** 그래프·차트 요청 키워드 — 이 말이 들어가면 절대 패스트트랙(경량 프롬프트)으로 보내지 않는다 */
+    val GRAPH_KEYWORDS: List<String> = listOf(
+        "그래프", "차트", "도표", "시각화", "시뮬레이션", "포물선", "파동", "svg", "축 그래프", "x축", "y축",
+        "graph", "chart", "plot", "function",
+    )
+
+    /** 함수 그래프·차트·SVG 같은 인라인 시각화 요청인지 — RICH_FORMAT_GUIDE({chart}/{widget}) 가 있는 일반 채팅으로 보낸다 */
+    fun isGraphRequest(text: String): Boolean {
+        val t = text.trim().lowercase()
+        if (t.isEmpty()) return false
+        if (GRAPH_KEYWORDS.any { t.contains(it) }) return true
+        // "함수" 단독이 아니라 '함수 그래프/함수 그려/함수 보여' 같은 시각화 요청
+        if (t.contains("함수") && listOf("그려", "보여", "그래프", "차트", "시각", "표현", "그림").any { t.contains(it) }) return true
+        return false
+    }
+
     // ── 1.0.43 — 간단한 일상 대화 초고속 패스트트랙 판별 ──
 
     const val QUICK_MAX_CHARS = 60
@@ -678,6 +696,9 @@ $RICH_FORMAT_GUIDE
         "검색", "조사", "리서치", "보고서", "분석", "요약", "번역", "작성", "써줘", "만들어",
         "설계", "계획", "풀이", "증명", "계산", "그래프", "이미지", "그림", "동영상", "영상",
         "예약", "열어", "실행", "클릭", "code", "http", "url", "```",
+        // 1.0.47 — 그래프·차트·도표·시각화·시뮬레이션·포물선·파동·SVG 는 패스트트랙 금지 (RICH_FORMAT_GUIDE 필수)
+        "차트", "도표", "시각화", "시뮬레이션", "포물선", "파동", "svg", "그래프", "함수", "축",
+        "graph", "chart", "plot",
     )
 
     /**

@@ -65,8 +65,11 @@ object FastIntentRouter {
         // 2) 글쓰기 — "시"·"글" 같은 한 글자 오탐을 막기 위해 '써줘/작성'과 함께일 때만 강한 신호
         val strongWrite = listOf("독후감", "감상문", "에세이", "보고서", "자기소개서", "발표문", "대본", "시나리오", "첨삭", "글쓰기", "블로그", "포스팅", "기사 써", "메일 써", "편지 써")
         if (strongWrite.any { low.contains(it) }) return IntentKind.WRITING
+        // 1.0.47 — 그래프·차트·도표·시각화·시뮬레이션·포물선·파동·SVG 는 코딩/잡담이 아니라 업무·학습(일반 채팅 + RICH_FORMAT_GUIDE)으로
+        val graphWords = listOf("그래프", "차트", "도표", "시각화", "시뮬레이션", "포물선", "파동", "svg", "x축", "y축", "graph", "chart", "plot")
+        if (graphWords.any { low.contains(it) }) return IntentKind.WORK
         // 3) 코딩 키워드 (강한 것 우선)
-        val strongCode = listOf("코딩", "코드", "html", "javascript", "typescript", "react", "three.js", "threejs", "webgl", "canvas", "게임", "프로그램", "앱 만들어", "웹사이트", "사이트 만들어", "함수", "버그", "아티팩트", "python", "파이썬", "자바", "java", "kotlin", "코틀린", "마인크래프트", "시뮬레이션", "3d")
+        val strongCode = listOf("코딩", "코드", "html", "javascript", "typescript", "react", "three.js", "threejs", "webgl", "canvas", "게임", "프로그램", "앱 만들어", "웹사이트", "사이트 만들어", "버그", "아티팩트", "python", "파이썬", "자바", "java", "kotlin", "코틀린", "마인크래프트", "3d")
         if (strongCode.any { low.contains(it) }) return IntentKind.CODING
         // 4) 일반 소통 (짧고 인사·감정 위주)
         if (g.length <= 30 && smallTalkWords.any { low.contains(it) }) return IntentKind.SMALL_TALK

@@ -926,6 +926,45 @@ private fun SpoilerView(b: RichBlock.Spoiler, baseSize: TextUnit, baseLine: Text
 
 // ── {widget:제목}HTML/JS{/widget} · {sim:제목}HTML/JS{/sim} : 인라인 인터랙티브 위젯 ──
 
+/**
+ * 1.0.47 — 채팅 말풍선 안 인라인 그래프·차트·SVG 승격 판정 (순수 로직 · 단위 테스트 대상).
+ * AI 가 {widget} 대신 ```svg 또는 짧은(<120줄) ```html 그래프·차트·시뮬레이션 코드 블록을 뱉어도
+ * 아티팩트 카드로 빼지 않고 말풍선 안 InlineWidgetCard(WebView) 로 바로 렌더링한다.
+ */
+object InlineChartPolicy {
+    const val MAX_LINES = 120
+    private val chartHints = listOf(
+        "chart", "graph", "plot", "svg", "canvas", "시각화", "그래프", "차트", "도표", "포물선", "파동", "함수", "시뮬레이션",
+        "axis", "좌표", "x축", "y축", "sin", "cos", "sine", "wave", "parabola", "slider", "input type=\"range\"",
+    )
+
+    /** 이 코드 블록을 아티팩트 카드 대신 말풍선 안 인라인으로 바로 그릴지 */
+    fun isInlineChart(lang: String, code: String): Boolean {
+        val c = code.trim()
+        if (c.isEmpty()) return false
+        val lines = code.count { it == '\n' } + 1
+        if (lines > MAX_LINES) return false
+        val l = lang.trim().lowercase()
+        val lower = c.lowercase()
+        // 1) SVG 코드 블록은 항상 말풍선 안에 바로 그린다
+        if (l == "svg" || lower.startsWith("<svg")) return true
+        // 2) 짧은 HTML 코드 블록 중 캔버스·SVG·스크립트 그래프/시트레이션인 것만 인라인 승격 (Three.js·큰 앱은 아티팩트로)
+        val htmlLike = l == "html" || l == "htm" || lower.startsWith("<!doctype") || lower.startsWith("<html") || lower.startsWith("<div") || lower.startsWith("<canvas")
+        if (!htmlLike) return false
+        if (lower.contains("three.module") || lower.contains("import * as three") || lower.contains("webgl")) return false
+        val visual = lower.contains("<canvas") || lower.contains("<svg") || lower.contains("<script")
+        val charty = chartHints.any { lower.contains(it) }
+        return visual && charty
+    }
+
+    /** 인라인 카드 제목: <title> · <h1> · <h2> 순으로 꺼내고 없으면 "그래프" */
+    fun titleFor(code: String): String {
+        val title = Regex("(?is)<title[^>]*>(.*?)</title>").find(code)?.groupValues?.get(1)?.trim().orEmpty()
+        val h1 = Regex("(?is)<h[12][^>]*>(.*?)</h[12]>").find(code)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim().orEmpty()
+        return (title.ifBlank { h1 }).ifBlank { "그래프" }.take(40)
+    }
+}
+
 /** 위젯 HTML 을 현재 테마 색 CSS 변수와 기본 컨트롤 스타일로 감싼다 (순수 Kotlin, 단위 테스트 대상) */
 fun widgetHtml(source: String, dark: Boolean): String {
     val bg = if (dark) "#15161A" else "#FFFFFF"
@@ -958,9 +997,16 @@ fun widgetHtml(source: String, dark: Boolean): String {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun InlineWidgetBlock(b: RichBlock.Widget) {
+    InlineWidgetCard(title = b.title, source = b.source)
+}
+
+/** 1.0.47 — 말풍선 안 인라인 위젯·그래프 카드 (공개: RichBlock.Widget · 인라인 SVG/HTML 그래프 승격 겸용) */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun InlineWidgetCard(title: String, source: String) {
     val dark = NexusColors.isDark
-    var refreshKey by remember(b) { mutableIntStateOf(0) }
-    val html = remember(b.source, dark, refreshKey) { widgetHtml(b.source, dark) }
+    var refreshKey by remember(title, source) { mutableIntStateOf(0) }
+    val html = remember(source, dark, refreshKey) { widgetHtml(source, dark) }
     val bgColor = if (dark) 0xFF15161A.toInt() else 0xFFFFFFFF.toInt()
     Column(richCard()) {
         Row(
@@ -970,12 +1016,12 @@ private fun InlineWidgetBlock(b: RichBlock.Widget) {
             GlyphIcon(Glyph.BOLT, NexusColors.Mist, size = 14.dp)
             Spacer(Modifier.width(7.dp))
             Text(
-                b.title, color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                title, color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                 letterSpacing = (-0.15).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
             ClaudeButton("새로고침", { refreshKey += 1 }, compact = true, glyph = Glyph.REFRESH)
             Spacer(Modifier.width(4.dp))
-            ClaudeButton("크게 보기", { ArtifactSheet.open(b.title.replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(40) + ".html", html) }, compact = true, glyph = Glyph.ARTIFACT)
+            ClaudeButton("크게 보기", { ArtifactSheet.open(title.replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(40) + ".html", html) }, compact = true, glyph = Glyph.ARTIFACT)
         }
         Box(Modifier.fillMaxWidth().height(WIDGET_HEIGHT_DP.dp).background(Color(bgColor))) {
             AndroidView(
@@ -998,7 +1044,7 @@ private fun InlineWidgetBlock(b: RichBlock.Widget) {
                     }
                 },
                 update = { view ->
-                    val key = "$refreshKey|$dark|${b.source}"
+                    val key = "$refreshKey|$dark|$source"
                     view.setBackgroundColor(bgColor)
                     if (view.tag != key) {
                         view.tag = key
