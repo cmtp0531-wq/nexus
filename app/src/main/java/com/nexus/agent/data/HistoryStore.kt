@@ -434,9 +434,12 @@ class ChatSessionStore(context: Context) {
     /** 1.0.23 — 예약 실행 결과처럼 보고 있지 않는 곳에 대화방을 만들 때 (현재 대화방은 그대로 둔다) */
     @Synchronized
     fun createBackground(messages: List<com.nexus.agent.agent.ChatItem>, title: String = ChatSession.DEFAULT_TITLE, now: Long = System.currentTimeMillis(), projectId: Long? = null, gemId: String? = null, mode: String = ChatSession.MODE_GENERAL, localOnly: Boolean = false): ChatSession {
+        val keepActive = activeId
         val s = ChatSession(nextId(), title.ifBlank { ChatSession.DEFAULT_TITLE }, messages, now, now, projectId, gemId?.takeIf { it.isNotBlank() }, mode = ChatSession.cleanMode(mode), isLocalOnly = localOnly)
         _sessions.value = SessionCodec.sort(listOf(s) + _sessions.value).take(100)
         save()
+        // 1.0.48 — 백그라운드 생성은 사용자가 보고 있는 대화방(activeId)을 절대 바꾸지 않는다
+        if (activeId != keepActive) setActive(keepActive)
         return s
     }
 
@@ -447,6 +450,17 @@ class ChatSessionStore(context: Context) {
         val merged = listOf(session) + cur.filterNot { it.id == session.id }
         _sessions.value = SessionCodec.sort(merged).take(100)
         save()
+    }
+
+    /**
+     * 1.0.48 — 백그라운드 동기화(자동화·예약 등) 전용 저장.
+     * 대화 내용만 갱신하고 사용자가 보고 있는 대화방(activeId)은 절대 바꾸지 않는다(사이드바 하이라이트·화면 탈취 방지).
+     */
+    @Synchronized
+    fun upsertBackground(session: ChatSession) {
+        val keepActive = activeId
+        upsert(session)
+        if (activeId != keepActive) setActive(keepActive)
     }
 
     /** 1.0.46 — 이미지·동영상 스튜디오에서 새 요청/생성 시작·완료 시 그 방을 즉시 맨 위로 올린다 */

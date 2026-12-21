@@ -146,6 +146,7 @@ import com.nexus.agent.data.Settings
 import com.nexus.agent.data.StepLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -258,40 +259,44 @@ internal val sidebarGroups = listOf(
  *
  * 1.0.38 — 사이드바가 [NexusRoot] 최상위 푸시 분할 레이아웃으로 승격하면서 이 함수도 최상위로 옮겼다.
  */
-internal fun openSessionFromList(app: NexusApp, s: ChatSession, go: (Screen) -> Unit) {
+internal fun openSessionFromList(app: NexusApp, s: ChatSession, go: (Screen) -> Unit): Boolean {
     // 1.0.46 — AI 가 답변·생성 중이어도 사이드바에서 다른 대화를 바로 선택할 수 있다.
     //          AgentEngine.switchSession 이 진행 중이던 이전 방 작업을 안전하게 취소하고 새 방으로 즉시 전환한다.
+    // 1.0.48 — 선택한 방 전환이 실패하면 false 를 돌려 화면·하이라이트가 엉뚱한 방을 가리키지 않게 한다.
     when (s.mode) {
         ChatSession.MODE_IMAGE -> {
-            if (app.agent.switchSession(s.id)) { app.imageChat.openSession(s); go(Screen.IMAGE) }
+            if (!app.agent.switchSession(s.id)) return false
+            app.imageChat.openSession(s); go(Screen.IMAGE)
         }
         ChatSession.MODE_VIDEO -> {
-            if (app.agent.switchSession(s.id)) { app.videoChat.openSession(s); go(Screen.VIDEO) }
+            if (!app.agent.switchSession(s.id)) return false
+            app.videoChat.openSession(s); go(Screen.VIDEO)
         }
         ChatSession.MODE_TEAM -> {
-            if (app.agent.switchSession(s.id)) {
-                app.team.sessions.value.firstOrNull { it.chatId == s.id }?.let { app.team.openSession(it.id) }
-                go(Screen.AUTOMATION)
-            }
+            if (!app.agent.switchSession(s.id)) return false
+            // 1.0.48 — chatId 매칭이 실패(구버전 세션 등)해도 제목·updatedAt 폴백으로 정확한 자동화 방을 연다
+            val target = com.nexus.agent.agent.TeamFlow.matchChatSession(app.team.sessions.value, s.id, s.title, s.updatedAt)
+            if (target != null) target.let { app.team.openSession(it.id) } else app.team.newSession()
+            go(Screen.AUTOMATION)
         }
         else -> {
-            if (app.agent.switchSession(s.id)) {
-                val st = app.settings
-                when (s.mode) {
-                    ChatSession.MODE_CODING -> st.codingMode = true
-                    ChatSession.MODE_WRITING -> st.writingMode = true
-                    ChatSession.MODE_LEARNING -> st.learningMode = true
-                    ChatSession.MODE_SEARCH -> st.searchMode = Settings.SEARCH_QUICK
-                    ChatSession.MODE_DEEP -> st.searchMode = Settings.SEARCH_DEEP
-                    else -> {
-                        st.writingMode = false; st.codingMode = false; st.deepThink = false
-                        st.imageMode = false; st.learningMode = false; st.videoMode = false
-                        st.searchMode = Settings.SEARCH_OFF
-                    }
+            if (!app.agent.switchSession(s.id)) return false
+            val st = app.settings
+            when (s.mode) {
+                ChatSession.MODE_CODING -> st.codingMode = true
+                ChatSession.MODE_WRITING -> st.writingMode = true
+                ChatSession.MODE_LEARNING -> st.learningMode = true
+                ChatSession.MODE_SEARCH -> st.searchMode = Settings.SEARCH_QUICK
+                ChatSession.MODE_DEEP -> st.searchMode = Settings.SEARCH_DEEP
+                else -> {
+                    st.writingMode = false; st.codingMode = false; st.deepThink = false
+                    st.imageMode = false; st.learningMode = false; st.videoMode = false
+                    st.searchMode = Settings.SEARCH_OFF
                 }
             }
         }
     }
+    return true
 }
 
 /** 1.0.22 — Claude 모바일 앱처럼 초미니멀한 Composer-first 홈 채팅. 1.0.38부터 사이드바는 [NexusRoot] 가 그린다. */
@@ -1143,7 +1148,16 @@ private fun StreamingBubble(agentName: String, state: AgentState) {
         }
     }
     val voiceOn = state.streamVoice && state.streamSpeechAt > 0L
-    val shown = if (voiceOn) com.nexus.agent.voice.LiveSpeech.visibleText(display, true, state.streamSpeechAt, now) else display
+    // 1.0.48 — TTS 배속(speechRate)을 반영해 실제 말하는 속도(CHARS_PER_SECOND × speechRate) 그대로 한 글자씩 흐르게 한다
+    val appCtx = LocalContext.current.applicationContext as? com.nexus.agent.NexusApp
+    val zeroVer = remember { MutableStateFlow(0) }
+    val speechVer by (appCtx?.settings?.version ?: zeroVer).collectAsState()
+    val speechRate = remember(speechVer) { appCtx?.settings?.speechRate ?: 1f }
+    val shown = when {
+        !voiceOn -> display
+        kotlin.math.abs(speechRate - 1f) < 0.01f -> com.nexus.agent.voice.LiveSpeech.visibleText(display, true, state.streamSpeechAt, now)
+        else -> com.nexus.agent.voice.LiveSpeech.visibleText(display, true, state.streamSpeechAt, now, speechRate)
+    }
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             NoxTypingLogo(typing = true, size = 15.dp)
@@ -1310,19 +1324,48 @@ fun Bubble(
             Role.NEXUS -> {
                 // 1.0.38 — 방금 생성된 최신 AI 응답에만 2000타/분(30ms 간격) 타자 모션을 적용한다.
                 //          히스토리를 다시 열거나 오래된 메시지는 item.time 이 오래돼 즉시 전체가 보인다.
+                // 1.0.48 — 음성 출력이 켜져 있으면 말하는 속도(배속 반영)에 맞춰 한 글자씩 타자하듯 나오고,
+                //          스트리밍이 끝난 뒤에도 아직 말하는 중이면 지금 말하고 있는 위치([speaker.speechStartedAt])를
+                //          그대로 이어받아 말하는 속도와 글자 나오는 속도가 똑같이 맞물린다.
                 val freshReply = remember(item.time) { System.currentTimeMillis() - item.time < Greetings.FRESH_REPLY_WINDOW_MS }
-                val typingEligible = allowTyping && freshReply && item.text.isNotBlank() && !item.text.contains("```") &&
+                val bubbleApp = LocalContext.current.applicationContext as? com.nexus.agent.NexusApp
+                val zeroLongFlow = remember { MutableStateFlow(0L) }
+                val zeroVerFlow = remember { MutableStateFlow(0) }
+                val speechStartAt by (bubbleApp?.speaker?.speechStartedAt ?: zeroLongFlow).collectAsState()
+                val bubbleVer by (bubbleApp?.settings?.version ?: zeroVerFlow).collectAsState()
+                val voiceFeedbackOn = remember(bubbleVer) { bubbleApp?.settings?.voiceFeedback != "off" }
+                val plainTypingEligible = allowTyping && freshReply && item.text.isNotBlank() && !item.text.contains("```") &&
                     item.generatedFiles.isEmpty() && !RichBlockParser.hasRichContent(item.text) && !item.text.contains("[react:")
+                val voiceTyping = allowTyping && freshReply && item.text.isNotBlank() &&
+                    item.generatedFiles.isEmpty() && !item.text.contains("[react:") && voiceFeedbackOn && speechStartAt > 0L
+                val typingEligible = plainTypingEligible || voiceTyping
                 var typedChars by remember(item.time) { mutableIntStateOf(if (typingEligible) 0 else displaySource.length) }
-                LaunchedEffect(item.time, typingEligible) {
-                    if (typingEligible) {
-                        typedChars = 0
+                LaunchedEffect(item.time, typingEligible, voiceTyping) {
+                    if (!typingEligible) {
+                        if (typedChars < displaySource.length) typedChars = displaySource.length
+                        return@LaunchedEffect
+                    }
+                    if (voiceTyping) {
+                        // 1.0.48 — 발화 시작 시각·배속을 반영한 "지금 말한 글자 수"를 그대로 따라간다.
+                        //          스트리밍에서 넘어오면 그 위치를 그대로 이어받아 말하는 속도와 한 글자씩 맞물린다.
+                        while (true) {
+                            val spk = bubbleApp?.speaker
+                            val startAt = spk?.speechStartedAt?.value ?: 0L
+                            if (startAt <= 0L) { typedChars = displaySource.length; break }
+                            val rate = bubbleApp?.settings?.speechRate ?: 1f
+                            val target = com.nexus.agent.voice.LiveSpeech.revealChars(
+                                displaySource.length, startAt, System.currentTimeMillis(), rate,
+                            )
+                            typedChars = target.coerceIn(0, displaySource.length)
+                            if (typedChars >= displaySource.length) break
+                            delay(33L)
+                        }
+                    } else if (typedChars < displaySource.length) {
+                        // 음성이 꺼져 있거나 발화가 이미 끝났으면 기존 빠른 타자(30ms/글자)
                         while (typedChars < displaySource.length) {
                             delay(Greetings.REPLY_TYPING_INTERVAL_MS)
                             typedChars = (typedChars + 1).coerceAtMost(displaySource.length)
                         }
-                    } else if (typedChars < displaySource.length) {
-                        typedChars = displaySource.length
                     }
                 }
                 val typingActive = typingEligible && typedChars < displaySource.length

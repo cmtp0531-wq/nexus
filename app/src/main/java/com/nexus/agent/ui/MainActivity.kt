@@ -374,6 +374,28 @@ class MainActivity : FragmentActivity() {
 /** 1.0.38 — 이 폭 이상(태블릿·가로 화면)에서는 사이드바가 콘텐츠를 밀어내는 푸시 분할로 열린다 */
 const val PUSH_SIDEBAR_MIN_WIDTH_DP = 600
 
+/**
+ * 1.0.48 — 사이드바 하이라이트(activeId)는 현재 보고 있는 화면의 대화방과 항상 일치해야 한다.
+ *  - IMAGE → imageChat 이 열고 있는 방 id
+ *  - VIDEO → videoChat 이 열고 있는 방 id
+ *  - AUTOMATION → team 이 열고 있는 세션의 저장 대화방(chatId, 아직 동기화 전이면 null)
+ *  - HOME → AgentEngine 의 activeSessionId
+ *  - 그 외 화면(설정·보관함 등)은 홈 채팅의 activeSessionId 를 유지한다
+ */
+internal fun sidebarActiveId(
+    screen: Screen,
+    agentActiveId: Long?,
+    imageActiveId: Long?,
+    videoActiveId: Long?,
+    teamChatId: Long?,
+): Long? = when (screen) {
+    Screen.IMAGE -> imageActiveId
+    Screen.VIDEO -> videoActiveId
+    Screen.AUTOMATION -> teamChatId?.takeIf { it > 0L }
+    Screen.HOME -> agentActiveId
+    else -> agentActiveId
+}
+
 @Composable
 fun NexusRoot(activity: MainActivity) {
     val app = activity.app
@@ -382,7 +404,12 @@ fun NexusRoot(activity: MainActivity) {
     // 1.0.38 — 넓은 화면(태블릿)은 사이드바 기본 열림, 좁은 폰 세로 화면은 기본 닫힘
     var sidebarOpen by rememberSaveable { mutableStateOf(configuration.screenWidthDp >= PUSH_SIDEBAR_MIN_WIDTH_DP) }
     val sessions by app.sessionStore.sessions.collectAsState()
-    val activeId by app.agent.activeSessionId.collectAsState()
+    // 1.0.48 — 사이드바 하이라이트(activeId)는 현재 보고 있는 화면의 대화방(동영상·이미지·자동화·홈)과 항상 일치시킨다
+    val agentActiveId by app.agent.activeSessionId.collectAsState()
+    val imageActiveId by app.imageChat.activeSessionId.collectAsState()
+    val videoActiveId by app.videoChat.activeSessionId.collectAsState()
+    val teamUi by app.team.state.collectAsState()
+    val activeId = sidebarActiveId(screen, agentActiveId, imageActiveId, videoActiveId, teamUi.session?.chatId)
     val state by app.agent.state.collectAsState()
     val chat by app.agent.chat.collectAsState()
     val settingsVer by app.settings.version.collectAsState()
@@ -431,10 +458,12 @@ fun NexusRoot(activity: MainActivity) {
                 onSearch = { closeIfNarrow(); go(Screen.SEARCH) },
                 onSelect = { session ->
                     closeIfNarrow()
-                    openSessionFromList(app, session, go)
-                    // 일반·코딩·학습 등 홈 채팅 세션은 어느 화면에서 눌러도 바로 홈 채팅으로 전환해 보여 준다
-                    if (session.mode != ChatSession.MODE_IMAGE && session.mode != ChatSession.MODE_VIDEO && session.mode != ChatSession.MODE_TEAM) {
-                        screen = Screen.HOME
+                    // 1.0.48 — 전환이 성공한 경우에만 화면을 바꾼다(선택한 방·화면·하이라이트가 항상 같은 방을 가리킨다)
+                    if (openSessionFromList(app, session, go)) {
+                        // 일반·코딩·학습 등 홈 채팅 세션은 어느 화면에서 눌러도 바로 홈 채팅으로 전환해 보여 준다
+                        if (session.mode != ChatSession.MODE_IMAGE && session.mode != ChatSession.MODE_VIDEO && session.mode != ChatSession.MODE_TEAM) {
+                            screen = Screen.HOME
+                        }
                     }
                 },
                 onDelete = { id -> app.agent.deleteSession(id) },

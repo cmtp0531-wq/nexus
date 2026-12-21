@@ -378,10 +378,21 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 1.0.37 — 알림 감시: 놓친 중요 알림(15분 넘게 안 지운 알림)만 채팅에 조용히 브리핑으로 띄운다 (NexusApp 이 notificationWatch 일 때 호출) */
     @Volatile var lastNotificationBriefing: String = ""
-    fun onImportantNotification(n: NoxNotice) {
-        val line = "[${n.appLabel}] ${n.title.ifBlank { "(제목 없음)" }}" + if (n.text.isNotBlank()) " — ${n.text.take(120)}" else ""
-        lastNotificationBriefing = line
-        addChat(ChatItem(Role.SYSTEM, "🔔 놓친 알림 · $line"))
+    fun onImportantNotification(n: NoxNotice) = onMissedNotifications(listOf(n))
+
+    /**
+     * 1.0.48 — 놓친 중요 알림 여러 건이 한꺼번에 올라와도 말풍선을 5~10개씩 도배하지 않는다.
+     *  - 최신 최대 2건만 자세히 + 나머지는 `외 N건` 으로 요약한 **1개의 묶음 브리핑 말풍선**만 추가
+     *  - 1건이면 `🔔 놓친 알림 · [앱] 제목 — 본문` 한 줄
+     */
+    fun onMissedNotifications(list: List<NoxNotice>) {
+        if (list.isEmpty()) return
+        val body = com.nexus.agent.device.NoticeRules.briefingBody(list)
+        if (body.isBlank()) return
+        val bundle = list.size > 1
+        val text = if (bundle) "🔔 놓친 알림 ${list.size}건\n$body" else "🔔 놓친 알림 · $body"
+        lastNotificationBriefing = body
+        addChat(ChatItem(Role.SYSTEM, text))
     }
 
     /** 1.0.46 — 대화방 전환·새 대화 시 진행 중이던 작업을 안전하게 취소한다 (이전 방의 늦은 결과는 원래 방 기록에만 귀속) */
@@ -580,13 +591,13 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 왼쪽 목록에서 대화방을 연다. 1.0.46 — 작업 중이어도 즉시 전환되고, 이전 방 작업은 안전하게 취소된다. */
     fun switchSession(id: Long): Boolean {
+        if (isStaleBackgroundCall()) return false // 1.0.48 — 백그라운드 코루틴의 전환 차단
         val s = app.sessionStore.sessions.value.firstOrNull { it.id == id } ?: return false
         val wasRunning = _state.value.running
         cancelProactive()
         consecutiveProactiveCount = 0
         lastProactiveAt = 0L
-        // 1.0.46 — 대상 방 ID 를 먼저 바꾼 뒤 취소해야 이전 방 코루틴의 늦은 기록이 대상 방이 아닌 원래 방에만 남는다
-        _activeSessionId.value = id
+        _activeSessionId.value = id // 1.0.46 — 대상 방 ID 를 먼저 바꾼 뒤 취소
         if (wasRunning) cancelRunningForSwitch()
         currentMode = ChatSession.cleanMode(s.mode)
         currentLocalOnly = s.isLocalOnly
@@ -612,82 +623,43 @@ class AgentEngine(private val app: NexusApp) {
         return true
     }
 
+    /**
+     * 1.0.48 — 동영상·이미지·자동화처럼 다른 화면에서 방을 열거나 새로 만들 때,
+     * 사이드바 하이라이트(activeSessionId)와 저장 activeId 를 그 대화방(ChatSession id)으로 맞춘다.
+     * 홈으로 돌아왔을 때도 같은 방을 이어 볼 수 있게 홈 채팅 상태(_chat·mode)도 switchSession 으로 함께 맞춘다.
+     */
+    fun syncActiveSessionId(id: Long): Boolean {
+        if (id <= 0L) return false
+        if (app.sessionStore.sessions.value.none { it.id == id }) return false
+        if (_activeSessionId.value == id) {
+            if (app.sessionStore.activeId != id) app.sessionStore.setActive(id)
+            return true
+        }
+        return switchSession(id)
+    }
+
     /** 홈 대화를 새로 시작한다 (설정의 '홈 대화 비우기' 도 이 동작). */
     fun clearChat() {
         newSession()
     }
 
-    // ─────────── 1.0.32 — 롤링 대화 요약(토큰 절약 + 모든 AI·모드 간 맥락 유지) ───────────
+    // ─────────── 1.0.32 — 대화 기억 (1.0.48: 롤링 요약 LLM 제거 · 최근 8턴 원문 + 로컬 키워드 원문 복원) ───────────
 
     /** 지금 대화방의 메시지를 (화자, 본문) 턴 목록으로 만든다. SYSTEM 안내문은 제외한다. */
     private fun conversationTurns(): List<Pair<String, String>> =
         _chat.value.filter { it.role != Role.SYSTEM }
             .map { (if (it.role == Role.USER) "사용자" else app.settings.agentNameOr()) to it.text }
 
-    private fun persistRollingSummary(sessionId: Long?, summary: String, count: Int) {
-        val sid = sessionId ?: return
-        val cur = app.sessionStore.sessions.value.firstOrNull { it.id == sid } ?: return
-        if (cur.rollingSummary == summary && cur.summarizedCount == count) return
-        // updatedAt 은 그대로 두어 대화방 목록 순서를 흔들지 않는다
-        app.sessionStore.upsert(cur.copy(rollingSummary = summary, summarizedCount = count))
-    }
-
     /**
-     * 1.0.32 — 현재 대화방의 `[이전 대화 요약]` + `[최근 대화]` 컴팩트 컨텍스트 블록(최대 2,500자).
-     *  - 최근 [ConversationMemory.KEEP_RECENT_TURNS]=5턴은 원문(각 450자) 유지
-     *  - 그보다 오래된 턴이 새로 생기면 규칙 기반 핵심 문장 추출 폴백 요약을 즉시 반영해 이번 요청부터 쓰고,
-     *    `app.router` LLM 증분 요약을 앱 스코프에서 비동기로 돌려 다음 요청부터 더 다듬어진 요약을 쓴다
-     *    (키 없음·실패·타임아웃이면 폴백 요약이 그대로 유지된다).
+     * 1.0.48 — 대화 기억 컨텍스트 (0ms 로컬 · LLM 요약 호출 없음).
+     *  - 최근 [ConversationMemory.RECENT_RAW_TURNS]=8턴은 원문 그대로 유지한다.
+     *  - 그 이전 옛날 대화는 현재 질문([question])의 핵심 키워드와 매칭되는 원문 최대 4개를
+     *    로컬 메모리에서 즉시 찾아 `[관련 이전 대화 원문]` 으로 그대로 붙인다.
+     *  - 예전처럼 요약 LLM 을 백그라운드/동기로 부르지 않아 지연·토큰 낭비가 0 이고 디테일이 그대로 보존된다.
      */
-    /** 1.0.43 — 간단한 대화 패스트트랙 빌드 동안 롤링 요약 LLM 호출을 건너뛴다 */
-    private var skipSummaryLlm: Boolean = false
-
-    private fun buildConversationContext(): String {
+    private fun buildConversationContext(question: String = ""): String {
         val turns = conversationTurns()
-        val session = currentSession()
-        val savedCount = session?.summarizedCount ?: 0
-        // 대화가 줄었는데(재생성 등) 요약 범위가 남아 있으면 요약을 다시 만든다
-        val shrunk = (turns.size - minOf(turns.size, ConversationMemory.KEEP_RECENT_TURNS)) < savedCount
-        val prevSummary = if (shrunk) "" else session?.rollingSummary.orEmpty()
-        val summarized = if (shrunk) 0 else savedCount
-        val (older, recent) = ConversationMemory.split(turns)
-        val newOlder = if (older.size > summarized) older.drop(summarized) else emptyList()
-        val summary = if (newOlder.isNotEmpty()) {
-            val fallback = ConversationMemory.fallbackSummary(newOlder, prevSummary)
-            persistRollingSummary(session?.id, fallback, older.size)
-            // 1.0.43 — 간단한 대화 초고속 패스트트랙에서는 별도 요약 LLM 호출을 생략한다
-            if (!skipSummaryLlm) launchIncrementalSummary(session?.id, prevSummary, newOlder, older.size)
-            fallback
-        } else prevSummary
-        return ConversationMemory.buildContextBlock(summary, recent)
-    }
-
-    /** 1.0.32 — 가벼운 LLM 증분 요약(비동기). 실패하면 규칙 기반 폴백 요약이 그대로 남는다. */
-    private fun launchIncrementalSummary(
-        sessionId: Long?, previous: String, newOlder: List<Pair<String, String>>, targetCount: Int,
-    ) {
-        val sid = sessionId ?: return
-        app.appScope.launch(Dispatchers.IO) {
-            val refined = runCatching {
-                withTimeoutOrNull(12_000L) {
-                    app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 10_000L) { item ->
-                        LlmRequest(
-                            system = ConversationMemory.summarySystem(app.settings.agentNameOr()),
-                            user = ConversationMemory.summaryUser(previous, newOlder),
-                            temperature = 0.2,
-                            maxTokens = 220,
-                            json = false,
-                        )
-                    }.text
-                }
-            }.getOrNull().orEmpty()
-            val cleaned = ConversationMemory.cleanSummary(refined, ConversationMemory.ROLLING_SUMMARY_MAX_CHARS)
-            if (cleaned.isBlank()) return@launch
-            val cur = app.sessionStore.sessions.value.firstOrNull { it.id == sid } ?: return@launch
-            // 그사이 더 새로운 요약이 반영됐으면 함부로 덮어쓰지 않는다
-            if (cur.summarizedCount != targetCount) return@launch
-            app.sessionStore.upsert(cur.copy(rollingSummary = cleaned, summarizedCount = targetCount))
-        }
+        return ConversationMemory.buildRawContext(question, turns)
     }
 
     // ─────────── 외부에서 부르는 함수 ───────────
@@ -826,18 +798,15 @@ class AgentEngine(private val app: NexusApp) {
     private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
         // 1.0.47 — 초고속 의도 분류(규칙 0ms): ① 일반 소통 → 가장 빠른 AI ② 업무·검색·학습 → Gemini ③ 코딩 → Claude·GPT ④ 글쓰기 → GPT·Claude
         fastIntent = FastIntentRouter.classifyByRules(goal)
-        // 1.0.32 — 최근 5턴 원문 + 오래된 대화 롤링 요약(400자) → 최대 2,500자 컴팩트 컨텍스트 블록
+        // 1.0.48 — 최근 8턴 원문 + 현재 질문 키워드로 찾은 옛날 대화 원문 복원 (LLM 요약 호출 없음 · 0ms)
         // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·학습·이미지·동영상·도구 루프)로 전환해도 이 맥락이 이어진다
         val imageModeOn = app.settings.imageMode
         val videoModeOn = app.settings.videoMode
         val learningModeOn = app.settings.learningMode
-        // 1.0.43 — 간단한 대화 초고속 패스트트랙이면 롤링 요약 LLM 호출을 생략한다
-        skipSummaryLlm = isQuickCandidate(goal, attachments)
         // 1.0.43 — 인용 답장이면 [답장 대상: "..."] 맥락을 프롬프트에 함께 넣는다
-        val conversation = buildConversationContext().let { base ->
+        val conversation = buildConversationContext(goal).let { base ->
             if (replyToText.isNotBlank()) Prompt.replyContextLine(replyToSender, replyToText) + "\n\n" + base else base
         }
-        skipSummaryLlm = false
         app.speaker.stop()
 
         // 1.0.25 — 활성 에이전트(Gem)의 개별 권한을 실행 단계에서 강제한다
@@ -1208,6 +1177,7 @@ class AgentEngine(private val app: NexusApp) {
         val raw = StringBuilder()
         var consumed = 0
         var pending = ""
+        var firstChunkSent = false
         var firstSpeechAt = 0L
         val queue = Channel<String>(Channel.UNLIMITED)
         fun enqueue(part: String) {
@@ -1234,10 +1204,21 @@ class AgentEngine(private val app: NexusApp) {
                 consumed = display.length
                 if (voiceOn) {
                     pending += fresh
-                    while (true) {
-                        val cut = LiveSpeech.takeSentence(pending) ?: break
-                        pending = cut.second
-                        enqueue(cut.first)
+                    if (!firstChunkSent) {
+                        // 1.0.48 — 첫 문장(30~50자)만 완성 즉시 선출발해 첫 소리를 최대한 빨리 들려준다
+                        val cut = LiveSpeech.takeSentence(pending)
+                        if (cut != null) {
+                            pending = cut.second
+                            firstChunkSent = true
+                            enqueue(cut.first)
+                        }
+                    } else {
+                        // 1.0.48 — 이후 문장들은 12~60자마다 따로 부르지 않고 250~350자 큰 덩어리로 묶어 보낸다
+                        while (true) {
+                            val cut = LiveSpeech.takeBulkChunk(pending) ?: break
+                            pending = cut.second
+                            enqueue(cut.first)
+                        }
                     }
                 }
             }
@@ -1247,7 +1228,7 @@ class AgentEngine(private val app: NexusApp) {
                 requireVision = requireVision, prefer = prefer, attemptTimeoutMs = attemptTimeoutMs,
                 domain = domain, intent = intent, onPick = onPick, onSwitch = onSwitch,
                 onRestart = {
-                    raw.setLength(0); consumed = 0; pending = ""
+                    raw.setLength(0); consumed = 0; pending = ""; firstChunkSent = false
                     set { it.copy(streamText = "", streamVoice = false, streamSpeechAt = 0L) }
                 },
                 onDelta = { delta ->
@@ -1261,7 +1242,8 @@ class AgentEngine(private val app: NexusApp) {
             feedDisplay(full)
             val displayAll = VoiceTuning.splitDisplayAndScript(full).displayText
             if (voiceOn) {
-                if (pending.isNotBlank()) { enqueue(pending); pending = "" }
+                // 1.0.48 — 스트리밍이 끝나면 남은 내용(250자 미만 꼬리)을 마지막 한 덩어리로 보낸다
+                if (pending.isNotBlank()) { enqueue(pending); pending = ""; firstChunkSent = true }
                 if (firstSpeechAt == 0L && displayAll.isNotBlank()) enqueue(displayAll)
             }
             return StreamedReply(reply, full, voiceOn && firstSpeechAt != 0L)
@@ -2461,7 +2443,7 @@ class AgentEngine(private val app: NexusApp) {
     suspend fun runRemote(prompt: String): RemoteOutcome {
         val goal = prompt.trim()
         if (goal.isEmpty()) return RemoteOutcome(false, "빈 명령을 받았습니다.")
-        val conversation = buildConversationContext()
+        val conversation = buildConversationContext(goal)
         val d = CompletableDeferred<RemoteOutcome>()
         remoteWaiter = d
         addChat(ChatItem(Role.SYSTEM, "다른 기기에서 받은 원격 명령: $goal"))

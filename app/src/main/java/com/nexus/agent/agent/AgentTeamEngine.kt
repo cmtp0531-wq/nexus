@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -254,6 +255,30 @@ object TeamFlow {
 
     /** 대화 목록 제목: "자동화 · 목표" 짧게 */
     fun chatTitle(goal: String): String = ("자동화 · " + goal.trim().replace(Regex("\\s+"), " ")).take(com.nexus.agent.data.ChatSession.MAX_TITLE)
+
+    /**
+     * 1.0.48 — 사이드바의 자동화 대화(ChatSession)에 대응하는 자동화 팀 세션을 찾는다.
+     *  ① `chatId == [chatId]` (1.0.36+ 동기화된 세션)
+     *  ② 매칭 실패(구버전 세션 등) 시 제목에서 "자동화 · "를 뺀 목표(goal)로 비교하고,
+     *     같은 제목·목표 후보 중 `updatedAt` 이 [chatUpdatedAt] 에 가장 가까운 세션으로 폴백한다.
+     *  → 어떤 자동화 대화를 눌러도 엉뚱한 "제일 최신" 방이 열리지 않게 정확히 짝지어 준다.
+     */
+    fun matchChatSession(
+        sessions: List<TeamSession>,
+        chatId: Long,
+        chatTitle: String,
+        chatUpdatedAt: Long,
+    ): TeamSession? {
+        if (chatId > 0L) sessions.firstOrNull { it.chatId == chatId }?.let { return it }
+        val raw = chatTitle.trim()
+        if (raw.isBlank()) return null
+        val goal = raw.removePrefix("자동화 · ").removePrefix("자동화·").trim()
+        val candidates = sessions.filter { s ->
+            s.goal.trim() == goal || chatTitle(s.goal).trim() == raw
+        }
+        if (candidates.isEmpty()) return null
+        return candidates.minByOrNull { kotlin.math.abs(it.updatedAt - chatUpdatedAt) }
+    }
 
     fun defaultRoles(preset: TeamPreset): List<TeamRole> = when (preset) {
         TeamPreset.RESEARCH -> listOf(
@@ -996,6 +1021,40 @@ class AgentTeamEngine(
     @Volatile private var stopRequested = false
     @Volatile private var job: Job? = null
 
+    // ── 1.0.48 — 실행 중 세션 전환 시 이전 코루틴이 새 방을 덮지 않게 하는 세션·토큰 가드 ──
+    /** 지금 실행 중인 협업 코루틴이 담당하는 팀 세션 ID (0 = 실행 중 아님) */
+    @Volatile private var activeTeamId: Long = 0L
+    /** 실행 1회마다 발급하는 토큰 — 전환·중지로 무효화된 이전 실행의 늦은 갱신·finally 를 막는다 */
+    @Volatile private var activeToken: Long = 0L
+    private val runTokenSeq = AtomicLong(0)
+    /** 실행 코루틴이 어느 자동화 세션을 돌리고 있는지 (ThreadLocal + asContextElement) */
+    private val runSessionId = ThreadLocal<Long>()
+    private val runTokenLocal = ThreadLocal<Long>()
+
+    private fun currentRunSessionId(): Long = runSessionId.get() ?: 0L
+    private fun currentRunToken(): Long = runTokenLocal.get() ?: 0L
+
+    /** 1.0.48 — 실행 코루틴에서 불린 상태 갱신이, 전환·중지로 무효화된 이전 실행의 늦은 갱신인지 */
+    private fun isStaleRunUpdate(): Boolean {
+        val runSid = currentRunSessionId()
+        if (runSid == 0L) return false // 실행 코루틴 밖(예: updateFreeRoles)
+        if (currentRunToken() != activeToken) return true
+        if (runSid != activeTeamId) return true
+        return runSid != (_state.value.session?.id ?: -1L)
+    }
+
+    /** 1.0.48 — 새 실행을 시작하고 그 코루틴에 세션 ID·토큰을 묶는다 */
+    private fun launchRun(sessionId: Long, followUp: String?): Job {
+        val token = runTokenSeq.incrementAndGet()
+        activeTeamId = sessionId
+        activeToken = token
+        val j = scope.launch(
+            runSessionId.asContextElement(sessionId) + runTokenLocal.asContextElement(token)
+        ) { execute(sessionId, followUp, token) }
+        job = j
+        return j
+    }
+
     private val _state = MutableStateFlow(TeamUiState())
     val state: StateFlow<TeamUiState> = _state
 
@@ -1015,12 +1074,16 @@ class AgentTeamEngine(
 
     // ── 상태 갱신 도우미 ──
     private fun setProgress(role: String, status: String) {
+        // 1.0.48 — 다른 방으로 전환된 뒤 이전 실행 코루틴이 늦게 부른 진행 표시는 새 방을 덮지 않는다
+        if (isStaleRunUpdate()) return
         _state.value = _state.value.copy(currentRole = role, currentStatus = status)
     }
 
     private fun updateSession(f: (TeamSession) -> TeamSession) {
         synchronized(lock) {
             val cur = _state.value.session ?: return
+            // 1.0.48 — 세션 전환·중지로 무효화된 실행 코루틴의 늦은 메시지·상태 갱신은 버린다
+            if (isStaleRunUpdate()) return
             var next = f(cur).copy(updatedAt = clock())
             // 1.0.36 — 모든 모드 대화 목록 통합: 자동화 대화도 같은 ChatSessionStore 에 mode="team" 으로 동기화
             val sync = historySync
@@ -1181,9 +1244,7 @@ class AgentTeamEngine(
             _sessions.value = (listOf(session) + _sessions.value.filter { it.id != session.id }).take(TeamFlow.MAX_SESSIONS)
         }
         persist()
-        val j = scope.launch { execute(session.id, followUp = null) }
-        job = j
-        return j
+        return launchRun(session.id, followUp = null)
     }
 
     /** 중지 — 실행 중 어느 순간이든 멈추고 세션 상태를 STOPPED 로 남긴다. */
@@ -1239,8 +1300,7 @@ class AgentTeamEngine(
         postMsg(TeamFlow.USER_ROLE, null, TeamFlow.BROADCAST, t, TeamMsgKind.USER, round + 1, replyToSender = replyToSender, replyToText = replyToText, unreadCount = unread)
         updateSession { it.copy(status = TeamStatus.RUNNING) }
         _state.value = _state.value.copy(running = true, currentRole = "총괄 기획자", currentStatus = "추가 지시를 반영하는 중…", pendingUser = 0)
-        val j = scope.launch { execute(cur.id, followUp = promptText) }
-        job = j
+        launchRun(cur.id, followUp = promptText)
         return true
     }
 
@@ -1259,19 +1319,66 @@ class AgentTeamEngine(
         persist()
     }
 
-    /** 기록에서 이전 세션 열기 (실행 중에는 막는다) */
+    /**
+     * 기록에서 이전 세션 열기.
+     * 1.0.48 — 실행 중이어도 잠금 없이 다른 자동화 방으로 즉시 전환한다. 진행 중이던 협업은 안전하게 중지되고,
+     *          이전 코루틴은 세션·토큰 가드로 새 방 상태를 절대 덮지 않는다.
+     */
     fun openSession(id: Long): Boolean {
-        if (_state.value.running) return false
         val s = _sessions.value.firstOrNull { it.id == id } ?: return false
-        _state.value = TeamUiState(session = s, running = false, currentRole = "", currentStatus = if (s.status == TeamStatus.DONE) "" else s.status.label)
+        val cur = _state.value
+        if (cur.running) {
+            // 지금 보고 있는 실행 중인 방을 다시 누른 것이면 실행을 그대로 둔다
+            if (cur.session?.id == id) return true
+            abortRunningForSwitch()
+        }
+        val fresh = _sessions.value.firstOrNull { it.id == id } ?: s
+        _state.value = TeamUiState(session = fresh, running = false, currentRole = "", currentStatus = if (fresh.status == TeamStatus.DONE) "" else fresh.status.label)
         return true
     }
 
+    /** 1.0.48 — 실행 중이어도 잠금 없이 빈 새 자동화 방으로 즉시 전환한다 (진행 중이던 협업은 안전하게 중지). */
     fun newSession() {
-        if (_state.value.running) return
+        if (_state.value.running) abortRunningForSwitch()
         pendingInputs.clear()
         synchronized(recentInputs) { recentInputs.clear() }
         _state.value = TeamUiState()
+    }
+
+    /**
+     * 1.0.48 — 실행 중 다른 자동화 방/새 방으로 전환할 때 진행 중이던 협업을 안전하게 중단한다.
+     *  - activeTeamId·activeToken 을 무효화하고 코루틴을 취소해 이전 실행의 늦은 갱신을 전부 차단
+     *  - 실행 중이던 방은 '중지됨'으로 저장 목록·대화 목록에만 정리 (새로 여는 방 상태는 건드리지 않음)
+     */
+    private fun abortRunningForSwitch() {
+        activeTeamId = 0L
+        activeToken = 0L
+        stopRequested = false
+        job?.cancel(CancellationException("다른 자동화 대화방으로 전환"))
+        job = null
+        pendingInputs.clear()
+        synchronized(recentInputs) { recentInputs.clear() }
+        val running = _state.value.session ?: return
+        if (running.status != TeamStatus.RUNNING) return
+        val now = clock()
+        val msg = TeamMessage(
+            id = msgIds.getAndIncrement(), fromRole = "시스템", fromKind = null, toRole = TeamFlow.BROADCAST,
+            content = "⏹ 다른 대화방으로 전환해 협업을 멈췄어요.", kind = TeamMsgKind.STATUS, round = 0, time = now,
+        )
+        var next = running.copy(status = TeamStatus.STOPPED, messages = (running.messages + msg).takeLast(300))
+        // 1.0.48 — 저장된 대화 목록(ChatSession)에도 중지된 방 내용만 조용히 맞춰 둔다 (activeId 는 건드리지 않음)
+        val sync = historySync
+        if (sync != null) {
+            val prevChatId = chatIds[next.id] ?: next.chatId.takeIf { it > 0L }
+            val newId = runCatching { sync(next, prevChatId) }.getOrNull()
+            if (newId != null && newId > 0L) {
+                chatIds[next.id] = newId
+                next = next.copy(chatId = newId)
+            }
+        }
+        _sessions.value = (_sessions.value.filter { it.id != next.id } + next)
+            .sortedByDescending { it.updatedAt }.take(TeamFlow.MAX_SESSIONS)
+        persist()
     }
 
     fun deleteSession(id: Long): Boolean {
@@ -1291,7 +1398,7 @@ class AgentTeamEngine(
 
     // ── 실행 본체 ──
 
-    private suspend fun execute(sessionId: Long, followUp: String?) {
+    private suspend fun execute(sessionId: Long, followUp: String?, token: Long) {
         var finalStatus = TeamStatus.DONE
         try {
             val initial = _state.value.session?.takeIf { it.id == sessionId }
@@ -1432,9 +1539,11 @@ class AgentTeamEngine(
                 postMsg("시스템", null, TeamFlow.BROADCAST, "협업 중 오류가 발생했어요: ${e.message?.take(200) ?: e.javaClass.simpleName}", TeamMsgKind.ERROR, 0)
             }
         } finally {
+            // 1.0.48 — 세션 전환·중지로 무효화된 이전 실행은 새 방 상태·새 실행의 job/토큰을 절대 건드리지 않는다
+            val owner = token == activeToken && currentRunSessionId() == sessionId
             synchronized(lock) {
                 val cur = _state.value.session
-                if (cur != null && cur.id == sessionId) {
+                if (owner && cur != null && cur.id == sessionId && !isStaleRunUpdate()) {
                     val st = if (stopRequested || cur.status == TeamStatus.STOPPED) TeamStatus.STOPPED else finalStatus
                     val next = cur.copy(status = st, updatedAt = clock())
                     _state.value = _state.value.copy(
@@ -1445,9 +1554,13 @@ class AgentTeamEngine(
                         .sortedByDescending { it.updatedAt }.take(TeamFlow.MAX_SESSIONS)
                 }
             }
-            stopRequested = false
-            job = null
-            pendingInputs.clear()
+            if (owner) {
+                activeTeamId = 0L
+                activeToken = 0L
+                stopRequested = false
+                job = null
+                pendingInputs.clear()
+            }
             persist()
         }
     }
@@ -1641,8 +1754,9 @@ private fun appTeamHistorySync(app: NexusApp, session: TeamSession, existingId: 
     val title = TeamFlow.chatTitle(session.goal)
     val now = session.updatedAt
     val cur = existingId?.let { id -> app.sessionStore.sessions.value.firstOrNull { it.id == id } }
+    // 1.0.48 — 자동화 백그라운드 동기화는 대화 내용만 갱신하고 현재 보고 있는 방(activeId)을 절대 탈취하지 않는다
     if (cur != null) {
-        app.sessionStore.upsert(cur.copy(title = title, messages = fresh, updatedAt = now, mode = com.nexus.agent.data.ChatSession.MODE_TEAM))
+        app.sessionStore.upsertBackground(cur.copy(title = title, messages = fresh, updatedAt = now, mode = com.nexus.agent.data.ChatSession.MODE_TEAM))
         return cur.id
     }
     val created = app.sessionStore.createBackground(fresh, title = title, now = now, mode = com.nexus.agent.data.ChatSession.MODE_TEAM)

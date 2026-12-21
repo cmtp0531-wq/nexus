@@ -5,10 +5,13 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -43,6 +46,8 @@ object FastChatRoute {
     const val MAX_TOKENS = 600
     /** 1.0.44 — 일반·학습·글쓰기·검색 등 모든 AI 호출의 기본 헤지(병렬 경주) 시점: 6초 */
     const val DEFAULT_HEDGE_MS = 6_000L
+    /** 1.0.48 — 스트리밍 첫 토큰(첫 글자)이 안 나오면 다음 모델을 병렬로 붙이는 시간: 기본 3초 (FAST 2.5초) */
+    const val STREAM_FIRST_TOKEN_HEDGE_MS = 3_000L
 
     /**
      * 요청된 hedge 가 없을 때 분야별 기본 hedge.
@@ -55,6 +60,10 @@ object FastChatRoute {
         domain == TaskDomain.FAST -> HEDGE_MS
         else -> DEFAULT_HEDGE_MS
     }
+
+    /** 1.0.48 — 스트리밍 첫 토큰 헤지 시간: FAST 2.5초 · 그 외 3초 */
+    fun streamFirstTokenHedgeFor(domain: TaskDomain): Long =
+        if (domain == TaskDomain.FAST) HEDGE_MS else STREAM_FIRST_TOKEN_HEDGE_MS
 }
 
 /** 1.0.24 — 깊게 생각하기 병렬 호출 한 건의 결과 (실패는 예외 대신 이유 문자열) */
@@ -353,10 +362,61 @@ class ModelRouter(private val app: NexusApp) {
         }
     }
 
+    /** 1.0.48 — 스트리밍 첫 토큰 헤지 경주에 참여하는 시도 하나 */
+    private class StreamRun(val item: ChainItem, val startedAt: Long) {
+        val deltas = Channel<String>(Channel.UNLIMITED)
+        @Volatile var gotFirst = false
+        val acc = StringBuilder()
+    }
+    private sealed interface StreamEvent {
+        class First(val run: StreamRun) : StreamEvent
+        class Done(val run: StreamRun, val result: Result<RouterReply>) : StreamEvent
+    }
+
+    /** 1.0.48 — 모델 하나의 스트림을 돌리며 첫 조각이 오는 순간 [StreamEvent.First], 끝나면 [StreamEvent.Done] 을 옮긴다 */
+    private fun CoroutineScope.launchStreamRun(
+        run: StreamRun, timeoutMs: Long, domain: TaskDomain,
+        build: suspend (ChainItem) -> LlmRequest, events: Channel<StreamEvent>,
+    ): Job = launch {
+        val item = run.item
+        val res: Result<RouterReply> = try {
+            val p = app.catalog.provider(item.providerId) ?: throw LlmException(ErrType.NO_KEY, "제공업체 없음")
+            val effTimeout = if (item.providerId == Providers.LOCAL_ONDEVICE_ID) LocalLlmClient.localTimeout(timeoutMs) else timeoutMs
+            val req = build(item)
+            val text = withTimeout(effTimeout) {
+                app.catalog.clientFor(p).stream(p, app.catalog.keyFor(p.id), item.modelId, req) { delta ->
+                    run.acc.append(delta)
+                    if (!run.gotFirst) {
+                        run.gotFirst = true
+                        events.trySend(StreamEvent.First(run))
+                    }
+                    run.deltas.trySend(delta)
+                }
+            }
+            if (text.isBlank()) throw LlmException(ErrType.EMPTY, "응답이 비어 있음")
+            val ms = System.currentTimeMillis() - run.startedAt
+            update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
+            app.settings.addUsage(item.key)
+            Result.success(RouterReply(text, item, ms, emptyList()))
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(LlmException(ErrType.NETWORK, "응답이 ${timeoutMs / 1000}초 넘게 없음"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: LlmException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        events.trySend(StreamEvent.Done(run, res))
+    }
+
     /**
-     * 1.0.47 — 실시간 SSE 스트리밍 라우팅. 조각이 도착하는 즉시 [onDelta] 로 흘려보낸다.
-     *  - 후보를 순서대로 시도하되, 첫 조각이 오기 전에 실패하면 다음 모델로 넘어간다(이때 [onRestart] 로 지금까지 버퍼를 비우게 알린다).
-     *  - 조각이 이미 흐르기 시작하면 같은 모델로 끝까지 받는다(중간에 다른 모델 글과 섞지 않는다).
+     * 1.0.48 — 실시간 SSE 스트리밍 라우팅 + **첫 토큰 헤지**.
+     *  - 첫 글자가 [FastChatRoute.streamFirstTokenHedgeFor] (FAST 2.5초 · 그 외 3초) 안에 안 나오면
+     *    즉시 다음 빠른 모델을 병렬로 붙여 먼저 첫 글자가 나오는 쪽을 채택한다(병렬 헤지 경주).
+     *  - 실패한 모델은 바로 다음 모델로, 조각이 이미 흐른 뒤라면 받은 내용으로 마무리한다.
+     *  - 한 번 첫 조각이 흐르기 시작한 모델은 끝까지 받는다(중간에 다른 모델 글과 섞지 않는다).
      */
     suspend fun stream(
         requireVision: Boolean = false,
@@ -384,65 +444,25 @@ class ModelRouter(private val app: NexusApp) {
         runCatching { onPick(ModelSkills.selectionReason(domain, cands.first())) }
         val skipped = mutableListOf<String>()
         val started = System.currentTimeMillis()
+        val firstTokenMs = FastChatRoute.streamFirstTokenHedgeFor(domain)
         var rounds = 0
         try {
             while (true) {
                 rounds++
-                for (item in cands) {
+                val usable = cands.filter { item ->
                     val now = System.currentTimeMillis()
                     if (isCooling(item, now)) {
                         val st = _status.value[item.key]!!
                         skipped += "${item.modelId}: 쉬는 중 ${(st.cooldownUntil - now) / 1000}초"
-                        continue
-                    }
-                    val p = app.catalog.provider(item.providerId) ?: continue
-                    _active.value = app.catalog.labelFor(item)
-                    val t0 = System.currentTimeMillis()
-                    var emitted = false
-                    var acc = StringBuilder()
-                    val effTimeout = if (item.providerId == Providers.LOCAL_ONDEVICE_ID) LocalLlmClient.localTimeout(attemptTimeoutMs) else attemptTimeoutMs
-                    try {
-                        val req = build(item)
-                        val text = withTimeout(effTimeout) {
-                            app.catalog.clientFor(p).stream(p, app.catalog.keyFor(p.id), item.modelId, req) { delta ->
-                                if (!emitted) { emitted = true }
-                                acc.append(delta)
-                                onDelta(delta)
-                            }
-                        }
-                        if (text.isBlank()) throw LlmException(ErrType.EMPTY, "응답이 비어 있음")
-                        val ms = System.currentTimeMillis() - t0
-                        update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
-                        app.settings.addUsage(item.key)
-                        runCatching { onPick(ModelSkills.selectionReason(domain, item)) }
-                        return RouterReply(text, item, ms, skipped)
-                    } catch (e: TimeoutCancellationException) {
-                        currentCoroutineContext().ensureActive()
-                        markFail(item, ErrType.NETWORK, "응답이 ${effTimeout / 1000}초 넘게 없음", 20_000L)
-                        skipped += "${item.modelId}: 응답 시간 초과"
-                        if (emitted) {
-                            // 이미 조각이 나온 뒤 끊겼으면 지금까지 받은 내용으로 마무리한다
-                            val partial = cleanModelText(acc.toString())
-                            if (partial.isNotBlank()) return RouterReply(partial, item, System.currentTimeMillis() - t0, skipped)
-                        }
-                        onRestart(); if (cands.size > 1) onSwitch("${item.modelId} 응답 실패 · 다음 모델로 전환")
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: LlmException) {
-                        markFail(item, e.type, e.message.orEmpty(), cooldownFor(e))
-                        skipped += "${item.modelId}: ${e.message.orEmpty().take(120)}"
-                        if (emitted) {
-                            val partial = cleanModelText(acc.toString())
-                            if (partial.isNotBlank()) return RouterReply(partial, item, System.currentTimeMillis() - t0, skipped)
-                        }
-                        onRestart(); if (cands.size > 1) onSwitch("${item.modelId} 실패 · 다음 모델로 전환")
-                    } catch (e: Exception) {
-                        markFail(item, ErrType.SERVER, e.message.orEmpty(), 5_000L)
-                        skipped += "${item.modelId}: ${e.javaClass.simpleName} ${e.message.orEmpty().take(100)}"
-                        onRestart(); if (cands.size > 1) onSwitch("${item.modelId} 오류 · 다음 모델로 전환")
-                    } finally {
-                        _active.value = ""
-                    }
+                        false
+                    } else true
+                }
+                if (usable.isNotEmpty()) {
+                    val reply = streamWithFirstTokenHedge(
+                        usable, firstTokenMs, attemptTimeoutMs, domain, build, skipped,
+                        onPick, onSwitch, onRestart, onDelta,
+                    )
+                    if (reply != null) return reply
                 }
                 val now = System.currentTimeMillis()
                 val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
@@ -458,6 +478,148 @@ class ModelRouter(private val app: NexusApp) {
         } finally {
             _active.value = ""
         }
+    }
+
+    /**
+     * 1.0.48 — 첫 토큰 헤지 경주 본체.
+     *  ① 1순위 모델을 바로 시작하고 [firstTokenMs] 동안 첫 글자를 기다린다(그 전에 에러가 나면 바로 다음 후보).
+     *  ② 시간 안에 첫 글자가 없으면 다음 후보를 병렬로 붙여, 먼저 첫 글자를 내는 쪽을 우승자로 채택한다.
+     *  ③ 우승자의 조각을 [onDelta] 로 흘려보내며 끝까지 받는다. 우승자가 중간에 실패하면 남은 후보로 계속.
+     */
+    private suspend fun streamWithFirstTokenHedge(
+        cands: List<ChainItem>,
+        firstTokenMs: Long,
+        attemptTimeoutMs: Long,
+        domain: TaskDomain,
+        build: suspend (ChainItem) -> LlmRequest,
+        skipped: MutableList<String>,
+        onPick: (String) -> Unit,
+        onSwitch: (String) -> Unit,
+        onRestart: () -> Unit,
+        onDelta: suspend (String) -> Unit,
+    ): RouterReply? = coroutineScope {
+        val events = Channel<StreamEvent>(Channel.UNLIMITED)
+        val jobs = HashMap<StreamRun, Job>()
+        val queue = ArrayDeque(cands)
+
+        fun start(item: ChainItem): StreamRun {
+            val run = StreamRun(item, System.currentTimeMillis())
+            _active.value = app.catalog.labelFor(item)
+            jobs[run] = launchStreamRun(run, attemptTimeoutMs, domain, build, events)
+            return run
+        }
+
+        fun stopRun(run: StreamRun) {
+            jobs.remove(run)?.cancel()
+            run.deltas.close()
+        }
+
+        fun recordFail(run: StreamRun, err: Throwable?) {
+            val item = run.item
+            when (err) {
+                is LlmException -> markFail(item, err.type, err.message.orEmpty(), cooldownFor(err))
+                null -> Unit
+                else -> markFail(item, ErrType.SERVER, err.message.orEmpty(), 5_000L)
+            }
+            skipped += "${item.modelId}: ${err?.message?.take(120) ?: "실패"}"
+            if (cands.size > 1) onSwitch("${item.modelId} 실패 · 다음 모델로 전환")
+        }
+
+        fun replyOf(r: Result<RouterReply>): RouterReply {
+            val rr = r.getOrThrow()
+            runCatching { onPick(ModelSkills.selectionReason(domain, rr.item)) }
+            return RouterReply(rr.text, rr.item, rr.ms, skipped.toList())
+        }
+
+        /** 우승자의 버퍼된 조각부터 흘려보내고 Done 을 기다린다 */
+        suspend fun forwardWinner(run: StreamRun, known: Result<RouterReply>? = null): Result<RouterReply> {
+            _active.value = app.catalog.labelFor(run.item)
+            var outcome = known
+            val collect = launch {
+                runCatching { for (d in run.deltas) onDelta(d) }
+            }
+            while (outcome == null) {
+                val ev = events.receive()
+                if (ev is StreamEvent.Done && ev.run === run) outcome = ev.result
+            }
+            run.deltas.close()
+            collect.join()
+            return outcome
+        }
+
+        while (queue.isNotEmpty()) {
+            val primary = start(queue.removeFirst())
+            // ① 1순위 모델의 첫 토큰을 firstTokenMs 동안 기다린다
+            val deadline = System.currentTimeMillis() + firstTokenMs
+            var primaryFirst = false
+            var primaryKnown: Result<RouterReply>? = null
+            while (true) {
+                val waitMs = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                val ev = withTimeoutOrNull(waitMs) { events.receive() }
+                if (ev == null) break // 첫 토큰 시간 초과
+                when (ev) {
+                    is StreamEvent.First -> if (ev.run === primary) { primaryFirst = true; break }
+                    is StreamEvent.Done -> if (ev.run === primary) {
+                        primaryKnown = ev.result
+                        primaryFirst = ev.result.isSuccess
+                        if (ev.result.isFailure) recordFail(primary, ev.result.exceptionOrNull())
+                        break
+                    }
+                }
+            }
+            if (primaryKnown != null && !primaryFirst) { onRestart(); continue }
+            if (primaryFirst) {
+                val res = forwardWinner(primary, primaryKnown)
+                if (res.isSuccess) return@coroutineScope replyOf(res)
+                recordFail(primary, res.exceptionOrNull())
+                val partial = cleanModelText(primary.acc.toString())
+                if (primary.acc.isNotEmpty() && partial.isNotBlank()) {
+                    return@coroutineScope RouterReply(partial, primary.item, System.currentTimeMillis() - primary.startedAt, skipped.toList())
+                }
+                onRestart()
+                continue
+            }
+            // ② 첫 토큰 시간 초과 — 다음 후보가 없으면 그냥 끝까지 기다린다
+            if (queue.isEmpty()) {
+                val res = forwardWinner(primary)
+                if (res.isSuccess) return@coroutineScope replyOf(res)
+                recordFail(primary, res.exceptionOrNull())
+                val partial = cleanModelText(primary.acc.toString())
+                if (primary.acc.isNotEmpty() && partial.isNotBlank()) {
+                    return@coroutineScope RouterReply(partial, primary.item, System.currentTimeMillis() - primary.startedAt, skipped.toList())
+                }
+                onRestart()
+                continue
+            }
+            val backup = start(queue.removeFirst())
+            onSwitch("${primary.item.modelId} 첫 글자가 늦어 ${backup.item.modelId} 에도 함께 물어봅니다")
+            // ③ 병렬 헤지: 먼저 첫 글자를 내는 쪽이 우승
+            var win: StreamRun? = null
+            var winKnown: Result<RouterReply>? = null
+            val alive = mutableListOf(primary, backup)
+            while (win == null && alive.isNotEmpty()) {
+                val ev = events.receive()
+                when (ev) {
+                    is StreamEvent.First -> if (ev.run in alive) win = ev.run
+                    is StreamEvent.Done -> if (ev.run in alive) {
+                        if (ev.result.isSuccess) { win = ev.run; winKnown = ev.result }
+                        else { alive -= ev.run; recordFail(ev.run, ev.result.exceptionOrNull()) }
+                    }
+                }
+            }
+            if (win == null) { onRestart(); continue }
+            val winner = win
+            alive.filter { it !== winner }.forEach { stopRun(it) }
+            val res = forwardWinner(winner, winKnown)
+            if (res.isSuccess) return@coroutineScope replyOf(res)
+            recordFail(winner, res.exceptionOrNull())
+            val partial = cleanModelText(winner.acc.toString())
+            if (winner.acc.isNotEmpty() && partial.isNotBlank()) {
+                return@coroutineScope RouterReply(partial, winner.item, System.currentTimeMillis() - winner.startedAt, skipped.toList())
+            }
+            onRestart()
+        }
+        return@coroutineScope null
     }
 
     /**

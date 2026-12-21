@@ -200,6 +200,12 @@ class NexusApp : Application() {
                 if (settings.notificationWatch) runCatching { agent.onImportantNotification(n) }
             }
         }
+        // 1.0.48 — 여러 건이 한꺼번에 올라와도 말풍선 도배 없이 1개의 묶음 브리핑으로만 전달
+        appScope.launch {
+            NoxNotificationListener.briefingFlow.collect { list ->
+                if (settings.notificationWatch) runCatching { agent.onMissedNotifications(list) }
+            }
+        }
         // 1.0.46 — 새 알림이 오자마자 실시간으로 말하지 않는다. 1분마다 확인해 15분 넘게 지워지지 않은 놓친 중요 알림만 브리핑
         appScope.launch {
             while (true) {

@@ -192,4 +192,144 @@ object ConversationMemory {
         if (chosen.isEmpty()) return head.trim().take(limit)
         return (head + header + chosen.joinToString("\n")).take(limit).trimEnd()
     }
+
+    // ─────────── 1.0.48 — 롤링 요약 LLM 제거 · 최근 8턴 원문 + 로컬 키워드 검색(RAG) 원문 복원 ───────────
+
+    /** 원문 그대로 유지하는 최근 대화 턴 수 (1.0.48: 5 → 8) */
+    const val RECENT_RAW_TURNS = 8
+    /** 현재 질문의 키워드로 찾아 원문 그대로 복원하는 옛날 턴 최대 개수 */
+    const val RELATED_OLD_MAX_TURNS = 4
+    /** 원문 그대로 유지하는 턴 하나의 최대 길이 (말풍선 한 개 분량) */
+    const val RAW_TURN_MAX_CHARS = 600
+    /** 원문 컨텍스트 블록(관련 옛날 원문 + 최근 8턴) 전체 최대 길이 */
+    const val RAW_CONTEXT_MAX_CHARS = 7000
+    /** 질문에서 뽑는 핵심 키워드 최대 개수 */
+    const val MAX_KEYWORDS = 12
+    /** 키워드로 복원한 옛날 대화 원문 섹션 머리글 */
+    const val RELATED_HEADER = "[관련 이전 대화 원문]"
+
+    private val KEYWORD_SPLIT = Regex("[^\\p{L}\\p{N}]+")
+    private val KO_SUFFIXES = listOf(
+        "에서", "에게", "으로", "까지", "부터", "처럼", "보다", "이랑", "하고", "이란",
+        "입니다", "이에요", "예요", "이야", "은", "는", "이", "가", "을", "를", "에", "의", "로", "도", "만", "과", "와", "랑", "요", "죠", "야",
+    )
+    private val STOPWORDS = setOf(
+        "그리고", "그래서", "그러면", "그런데", "하지만", "근데", "그냥", "좀", "좀더", "다시",
+        "이거", "그거", "저거", "이것", "그것", "저것", "나를", "너를", "내가", "네가", "제가", "우리", "너는", "나는",
+        "해줘", "해줄래", "해봐", "알려줘", "보여줘", "만들어줘", "써줘", "골라줘", "있어", "없어", "뭐야", "뭐지", "뭔데",
+        "어떻게", "언제", "어디", "누가", "왜", "하는", "되는", "이런", "그런", "저런", "부터", "까지", "에서", "에게", "으로",
+        "하고", "보다", "처럼", "같이", "관련", "대해", "대한", "이야기", "질문", "답변", "다음", "이번", "지금", "오늘",
+        "뭐였지", "뭐였어", "뭔지", "뭐예요", "뭐에요", "뭐가", "뭘", "어땠지", "할까", "할래", "인가", "인지", "인데",
+        "please", "the", "and", "for", "with", "that", "this", "what", "how",
+    )
+
+    private fun stripKoreanSuffix(word: String): String {
+        for (s in KO_SUFFIXES) {
+            if (word.length - s.length >= 2 && word.endsWith(s)) return word.dropLast(s.length)
+        }
+        return word
+    }
+
+    /**
+     * 1.0.48 — 질문에서 핵심 키워드(2글자 이상 단어·고유명사)를 0ms 로컬 규칙으로 추출한다.
+     *  - 구두점·공백으로 나누고, 흔한 조사·어미를 떼어 어간도 후보로 둔다 (예: "개츠비를" → "개츠비를", "개츠비").
+     *  - "그리고·해줘·어떻게" 같은 불용어와 1글자 단어는 제외하고 최대 [MAX_KEYWORDS]개. 
+     */
+    fun extractKeywords(question: String): List<String> {
+        val out = LinkedHashSet<String>()
+        for (raw in KEYWORD_SPLIT.split(question)) {
+            val k = raw.trim()
+            if (k.length < 2) continue
+            if (k.lowercase() in STOPWORDS) continue
+            if (out.size < MAX_KEYWORDS) out += k
+            val stem = stripKoreanSuffix(k)
+            if (stem.length >= 2 && stem != k && stem.lowercase() !in STOPWORDS && out.size < MAX_KEYWORDS) out += stem
+        }
+        return out.toList()
+    }
+
+    /** 최근 [keep]턴(기본 8)은 원문 그대로, 그 이전은 옛날 턴으로 나눈다. */
+    fun splitRecent(
+        turns: List<Pair<String, String>>,
+        keep: Int = RECENT_RAW_TURNS,
+    ): Pair<List<Pair<String, String>>, List<Pair<String, String>>> {
+        val k = keep.coerceAtLeast(1)
+        if (turns.size <= k) return emptyList<Pair<String, String>>() to turns.toList()
+        val cut = turns.size - k
+        return turns.subList(0, cut).toList() to turns.subList(cut, turns.size).toList()
+    }
+
+    /**
+     * 1.0.48 — 옛날 대화 [older] 중 현재 질문 키워드와 매칭되는 관련 턴 원문을 최대 [maxTurns]개 돌려준다.
+     *  - 매칭 키워드가 많은 턴 우선, 동점은 최신 턴 우선. 결과는 시간순(오래된 → 최신)으로 정렬해 맥락이 자연스럽게 읽힌다.
+     *  - 인사말·너무 짧은 턴은 매칭에서 제외한다.
+     */
+    fun relatedOldTurns(
+        older: List<Pair<String, String>>,
+        question: String,
+        maxTurns: Int = RELATED_OLD_MAX_TURNS,
+    ): List<Pair<String, String>> {
+        val keywords = extractKeywords(question)
+        if (keywords.isEmpty() || older.isEmpty()) return emptyList()
+        val hits = older.mapIndexedNotNull { idx, turn ->
+            if (isTrivial(turn.second)) return@mapIndexedNotNull null
+            val hay = (turn.first + " " + turn.second).lowercase()
+            val score = keywords.count { kw -> hay.contains(kw.lowercase()) }
+            if (score > 0) Triple(idx, score, turn) else null
+        }
+        return hits
+            .sortedWith(compareByDescending<Triple<Int, Int, Pair<String, String>>> { it.second }.thenByDescending { it.first })
+            .take(maxTurns.coerceIn(1, RELATED_OLD_MAX_TURNS))
+            .sortedBy { it.first }
+            .map { it.third }
+    }
+
+    /**
+     * 1.0.48 — `[관련 이전 대화 원문]` + `[최근 대화]` 원문 컨텍스트 블록.
+     *  - 최근 8턴은 항상 원문 그대로 보존하고, 관련 옛날 원문은 예산 안에서 최대 4개 붙인다.
+     */
+    fun rawContextBlock(
+        relatedOld: List<Pair<String, String>>,
+        recentTurns: List<Pair<String, String>>,
+        maxChars: Int = RAW_CONTEXT_MAX_CHARS,
+    ): String {
+        val limit = maxChars.coerceAtLeast(128)
+        val recent = recentTurns.takeLast(RECENT_RAW_TURNS)
+        val recentBlock = if (recent.isEmpty()) "" else
+            RECENT_HEADER + "\n" + recent.joinToString("\n") { formatTurn(it, RAW_TURN_MAX_CHARS) }
+        val relatedLines = relatedOld.take(RELATED_OLD_MAX_TURNS).map { formatTurn(it, RAW_TURN_MAX_CHARS) }
+        if (recentBlock.isEmpty() && relatedLines.isEmpty()) return ""
+        if (recentBlock.isEmpty()) return (RELATED_HEADER + "\n" + relatedLines.joinToString("\n")).take(limit).trimEnd()
+        val budgetForRelated = limit - recentBlock.length - 2 - RELATED_HEADER.length - 1
+        if (budgetForRelated <= 24 || relatedLines.isEmpty()) return recentBlock.take(limit).trimEnd()
+        val chosen = ArrayList<String>()
+        var used = 0
+        for (line in relatedLines) {
+            val sep = if (chosen.isEmpty()) 0 else 1
+            if (used + sep + line.length <= budgetForRelated) {
+                chosen += line
+                used += sep + line.length
+            } else {
+                val left = budgetForRelated - used - sep
+                if (left >= 24) chosen += clip(line, left)
+                break
+            }
+        }
+        if (chosen.isEmpty()) return recentBlock.take(limit).trimEnd()
+        return (RELATED_HEADER + "\n" + chosen.joinToString("\n") + "\n\n" + recentBlock).take(limit).trimEnd()
+    }
+
+    /**
+     * 1.0.48 — 대화 기억 컨텍스트 한 번에 만들기 (순수 · 0ms · LLM 호출 없음).
+     *  - 최근 8턴 원문 그대로 + 현재 질문 키워드로 찾은 관련 옛날 원문 최대 4개.
+     */
+    fun buildRawContext(
+        question: String,
+        turns: List<Pair<String, String>>,
+        maxChars: Int = RAW_CONTEXT_MAX_CHARS,
+    ): String {
+        val (older, recent) = splitRecent(turns)
+        val related = relatedOldTurns(older, question)
+        return rawContextBlock(related, recent, maxChars)
+    }
 }

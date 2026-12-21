@@ -138,7 +138,7 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
     }
 
     fun selectPreset(p: TeamPreset) {
-        if (ui.running) return
+        // 1.0.48 — 실행 중에도 팀을 바꿀 수 있다 (다른 팀이면 새 단톡방으로 전환하며 이전 협업은 엔진이 안전하게 중지)
         if (session != null && p != session.preset) {
             // 팀을 바꾸면 그 팀으로 새 단톡방을 연다 (지금 대화는 최근 기록에 남아 있다)
             team.newSession()
@@ -149,7 +149,7 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
     }
 
     fun newChat() {
-        if (ui.running) return
+        // 1.0.48 — 실행 중에도 새 자동화 단톡방을 바로 연다 (이전 협업은 엔진이 안전하게 중지)
         team.newSession()
         input = ""
         replyTarget = null
@@ -339,7 +339,7 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
                     Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     Spacer(Modifier.height(4.dp))
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bouncyClick(enabled = !ui.running) { newChat(); toolsOpen = false }
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bouncyClick { newChat(); toolsOpen = false }
                             .padding(horizontal = 2.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -398,7 +398,7 @@ private fun AutomationTopBar(
         CircleButton(Glyph.MENU, onMenu, size = 36.dp, bg = Color.Transparent, fg = NexusColors.Text, iconSize = 18.dp)
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             Row(
-                Modifier.clip(RoundedCornerShape(50)).bouncyClick(enabled = !running) { open = true }
+                Modifier.clip(RoundedCornerShape(50)).bouncyClick { open = true }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -424,7 +424,7 @@ private fun AutomationTopBar(
         }
         CircleButton(
             Glyph.PLUS, onNew, size = 36.dp, bg = Color.Transparent,
-            fg = if (!running) NexusColors.Text else NexusColors.Faint, iconSize = 18.dp, enabled = !running,
+            fg = NexusColors.Text, iconSize = 18.dp,
         )
     }
 }
@@ -769,7 +769,7 @@ private fun HistoryList(
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                     .background(if (s.id == activeId) NexusColors.Panel2 else Color.Transparent)
-                    .bouncyClick(enabled = !running) { onOpen(s.id) }
+                    .bouncyClick { onOpen(s.id) }
                     .padding(horizontal = 8.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

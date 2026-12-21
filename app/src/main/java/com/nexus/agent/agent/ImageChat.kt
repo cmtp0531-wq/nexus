@@ -264,16 +264,35 @@ class ImageChatStore(private val app: NexusApp) {
     /** 1.0.36 — 지금 대화가 저장된 ChatSession id (대화 목록과 연결) */
     @Volatile private var sessionId: Long? = null
 
-    /** 1.0.36 — 사이드바 대화 목록에서 저장된 이미지 대화를 다시 연다 */
-    fun openSession(session: com.nexus.agent.data.ChatSession) {
-        if (_running.value) return
-        sessionId = session.id
-        _messages.value = session.messages
-        _status.value = ""
+    /** 1.0.48 — 지금 이 스토어가 보고 있는 이미지 대화방의 ChatSession id (사이드바 activeId 일치용) */
+    private val _activeSessionId = MutableStateFlow<Long?>(null)
+    val activeSessionId: StateFlow<Long?> = _activeSessionId
+
+    /** 1.0.48 — 이 대화방을 현재 보고 있는 방으로 표시: 저장 activeId + 에이전트 activeSessionId(사이드바 하이라이트) 동기화 */
+    private fun markActive(id: Long) {
+        sessionId = id
+        _activeSessionId.value = id
+        app.sessionStore.setActive(id)
+        app.agent.syncActiveSessionId(id)
     }
 
-    /** 1.0.36 — 지금 대화를 같은 대화 목록에 `mode = "image"` 로 동기화 저장한다. */
-    private fun syncHistory() {
+    /** 1.0.36 — 사이드바 대화 목록에서 저장된 이미지 대화를 다시 연다.
+     *  1.0.48 — 생성 중이어도 즉시 전환(이전 생성 작업은 안전하게 취소) + activeId·에이전트 activeSessionId 동기화 */
+    fun openSession(session: com.nexus.agent.data.ChatSession) {
+        if (_running.value) {
+            job?.cancel(CancellationException("다른 대화방으로 전환"))
+            job = null
+            _running.value = false
+            _status.value = ""
+        }
+        _messages.value = session.messages
+        _status.value = ""
+        markActive(session.id)
+    }
+
+    /** 1.0.36 — 지금 대화를 같은 대화 목록에 `mode = "image"` 로 동기화 저장한다.
+     *  [activate] 가 true 면 사용자가 이 화면에서 새로 방을 만들거나 보낸 것이므로 activeId 까지 맞춘다 */
+    private fun syncHistory(activate: Boolean = false) {
         val msgs = _messages.value
         if (msgs.isEmpty()) return
         val store = app.sessionStore
@@ -282,11 +301,20 @@ class ImageChatStore(private val app: NexusApp) {
         val now = System.currentTimeMillis()
         val id = sessionId
         val cur = id?.let { sid -> store.sessions.value.firstOrNull { it.id == sid } }
+        val finalId: Long
         if (cur != null) {
             store.upsert(cur.copy(title = if (cur.title == com.nexus.agent.data.ChatSession.DEFAULT_TITLE) title else cur.title, messages = msgs, updatedAt = now, mode = com.nexus.agent.data.ChatSession.MODE_IMAGE))
+            finalId = cur.id
         } else {
             val created = store.createBackground(msgs, title = title, now = now, mode = com.nexus.agent.data.ChatSession.MODE_IMAGE)
-            sessionId = created.id
+            finalId = created.id
+        }
+        sessionId = finalId
+        _activeSessionId.value = finalId
+        // 1.0.48 — 새 세션 생성·전송 순간에는 이 방이 현재 보고 있는 방이므로 activeId·에이전트 activeSessionId 도 맞춘다
+        if (activate) {
+            app.sessionStore.setActive(finalId)
+            app.agent.syncActiveSessionId(finalId)
         }
     }
 
@@ -298,9 +326,10 @@ class ImageChatStore(private val app: NexusApp) {
         val ctx = ImageChat.contextFromMessages(_messages.value, app.settings.agentNameOr())
         val preview = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } }
         _messages.value = _messages.value + ChatItem(Role.USER, t, files = attachments.map { it.name }, userImageB64 = preview)
-        syncHistory()
+        syncHistory(activate = true)
         // 1.0.46 — 새 요청을 보내는 순간 이 대화방의 updatedAt 을 지금 시각으로 찍어 `최근 대화` 맨 위로 올린다
         sessionId?.let { app.sessionStore.touch(it, System.currentTimeMillis()) }
+        val runSession = sessionId
         _running.value = true
         _status.value = "이미지를 그리는 중…"
         job = app.appScope.launch {
@@ -313,6 +342,8 @@ class ImageChatStore(private val app: NexusApp) {
                 priorImage = priorImage,
                 onStatus = { msg -> _status.value = msg },
             )
+            // 1.0.48 — 다른 이미지 방으로 전환된 뒤 늦게 끝난 이전 생성 결과는 새 방을 덮지 않는다
+            if (sessionId != runSession) return@launch
             val model = if (out.ok) listOf(out.engineLabel, out.modelUsed).filter { it.isNotBlank() }.joinToString(" · ") else ""
             _messages.value = _messages.value + ChatItem(
                 role = if (out.ok) Role.NEXUS else Role.SYSTEM,
@@ -336,5 +367,6 @@ class ImageChatStore(private val app: NexusApp) {
         if (_running.value) return
         _messages.value = emptyList()
         sessionId = null
+        _activeSessionId.value = null
     }
 }

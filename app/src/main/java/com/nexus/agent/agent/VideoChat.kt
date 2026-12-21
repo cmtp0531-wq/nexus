@@ -238,14 +238,33 @@ class VideoChatStore(private val app: NexusApp) {
     private var job: Job? = null
     @Volatile private var sessionId: Long? = null
 
-    fun openSession(session: com.nexus.agent.data.ChatSession) {
-        if (_running.value) return
-        sessionId = session.id
-        _messages.value = session.messages
-        _status.value = ""
+    /** 1.0.48 — 지금 이 스토어가 보고 있는 동영상 대화방의 ChatSession id (사이드바 activeId 일치용) */
+    private val _activeSessionId = MutableStateFlow<Long?>(null)
+    val activeSessionId: StateFlow<Long?> = _activeSessionId
+
+    /** 1.0.48 — 이 대화방을 현재 보고 있는 방으로 표시: 저장 activeId + 에이전트 activeSessionId(사이드바 하이라이트) 동기화 */
+    private fun markActive(id: Long) {
+        sessionId = id
+        _activeSessionId.value = id
+        app.sessionStore.setActive(id)
+        app.agent.syncActiveSessionId(id)
     }
 
-    private fun syncHistory() {
+    /** 1.0.48 — 생성 중이어도 다른 동영상 대화방으로 즉시 전환한다(이전 생성 작업은 안전하게 취소). */
+    fun openSession(session: com.nexus.agent.data.ChatSession) {
+        if (_running.value) {
+            job?.cancel(CancellationException("다른 대화방으로 전환"))
+            job = null
+            _running.value = false
+            _status.value = ""
+        }
+        _messages.value = session.messages
+        _status.value = ""
+        markActive(session.id)
+    }
+
+    /** [activate] 가 true 면 사용자가 이 화면에서 새로 방을 만들거나 보낸 것이므로 activeId 까지 맞춘다 */
+    private fun syncHistory(activate: Boolean = false) {
         val msgs = _messages.value
         if (msgs.isEmpty()) return
         val store = app.sessionStore
@@ -253,11 +272,20 @@ class VideoChatStore(private val app: NexusApp) {
         val title = firstUser?.let { com.nexus.agent.data.ChatSession.titleFrom(it) } ?: com.nexus.agent.data.ChatSession.DEFAULT_TITLE
         val now = System.currentTimeMillis()
         val cur = sessionId?.let { sid -> store.sessions.value.firstOrNull { it.id == sid } }
+        val id: Long
         if (cur != null) {
             store.upsert(cur.copy(title = if (cur.title == com.nexus.agent.data.ChatSession.DEFAULT_TITLE) title else cur.title, messages = msgs, updatedAt = now, mode = com.nexus.agent.data.ChatSession.MODE_VIDEO))
+            id = cur.id
         } else {
             val created = store.createBackground(msgs, title = title, now = now, mode = com.nexus.agent.data.ChatSession.MODE_VIDEO)
-            sessionId = created.id
+            id = created.id
+        }
+        sessionId = id
+        _activeSessionId.value = id
+        // 1.0.48 — 새 세션 생성·전송 순간에는 이 방이 현재 보고 있는 방이므로 activeId·에이전트 activeSessionId 도 맞춘다
+        if (activate) {
+            app.sessionStore.setActive(id)
+            app.agent.syncActiveSessionId(id)
         }
     }
 
@@ -274,9 +302,10 @@ class VideoChatStore(private val app: NexusApp) {
         val ctx = VideoChat.contextFromMessages(_messages.value, app.settings.agentNameOr())
         val preview = attachments.firstNotNullOfOrNull { it.imageJpegB64?.takeIf { b -> b.isNotBlank() } }
         _messages.value = _messages.value + ChatItem(Role.USER, t, files = attachments.map { it.name }, userImageB64 = preview)
-        syncHistory()
+        syncHistory(activate = true)
         // 1.0.46 — 새 요청을 보내는 순간 이 대화방의 updatedAt 을 지금 시각으로 찍어 `최근 대화` 맨 위로 올린다
         sessionId?.let { app.sessionStore.touch(it, System.currentTimeMillis()) }
+        val runSession = sessionId
         _running.value = true
         _status.value = "동영상을 만드는 중…"
         job = app.appScope.launch {
@@ -290,6 +319,8 @@ class VideoChatStore(private val app: NexusApp) {
                 priorImage = priorImage,
                 onStatus = { msg -> _status.value = msg },
             )
+            // 1.0.48 — 다른 동영상 방으로 전환된 뒤 늦게 끝난 이전 생성 결과는 새 방을 덮지 않는다
+            if (sessionId != runSession) return@launch
             val model = if (out.ok) out.engineLabel else ""
             _messages.value = _messages.value + ChatItem(
                 role = if (out.ok) Role.NEXUS else Role.SYSTEM,
@@ -313,5 +344,6 @@ class VideoChatStore(private val app: NexusApp) {
         if (_running.value) return
         _messages.value = emptyList()
         sessionId = null
+        _activeSessionId.value = null
     }
 }

@@ -39,6 +39,8 @@ object NoticeRules {
     const val SELF_PACKAGE = "com.nexus.agent"
     /** 1.0.46 — 놓친 알림 브리핑 기준: 이 시간(15분) 넘게 지우지 않고 남아 있는 중요 알림만 짚어 준다 */
     const val BRIEFING_DELAY_MS = 15 * 60_000L
+    /** 1.0.48 — 한 번의 브리핑에 자세히 보여 줄 최근 알림 최대 건수 (여러 건이면 말풍선 1개에 묶음 요약) */
+    const val BRIEFING_MAX_ITEMS = 2
 
     /** 1.0.46 — 알림 브리핑에서 제외할 시스템·광고성 패키지 */
     val SYSTEM_PACKAGES: Set<String> = setOf(
@@ -160,6 +162,34 @@ object NoticeRules {
         }
     }
 
+    /** 1.0.48 — 브리핑 한 건을 한 줄로: `[앱] 제목 — 본문` */
+    fun briefingLine(n: NoxNotice): String {
+        val t = n.text.take(120)
+        return "[${n.appLabel}] ${n.title.ifBlank { "(제목 없음)" }}" + (if (t.isNotBlank()) " — $t" else "")
+    }
+
+    /**
+     * 1.0.48 — 놓친 알림 여러 건이 한꺼번에 올라와도 말풍선을 도배하지 않도록 **하나의 묶음 브리핑 본문**을 만든다.
+     *  - 자세한 내용은 최신 [maxItems](최대 2)건까지만, 나머지는 `외 N건` 한 줄로 요약한다.
+     *  - 1건이면 그냥 한 줄, 여러 건이면 줄바꿈으로 묶어 1개 말풍선에 담는다.
+     */
+    fun briefingBody(list: List<NoxNotice>, maxItems: Int = BRIEFING_MAX_ITEMS): String {
+        if (list.isEmpty()) return ""
+        val items = list.take(maxItems.coerceIn(1, BRIEFING_MAX_ITEMS))
+        if (list.size == 1) return briefingLine(items[0])
+        val extra = list.size - items.size
+        val sb = StringBuilder()
+        items.forEachIndexed { i, n ->
+            if (i > 0) sb.append('\n')
+            sb.append("· ").append(briefingLine(n))
+        }
+        if (extra > 0) sb.append("\n· 외 ").append(extra).append("건")
+        return sb.toString()
+    }
+
+    /** 1.0.48 — 여러 건 묶음 브리핑인지 (말풍선 제목에 건수를 붙일지 판단) */
+    fun isBriefingBundle(list: List<NoxNotice>): Boolean = list.size > 1
+
     /** AI·설정 화면에 보여 줄 알림 요약문 */
     fun digest(list: List<NoxNotice>, importantOnly: Boolean = true, limit: Int = 12): String {
         val picked = list.asReversed().filter { !importantOnly || it.important }.take(limit.coerceIn(1, 50))
@@ -242,6 +272,9 @@ class NoxNotificationListener : NotificationListenerService() {
 
         private val _important = MutableSharedFlow<NoxNotice>(extraBufferCapacity = 16)
         val importantFlow: SharedFlow<NoxNotice> = _important
+        /** 1.0.48 — 여러 건이 한꺼번에 올라왔을 때 말풍선 도배 없이 **1개의 묶음 브리핑**으로 보내는 흐름 */
+        private val _briefings = MutableSharedFlow<List<NoxNotice>>(extraBufferCapacity = 4)
+        val briefingFlow: SharedFlow<List<NoxNotice>> = _briefings
 
         /** 어느 기기/서비스에서든 링버퍼에 기록 (테스트에서도 사용) */
         fun record(n: NoxNotice): List<NoxNotice> = synchronized(lock) {
@@ -261,12 +294,13 @@ class NoxNotificationListener : NotificationListenerService() {
         /**
          * 1.0.46 — 15분 넘게 지우지 않고 남은 놓친 중요 알림을 꺼내 briefed 로 표시하고
          * importantFlow 로 흘려 보낸다 (NexusApp 이 주기적으로 호출).
+         * 1.0.48 — 개별 알림을 5개씩 연속 발행해 채팅을 도배하지 않고, 한 번에 **묶음 1개**(briefingFlow)로만 흘려 보낸다.
          */
         fun flushDue(now: Long = System.currentTimeMillis()): List<NoxNotice> = synchronized(lock) {
             val due = NoticeRules.dueForBriefing(_recent.value, now)
             if (due.isEmpty()) return emptyList()
             _recent.value = NoticeRules.markBriefed(_recent.value, due)
-            due.forEach { n -> _important.tryEmit(n) }
+            _briefings.tryEmit(due)
             due
         }
 

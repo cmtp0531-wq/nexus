@@ -339,17 +339,11 @@ class Version132Test {
 
     @Test fun agentEngineWiresContextToEveryExecutionPathAndSearchModes() {
         val engine = src("src/main/java/com/nexus/agent/agent/AgentEngine.kt")
-        // 롤링 요약 조립 + 비동기 증분 요약 + 폴백
-        assertTrue(engine.contains("val conversation = buildConversationContext()"))
-        assertTrue(engine.contains("private fun buildConversationContext(): String"))
-        assertTrue(engine.contains("private fun launchIncrementalSummary("))
-        assertTrue(engine.contains("ConversationMemory.split(turns)"))
-        assertTrue(engine.contains("ConversationMemory.fallbackSummary(newOlder, prevSummary)"))
-        assertTrue(engine.contains("persistRollingSummary(session?.id, fallback, older.size)"))
-        assertTrue(engine.contains("ConversationMemory.summarySystem(app.settings.agentNameOr())"))
-        assertTrue(engine.contains("ConversationMemory.summaryUser(previous, newOlder)"))
-        assertTrue(engine.contains("ConversationMemory.buildContextBlock(summary, recent)"))
-        assertTrue(engine.contains("cur.rollingSummary") || engine.contains("cur.copy(rollingSummary = cleaned"))
+        // 1.0.48 — 롤링 요약 LLM 호출 제거 · 최근 8턴 원문 + 로컬 키워드 검색 원문 복원
+        assertTrue(engine.contains("val conversation = buildConversationContext(goal)"))
+        assertTrue(engine.contains("private fun buildConversationContext(question: String = \"\"): String"))
+        assertTrue(engine.contains("ConversationMemory.buildRawContext(question, turns)"))
+        assertFalse(engine.contains("launchIncrementalSummary"))
 
         // 모든 실행 경로가 대화 맥락을 받는다
         assertTrue(engine.contains("runChat(goal, conversation, attachments)"))

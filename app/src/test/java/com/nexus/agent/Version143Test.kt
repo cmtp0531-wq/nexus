@@ -304,8 +304,9 @@ class Version143Test {
         assertTrue(e.contains("hedgeAfterMs = when { offline -> -1L; quick -> QUICK_HEDGE_MS; else -> 6_000L }"))
         assertTrue(e.contains("else if (quick) QUICK_MAX_TOKENS else params.maxTokens"))
         assertTrue(e.contains("system = if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote"))
-        assertTrue(e.contains("skipSummaryLlm = isQuickCandidate(goal, attachments)"))
-        assertTrue(e.contains("if (!skipSummaryLlm) launchIncrementalSummary("))
+        // 1.0.48 — 롤링 요약 LLM 호출 자체가 제거돼 fast 패스트트랙도 항상 0ms 로컬 컨텍스트를 쓴다
+        assertTrue(e.contains("val conversation = buildConversationContext(goal)"))
+        assertFalse(e.contains("launchIncrementalSummary"))
         // 경량 프롬프트에는 무거운 RICH_FORMAT_GUIDE 가 없다
         val quickFn = e.substring(e.indexOf("private fun quickChatSystem()"), e.indexOf("private fun buildChatUser("))
         assertFalse(quickFn.contains("RICH_FORMAT_GUIDE"))

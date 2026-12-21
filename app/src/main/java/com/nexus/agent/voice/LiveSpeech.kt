@@ -6,23 +6,32 @@ package com.nexus.agent.voice
  *  - 스트리밍으로 글자가 도착하면 첫 문장(또는 절)이 완성되는 즉시 TTS 로 넘겨 읽기 시작한다.
  *  - TTS 목소리가 실제로 나오는 시간에 맞춰(말하기 속도에 비례) 화면 글자도 한 글자씩 같이 흘러나온다.
  *  - 음성이 꺼져 있으면 기다리지 않고 스트리밍 즉시 전부(1500타 수준) 표시한다.
+ *
+ * 1.0.48 — 문장마다 TTS API를 직렬 호출해 끊기던 문제 수정:
+ *  - 첫 청크만 빠르게(30~50자) 선출발하고, 이후 문장들은 250~350자 큰 덩어리로 묶어 내보낸다.
  */
 object LiveSpeech {
     /** 한국어 TTS 평균 말하기 속도 (초당 글자 수) */
     const val CHARS_PER_SECOND = 6.5f
     /** 첫 조각을 TTS 로 넘기기 위한 최소 문장 길이 */
     const val MIN_SENTENCE_CHARS = 12
+    /** 1.0.48 — 첫 문장 선출발 최대 글자 수 (30~50자 안팎에서 첫 소리를 최대한 빨리 터뜨린다) */
+    const val FIRST_CHUNK_MAX_CHARS = 50
+    /** 1.0.48 — 첫 문장 이후 묶음 청크의 최소·최대 글자 수 (문장마다 따로 부르지 않고 큰 덩어리로) */
+    const val BULK_MIN_CHARS = 250
+    const val BULK_MAX_CHARS = 350
     /** 문장으로 끊을 수 있는 종결 부호 */
     private val sentenceEnds = charArrayOf('.', '!', '?', '。', '！', '？', '\n')
 
     /**
      * [buffer] 앞쪽에서 TTS 로 읽을 첫 문장을 꺼낸다.
      * - 종결 부호(. ! ? 줄바꿈) 뒤에서 자르되, 너무 짧으면([MIN_SENTENCE_CHARS] 미만) 조금 더 기다린다.
-     * - 종결 부호가 없고 [MAX_PENDING_CHARS] 를 넘으면 쉼표·공백에서 끊어 첫 소리를 앞당긴다.
+     * - 종결 부호가 없고 [maxPendingChars] 를 넘으면 쉼표·공백에서 끊어 첫 소리를 앞당긴다.
      * - 아직 문장이 완성되지 않았으면 null.
+     * 1.0.48 — 기본 상한을 50자([FIRST_CHUNK_MAX_CHARS])로 줄여 첫 문장을 빠르게 선출발한다.
      * @return (읽을 문장, 남은 버퍼)
      */
-    fun takeSentence(buffer: String, maxPendingChars: Int = 60): Pair<String, String>? {
+    fun takeSentence(buffer: String, maxPendingChars: Int = FIRST_CHUNK_MAX_CHARS): Pair<String, String>? {
         if (buffer.isBlank()) return null
         for (i in buffer.indices) {
             if (buffer[i] in sentenceEnds) {
@@ -42,12 +51,51 @@ object LiveSpeech {
         return null
     }
 
+    /**
+     * 1.0.48 — 첫 문장 이후의 다음 "큰 덩어리"를 꺼낸다.
+     *  - 버퍼가 [minChars] 미만이면 null → 12~60자마다 따로 TTS 를 부르지 않고 묶어 기다린다.
+     *  - [minChars] 이상이면 [maxChars] 이하 구간의 마지막 문장 끝에서 잘라 한 번의 TTS 요청으로
+     *    250~350자 안팎을 읽게 한다. 아직 [maxChars] 에 못 미쳤고 문장 끝도 없으면 더 쌓아 기다린다.
+     *  - [maxChars] 를 넘겼으면 공백(없으면 [maxChars])에서 안전하게 자른다.
+     *  - 스트리밍이 끝났을 때 남은 내용은 호출 쪽이 그대로 마지막 청크로 넘긴다.
+     */
+    fun takeBulkChunk(
+        buffer: String,
+        minChars: Int = BULK_MIN_CHARS,
+        maxChars: Int = BULK_MAX_CHARS,
+    ): Pair<String, String>? {
+        if (buffer.length < minChars) return null
+        val limit = minOf(maxChars, buffer.length)
+        var cut = -1
+        for (i in (minChars - 1).coerceAtLeast(0) until limit) {
+            if (buffer[i] in sentenceEnds) cut = i + 1
+        }
+        if (cut < minChars) {
+            if (buffer.length < maxChars) return null
+            val space = buffer.lastIndexOf(' ', limit - 1)
+            cut = if (space >= minChars) space + 1 else limit
+        }
+        val head = buffer.substring(0, cut).trim()
+        if (head.isEmpty()) return null
+        return head to buffer.substring(cut)
+    }
+
     /** [speechStartedAt] 에 말하기 시작한 문장을 지금([now]) 몇 글자까지 말했는지 (글자 수 기준 자막 동기화) */
-    fun revealChars(totalChars: Int, speechStartedAt: Long, now: Long): Int {
+    fun revealChars(totalChars: Int, speechStartedAt: Long, now: Long): Int =
+        revealChars(totalChars, speechStartedAt, now, 1f)
+
+    /**
+     * 1.0.48 — 실제 말하기 속도 (초당 글자 수): `CHARS_PER_SECOND × speechRate` (TTS 배속 반영).
+     * 말풍선 타이핑이 말하는 속도와 똑같이 맞물리게 하는 기준값이다.
+     */
+    fun charsPerSecond(speechRate: Float = 1f): Float = CHARS_PER_SECOND * speechRate.coerceIn(0.5f, 2f)
+
+    /** 1.0.48 — TTS 배속([speechRate])을 반영해 지금까지 말한 글자 수를 계산한다 */
+    fun revealChars(totalChars: Int, speechStartedAt: Long, now: Long, speechRate: Float): Int {
         if (totalChars <= 0) return 0
         if (speechStartedAt <= 0L) return totalChars
         val elapsed = (now - speechStartedAt).coerceAtLeast(0L)
-        val spoken = (elapsed / 1000f * CHARS_PER_SECOND).toInt()
+        val spoken = (elapsed / 1000f * charsPerSecond(speechRate)).toInt()
         // 말이 끝난 뒤에도 자막이 영원히 남지 않도록 최소한 1글자는 빠르게 시작한다
         return spoken.coerceIn(0, totalChars)
     }
@@ -56,12 +104,13 @@ object LiveSpeech {
      * 지금 화면에 보여 줄 글자.
      * - [voiceSync] 가 false(음성 꺼짐)면 전체를 즉시 보여 준다.
      * - true(음성 동기화)면 [speechStartedAt] 기준으로 말한 만큼만 보여 준다.
+     * 1.0.48 — [speechRate] 배속을 반영해 말하는 속도 그대로 한 글자씩 흐르게 한다.
      */
-    fun visibleText(full: String, voiceSync: Boolean, speechStartedAt: Long, now: Long): String {
+    fun visibleText(full: String, voiceSync: Boolean, speechStartedAt: Long, now: Long, speechRate: Float = 1f): String {
         if (full.isEmpty()) return ""
         if (!voiceSync) return full
         if (speechStartedAt <= 0L) return ""
-        val n = revealChars(full.length, speechStartedAt, now)
+        val n = revealChars(full.length, speechStartedAt, now, speechRate)
         return full.substring(0, n)
     }
 

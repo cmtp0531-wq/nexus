@@ -14,10 +14,12 @@ import com.nexus.agent.NexusApp
 import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.ai.await
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -639,6 +642,14 @@ class Speaker(private val app: NexusApp) {
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking
 
+    /**
+     * 1.0.48 — 현재 발화 세션이 시작된 시각 (첫 TTS 시작 시각).
+     * 스트리밍이 끝난 뒤 최종 말풍선이 "지금 말한 위치"에서 타이핑을 이어받게 하는 기준이다.
+     * 발화 세션이 완전히 끝나면(재생·프리패치 큐가 모두 비면) 0 으로 돌아간다.
+     */
+    private val _speechStartedAt = MutableStateFlow(0L)
+    val speechStartedAt: StateFlow<Long> = _speechStartedAt
+
     private val _listen = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** 대화 모드에서 '다시 들어라' 신호 (화면이 받아서 마이크를 켠다) */
     val listenRequests: SharedFlow<Unit> = _listen
@@ -796,6 +807,7 @@ class Speaker(private val app: NexusApp) {
         queued = (queued - 1).coerceAtLeast(0)
         if (queued == 0) {
             _speaking.value = false
+            _speechStartedAt.value = 0L
             abandonAudioFocus()
         }
         id?.let { callbacks.remove(it) }?.let { cb -> main.post { cb() } }
@@ -821,6 +833,8 @@ class Speaker(private val app: NexusApp) {
         val t = VoiceTuning.cleanText(strippedForSpeech.ifBlank { VoiceTuning.CODE_ONLY_SPEECH }, keepAudioTags)
         if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
         if (flush) stop()
+        // 1.0.48 — 발화 세션 시작 시각 (이 시각 기준으로 말풍선 타이핑이 말하는 속도와 맞물린다)
+        if (_speechStartedAt.value <= 0L) _speechStartedAt.value = System.currentTimeMillis()
         // 1.0.36 — 다른 오디오(음악·영상)에 묻히지 않게 말하는 동안 오디오 포커스를 잡는다
         requestAudioFocus()
         // 1.0.31 — v3 이상(keepAudioTags)일 때는 문장마다 쪼개지 않고 크게 묶어 감정 태그 맥락을 살린다
@@ -933,6 +947,7 @@ class Speaker(private val app: NexusApp) {
                     if (lastPlayed != sub.lastIndex) {
                         delay(VoiceTuning.TAIL_DELAY_MS)
                         _speaking.value = false
+                        _speechStartedAt.value = 0L
                         abandonAudioFocus()
                     }
                 }
@@ -1034,6 +1049,7 @@ class Speaker(private val app: NexusApp) {
                     if (lastPlayed != chunks.lastIndex) {
                         delay(VoiceTuning.TAIL_DELAY_MS)
                         _speaking.value = false
+                        _speechStartedAt.value = 0L
                         abandonAudioFocus()
                     }
                 }
@@ -1159,8 +1175,9 @@ class Speaker(private val app: NexusApp) {
         fun finish() {
             val done = Runnable {
                 finishRunnable = null
+                if (isLast) _speaking.value = false
                 if (isLast) {
-                    _speaking.value = false
+                    _speechStartedAt.value = 0L
                     abandonAudioFocus()
                 }
                 if (cont.isActive) cont.resume(Unit)
@@ -1178,7 +1195,7 @@ class Speaker(private val app: NexusApp) {
                     setDataSource(f.absolutePath)
                     setOnCompletionListener { finish() }
                     setOnErrorListener { _, _, _ ->
-                        if (isLast) _speaking.value = false
+                        if (isLast) { _speaking.value = false; _speechStartedAt.value = 0L }
                         abandonAudioFocus()
                         if (cont.isActive) cont.resume(Unit)
                         true
@@ -1196,6 +1213,7 @@ class Speaker(private val app: NexusApp) {
                 finishRunnable?.let { main.removeCallbacks(it) }
                 finishRunnable = null
                 _speaking.value = false
+                if (isLast) _speechStartedAt.value = 0L
                 abandonAudioFocus()
                 if (cont.isActive) cont.resume(Unit)
             }
@@ -1208,21 +1226,219 @@ class Speaker(private val app: NexusApp) {
                 runCatching { player?.stop(); player?.release() }
                 player = null
                 _speaking.value = false
+                if (isLast) _speechStartedAt.value = 0L
             }
         }
     }
 
-    /** 1.0.47 — 음성 하나를 다 읽을 때까지 기다린다 (스트리밍 문장 순차 재생용) */
-    suspend fun sayAndWait(text: String, flush: Boolean = true) {
-        suspendCancellableCoroutine<Unit> { cont ->
-            say(text, flush = flush) { if (cont.isActive) cont.resume(Unit) }
-            cont.invokeOnCancellation { runCatching { stop() } }
+    // ─────────── 1.0.48 — 스트리밍 발화 프리패치 큐 ───────────
+
+    /** 스트리밍으로 들어온 텍스트 조각 하나 — 첫 오디오가 준비되면 [firstReady] 가 완료된다 */
+    private class LivePiece(val text: String, val firstReady: CompletableDeferred<Unit> = CompletableDeferred())
+    /** 미리 내려받아 캐시 파일로 저장해 둔 재생 조각 ([file] 이 null 이면 한 조각 끝 표시) */
+    private class LiveAudio(val file: File?, val speed: Float)
+
+    private val liveLock = Any()
+    private var liveFeed: Channel<LivePiece>? = null
+    private var liveJobs: List<Job> = emptyList()
+    private val liveFiles = java.util.concurrent.ConcurrentLinkedQueue<File>()
+    /** 아직 재생을 마치지 않은 조각 수 — 0 이 되면 발화 세션 종료 */
+    private val livePending = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 지금 실제로 쓰이는 클라우드 TTS 종류 (기기 TTS·오프라인 신경망 TTS 면 null → 기존 파이프라인 유지) */
+    private fun liveCloudEngine(): String? {
+        val s = app.settings
+        val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
+        if (offline) return null
+        return when (s.ttsEngine) {
+            "elevenlabs" -> if (!app.secure.get("key_elevenlabs").isNullOrBlank() && s.elevenVoiceId.isNotBlank()) "elevenlabs" else null
+            "fish" -> if (!app.secure.get(FishTuning.KEY_NAME).isNullOrBlank()) "fish" else null
+            "typecast" -> if (!app.secure.get(TypecastTuning.KEY_NAME).isNullOrBlank() && s.typecastVoiceId.isNotBlank()) "typecast" else null
+            else -> null
         }
+    }
+
+    /** 조각이 들어오는 즉시 미리 내려받아 재생하는 프리패치 파이프라인을 준비한다 */
+    private fun ensureLivePipeline(): Channel<LivePiece> {
+        synchronized(liveLock) {
+            val cur = liveFeed
+            if (cur != null && liveJobs.any { it.isActive }) return cur
+            val feed = Channel<LivePiece>(Channel.UNLIMITED)
+            val play = Channel<LiveAudio>(Channel.UNLIMITED)
+            liveFeed = feed
+            liveJobs = listOf(
+                app.appScope.launch { runLiveFetcher(feed, play) },
+                app.appScope.launch { runLivePlayer(play) },
+            )
+            return feed
+        }
+    }
+
+    private fun stopLivePipeline() {
+        synchronized(liveLock) {
+            liveJobs.forEach { it.cancel() }
+            liveJobs = emptyList()
+            runCatching { liveFeed?.close() }
+            liveFeed = null
+        }
+        livePending.set(0)
+        while (true) {
+            val f = liveFiles.poll() ?: break
+            runCatching { f.delete() }
+        }
+    }
+
+    /** 1.0.48 — 발화 세션 종료: 재생·프리패치 큐가 모두 비었을 때 말하기 상태와 발화 기준 시각을 정리한다 */
+    private fun finishLiveSession() {
+        _speaking.value = false
+        _speechStartedAt.value = 0L
+        abandonAudioFocus()
+    }
+
+    /**
+     * 1.0.48 — 프리패치 생산자: 조각이 들어오는 즉시(앞 조각 재생이 끝나기를 기다리지 않고)
+     * TTS 오디오를 백그라운드 `async(Dispatchers.IO)` 로 미리 내려받아 캐시 파일로 저장하고
+     * 재생 큐([play])로 순서대로 넣는다. → 재생기가 앞 조각을 끝내는 즉시 0ms 간격으로 이어 읽는다.
+     */
+    private suspend fun runLiveFetcher(feed: Channel<LivePiece>, play: Channel<LiveAudio>) {
+        for (piece in feed) {
+            var readyDone = false
+            fun markReady() { if (!readyDone) { readyDone = true; runCatching { piece.firstReady.complete(Unit) } } }
+            try {
+                val s = app.settings
+                val engine = liveCloudEngine()
+                val key = app.secure.get("key_elevenlabs")
+                val model = VoiceTuning.effectiveModel(s.elevenModelId)
+                val fishKey = app.secure.get(FishTuning.KEY_NAME)
+                val fishModel = FishTuning.effectiveModel(s.fishModel)
+                val tKey = app.secure.get(TypecastTuning.KEY_NAME)
+                val keepAudioTags = (engine == "elevenlabs" && VoiceTuning.supportsAudioTags("elevenlabs", model)) ||
+                    (engine == "fish" && VoiceTuning.supportsAudioTags("fish", fishModel))
+                val stripped = VoiceTuning.stripForSpeech(piece.text)
+                val t = VoiceTuning.cleanText(stripped.ifBlank { VoiceTuning.CODE_ONLY_SPEECH }, keepAudioTags)
+                val chunks = if (engine == null || t.isEmpty()) emptyList() else if (engine == "fish") {
+                    VoiceTuning.splitSentences(t, maxLen = FishTuning.MAX_CHUNK_CHARS, merge = true).ifEmpty { listOf(t) }
+                } else {
+                    VoiceTuning.splitSentences(
+                        t,
+                        maxLen = if (keepAudioTags) VoiceTuning.AUDIO_TAG_CHUNK_CHARS else VoiceTuning.MAX_CHUNK_CHARS,
+                        merge = keepAudioTags,
+                    ).ifEmpty { listOf(t) }
+                }
+                val fast = if (chunks.isEmpty()) emptyList() else VoiceTuning.splitFirstFast(chunks).filter { it.isNotBlank() }
+                if (engine == null || fast.isEmpty()) {
+                    markReady()
+                } else {
+                    val speed = if (engine == "typecast") 1f else s.speechRate
+                    var sent = 0
+                    coroutineScope {
+                        val deferred = arrayOfNulls<Deferred<File?>>(fast.size)
+                        fun start(i: Int) {
+                            if (i !in fast.indices || deferred[i] != null) return
+                            val text = fast[i]
+                            deferred[i] = async(Dispatchers.IO) {
+                                val stamp = "tts_live_${System.currentTimeMillis()}_${System.nanoTime()}_$i"
+                                try {
+                                    val f: File? = when (engine) {
+                                        "elevenlabs" -> File(app.cacheDir, "$stamp.mp3").also { it.writeBytes(fetchEleven(text, key!!, app.settings.elevenVoiceId, model)) }
+                                        "fish" -> File(app.cacheDir, "$stamp.mp3").also { it.writeBytes(fetchFish(text, fishKey!!, app.settings.fishVoiceId, fishModel)) }
+                                        else -> {
+                                            val (bytes, ext) = fetchTypecast(
+                                                text, tKey!!, app.settings.typecastVoiceId, s.typecastModel,
+                                                s.typecastEmotion, s.speechRate.toDouble().coerceIn(0.5, 2.0),
+                                            )
+                                            File(app.cacheDir, "$stamp.$ext").also { it.writeBytes(bytes) }
+                                        }
+                                    }
+                                    if (f != null && f.length() > 0L) { liveFiles += f; f } else { f?.delete(); null }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    null
+                                }
+                            }
+                        }
+                        start(0)
+                        for (i in fast.indices) {
+                            val f = deferred[i]?.await()
+                            if (i == 0) markReady()
+                            // 1.0.48 — 지금 조각을 받는 동안 다음 1~2개를 백그라운드로 병렬 프리패치한다
+                            start(i + 1)
+                            start(i + 2)
+                            if (f != null) { sent++; play.send(LiveAudio(f, speed)) }
+                        }
+                    }
+                    markReady()
+                    if (sent == 0) {
+                        // 클라우드 응답이 전부 실패하면 기기 음성으로 조용히 대신 읽는다
+                        _lastError.value = "스트리밍 TTS 실패 → 기기 음성으로 대신 읽음"
+                        main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), null) }
+                    }
+                }
+                // 1.0.48 — 이 조각의 마지막 표시: 재생기가 순서대로 소화한 뒤 남은 조각이 없으면 발화 세션 종료
+                play.trySend(LiveAudio(null, 1f))
+            } catch (e: CancellationException) {
+                markReady()
+                throw e
+            } catch (e: Exception) {
+                markReady()
+                _lastError.value = "스트리밍 TTS 실패: ${e.message?.take(120)}"
+                play.trySend(LiveAudio(null, 1f))
+            }
+        }
+    }
+
+    /** 1.0.48 — 미리 받아 둔 오디오를 들어온 순서대로 즉시 재생 (앞 조각이 끝나면 0ms 간격으로 다음 조각) */
+    private suspend fun runLivePlayer(play: Channel<LiveAudio>) {
+        while (true) {
+            val item = withTimeoutOrNull(VoiceTuning.TAIL_DELAY_MS * 4) { play.receive() }
+            if (item == null) {
+                if (play.isClosedForReceive) break
+                // 조각 사이 전송을 기다리는 구간: 남은 조각이 없을 때만 발화 종료로 정리
+                if (play.isEmpty && livePending.get() <= 0) finishLiveSession()
+                continue
+            }
+            val f = item.file
+            if (f == null) {
+                if (livePending.decrementAndGet() <= 0 && play.isEmpty) finishLiveSession()
+                continue
+            }
+            _speaking.value = true
+            playFile(f, isLast = false, speed = item.speed)
+            liveFiles.remove(f)
+            runCatching { f.delete() }
+        }
+    }
+
+    /**
+     * 1.0.47 — 음성 하나를 다 읽을 때까지 기다린다 (스트리밍 문장 순차 재생용).
+     * 1.0.48 — 클라우드 TTS(ElevenLabs · Fish · Typecast)는 조각이 들어오는 즉시 프리패치 큐에 넣어
+     *            앞 조각 재생이 끝나기를 기다리지 않고 다음 조각을 백그라운드 async 로 미리 내려받는다.
+     *            반환은 이 조각의 첫 오디오가 준비(prefetch)될 때까지만 기다린다 → 다음 조각도 곧바로 프리패치.
+     */
+    suspend fun sayAndWait(text: String, flush: Boolean = true) {
+        if (liveCloudEngine() == null) {
+            // 기기 TTS · 오프라인 신경망 TTS 는 기존 파이프라인이 순서대로 처리한다
+            suspendCancellableCoroutine<Unit> { cont ->
+                say(text, flush = flush) { if (cont.isActive) cont.resume(Unit) }
+                cont.invokeOnCancellation { runCatching { stop() } }
+            }
+            return
+        }
+        // 1.0.48 — 새 스트림의 첫 조각이면 이전 발화를 끊고 새 프리패치 파이프라인을 시작한다
+        if (flush) stop()
+        if (_speechStartedAt.value <= 0L) _speechStartedAt.value = System.currentTimeMillis()
+        val piece = LivePiece(text)
+        livePending.incrementAndGet()
+        ensureLivePipeline().send(piece)
+        runCatching { withTimeoutOrNull(15_000L) { piece.firstReady.await() } }
     }
 
     fun stop() {
         cloudJob?.cancel()
         cloudJob = null
+        stopLivePipeline()
+        _speechStartedAt.value = 0L
         main.post {
             runCatching { player?.stop() }
             player?.release(); player = null
