@@ -1133,7 +1133,7 @@ private fun StreamingBubble(agentName: String, state: AgentState) {
         Prompt.stripMoodTags(com.nexus.agent.voice.VoiceTuning.splitDisplayAndScript(state.streamText).displayText)
     }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(state.streamVoice, state.streamSpeechAt, state.streamText) {
+    LaunchedEffect(state.streamVoice, state.streamSpeechAt) {
         now = System.currentTimeMillis()
         if (state.streamVoice) {
             while (true) {
