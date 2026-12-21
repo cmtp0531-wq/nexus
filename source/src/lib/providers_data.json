@@ -1,0 +1,1827 @@
+[
+ {
+  "id": "gemini",
+  "name": "Google Gemini",
+  "kind": "GEMINI",
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+  "keyUrl": "https://aistudio.google.com/apikey",
+  "models": [
+   {
+    "id": "gemini-flash-latest",
+    "label": "Gemini Flash (최신)",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-flash-lite-latest",
+    "label": "Gemini Flash-Lite (최신)",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-pro-latest",
+    "label": "Gemini Pro (최신)",
+    "vision": true,
+    "free": false,
+    "context": 1048576,
+    "note": "무료 한도 0일 수 있음"
+   },
+   {
+    "id": "gemini-2.5-pro",
+    "label": "Gemini 2.5 Pro",
+    "vision": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-2.5-flash",
+    "label": "Gemini 2.5 Flash",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-2.5-flash-lite",
+    "label": "Gemini 2.5 Flash-Lite",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-2.0-flash",
+    "label": "Gemini 2.0 Flash",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-2.0-flash-lite",
+    "label": "Gemini 2.0 Flash-Lite",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-1.5-pro",
+    "label": "Gemini 1.5 Pro",
+    "vision": true,
+    "context": 2097152
+   },
+   {
+    "id": "gemini-1.5-flash",
+    "label": "Gemini 1.5 Flash",
+    "vision": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-1.5-flash-8b",
+    "label": "Gemini 1.5 Flash-8B",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-3-pro-preview",
+    "label": "Gemini 3 Pro (미리보기)",
+    "vision": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-3-flash-preview",
+    "label": "Gemini 3 Flash (미리보기)",
+    "vision": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-3.1-pro-preview",
+    "label": "Gemini 3.1 Pro (미리보기)",
+    "vision": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-3.1-flash-lite",
+    "label": "Gemini 3.1 Flash-Lite",
+    "vision": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-3.5-flash",
+    "label": "Gemini 3.5 Flash",
+    "vision": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-3.8-flash",
+    "label": "Gemini 3.8 Flash",
+    "vision": true,
+    "context": 1048576
+   },
+   {
+    "id": "gemini-4-hydrogen",
+    "label": "Gemini 4 Hydrogen (코딩·에이전트 무료)",
+    "vision": true,
+    "free": true,
+    "context": 1048576,
+    "note": "코딩·에이전트 특화"
+   },
+   {
+    "id": "gemma-3-27b-it",
+    "label": "Gemma 3 27B",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "gemma-3-12b-it",
+    "label": "Gemma 3 12B",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "gemma-3-4b-it",
+    "label": "Gemma 3 4B",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "gemma-3-1b-it",
+    "label": "Gemma 3 1B",
+    "vision": true,
+    "free": true,
+    "context": 32768
+   },
+   {
+    "id": "gemma-4-31b-it",
+    "label": "Gemma 4 31B",
+    "vision": true,
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "gemma-4-26b-a4b-it",
+    "label": "Gemma 4 26B A4B",
+    "vision": true,
+    "free": true,
+    "context": 262144
+   }
+  ]
+ },
+ {
+  "id": "openrouter",
+  "name": "OpenRouter",
+  "kind": "OPENAI",
+  "baseUrl": "https://openrouter.ai/api/v1",
+  "keyUrl": "https://openrouter.ai/keys",
+  "models": [
+   {
+    "id": "openrouter/free",
+    "label": "Free Models Router",
+    "vision": true,
+    "free": true,
+    "context": 200000
+   },
+   {
+    "id": "scaledown/toolcall-fast:free",
+    "label": "ScaleDown: Toolcall Fast (free)",
+    "free": true,
+    "context": 100000
+   },
+   {
+    "id": "~recursive/flint-latest:free",
+    "label": "Recursive: Flint Latest (free)",
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "recursive/flint-v1.1:free",
+    "label": "Recursive: Flint 1.1 (free)",
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "scaledown/toolcall:free",
+    "label": "ScaleDown: Toolcall (free)",
+    "free": true,
+    "context": 1000000
+   },
+   {
+    "id": "liquid/lfm-3-1.7b:free",
+    "label": "LiquidAI: LFM3-1.7B (free)",
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "nvidia/nemotron-3.5-super-vl:free",
+    "label": "NVIDIA: Nemotron 3.5 Super VL (free)",
+    "vision": true,
+    "free": true,
+    "context": 1000000
+   },
+   {
+    "id": "~z-ai/glm-latest:free",
+    "label": "Z.ai: GLM Latest (free)",
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "z-ai/glm-5.3:free",
+    "label": "Z.ai: GLM 5.3 (free)",
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "nvidia/nemotron-3.5-lightning:free",
+    "label": "NVIDIA: Nemotron 3.5 Lightning (free)",
+    "free": true,
+    "context": 1000000
+   },
+   {
+    "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "label": "NVIDIA: Nemotron 3 Ultra (free)",
+    "free": true,
+    "context": 1000000
+   },
+   {
+    "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "label": "NVIDIA: Nemotron 3 Nano Omni (free)",
+    "vision": true,
+    "free": true,
+    "context": 256000
+   },
+   {
+    "id": "google/gemma-4-26b-a4b-it:free",
+    "label": "Google: Gemma 4 26B A4B (free)",
+    "vision": true,
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "google/gemma-4-31b-it:free",
+    "label": "Google: Gemma 4 31B (free)",
+    "vision": true,
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "openai/gpt-6.3-astra",
+    "label": "OpenAI: GPT-6.3 Astra",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "openai/gpt-6.2-astra",
+    "label": "OpenAI: GPT-6.2 Astra",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "openai/gpt-6.2-sol",
+    "label": "OpenAI: GPT-6.2 Sol",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "openai/gpt-6.2-sol-pro",
+    "label": "OpenAI: GPT-6.2 Sol Pro",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "openai/gpt-6.1-terra",
+    "label": "OpenAI: GPT-6.1 Terra",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "openai/gpt-5.4",
+    "label": "OpenAI: GPT-5.4",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "openai/gpt-5.4-mini",
+    "label": "OpenAI: GPT-5.4 Mini",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "openai/gpt-5.2",
+    "label": "OpenAI: GPT-5.2",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "openai/gpt-5.2-pro",
+    "label": "OpenAI: GPT-5.2 Pro",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "openai/gpt-5",
+    "label": "OpenAI: GPT-5",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "openai/gpt-5-mini",
+    "label": "OpenAI: GPT-5 Mini",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "openai/gpt-4.1",
+    "label": "OpenAI: GPT-4.1",
+    "vision": true,
+    "free": false,
+    "context": 1047576
+   },
+   {
+    "id": "openai/gpt-4.1-mini",
+    "label": "OpenAI: GPT-4.1 Mini",
+    "vision": true,
+    "free": false,
+    "context": 1047576
+   },
+   {
+    "id": "openai/gpt-4o",
+    "label": "OpenAI: GPT-4o",
+    "vision": true,
+    "free": false,
+    "context": 128000
+   },
+   {
+    "id": "openai/gpt-4o-mini",
+    "label": "OpenAI: GPT-4o-mini",
+    "vision": true,
+    "free": false,
+    "context": 128000
+   },
+   {
+    "id": "openai/gpt-oss-120b",
+    "label": "OpenAI: gpt-oss-120b",
+    "free": false,
+    "context": 131072
+   },
+   {
+    "id": "openai/gpt-oss-20b",
+    "label": "OpenAI: gpt-oss-20b",
+    "free": false,
+    "context": 131072
+   },
+   {
+    "id": "anthropic/claude-sonnet-5.5",
+    "label": "Anthropic: Claude Sonnet 5.5",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "anthropic/claude-opus-5.5",
+    "label": "Anthropic: Claude Opus 5.5",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "anthropic/claude-haiku-5.5",
+    "label": "Anthropic: Claude Haiku 5.5",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "anthropic/claude-fable-5.2",
+    "label": "Anthropic: Claude Fable 5.2",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "anthropic/claude-mythos-5.2",
+    "label": "Anthropic: Claude Mythos 5.2",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "anthropic/claude-sonnet-4.6",
+    "label": "Anthropic: Claude Sonnet 4.6",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "anthropic/claude-opus-4.8",
+    "label": "Anthropic: Claude Opus 4.8",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "anthropic/claude-opus-4.5",
+    "label": "Anthropic: Claude Opus 4.5",
+    "vision": true,
+    "free": false,
+    "context": 200000
+   },
+   {
+    "id": "anthropic/claude-sonnet-4.5",
+    "label": "Anthropic: Claude Sonnet 4.5",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "google/gemini-4-neon",
+    "label": "Google: Gemini 4 Neon",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "google/gemini-4-hydrogen",
+    "label": "Google: Gemini 4 Hydrogen",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "google/gemini-4-carbon",
+    "label": "Google: Gemini 4 Carbon",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "google/gemini-4-argon",
+    "label": "Google: Gemini 4 Argon",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "google/gemini-3.8-flash",
+    "label": "Google: Gemini 3.8 Flash",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "google/gemini-3.5-flash",
+    "label": "Google: Gemini 3.5 Flash",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "google/gemini-3.1-pro-preview",
+    "label": "Google: Gemini 3.1 Pro Preview",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "google/gemini-2.5-pro-preview",
+    "label": "Google: Gemini 2.5 Pro Preview 06-05",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "google/gemini-2.5-flash-lite",
+    "label": "Google: Gemini 2.5 Flash Lite",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "meta/muse-ember-1.1",
+    "label": "Meta: Muse Ember 1.1",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "meta/muse-wonder",
+    "label": "Meta: Muse Wonder",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "meta/muse-spark-open",
+    "label": "Meta: Muse Spark Open",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "meta-llama/llama-4-maverick",
+    "label": "Meta: Llama 4 Maverick",
+    "vision": true,
+    "free": false,
+    "context": 524288
+   },
+   {
+    "id": "meta-llama/llama-4-scout",
+    "label": "Meta: Llama 4 Scout",
+    "vision": true,
+    "free": false,
+    "context": 1310720
+   },
+   {
+    "id": "meta-llama/llama-3.3-70b-instruct",
+    "label": "Meta: Llama 3.3 70B Instruct",
+    "free": false,
+    "context": 131072
+   },
+   {
+    "id": "deepseek/deepseek-v4.1-flash",
+    "label": "DeepSeek: DeepSeek V4.1 Flash",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "deepseek/deepseek-v3.2",
+    "label": "DeepSeek: DeepSeek V3.2",
+    "free": false,
+    "context": 163840
+   },
+   {
+    "id": "deepseek/deepseek-r1-0528",
+    "label": "DeepSeek: R1 0528",
+    "free": false,
+    "context": 163840
+   },
+   {
+    "id": "deepseek/deepseek-chat",
+    "label": "DeepSeek: DeepSeek V3",
+    "free": false,
+    "context": 163840
+   },
+   {
+    "id": "qwen/qwen3.8-max-prime",
+    "label": "Qwen: Qwen3.8 Max Prime",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "qwen/qwen3.8-flash",
+    "label": "Qwen: Qwen3.8 Flash",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "qwen/qwen3.8-27b",
+    "label": "Qwen: Qwen3.8 27B",
+    "vision": true,
+    "free": false,
+    "context": 1024000
+   },
+   {
+    "id": "qwen/qwen4-max",
+    "label": "Qwen: Qwen4 Max",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "qwen/qwen4-35b-a3b",
+    "label": "Qwen: Qwen4 35B A3B",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "qwen/qwen3-coder-next",
+    "label": "Qwen: Qwen3 Coder Next",
+    "free": false,
+    "context": 262144
+   },
+   {
+    "id": "qwen/qwen3-vl-235b-a22b-instruct",
+    "label": "Qwen: Qwen3 VL 235B A22B Instruct",
+    "vision": true,
+    "free": false,
+    "context": 262144
+   },
+   {
+    "id": "x-ai/grok-4.7",
+    "label": "SpaceXSI: Grok 4.7",
+    "vision": true,
+    "free": false,
+    "context": 500000
+   },
+   {
+    "id": "x-ai/grok-4.5",
+    "label": "SpaceXSI: Grok 4.5",
+    "vision": true,
+    "free": false,
+    "context": 500000
+   },
+   {
+    "id": "x-ai/grok-4.3",
+    "label": "SpaceXSI: Grok 4.3",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "x-ai/grok-4.20",
+    "label": "SpaceXSI: Grok 4.20",
+    "vision": true,
+    "free": false,
+    "context": 2000000
+   },
+   {
+    "id": "mistralai/mistral-large-4-0",
+    "label": "Mistral: Mistral Large 4",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "mistralai/mistral-medium-3-5",
+    "label": "Mistral: Mistral Medium 3.5",
+    "vision": true,
+    "free": false,
+    "context": 262144
+   },
+   {
+    "id": "mistralai/mistral-small-2603",
+    "label": "Mistral: Mistral Small 4",
+    "vision": true,
+    "free": false,
+    "context": 262144
+   },
+   {
+    "id": "mistralai/pixtral-large-2502",
+    "label": "Mistral: Pixtral Large 2502",
+    "vision": true,
+    "free": false,
+    "context": 128000
+   },
+   {
+    "id": "moonshotai/kimi-k3.1-pro",
+    "label": "MoonshotAI: Kimi K3.1 Pro",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "moonshotai/kimi-k2.6",
+    "label": "MoonshotAI: Kimi K2.6",
+    "vision": true,
+    "free": false,
+    "context": 262144
+   },
+   {
+    "id": "z-ai/glm-5.4",
+    "label": "Z.ai: GLM 5.4",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "z-ai/glm-4.7",
+    "label": "Z.ai: GLM 4.7",
+    "free": false,
+    "context": 202752
+   },
+   {
+    "id": "z-ai/glm-5.3-flashx",
+    "label": "Z.ai: GLM 5.3 FlashX",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "minimax/minimax-m4",
+    "label": "MiniMax: MiniMax M4",
+    "vision": true,
+    "free": false,
+    "context": 1000000
+   },
+   {
+    "id": "minimax/minimax-m3.1-flash",
+    "label": "MiniMax: MiniMax M3.1 Flash",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "cohere/command-a-plus",
+    "label": "Cohere: Command A+",
+    "vision": true,
+    "free": false,
+    "context": 192000
+   },
+   {
+    "id": "amazon/ergo-1.0",
+    "label": "Amazon Ergo",
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "stepfun/step-5",
+    "label": "StepFun: Step 5",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "xiaomi/mimo-v2.6-pro",
+    "label": "Xiaomi: MiMo-V2.6-Pro",
+    "vision": true,
+    "free": false,
+    "context": 1048576
+   },
+   {
+    "id": "upstage/solar-pro4",
+    "label": "Upstage: Solar Pro 4",
+    "free": false,
+    "context": 524288
+   },
+   {
+    "id": "openrouter/auto",
+    "label": "Auto Router",
+    "vision": true,
+    "free": false,
+    "context": 2000000
+   }
+  ]
+ },
+ {
+  "id": "nvidia",
+  "name": "NVIDIA NIM",
+  "kind": "OPENAI",
+  "baseUrl": "https://integrate.api.nvidia.com/v1",
+  "keyUrl": "https://build.nvidia.com/settings/api-keys",
+  "models": [
+   {
+    "id": "meta/llama-4-maverick-17b-128e-instruct",
+    "label": "Llama 4 Maverick (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "meta/llama-4-scout-17b-16e-instruct",
+    "label": "Llama 4 Scout (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "meta/llama-3.3-70b-instruct",
+    "label": "Llama 3.3 70B",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "meta/llama-3.1-405b-instruct",
+    "label": "Llama 3.1 405B",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "meta/llama-3.1-70b-instruct",
+    "label": "Llama 3.1 70B",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "meta/llama-3.1-8b-instruct",
+    "label": "Llama 3.1 8B",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "openai/gpt-oss-120b",
+    "label": "gpt-oss-120b",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "openai/gpt-oss-20b",
+    "label": "gpt-oss-20b",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "deepseek-ai/deepseek-r1",
+    "label": "DeepSeek R1",
+    "free": true,
+    "context": 163840
+   },
+   {
+    "id": "deepseek-ai/deepseek-r1-distill-qwen-32b",
+    "label": "DeepSeek R1 Distill Qwen 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "deepseek-ai/deepseek-v3.1",
+    "label": "DeepSeek V3.1",
+    "free": true,
+    "context": 163840
+   },
+   {
+    "id": "qwen/qwen3-235b-a22b",
+    "label": "Qwen3 235B A22B",
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "qwen/qwen3-32b",
+    "label": "Qwen3 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "qwen/qwq-32b",
+    "label": "QwQ 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "qwen/qwen4-35b-a3b",
+    "label": "Qwen4 35B A3B",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "mistralai/mistral-large-2-instruct",
+    "label": "Mistral Large 2",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "mistralai/mistral-small-3.1-24b-instruct-2503",
+    "label": "Mistral Small 3.1 24B",
+    "vision": true,
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "mistralai/mixtral-8x22b-instruct-v0.1",
+    "label": "Mixtral 8x22B",
+    "free": true,
+    "context": 65536
+   },
+   {
+    "id": "google/gemma-3-12b-it",
+    "label": "Gemma 3 12B",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "google/gemma-3-4b-it",
+    "label": "Gemma 3 4B",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "google/gemma-2-27b-it",
+    "label": "Gemma 2 27B",
+    "free": true,
+    "context": 8192
+   },
+   {
+    "id": "microsoft/phi-4-mini-instruct",
+    "label": "Phi-4 Mini",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+    "label": "Nemotron Super 49B v1.5",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "nvidia/llama-3.1-nemotron-ultra-253b-v1",
+    "label": "Nemotron Ultra 253B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "label": "Nemotron 3 Nano Omni (비전)",
+    "vision": true,
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "nvidia/nemotron-3-ultra-550b-a55b",
+    "label": "Nemotron 3 Ultra 550B",
+    "free": true,
+    "context": 1000000
+   },
+   {
+    "id": "nvidia/nemotron-3.5-bolt-e4b",
+    "label": "Nemotron 3.5 Bolt",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "nvidia/nemotron-3.5-decision-8b",
+    "label": "Nemotron 3.5 Decision 8B",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "label": "Nemotron 3.5 Lightning 30B",
+    "free": true,
+    "context": 1000000
+   },
+   {
+    "id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "label": "Nemotron 3.5 Super VL (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "nvidia/cosmos-reason2-8b",
+    "label": "Cosmos Reason2 8B",
+    "vision": true,
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "minimaxai/minimax-m3.1-flash",
+    "label": "MiniMax M3.1 Flash",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "moonshotai/kimi-k3.1-pro",
+    "label": "Kimi K3.1 Pro",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "z-ai/glm-5.3-flash",
+    "label": "GLM 5.3 Flash",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "stepfun-ai/step-5-preview",
+    "label": "Step 5 (미리보기)",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "thinkingmachines/inkling-2-mini",
+    "label": "Inkling 2 Mini",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "thinkingmachines/inkling-2-small",
+    "label": "Inkling 2 Small",
+    "vision": true,
+    "free": true,
+    "context": 1048576
+   },
+   {
+    "id": "poolside/laguna-xs-2.1",
+    "label": "Laguna XS 2.1",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "perplexity-ai/pplx-decider-v1.3",
+    "label": "pplx-decider v1.3",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "bigcode/starcoder2-15b",
+    "label": "StarCoder2 15B (코드)",
+    "free": true,
+    "context": 16384
+   }
+  ]
+ },
+ {
+  "id": "groq",
+  "name": "Groq",
+  "kind": "OPENAI",
+  "baseUrl": "https://api.groq.com/openai/v1",
+  "keyUrl": "https://console.groq.com/keys",
+  "models": [
+   {
+    "id": "openai/gpt-oss-120b",
+    "label": "gpt-oss-120b",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "openai/gpt-oss-20b",
+    "label": "gpt-oss-20b",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "llama-3.3-70b-versatile",
+    "label": "Llama 3.3 70B Versatile",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "llama-3.1-8b-instant",
+    "label": "Llama 3.1 8B Instant",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "label": "Llama 4 Maverick (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+    "label": "Llama 4 Scout (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "qwen/qwen3-32b",
+    "label": "Qwen3 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "qwen-qwq-32b",
+    "label": "QwQ 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "deepseek-r1-distill-llama-70b",
+    "label": "DeepSeek R1 Distill Llama 70B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "deepseek-r1-distill-qwen-32b",
+    "label": "DeepSeek R1 Distill Qwen 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "moonshotai/kimi-k2-instruct",
+    "label": "Kimi K2 Instruct",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "llama-3.1-70b-versatile",
+    "label": "Llama 3.1 70B Versatile",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "llama3-70b-8192",
+    "label": "Llama 3 70B",
+    "free": true,
+    "context": 8192
+   },
+   {
+    "id": "llama3-8b-8192",
+    "label": "Llama 3 8B",
+    "free": true,
+    "context": 8192
+   },
+   {
+    "id": "gemma2-9b-it",
+    "label": "Gemma 2 9B",
+    "free": true,
+    "context": 8192
+   },
+   {
+    "id": "mistral-saba-24b",
+    "label": "Mistral Saba 24B",
+    "free": true,
+    "context": 32768
+   },
+   {
+    "id": "compound-beta",
+    "label": "Compound Beta (검색·도구)",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "compound-beta-mini",
+    "label": "Compound Beta Mini",
+    "free": true,
+    "context": 131072
+   }
+  ]
+ },
+ {
+  "id": "mistral",
+  "name": "Mistral",
+  "kind": "OPENAI",
+  "baseUrl": "https://api.mistral.ai/v1",
+  "keyUrl": "https://console.mistral.ai/api-keys",
+  "models": [
+   {
+    "id": "mistral-large-latest",
+    "label": "Mistral Large (최신)",
+    "vision": true,
+    "context": 262144
+   },
+   {
+    "id": "mistral-medium-latest",
+    "label": "Mistral Medium (최신)",
+    "vision": true,
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "mistral-small-latest",
+    "label": "Mistral Small (최신)",
+    "vision": true,
+    "free": true,
+    "context": 262144
+   },
+   {
+    "id": "mistral-large-2512",
+    "label": "Mistral Large 3 2512",
+    "vision": true,
+    "context": 262144
+   },
+   {
+    "id": "mistral-medium-3-5",
+    "label": "Mistral Medium 3.5",
+    "vision": true,
+    "context": 262144
+   },
+   {
+    "id": "mistral-small-2603",
+    "label": "Mistral Small 4",
+    "vision": true,
+    "context": 262144
+   },
+   {
+    "id": "pixtral-large-latest",
+    "label": "Pixtral Large (비전)",
+    "vision": true,
+    "context": 128000
+   },
+   {
+    "id": "pixtral-12b-latest",
+    "label": "Pixtral 12B (비전)",
+    "vision": true,
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "ministral-8b-latest",
+    "label": "Ministral 8B",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "ministral-3b-latest",
+    "label": "Ministral 3B",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "codestral-latest",
+    "label": "Codestral (코드)",
+    "context": 256000
+   },
+   {
+    "id": "open-mistral-nemo",
+    "label": "Mistral Nemo",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "magistral-medium-latest",
+    "label": "Magistral Medium (추론)",
+    "context": 128000
+   },
+   {
+    "id": "magistral-small-latest",
+    "label": "Magistral Small (추론)",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "devstral-medium-latest",
+    "label": "Devstral Medium (코드)",
+    "context": 128000
+   },
+   {
+    "id": "devstral-small-latest",
+    "label": "Devstral Small (코드)",
+    "free": true,
+    "context": 128000
+   }
+  ]
+ },
+ {
+  "id": "cerebras",
+  "name": "Cerebras",
+  "kind": "OPENAI",
+  "baseUrl": "https://api.cerebras.ai/v1",
+  "keyUrl": "https://cloud.cerebras.ai/",
+  "models": [
+   {
+    "id": "gpt-oss-120b",
+    "label": "gpt-oss-120b",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "llama-3.3-70b",
+    "label": "Llama 3.3 70B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "llama3.1-8b",
+    "label": "Llama 3.1 8B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "llama-4-maverick-17b-128e-instruct",
+    "label": "Llama 4 Maverick (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "llama-4-scout-17b-16e-instruct",
+    "label": "Llama 4 Scout (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "qwen-3-32b",
+    "label": "Qwen3 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "qwen-3-235b-a22b-instruct-2507",
+    "label": "Qwen3 235B Instruct 2507",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "qwen-3-235b-a22b-thinking-2507",
+    "label": "Qwen3 235B Thinking 2507",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "zai-glm-4.6",
+    "label": "GLM 4.6",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "deepseek-r1-distill-llama-70b",
+    "label": "DeepSeek R1 Distill Llama 70B",
+    "free": true,
+    "context": 131072
+   }
+  ]
+ },
+ {
+  "id": "zai",
+  "name": "Z.ai (GLM)",
+  "kind": "OPENAI",
+  "baseUrl": "https://api.z.ai/api/paas/v4",
+  "keyUrl": "https://z.ai/manage-apikey/apikey-list",
+  "models": [
+   {
+    "id": "glm-4.7",
+    "label": "GLM-4.7",
+    "context": 202752
+   },
+   {
+    "id": "glm-4.7-flash",
+    "label": "GLM-4.7 Flash",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "glm-4.6",
+    "label": "GLM-4.6",
+    "context": 202752
+   },
+   {
+    "id": "glm-4.6v",
+    "label": "GLM-4.6V (비전)",
+    "vision": true,
+    "context": 131072
+   },
+   {
+    "id": "glm-4.5",
+    "label": "GLM-4.5",
+    "context": 131072
+   },
+   {
+    "id": "glm-4.5-air",
+    "label": "GLM-4.5 Air",
+    "context": 131072
+   },
+   {
+    "id": "glm-4.5-airx",
+    "label": "GLM-4.5 AirX (빠름)",
+    "context": 131072
+   },
+   {
+    "id": "glm-4.5-flash",
+    "label": "GLM-4.5 Flash",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "glm-4.5v",
+    "label": "GLM-4.5V (비전)",
+    "vision": true,
+    "context": 65536
+   },
+   {
+    "id": "glm-4-plus",
+    "label": "GLM-4 Plus",
+    "context": 128000
+   },
+   {
+    "id": "glm-4-air",
+    "label": "GLM-4 Air",
+    "context": 128000
+   },
+   {
+    "id": "glm-4-flash",
+    "label": "GLM-4 Flash",
+    "free": true,
+    "context": 128000
+   },
+   {
+    "id": "glm-4v-plus",
+    "label": "GLM-4V Plus (비전)",
+    "vision": true,
+    "context": 8192
+   },
+   {
+    "id": "glm-4v-flash",
+    "label": "GLM-4V Flash (비전)",
+    "vision": true,
+    "free": true,
+    "context": 8192
+   }
+  ]
+ },
+ {
+  "id": "cloudflare",
+  "name": "Cloudflare Workers AI",
+  "kind": "OPENAI",
+  "baseUrl": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+  "keyUrl": "https://dash.cloudflare.com/profile/api-tokens",
+  "models": [
+   {
+    "id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "label": "Llama 3.3 70B Instruct (fast)",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/meta/llama-3.1-8b-instruct",
+    "label": "Llama 3.1 8B Instruct",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/meta/llama-3.2-3b-instruct",
+    "label": "Llama 3.2 3B Instruct",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/meta/llama-3.2-1b-instruct",
+    "label": "Llama 3.2 1B Instruct",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/meta/llama-4-scout-17b-16e-instruct",
+    "label": "Llama 4 Scout (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/meta/llama-3.2-11b-vision-instruct",
+    "label": "Llama 3.2 11B Vision (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/qwen/qwen2.5-coder-32b-instruct",
+    "label": "Qwen2.5 Coder 32B (코드)",
+    "free": true,
+    "context": 32768
+   },
+   {
+    "id": "@cf/qwen/qwq-32b",
+    "label": "QwQ 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/qwen/qwen3-30b-a3b-fp8",
+    "label": "Qwen3 30B A3B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+    "label": "DeepSeek R1 Distill Qwen 32B",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/google/gemma-3-12b-it",
+    "label": "Gemma 3 12B (비전)",
+    "vision": true,
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/mistral/mistral-7b-instruct-v0.3",
+    "label": "Mistral 7B Instruct",
+    "free": true,
+    "context": 32768
+   },
+   {
+    "id": "@cf/openai/gpt-oss-120b",
+    "label": "gpt-oss-120b",
+    "free": true,
+    "context": 131072
+   },
+   {
+    "id": "@cf/openai/gpt-oss-20b",
+    "label": "gpt-oss-20b",
+    "free": true,
+    "context": 131072
+   }
+  ]
+ },
+ {
+  "id": "openai",
+  "name": "OpenAI",
+  "kind": "OPENAI",
+  "baseUrl": "https://api.openai.com/v1",
+  "keyUrl": "https://platform.openai.com/api-keys",
+  "models": [
+   {
+    "id": "gpt-5.5",
+    "label": "GPT-5.5",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "gpt-5.5-pro",
+    "label": "GPT-5.5 Pro",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "gpt-5.4",
+    "label": "GPT-5.4",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "gpt-5.4-mini",
+    "label": "GPT-5.4 Mini",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "gpt-5.4-nano",
+    "label": "GPT-5.4 Nano",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "gpt-5.4-pro",
+    "label": "GPT-5.4 Pro",
+    "vision": true,
+    "free": false,
+    "context": 1050000
+   },
+   {
+    "id": "gpt-5.2",
+    "label": "GPT-5.2",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "gpt-5.2-pro",
+    "label": "GPT-5.2 Pro",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "gpt-5.1",
+    "label": "GPT-5.1",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "gpt-5",
+    "label": "GPT-5",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "gpt-5-mini",
+    "label": "GPT-5 Mini",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "gpt-5-nano",
+    "label": "GPT-5 Nano",
+    "vision": true,
+    "free": false,
+    "context": 400000
+   },
+   {
+    "id": "gpt-4.1",
+    "label": "GPT-4.1",
+    "vision": true,
+    "free": false,
+    "context": 1047576
+   },
+   {
+    "id": "gpt-4.1-mini",
+    "label": "GPT-4.1 Mini",
+    "vision": true,
+    "free": false,
+    "context": 1047576
+   },
+   {
+    "id": "gpt-4.1-nano",
+    "label": "GPT-4.1 Nano",
+    "vision": true,
+    "free": false,
+    "context": 1047576
+   },
+   {
+    "id": "gpt-4o",
+    "label": "GPT-4o",
+    "vision": true,
+    "free": false,
+    "context": 128000
+   },
+   {
+    "id": "gpt-4o-mini",
+    "label": "GPT-4o mini",
+    "vision": true,
+    "free": false,
+    "context": 128000
+   },
+   {
+    "id": "chatgpt-4o-latest",
+    "label": "ChatGPT-4o (최신)",
+    "vision": true,
+    "free": false,
+    "context": 128000
+   },
+   {
+    "id": "gpt-4-turbo",
+    "label": "GPT-4 Turbo",
+    "vision": true,
+    "free": false,
+    "context": 128000
+   },
+   {
+    "id": "o1",
+    "label": "o1",
+    "vision": true,
+    "free": false,
+    "context": 200000
+   },
+   {
+    "id": "o1-mini",
+    "label": "o1 mini",
+    "free": false,
+    "context": 128000
+   },
+   {
+    "id": "o1-pro",
+    "label": "o1 Pro",
+    "free": false,
+    "context": 200000
+   },
+   {
+    "id": "o3",
+    "label": "o3",
+    "vision": true,
+    "free": false,
+    "context": 200000
+   },
+   {
+    "id": "o3-mini",
+    "label": "o3 mini",
+    "free": false,
+    "context": 200000
+   },
+   {
+    "id": "o3-pro",
+    "label": "o3 Pro",
+    "vision": true,
+    "free": false,
+    "context": 200000
+   },
+   {
+    "id": "o4-mini",
+    "label": "o4 mini",
+    "vision": true,
+    "free": false,
+    "context": 200000
+   }
+  ]
+ },
+ {
+  "id": "anthropic",
+  "name": "Anthropic (Claude)",
+  "kind": "OPENAI",
+  "baseUrl": "https://api.anthropic.com/v1",
+  "keyUrl": "https://console.anthropic.com/settings/keys",
+  "models": [
+   {
+    "id": "claude-sonnet-5-5",
+    "label": "Claude Sonnet 5.5",
+    "vision": true,
+    "context": 1000000
+   },
+   {
+    "id": "claude-opus-5-5",
+    "label": "Claude Opus 5.5",
+    "vision": true,
+    "context": 1000000
+   },
+   {
+    "id": "claude-haiku-5-5",
+    "label": "Claude Haiku 5.5",
+    "vision": true,
+    "context": 1000000
+   },
+   {
+    "id": "claude-sonnet-4-6",
+    "label": "Claude Sonnet 4.6",
+    "vision": true,
+    "context": 1000000
+   },
+   {
+    "id": "claude-opus-4-8",
+    "label": "Claude Opus 4.8",
+    "vision": true,
+    "context": 1000000
+   },
+   {
+    "id": "claude-opus-4-7",
+    "label": "Claude Opus 4.7",
+    "vision": true,
+    "context": 1000000
+   },
+   {
+    "id": "claude-opus-4-6",
+    "label": "Claude Opus 4.6",
+    "vision": true,
+    "context": 1000000
+   },
+   {
+    "id": "claude-opus-4-5",
+    "label": "Claude Opus 4.5",
+    "vision": true,
+    "context": 200000
+   },
+   {
+    "id": "claude-sonnet-4-5",
+    "label": "Claude Sonnet 4.5",
+    "vision": true,
+    "context": 1000000
+   },
+   {
+    "id": "claude-haiku-4-5",
+    "label": "Claude Haiku 4.5",
+    "vision": true,
+    "context": 200000
+   },
+   {
+    "id": "claude-opus-4-1",
+    "label": "Claude Opus 4.1",
+    "vision": true,
+    "context": 200000
+   },
+   {
+    "id": "claude-opus-4-20250514",
+    "label": "Claude Opus 4",
+    "vision": true,
+    "context": 200000
+   },
+   {
+    "id": "claude-sonnet-4-20250514",
+    "label": "Claude Sonnet 4",
+    "vision": true,
+    "context": 200000
+   },
+   {
+    "id": "claude-3-7-sonnet-latest",
+    "label": "Claude 3.7 Sonnet",
+    "vision": true,
+    "context": 200000
+   },
+   {
+    "id": "claude-3-5-sonnet-latest",
+    "label": "Claude 3.5 Sonnet",
+    "vision": true,
+    "context": 200000
+   },
+   {
+    "id": "claude-3-5-haiku-latest",
+    "label": "Claude 3.5 Haiku",
+    "vision": true,
+    "context": 200000
+   }
+  ]
+ },
+ {
+  "id": "deepseek",
+  "name": "DeepSeek",
+  "kind": "OPENAI",
+  "baseUrl": "https://api.deepseek.com/v1",
+  "keyUrl": "https://platform.deepseek.com/api_keys",
+  "models": [
+   {
+    "id": "deepseek-chat",
+    "label": "DeepSeek V3 (deepseek-chat)",
+    "free": false,
+    "context": 131072
+   },
+   {
+    "id": "deepseek-reasoner",
+    "label": "DeepSeek R1 (deepseek-reasoner)",
+    "free": false,
+    "context": 131072,
+    "note": "생각 과정을 거치는 추론 모델"
+   }
+  ]
+ }
+]
