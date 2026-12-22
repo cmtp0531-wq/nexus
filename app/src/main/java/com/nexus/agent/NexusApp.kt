@@ -1,6 +1,8 @@
 package com.nexus.agent
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.AgentTeamEngine
 import com.nexus.agent.agent.AgnesClient
@@ -40,9 +42,11 @@ import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 1.0.44 — 모든 API 의 1분 지연 근본 수리용 네트워크 튜닝 (순수 Kotlin · 단위 테스트 대상).
@@ -65,6 +69,43 @@ object NetTuning {
     /** OkHttp Dns 구현 — IPv4 우선 정렬 */
     val IPV4_FIRST: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> = ipv4First(Dns.SYSTEM.lookup(hostname))
+    }
+}
+
+/**
+ * 1.0.50 — cacheDir 에 쌓이기만 하던 TTS·동영상·카메라 임시 파일을 12시간 지나면 자동 삭제한다.
+ * 이름 판별([isTempCacheFile])·만료 판별([isStale])은 순수 함수라 단위 테스트 대상이다.
+ *  대상: tts_*.mp3 · tts_*.wav · tts_off_* · tts_tc_* · tts_fish_* · agnes_*.mp4 · camera_capture_*.jpg
+ */
+object CacheJanitor {
+    const val MAX_AGE_MS = 12L * 60L * 60L * 1000L
+    private val STALE_PREFIXES = listOf("tts_off_", "tts_tc_", "tts_fish_")
+    private val AUDIO_EXTS = listOf(".mp3", ".wav")
+
+    /** 지워도 되는 임시 파일 이름인가 */
+    fun isTempCacheFile(name: String): Boolean {
+        val n = name.lowercase()
+        if (n.startsWith("tts_") && AUDIO_EXTS.any { n.endsWith(it) }) return true
+        if (STALE_PREFIXES.any { n.startsWith(it) }) return true
+        if (n.startsWith("agnes_") && n.endsWith(".mp4")) return true
+        if (n.startsWith("camera_capture_") && n.endsWith(".jpg")) return true
+        return false
+    }
+
+    /** 임시 파일이고 마지막 수정 뒤 [maxAgeMs] 가 지났으면 true */
+    fun isStale(name: String, lastModified: Long, now: Long, maxAgeMs: Long = MAX_AGE_MS): Boolean =
+        isTempCacheFile(name) && now - lastModified > maxAgeMs
+
+    /** [dir] 안에서 [maxAgeMs] 지난 임시 파일을 지우고 삭제한 개수를 돌려준다 */
+    fun sweep(dir: File, now: Long = System.currentTimeMillis(), maxAgeMs: Long = MAX_AGE_MS): Int {
+        val files = dir.listFiles() ?: return 0
+        var removed = 0
+        for (f in files) {
+            if (!f.isFile) continue
+            if (!isStale(f.name, f.lastModified(), now, maxAgeMs)) continue
+            if (runCatching { f.delete() }.getOrDefault(false)) removed++
+        }
+        return removed
     }
 }
 
@@ -148,6 +189,23 @@ class NexusApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // 1.0.50 — 앱 UI 가 실제로 포그라운드인지(started Activity 수 > 0)를 추적한다.
+        //          AgentWorkService 가 백그라운드에서 startForegroundService() 를 불러 OS 에 즉사당하지 않도록 하는 판단 기준.
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities.incrementAndGet()
+                isAppInForeground = startedActivities.get() > 0
+            }
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {
+                val left = startedActivities.decrementAndGet().coerceAtLeast(0)
+                isAppInForeground = left > 0
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
         // 1.0.46 — 전역 UncaughtExceptionHandler: 마지막 크래시 시각·스택트레이스를 filesDir/last_crash.txt 에 저장한 뒤 기존 핸들러로 넘긴다
         runCatching {
             val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -168,8 +226,14 @@ class NexusApp : Application() {
         catalog = ModelCatalog(this)
         router = ModelRouter(this)
         speaker = Speaker(this)
-        // 1.0.44 — 오프라인 신경망 TTS 모델이 설치돼 있으면 ONNX 세션을 백그라운드에서 미리 로드해 첫 소리 지연을 줄인다
-        appScope.launch(Dispatchers.IO) { runCatching { speaker.warmUpNeuralTts() } }
+        // 1.0.50 — 앱 시작 시 cacheDir 의 12시간 지난 TTS·동영상·카메라 임시 파일 자동 삭제 (저장공간 누적·캐시 꼬임 방지)
+        appScope.launch(Dispatchers.IO) { runCatching { CacheJanitor.sweep(cacheDir) } }
+        // 1.0.44 — 오프라인 신경망 TTS 모델이 설치돼 있으면 ONNX 세션을 미리 로드해 첫 소리 지연을 줄인다
+        // 1.0.50 — 앱 초기 기동 직후 ONNX 네이티브 메모리 급증·충돌을 막기 위해 4초 뒤로 미룬다 (runCatching 으로 예외도 격리)
+        appScope.launch(Dispatchers.IO) {
+            delay(4_000L)
+            runCatching { speaker.warmUpNeuralTts() }
+        }
         voiceProfile = VoiceProfileStore(this)
         library = LibraryStore(this)
         projects = ProjectStore(this)
@@ -218,5 +282,10 @@ class NexusApp : Application() {
     companion object {
         lateinit var instance: NexusApp
             private set
+
+        /** 1.0.50 — 앱 UI 가 실제로 포그라운드에 있는지 (started Activity 수 > 0). 백그라운드에서 startForegroundService 금지 판단에 쓴다 */
+        @Volatile var isAppInForeground: Boolean = false
+            private set
+        private val startedActivities = AtomicInteger(0)
     }
 }

@@ -899,16 +899,26 @@ fun SettingsScreen(activity: MainActivity) {
         }
 
         // 1.0.47 — 문제해결: 마지막 크래시 로그(last_crash.txt) 확인·복사 카드
+        // 1.0.50 — 자바 크래시 로그가 비어 있어도 OS 가 프로세스를 강제 종료한 사유(ApplicationExitInfo 최근 5건)를 함께 표시
         SectionCard("문제해결 · 크래시 로그") {
-            val crashText = remember(crashLog) { crashLog ?: com.nexus.agent.data.CrashLog.read(app.filesDir) }
+            fun loadCrashReport(): String = listOf(
+                com.nexus.agent.data.CrashLog.read(app.filesDir),
+                com.nexus.agent.data.CrashLog.readSystemExitReasons(app),
+            ).filter { it.isNotBlank() }.joinToString("\n\n")
+
+            val crashText = remember(crashLog) { crashLog ?: loadCrashReport() }
             Text(
-                if (crashText.isBlank()) "앱이 강제 종료된 기록이 없어요." else "마지막 크래시 기록이 있어요 (${crashText.length}자).",
+                when {
+                    crashText.isBlank() -> "앱이 강제 종료된 기록이 없어요."
+                    crashText.startsWith("=== NOX crash") -> "마지막 크래시 기록이 있어요 (${crashText.length}자)."
+                    else -> "OS 강제 종료 기록이 있어요 (${crashText.length}자)."
+                },
                 fontSize = 13.sp, color = NexusColors.Dim,
             )
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
-                    crashLog = com.nexus.agent.data.CrashLog.read(app.filesDir).ifBlank { "" }
-                    activity.toast(if ((crashLog ?: "").isBlank()) "크래시 기록이 없어요" else "마지막 크래시 로그를 불러왔어요")
+                    crashLog = loadCrashReport().ifBlank { "" }
+                    activity.toast(if ((crashLog ?: "").isBlank()) "크래시 기록이 없어요" else "크래시 로그를 불러왔어요")
                 }) { Text("마지막 크래시 로그 보기") }
                 OutlinedButton(enabled = crashText.isNotBlank(), onClick = {
                     runCatching {

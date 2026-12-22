@@ -9,11 +9,24 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.nexus.agent.NexusApp
 import com.nexus.agent.ui.MainActivity
 import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 1.0.50 — 서비스 종료 판단 순수 정책 (단위 테스트 대상).
+ *  - [shouldStopAfterStart] : onStartCommand() 에서 startForeground() 를 마친 직후 남은 작업이 없으면 스스로 내려갈지
+ *  - [canStop]              : stop() 이 도착했을 때 지금 포그라운드를 내려도 되는지 (startForeground 완료 + 활성 작업 0)
+ */
+internal object WorkStopPolicy {
+    fun shouldStopAfterStart(active: Int): Boolean = active <= 0
+    fun canStop(active: Int, foregroundStarted: Boolean): Boolean = foregroundStarted && active <= 0
+}
 
 /**
  * 1.0.49 — AI 응답 생성·스트리밍·TTS·자동화 작업이 진행되는 동안 포그라운드(dataSync) 서비스로 유지한다.
@@ -22,29 +35,63 @@ import java.util.concurrent.atomic.AtomicInteger
  * 얼려(App Standby / cached process freeze) 네트워크 소켓·코루틴·TTS 재생이 멈추지 않게 한다.
  *  - 작업을 시작할 때 [start], 완전히 끝났을 때(finally) [stop] 을 호출한다.
  *  - 여러 작업(대화방별 응답·자동화 팀)이 동시에 돌아도 참조 카운트로 관리해 마지막 작업이 끝날 때만 내린다.
- *  - 알림 권한(POST_NOTIFICATIONS)이 없어도 startForegroundService + startForeground 는 동작하며,
- *    모든 호출을 runCatching 으로 감싸 어떤 기기에서도 크래시하지 않는다.
+ *  - 모든 호출을 runCatching 으로 감싸 어떤 기기에서도 크래시하지 않는다.
+ *
+ * 1.0.50 — OS 강제 종료(ForegroundServiceDidNotStartInTimeException · ForegroundServiceStartNotAllowedException) 원천 차단:
+ *  - 외부에서 서비스를 강제로 내리는 호출을 완전히 제거했다. startForegroundService() 직후 startForeground() 가
+ *    불리기 전에 서비스가 내려가면 OS 가 "did not then call startForeground()" 로 프로세스를 즉사시킨다.
+ *  - onStartCommand() 진입 즉시 **무조건 먼저** startForeground() 를 호출하고, 그 뒤 활성 작업이 0 이면
+ *    그때 stopForeground(STOP_FOREGROUND_REMOVE) + stopSelf() 로 스스로 내려간다.
+ *  - stop() 은 activeCount 만 감소시키고, 0 이 되면 실행 중인 인스턴스(runningInstance)의 requestStopIfIdle() 이
+ *    메인 스레드에서 startForeground() 완료를 확인한 뒤 스스로 내려간다. 인스턴스가 아직 안 떴으면 onStartCommand 가 처리.
+ *  - 앱 UI 가 실제 포그라운드(NexusApp.isAppInForeground)일 때만 startForegroundService() 를 호출해
+ *    백그라운드(알림 브리핑·예약 작업 등)에서 불려 ForegroundServiceStartNotAllowedException 이 나는 것을 막는다.
  */
 class AgentWorkService : Service() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var foregroundStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        runningInstance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val text = intent?.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() } ?: "작업 실행 중…"
-        runCatching {
+        // 1.0.50 — OS 규칙: startForegroundService() 로 시작된 서비스는 onStartCommand 진입 즉시 startForeground() 를
+        // 먼저 불러야 한다. 작업이 0.1~1초 만에 끝나 activeCount 가 0 이어도 여기서는 무조건 startForeground() 부터 호출한다.
+        foregroundStarted = runCatching {
             val n = buildNotification(text)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
                 startForeground(NOTIF_ID, n)
             }
-        }
+        }.isSuccess
+        runningInstance = this
+        // startForeground() 를 마친 뒤에야 활성 작업이 0 인지 보고 스스로 내려간다
+        if (WorkStopPolicy.shouldStopAfterStart(activeCount.get())) requestStopIfIdle()
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        foregroundStarted = false
+        if (runningInstance === this) runningInstance = null
+        super.onDestroy()
+    }
+
+    /** stop() 으로 활성 작업이 0 이 됐을 때 메인 스레드에서 안전하게 포그라운드를 내리고 서비스를 종료한다 */
+    fun requestStopIfIdle() {
+        mainHandler.post {
+            if (!WorkStopPolicy.canStop(activeCount.get(), foregroundStarted)) return@post
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            foregroundStarted = false
+            stopSelf()
+        }
     }
 
     private fun ensureChannel() {
@@ -81,20 +128,31 @@ class AgentWorkService : Service() {
         const val EXTRA_TEXT = "work_text"
         private val activeCount = AtomicInteger(0)
 
-        /** 작업 시작 — 중첩 호출되면 카운트만 올리고 알림 문구를 갱신한다 */
+        @Volatile private var runningInstance: AgentWorkService? = null
+
+        /**
+         * 작업 시작 — 중첩 호출되면 카운트만 올리고 알림 문구를 갱신한다.
+         * 1.0.50 — 앱 UI 가 실제 포그라운드일 때만 startForegroundService() 를 호출한다.
+         *          백그라운드에서 부르면 Android 12+ 에서 ForegroundServiceStartNotAllowedException 으로 OS 가 프로세스를 죽인다.
+         *          건너뛴 경우에도 카운트는 올려 두어 짝이 되는 stop() 과 균형을 맞춘다 (서비스 인스턴스가 없으면 그냥 0 으로 돌아온다).
+         */
         fun start(context: Context, text: String = "답변 생성 중…") {
             runCatching {
                 activeCount.incrementAndGet()
+                if (!NexusApp.isAppInForeground) return@runCatching
                 val intent = Intent(context, AgentWorkService::class.java).putExtra(EXTRA_TEXT, text)
                 ContextCompat.startForegroundService(context, intent)
-            }
+            }.onFailure { activeCount.decrementAndGet().coerceAtLeast(0) }
         }
 
-        /** 작업 종료 — 남은 작업이 없을 때만 서비스를 내린다 */
+        /**
+         * 작업 종료 — 남은 작업이 없을 때만 실행 중인 서비스가 스스로 내려간다.
+         * 1.0.50 — 여기서 서비스를 직접 내리는 외부 호출은 하지 않는다 (startForeground 전에 내려가면 OS 가 프로세스를 즉사시킴).
+         */
         fun stop(context: Context) {
             runCatching {
                 val left = activeCount.decrementAndGet().coerceAtLeast(0)
-                if (left == 0) context.stopService(Intent(context, AgentWorkService::class.java))
+                if (left == 0) runningInstance?.requestStopIfIdle()
             }
         }
 

@@ -1089,6 +1089,9 @@ class Speaker(private val app: NexusApp) {
                         playBaseChars = completedChars
                         // 합성 단계에서 speed 를 이미 반영했으므로 재생 배속은 1배속으로 둔다 (이중 가속 방지)
                         playFile(f, isLast = i == sub.lastIndex, speed = 1f)
+                        // 1.0.50 — 재생이 끝난 임시 오디오 파일은 즉시 삭제한다 (cacheDir 누적 방지)
+                        runCatching { f.delete() }
+                        files.remove(f)
                         completedChars += sub[i].length
                     }
                     if (played == 0) throw IllegalStateException("오프라인 신경망 TTS 빈 응답")
@@ -1234,6 +1237,9 @@ class Speaker(private val app: NexusApp) {
                         playChunkChars = chunks[i].length
                         playBaseChars = completedChars
                         playFile(f, isLast = i == chunks.lastIndex, speed = speed)
+                        // 1.0.50 — 재생이 끝난 임시 오디오 파일은 즉시 삭제한다 (cacheDir 누적 방지)
+                        runCatching { f.delete() }
+                        files.remove(f)
                         completedChars += chunks[i].length
                         if (i == chunks.lastIndex) _speaking.value = false
                     }
@@ -1637,9 +1643,13 @@ class Speaker(private val app: NexusApp) {
             _speaking.value = true
             playChunkChars = 0
             playBaseChars = 0
-            playFile(f, isLast = false, speed = item.speed)
-            liveFiles.remove(f)
-            runCatching { f.delete() }
+            try {
+                playFile(f, isLast = false, speed = item.speed)
+            } finally {
+                // 1.0.50 — 재생이 끝나거나 취소·오류로 빠져나가도 임시 오디오 파일을 즉시 삭제한다
+                liveFiles.remove(f)
+                runCatching { f.delete() }
+            }
         }
     }
 
