@@ -352,7 +352,7 @@ class Version132Test {
         assertTrue(engine.contains("runCoding(goal, conversation)"))
         assertTrue(engine.contains("runDeepThink(goal, conversation)"))
         assertTrue(engine.contains("run(goal, conversation, maxSteps)"))
-        assertTrue(engine.contains("buildChatUser(aiUserGoal, conversation, attachments, pluginData)"))
+        assertTrue(engine.contains("goal else aiUserGoal, conversation, attachments, pluginData)"))
         assertTrue(engine.contains("buildChatUser(aiGoal(goal), conversationContext)"))
         assertTrue(engine.contains("Prompt.codingPlanUser(goal, conversationContext, prevCode, prevName)"))
         assertTrue(engine.contains("Prompt.codingCodeUser(goal, plan.analysis + \"\\n\" + plan.design, conversationContext, prevCode, prevName)"))

@@ -604,7 +604,7 @@ class Version141Test {
         assertFalse("Gemma 4 E2B 는 공개 직접 다운로드", first.gated)
         assertTrue(LocalModelStore.isSupportedFile(first.fileName))
         assertEquals(
-            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it.litertlm",
             first.url,
         )
         assertEquals(2367, first.sizeMb)

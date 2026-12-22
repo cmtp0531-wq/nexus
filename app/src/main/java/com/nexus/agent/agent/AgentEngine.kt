@@ -546,10 +546,19 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 오프라인 일반 채팅방에서 보낸 메시지를 전송 실패 상태로 바꾼다 (unread 숨김 + sendFailed). */
     private fun markLastUserFailed() {
-        if (isStaleBackgroundCall()) return
+        if (isStaleBackgroundCall()) {
+            // 1.0.52 — 다른 방을 보는 동안 끊겨도 원래 방에 [재전송] 이 남는다
+            val room = currentSession() ?: return
+            val at = room.messages.indexOfLast { it.role == Role.USER }
+            if (at < 0) return
+            keepAttachments(room.messages[at])
+            app.sessionStore.upsertBackground(room.copy(messages = room.messages.toMutableList().also { it[at] = ReadReceipts.markSendFailed(it[at]) }))
+            return
+        }
         val cur = _chat.value
         val idx = cur.indexOfLast { it.role == Role.USER && !it.sendFailed }
         if (idx < 0) return
+        keepAttachments(cur[idx])
         _chat.value = cur.toMutableList().also { it[idx] = ReadReceipts.markSendFailed(cur[idx]) }
         persistCurrentSession(touch = false)
     }
@@ -635,11 +644,26 @@ class AgentEngine(private val app: NexusApp) {
         val localOnly = currentSession()?.isLocalOnly == true || currentLocalOnly
         val online = runCatching { !app.router.isOffline() }.getOrDefault(false)
         if (!OfflineChatPolicy.canResend(localOnly, online)) return false
-        _chat.value = cur.toMutableList().also { it[index] = ReadReceipts.markResent(item) }
+        app.router.forgiveNetworkErrors()
+        // 1.0.52 — 다시 보낸 메시지는 맨 아래로 옮겨 답이 바로 뒤에 붙게 한다
+        _chat.value = cur.filterIndexed { i, _ -> i != index } + ReadReceipts.markResent(item).copy(time = System.currentTimeMillis())
         persistCurrentSession()
-        start(item.text, emptyList(), echoUser = false, replyToId = item.replyToId, replyToSender = item.replyToSender, replyToText = item.replyToText)
+        start(item.text, failedAttachments.remove(item.id).orEmpty(), echoUser = false, replyToId = item.replyToId, replyToSender = item.replyToSender, replyToText = item.replyToText)
         return true
     }
+
+    /** 1.0.52 — 전송 실패한 메시지의 첨부 (메모리에만 둔다). 다시 보낼 때 함께 보낸다 */
+    private val failedAttachments = java.util.concurrent.ConcurrentHashMap<Long, List<ChatAttachment>>()
+    private var turnAttachments: List<ChatAttachment> by PerRoom(emptyList())
+
+    private fun keepAttachments(item: ChatItem) {
+        if (turnAttachments.isNotEmpty()) failedAttachments[item.id] = turnAttachments
+    }
+
+    /** 1.0.52 — 이번 실패가 연결 문제 때문인가 (로컬 AI 방은 인터넷과 무관하다) */
+    private fun lostConnection(status: String, text: String): Boolean =
+        status == "failed" && !(currentSession()?.isLocalOnly == true || currentLocalOnly) &&
+            (text.startsWith(com.nexus.agent.ai.ModelRouter.NET_LOST_MESSAGE) || app.router.isOffline())
 
     /** 1.0.45 — 전송 실패한 사용자 말풍선 삭제 */
     fun deleteFailed(index: Int): Boolean {
@@ -949,6 +973,7 @@ class AgentEngine(private val app: NexusApp) {
     private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
         // 1.0.47 — 초고속 의도 분류(규칙 0ms): ① 일반 소통 → 가장 빠른 AI ② 업무·검색·학습 → Gemini ③ 코딩 → Claude·GPT ④ 글쓰기 → GPT·Claude
         fastIntent = FastIntentRouter.classifyByRules(goal)
+        turnAttachments = attachments
         // 1.0.49 — 2단계 협업 라우팅: 목적(CHAT/RESEARCH/CODING/WRITING/LEARNING)을 0ms 로 판별한다.
         //          CHAT 이면 가장 빠른 FAST 모델로 즉답, RESEARCH 면 웹 검색 + 조사 특화 모델 + 상세 보고서로 넘긴다.
         turnPurpose = FastIntentRouter.classifyPurpose(goal, currentAbilities(), fastIntent)
@@ -1460,6 +1485,14 @@ class AgentEngine(private val app: NexusApp) {
      * 1.0.43 — 간단한 일상 대화 초고속 패스트트랙용 초경량 시스템 프롬프트.
      * 무거운 RICH_FORMAT_GUIDE·플러그인·금고·프로젝트 블록 없이 정체성·표정·리액션·말투만 넣는다.
      */
+    /** 1.0.52 — 작은 로컬 모델용 짧은 지침. 온라인용 긴 지침을 넣으면 그것만으로 입력 한도가 찬다 */
+    private fun localChatSystem(): String {
+        val gem = activeGem()?.let { "\n" + gemBlock().trim().take(600) }.orEmpty()
+        val personality = app.settings.personalityInstruction().trim().take(300).let { if (it.isEmpty()) "" else "\n말투: $it" }
+        return "너의 이름은 ${app.settings.agentNameOr()}이다. 한국어로 자연스럽고 간결하게 답한다. 답 앞에 이름을 붙이지 않는다. " +
+            "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + gem
+    }
+
     private fun quickChatSystem(): String {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
@@ -1538,8 +1571,9 @@ class AgentEngine(private val app: NexusApp) {
                 val chatReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote,
-                        user = buildChatUser(aiUserGoal, conversation, attachments, pluginData),
+                        system = if (item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID) localChatSystem() else if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote,
+                        user = buildChatUser(if (item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID) goal else aiUserGoal, conversation, attachments, pluginData),
+                        onPartial = if (offline) ({ t -> set { it.copy(streamText = t, streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = params.temperature,
                         maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else if (quick) QUICK_MAX_TOKENS else params.maxTokens,
@@ -2431,7 +2465,9 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     private fun finishCoding(text: String, status: String, model: String, startedAt: Long, mood: Mood?) {
-        val clean = Prompt.stripMoodTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first)
+        val lost = lostConnection(status, text)
+        if (lost) markLastUserFailed()
+        val clean = Prompt.stripMoodTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text)).first)
         // 1.0.29 — 화면 표시용 본문과 숨은 음성 대본([tts_script])을 분리한다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
         val display = Prompt.stripMoodTags(parts.displayText).ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
@@ -2605,8 +2641,11 @@ class AgentEngine(private val app: NexusApp) {
         /** 1.0.47 — 스트리밍 중 음성 동기화로 이미 읽었으면 끝난 뒤에 전체를 다시 읽지 않는다 */
         suppressSpeech: Boolean = false,
     ) {
+        // 1.0.52 — 답을 받는 도중 인터넷이 끊겨도 보낸 메시지에 [재전송] 을 남긴다
+        val lost = lostConnection(status, text)
+        if (lost) markLastUserFailed()
         // 1.0.43 — [react:😂] 이모지 리액션 추출 + 표정·기분 태그 방어 스트립
-        val (noReact, reacts) = Prompt.extractReacts(Prompt.stripJsonEnvelope(text))
+        val (noReact, reacts) = Prompt.extractReacts(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text))
         val cleanRaw = Prompt.stripMoodTags(Prompt.extractMoodTag(noReact).first)
         // 1.0.29 — 채팅에는 화면용 본문만 저장·표시하고, 음성은 [tts_script] 대본을 읽는다
         val parts = VoiceTuning.splitDisplayAndScript(cleanRaw)
@@ -2645,7 +2684,7 @@ class AgentEngine(private val app: NexusApp) {
         }
         set {
             it.copy(
-                running = false, chatting = false, activeModel = "", typing = false,
+                streamText = "", running = false, chatting = false, activeModel = "", typing = false,
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                 lastStatus = status, finishedAt = now,
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
@@ -3589,7 +3628,10 @@ class AgentEngine(private val app: NexusApp) {
         goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long,
         leftApp: Boolean = false, mood: Mood? = null, files: List<GeneratedFileAttachment> = emptyList(),
     ) {
-        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first
+        // 화면을 이미 조작한 뒤라면 처음부터 되풀이하지 않도록 [재전송] 을 붙이지 않는다
+        val lost = steps.isEmpty() && lostConnection(status, text)
+        if (lost) markLastUserFailed()
+        val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text)).first
         val parts = VoiceTuning.splitDisplayAndScript(clean)
         // 1.0.37 — 답변에 금고 비밀번호 평문이 섞이면 •••• 로 정화
         val answer = app.vault.scrub(parts.displayText).let { Prompt.stripMoodTags(it) }.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }

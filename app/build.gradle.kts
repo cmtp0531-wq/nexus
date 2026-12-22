@@ -161,6 +161,9 @@ dependencies {
 
     // 1.0.40 — 온디바이스 로컬 AI (MediaPipe LLM Inference · .task 모델을 API 키·인터넷 없이 실행)
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
+    // 1.0.52 — .litertlm 모델(Gemma 4 등)은 전용 엔진으로 실행한다.
+    //  2026-12-14 에 바뀐 Gemma 4 파일은 0.18 이하에서 열리지 않고, 0.20 부터는 JDK 25 클래스라 0.19.1 을 쓴다
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
 
     // 구글 로그인 + 설정·키 동기화 + 기기 간 원격 제어 (Firebase remix-nexus-personal)
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))

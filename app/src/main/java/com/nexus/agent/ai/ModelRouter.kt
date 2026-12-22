@@ -101,6 +101,25 @@ class ModelRouter(private val app: NexusApp) {
      */
     @Volatile var isOnline: () -> Boolean = { detectOnline() }
 
+    private val _online = MutableStateFlow(true)
+    /** 1.0.52 — 연결 상태 변화 (끊겼다가 붙으면 [다시 보내기] 를 띄운다) */
+    val online: StateFlow<Boolean> = _online
+
+    fun watchNetwork() {
+        _online.value = !isOffline()
+        runCatching {
+            app.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { forgiveNetworkErrors(); _online.value = true }
+                override fun onLost(network: android.net.Network) { _online.value = false }
+            })
+        }
+    }
+
+    /** 인터넷이 끊겨서 실패한 모델은 잘못이 없으므로 쉬게 두지 않는다 */
+    fun forgiveNetworkErrors() {
+        _status.value = _status.value.mapValues { (_, s) -> if (s.lastErrorType == ErrType.NETWORK) s.copy(cooldownUntil = 0L) else s }
+    }
+
     /** 1.0.41 — 지금 오프라인인지 (웹 검색·외부 API 대신 로컬 채팅으로 직행하는 판단) */
     fun isOffline(): Boolean = !runCatching { isOnline() }.getOrDefault(true)
 
@@ -167,6 +186,8 @@ class ModelRouter(private val app: NexusApp) {
         private const val SLOW_MEMORY_MS = 10 * 60_000L
 
         /** 상태 줄·요약에 쓰는 짧은 한국어 이유 (서버 원문·404 문구를 그대로 보여 주지 않는다) */
+        const val NET_LOST_MESSAGE = "인터넷 연결이 불안정해 답을 받지 못했어요."
+
         fun friendlyReason(type: ErrType): String = when (type) {
             ErrType.RATE_LIMIT -> "잠시 요청이 몰림"
             ErrType.DAILY_LIMIT -> "오늘 한도 또는 크레딧 소진"
@@ -428,6 +449,7 @@ class ModelRouter(private val app: NexusApp) {
                 }
                 _active.value = ""
                 // 모두 실패했거나 쉬는 중이면, 가장 빨리 풀리는 모델을 잠깐 기다렸다가 한 번 더 돈다.
+                if (!localOnly && isOffline()) throw LlmException(ErrType.NETWORK, NET_LOST_MESSAGE)
                 val now = System.currentTimeMillis()
                 val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
                 val wait = soonest - now
@@ -436,7 +458,7 @@ class ModelRouter(private val app: NexusApp) {
                     delay(wait.coerceAtLeast(500))
                     continue
                 }
-                throw allFailed(skipped)
+                throw allFailed(skipped, cands)
             }
         } finally {
             _active.value = ""
@@ -451,7 +473,11 @@ class ModelRouter(private val app: NexusApp) {
         return "$name: ${st?.lastErrorType?.let { friendlyReason(it) } ?: "쉬는 중"} (${sec}초 뒤 다시 사용)"
     }
 
-    private fun allFailed(skipped: List<String>): LlmException {
+    private fun allFailed(skipped: List<String>, cands: List<ChainItem>): LlmException {
+        // 1.0.52 — 모든 AI 가 연결 문제로 실패했으면 키·모델 탓으로 안내하지 않는다
+        if (cands.isNotEmpty() && cands.none { it.providerId == Providers.LOCAL_ONDEVICE_ID } && cands.all { _status.value[it.key]?.lastErrorType == ErrType.NETWORK }) {
+            return LlmException(ErrType.NETWORK, NET_LOST_MESSAGE)
+        }
         val summary = skipped.distinct().takeLast(8).joinToString("\n• ", prefix = "• ")
         return LlmException(ErrType.RATE_LIMIT, "지금 답할 수 있는 AI가 없어요. 설정 → AI 엔진에서 키와 모델을 확인해 주세요.\n$summary")
     }
@@ -511,6 +537,7 @@ class ModelRouter(private val app: NexusApp) {
                     val reply = raceStreams(usable, t, domain, build, skipped, onPick, onSwitch, onRestart, onDelta)
                     if (reply != null) return reply
                 }
+                if (!localOnly && isOffline()) throw LlmException(ErrType.NETWORK, NET_LOST_MESSAGE)
                 val now = System.currentTimeMillis()
                 val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
                 val wait = soonest - now
@@ -519,7 +546,7 @@ class ModelRouter(private val app: NexusApp) {
                     delay(wait.coerceAtLeast(500))
                     continue
                 }
-                throw allFailed(skipped)
+                throw allFailed(skipped, cands)
             }
         } finally {
             _active.value = ""

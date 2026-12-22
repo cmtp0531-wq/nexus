@@ -243,7 +243,7 @@ class Version143Test {
         assertTrue(e.contains("onlyReaction"))
         assertTrue(e.contains("if (onlyReaction) {"))
         assertTrue(e.contains("fun toggleReaction(itemIndex: Int, emoji: String)"))
-        assertTrue(e.contains("val (noReact, reacts) = Prompt.extractReacts(Prompt.stripJsonEnvelope(text))"))
+        assertTrue(e.contains("val (noReact, reacts) = Prompt.extractReacts(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text))"))
 
         // ChatItem.reactions · 사용자 5종 이모지 · 화면 UI
         val react = ChatItem(Role.USER, "ㅋㅋ").copy(reactions = listOf("😂"))
@@ -303,7 +303,7 @@ class Version143Test {
         assertTrue(e.contains("val chatDomain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL"))
         assertTrue(e.contains("hedgeAfterMs = when { offline -> -1L; quick -> QUICK_HEDGE_MS; else -> 6_000L }"))
         assertTrue(e.contains("else if (quick) QUICK_MAX_TOKENS else params.maxTokens"))
-        assertTrue(e.contains("system = if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote"))
+        assertTrue(e.contains("if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote"))
         // 1.0.48 — 롤링 요약 LLM 호출 자체가 제거돼 fast 패스트트랙도 항상 0ms 로컬 컨텍스트를 쓴다
         assertTrue(e.contains("val conversation = buildConversationContext(goal)"))
         assertFalse(e.contains("launchIncrementalSummary"))

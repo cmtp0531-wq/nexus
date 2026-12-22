@@ -127,6 +127,10 @@ object OfflineChat {
  */
 object OfflineChatPolicy {
     const val OFFLINE_TITLE = "인터넷 연결이 끊어졌어요"
+    const val ONLINE_AGAIN = "인터넷이 다시 연결됐어요"
+    const val SEND_AGAIN = "다시 보내기"
+    const val STILL_OFFLINE = "아직 인터넷이 연결되지 않았어요"
+    const val LOST_MESSAGE = "인터넷이 끊겨 답을 받지 못했어요. 다시 연결되면 보낸 메시지의 [재전송]을 눌러 주세요."
     const val OFFLINE_QUESTION = "온라인 AI는 기본적인 작업이 어려워 로컬 AI로 전환할까요?"
     const val SWITCH_LOCAL_LABEL = "로컬 AI 새 채팅으로 전환"
     const val LOCAL_CHAT_BADGE = "로컬 AI (오프라인)"

@@ -4,7 +4,7 @@
 
 - 언어/도구: Kotlin, Jetpack Compose, AccessibilityService, OkHttp
 - SDK: compileSdk 36 / minSdk 30 (Android 11) / targetSdk 35
-- 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.2.0 + JDK 17
+- 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
 ## NOX 1.0.52 — 강제 종료 경로 제거 · 의도 분류 후 전문 AI 연결 · 코딩 실행 검사 · 논문 자료 조사 · 이미지 프롬프트 재작성
@@ -19,6 +19,8 @@
 - **글쓰기·이미지·동영상 (`agent/Prompt.kt` · `ai/FreeImageClient.kt` · `agent/ImageChat.kt`)**: 긴 글을 끝까지 쓴다. 그림 요청은 피사체·관계·매체를 살려 다시 쓰고, 이어서 고칠 때 처음 요청부터의 흐름을 함께 넘긴다.
 - **음성 (`voice/Speaker.kt`)**: `*` 나 `=` 가 든 문장을 코드로 오인해 건너뛰던 문제를 고쳤다. 출처 번호·닫히지 않은 코드 블록·참고문헌은 읽지 않는다.
 - **화면 (`ui/MainActivity.kt`)**: 좁은 화면에서도 사이드바가 콘텐츠를 덮지 않고 민다.
+- **로컬 AI 앱 꺼짐 (`ai/LocalAiService.kt` · `ai/LocalLlmClient.kt`)**: 엔진을 별도 프로세스에서 돌린다. 엔진이 죽어도 앱은 꺼지지 않고, 가벼운 설정으로 한 번 다시 시도한다. `.litertlm` 은 LiteRT-LM 0.19.1 로 실행하고, 입력을 모델 토큰 한도에 맞춘다.
+- **재전송 (`agent/AgentEngine.kt` · `ui/HomeScreen.kt`)**: 답을 받는 도중 인터넷이 끊겨도 메시지에 [재전송] 이 남는다. 다시 연결되면 [다시 보내기] 가 뜨고 첨부도 함께 보낸다.
 - **아티팩트 오류 (`submitArtifactError`)**: 다른 답을 만드는 중에 눌러도 끝나는 대로 이어서 고친다.
 - 테스트: `Version152Test.kt`
 

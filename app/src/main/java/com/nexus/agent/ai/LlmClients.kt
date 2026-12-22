@@ -40,6 +40,8 @@ data class LlmRequest(
     val viaStream: Boolean = false,
     /** 1.0.52 — 서버가 알려 준 종료 사유(stop · length · MAX_TOKENS …). 길이 한도로 잘린 답을 이어 받기 위해 쓴다 */
     val onFinish: ((String) -> Unit)? = null,
+    /** 1.0.52 — 로컬 AI 가 만드는 중인 글 전체를 화면에 바로 보여 줄 때 쓴다 */
+    val onPartial: ((String) -> Unit)? = null,
 )
 
 /** 1.0.52 — 종료 사유가 '출력 한도에 걸려 잘림' 인가 */

@@ -16,6 +16,8 @@ import com.nexus.agent.ai.ErrType
 import com.nexus.agent.ai.ImagePromptHelper
 import com.nexus.agent.ai.IntentGate
 import com.nexus.agent.ai.LlmException
+import com.nexus.agent.ai.LocalLlmClient
+import com.nexus.agent.ai.LocalPrompt
 import com.nexus.agent.ai.LongAnswer
 import com.nexus.agent.ai.Providers
 import com.nexus.agent.ai.StreamRace
@@ -187,6 +189,37 @@ class Version152Test {
         assertFalse(VoiceTuning.stripForSpeech("만들었어요.\n```html\n<div>코드").contains("코드"))
         assertFalse(VoiceTuning.stripForSpeech("본문\n\n## 참고문헌\n- [1] 어떤 논문").contains("논문"))
         assertEquals(1, VoiceTuning.splitForTts("가".repeat(1500)).size)
+    }
+
+    // ── 로컬 AI · 재전송 ──
+
+    @Test fun localPromptAlwaysFitsModelLimit() {
+        val qwen = "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
+        assertEquals(1280, LocalPrompt.limits(qwen).total); assertEquals(640, LocalPrompt.limits(qwen, safe = true).total)
+        assertEquals(1024, LocalPrompt.limits("my.task").total)
+        for (name in listOf(qwen, "my.task", "gemma-4-E2B-it.litertlm")) for (safe in listOf(false, true)) {
+            val l = LocalPrompt.limits(name, safe)
+            val (sys, user) = LocalPrompt.fit("지침".repeat(4000), "옛날 대화 ".repeat(3000) + "마지막 질문", l.input)
+            assertTrue(LocalPrompt.estimateTokens(sys) + LocalPrompt.estimateTokens(user) + l.output <= l.total)
+            assertTrue(sys.startsWith("지침")); assertTrue(user.endsWith("마지막 질문"))
+        }
+        assertEquals("짧은 지침" to "안녕", LocalPrompt.fit("짧은 지침", "안녕", 800))
+    }
+
+    @Test fun localEngineIsPickedByFormatAndBadFilesAreRefused() {
+        assertTrue(LocalPrompt.usesLiteRt("gemma-4-E2B-it.litertlm")); assertFalse(LocalPrompt.usesLiteRt("a.task"))
+        assertNull(LocalPrompt.headProblem("LITERTLM12345678".toByteArray(), "a.litertlm"))
+        assertNotNull(LocalPrompt.headProblem("PK345678".toByteArray(), "a.litertlm"))
+        assertNotNull(LocalPrompt.headProblem("<!doctype html>".toByteArray(), "a.task"))
+        assertTrue(LocalLlmClient.notEnoughMemory(4_000, 1_000)); assertFalse(LocalLlmClient.notEnoughMemory(4_000, 3_000))
+    }
+
+    @Test fun localEngineRunsOutsideTheAppProcess() {
+        val root = listOf(File("."), File("app")).first { File(it, "src/main/AndroidManifest.xml").isFile }
+        val manifest = File(root, "src/main/AndroidManifest.xml").readText()
+        assertTrue(Regex("LocalAiService\"[^/]*android:process=\":localai\"").containsMatchIn(manifest))
+        val client = File(root, "src/main/java/com/nexus/agent/ai/LocalLlmClient.kt").readText()
+        assertFalse("앱 프로세스에서 엔진을 직접 열면 엔진과 함께 앱이 꺼진다", client.contains("import com.google.mediapipe") || client.contains("import com.google.ai.edge"))
     }
 
     @Test fun workCountNeverGoesNegativeAndVersionIs152() {

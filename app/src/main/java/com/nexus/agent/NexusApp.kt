@@ -189,6 +189,8 @@ class NexusApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // 1.0.52 — 로컬 AI 전용 프로세스(:localai)에서는 앱의 저장소·음성·동기화를 띄우지 않는다
+        if (getProcessName() != packageName) return
         // 1.0.50 — 앱 UI 가 실제로 포그라운드인지(started Activity 수 > 0)를 추적한다.
         //          AgentWorkService 가 백그라운드에서 startForegroundService() 를 불러 OS 에 즉사당하지 않도록 하는 판단 기준.
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
@@ -225,6 +227,7 @@ class NexusApp : Application() {
         localLlm = LocalLlmClient(this)
         catalog = ModelCatalog(this)
         router = ModelRouter(this)
+        router.watchNetwork()
         speaker = Speaker(this)
         // 1.0.50 — 앱 시작 시 cacheDir 의 12시간 지난 TTS·동영상·카메라 임시 파일 자동 삭제 (저장공간 누적·캐시 꼬임 방지)
         appScope.launch(Dispatchers.IO) { runCatching { CacheJanitor.sweep(cacheDir) } }

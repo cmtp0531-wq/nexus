@@ -411,7 +411,7 @@ class Version129Test {
         // 채팅·DeepThink·에이전트 작업 모두 splitDisplayAndScript 로 본문/대본 분리
         assertTrue(engine.contains("val parts = VoiceTuning.splitDisplayAndScript(clean)"))
         // 1.0.30 — finish() 는 JSON 껍데기를 먼저 벗긴 뒤 태그를 떼고 clean 을 splitDisplayAndScript 에 넘긴다
-        assertTrue(engine.contains("val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first\n        val parts = VoiceTuning.splitDisplayAndScript(clean)"))
+        assertTrue(engine.contains("val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text)).first\n        val parts = VoiceTuning.splitDisplayAndScript(clean)"))
         // ChatItem 에는 본문(display)만 저장
         assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources)"))
         assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, deepOpinions = opinions)"))
