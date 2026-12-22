@@ -33,7 +33,9 @@ enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH
     // 1.0.37 — 알림 감시
     BELL,
     // 1.0.43 — 인용 답장 · 이모지 리액션
-    REPLY, REACTION }
+    REPLY, REACTION,
+    // 1.0.53 — 음성 읽기 ON/OFF 토글 (🔊 / 🔇)
+    SOUND, SOUND_OFF }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
@@ -397,6 +399,24 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             drawCircle(color, w * 0.045f, Offset(w * 0.38f, h * 0.42f))
             drawCircle(color, w * 0.045f, Offset(w * 0.62f, h * 0.42f))
             drawArc(color, 20f, 140f, false, Offset(w * 0.34f, h * 0.46f), Size(w * 0.32f, h * 0.26f), style = st)
+        }
+        Glyph.SOUND -> {
+            // 1.0.53 — 음성 읽기 켜짐: 스피커 + 소리 물결
+            val p = Path()
+            p.moveTo(w * 0.16f, h * 0.38f); p.lineTo(w * 0.32f, h * 0.38f); p.lineTo(w * 0.54f, h * 0.18f)
+            p.lineTo(w * 0.54f, h * 0.82f); p.lineTo(w * 0.32f, h * 0.62f); p.lineTo(w * 0.16f, h * 0.62f); p.close()
+            drawPath(p, color, style = st)
+            drawArc(color, -40f, 80f, false, Offset(w * 0.50f, h * 0.34f), Size(w * 0.28f, h * 0.32f), style = st)
+            drawArc(color, -40f, 80f, false, Offset(w * 0.50f, h * 0.22f), Size(w * 0.44f, h * 0.56f), style = st)
+        }
+        Glyph.SOUND_OFF -> {
+            // 1.0.53 — 음성 읽기 꺼짐: 스피커 + ✕
+            val p = Path()
+            p.moveTo(w * 0.16f, h * 0.38f); p.lineTo(w * 0.32f, h * 0.38f); p.lineTo(w * 0.54f, h * 0.18f)
+            p.lineTo(w * 0.54f, h * 0.82f); p.lineTo(w * 0.32f, h * 0.62f); p.lineTo(w * 0.16f, h * 0.62f); p.close()
+            drawPath(p, color, style = st)
+            line(0.66f, 0.36f, 0.86f, 0.64f)
+            line(0.86f, 0.36f, 0.66f, 0.64f)
         }
     }
 }

@@ -135,6 +135,7 @@ import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Prompt
 import com.nexus.agent.agent.ReadReceipts
 import com.nexus.agent.agent.Role
+import com.nexus.agent.agent.ThoughtPolicy
 import com.nexus.agent.agent.WebAnswer
 import com.nexus.agent.agent.WebSource
 import com.nexus.agent.ai.OfflineChatPolicy
@@ -571,15 +572,31 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     }
 }
 
-/** 상단 최소 헤더: ☰ · 모델명 ▾ · ＋ 새 대화 — 1.0.23 48dp 슬림 헤더 */
+/** 상단 최소 헤더: ☰ · 모델명 ▾ · 🔊 음성 읽기 토글 · ＋ 새 대화 — 1.0.23 48dp 슬림 헤더 */
 @Composable
 private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Unit, onNew: () -> Unit) {
+    val app = activity.app
+    val voiceVer by app.settings.version.collectAsState()
+    // 1.0.53 — 음성 읽기 ON/OFF 원터치 토글 (settings.voiceFeedback "off" ↔ "final", 끌 때는 읽던 음성 즉시 중단)
+    val voiceOn = remember(voiceVer) { VoiceFeedbackToggle.isOn(app.settings.voiceFeedback) }
     Row(
         Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CircleButton(Glyph.MENU, onMenu, size = 36.dp, bg = Color.Transparent, fg = NexusColors.Text, iconSize = 18.dp)
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { ModelChip(activity) }
+        CircleButton(
+            glyph = if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
+            onClick = {
+                val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
+                if (nowOn) app.speaker.stop()
+                app.settings.voiceFeedback = VoiceFeedbackToggle.next(app.settings.voiceFeedback)
+            },
+            size = 36.dp,
+            bg = if (voiceOn) NexusColors.Panel2 else Color.Transparent,
+            fg = if (voiceOn) NexusColors.Mist else NexusColors.Faint,
+            iconSize = 18.dp,
+        )
         CircleButton(
             Glyph.PLUS, onNew, size = 36.dp, bg = Color.Transparent,
             fg = if (newEnabled) NexusColors.Text else NexusColors.Faint, iconSize = 18.dp, enabled = newEnabled,
@@ -738,7 +755,10 @@ private fun ChatColumn(
         // 작업 카드: 실행 중엔 펼쳐지고, 끝나면 접혀서 남는다 (누르면 다시 펼침)
         val showDepth = state.deepThink && state.deepSteps.isNotEmpty()
         val showCoding = state.coding && state.codingSteps.isNotEmpty()
-        val showTaskCard = showDepth || showCoding || (!state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank()))
+        // 1.0.53 — 사고과정(요청 정리·추론·단계) 카드는 복잡한 작업(코딩·깊게 생각하기·자료조사·화면 조작·다단계 도구)일 때만 보여 준다
+        val showThought = ThoughtPolicy.fromState(state)
+        val showTaskCard = showThought && (showDepth || showCoding || state.research || state.screenControl ||
+            (!state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank())))
         AnimatedVisibility(
             visible = showTaskCard,
             enter = fadeIn(NexusMotion.easeOut(240)) + expandVertically(NexusMotion.springLowBouncy()),
@@ -1170,9 +1190,9 @@ internal const val VOICE_SYNC_WAIT_MS = 5_000L
  */
 @Composable
 private fun StreamingBubble(agentName: String, state: AgentState) {
-    val display = remember(state.streamText) {
-        Prompt.stripMoodTags(com.nexus.agent.voice.VoiceTuning.splitDisplayAndScript(state.streamText).displayText)
-    }
+    // 1.0.53 (zip 1.0.52 StreamText 이식) — 아직 닫히지 않은 코드·리치 블록·표 기호는 감추고 만드는 중인 것만 알린다
+    val streamView = remember(state.streamText) { com.nexus.agent.agent.StreamText.view(state.streamText) }
+    val display = streamView.text
     val appCtx = LocalContext.current.applicationContext as? com.nexus.agent.NexusApp
     val zeroLongFlow = remember { MutableStateFlow(0L) }
     val zeroIntFlow = remember { MutableStateFlow(0) }
@@ -1180,7 +1200,8 @@ private fun StreamingBubble(agentName: String, state: AgentState) {
     val speechStartAt by (appCtx?.speaker?.speechStartedAt ?: zeroLongFlow).collectAsState()
     val spokenChars by (appCtx?.speaker?.spokenChars ?: zeroIntFlow).collectAsState()
     val speechTotal by (appCtx?.speaker?.speechTotalChars ?: zeroIntFlow2).collectAsState()
-    val voiceOn = state.streamVoice
+    // 1.0.53 — 음성 읽기가 꺼져 있으면 스트리밍 말풍선은 들어오는 대로 즉시 표시 (음성 대기 없음)
+    val voiceOn = state.streamVoice && (appCtx?.settings?.voiceFeedback != "off")
     val speakingNow = speechStartAt > 0L || spokenChars > 0
     val shown = when {
         !voiceOn -> display
@@ -1194,6 +1215,11 @@ private fun StreamingBubble(agentName: String, state: AgentState) {
             Text(agentName, color = NexusColors.Faint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp, maxLines = 1)
             if (state.streamModel.isNotBlank()) {
                 Text("  ${state.streamModel}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            }
+            // 1.0.53 — 쓰는 중인 블록(코드 N줄 · 위젯 만드는 중 등)을 흐리게 알린다
+            if (streamView.pending.isNotBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Text(streamView.pending, color = NexusColors.Faint, fontSize = 10.5.sp, maxLines = 1)
             }
             if (voiceOn && speakingNow) {
                 Spacer(Modifier.width(6.dp))
@@ -1362,32 +1388,59 @@ fun Bubble(
                 val bubbleVer by (bubbleApp?.settings?.version ?: zeroVerFlow).collectAsState()
                 val voiceFeedbackOn = remember(bubbleVer) { bubbleApp?.settings?.voiceFeedback != "off" }
                 val typingKey = remember(item.time, item.id) { "${item.id}_${item.time}" }
+                // 1.0.53 — streamText 스트리밍으로 이미 화면에 나온 답변(item.streamed)은 말풍선 전환 시 0부터 다시 타이핑하지 않는다.
+                //          음성이 켜져 있고 아직 읽는 중이면 지금 말한 위치(spokenChars)부터 자연스럽게 이어서 보여 준다.
+                val bubbleSpeaker = bubbleApp?.speaker
+                val speakingNow = (bubbleSpeaker?.speechStartedAt?.value ?: 0L) > 0L || (bubbleSpeaker?.spokenChars?.value ?: 0) > 0
+                val speechEnded = (bubbleSpeaker?.speechEndedAt?.value ?: 0L) >= item.time
+                val alreadyShown = ReplyTyping.instant(item.streamed, voiceFeedbackOn, speechEnded)
                 val plainTypingEligible = allowTyping && freshReply && item.text.isNotBlank() && !item.text.contains("```") &&
                     item.generatedFiles.isEmpty() && !RichBlockParser.hasRichContent(item.text) && !item.text.contains("[react:") &&
                     typingKey !in finishedTyping
-                val typingEligible = plainTypingEligible
-                var typedChars by remember(item.time) { mutableIntStateOf(if (typingEligible) 0 else displaySource.length) }
+                // 1.0.53 — 이미 스트리밍으로 보여 준 답변은 즉시 완성 상태 (finishedTyping 에 즉시 등록)
+                val typingEligible = plainTypingEligible && !alreadyShown
+                var typedChars by remember(item.time) {
+                    mutableIntStateOf(
+                        ReplyTyping.initialChars(
+                            typingEligible = typingEligible,
+                            length = displaySource.length,
+                            alreadyStreamed = item.streamed,
+                            voiceOn = voiceFeedbackOn,
+                            speaking = speakingNow,
+                            speechEnded = speechEnded,
+                            spokenMapped = if (bubbleSpeaker != null) com.nexus.agent.voice.LiveSpeech.mapSpokenToDisplay(
+                                displaySource, bubbleSpeaker.spokenChars.value, bubbleSpeaker.speechTotalChars.value,
+                            ) else 0,
+                        )
+                    )
+                }
                 // 1.0.49 — LaunchedEffect 키를 item.time 하나로 고정해 상태 변화 때마다 typedChars 가 0 으로 되돌아가지 않게 한다.
                 LaunchedEffect(item.time) {
                     if (!typingEligible) {
                         typedChars = monotonicTyped(typedChars, displaySource.length, displaySource.length)
+                        // 1.0.53 — 스트리밍으로 이미 다 보여 준 답변은 다시 타이핑하지 않도록 완료로 등록
+                        if (item.streamed || !freshReply) finishedTyping.add(typingKey)
                         return@LaunchedEffect
                     }
                     val spk = bubbleApp?.speaker
-                    val voiceOn = bubbleApp?.settings?.voiceFeedback != "off"
+                    fun voiceStillOn(): Boolean = bubbleApp?.settings?.voiceFeedback != "off"
                     var synced = false
-                    if (voiceOn && spk != null) {
+                    if (voiceFeedbackOn && spk != null) {
                         // 1.0.49 — 실제 소리가 시작될 때까지 최대 5초 기다린다 (그전에 글자가 먼저 도망가지 않게)
                         val deadline = System.currentTimeMillis() + VOICE_SYNC_WAIT_MS
-                        while (spk.speechStartedAt.value <= 0L && spk.spokenChars.value <= 0 && System.currentTimeMillis() < deadline) {
+                        while (voiceStillOn() && spk.speechStartedAt.value <= 0L && spk.spokenChars.value <= 0 && System.currentTimeMillis() < deadline) {
                             delay(33L)
                         }
-                        val started = spk.speechStartedAt.value > 0L || spk.spokenChars.value > 0
-                        if (started) {
+                        val started = voiceStillOn() && (spk.speechStartedAt.value > 0L || spk.spokenChars.value > 0)
+                        if (!started && voiceStillOn() && spk.speechEndedAt.value >= item.time) {
+                            // 1.0.53 — 기다리는 사이 스피커가 이미 다 읽고 끝났으면 바로 전체를 보여 준다
+                            typedChars = monotonicTyped(typedChars, displaySource.length, displaySource.length)
+                            synced = true
+                        } else if (started) {
                             // 1.0.49 — 실제 재생 위치(spokenChars)를 화면 본문에 비율 매핑해 한 글자씩 따라간다.
                             //          항상 단조 증가만 허용해 썼다 지워졌다 하는 현상을 없앤다.
                             while (true) {
-                                if (spk.speechStartedAt.value <= 0L) {
+                                if (!voiceStillOn() || spk.speechStartedAt.value <= 0L) {
                                     typedChars = monotonicTyped(typedChars, displaySource.length, displaySource.length)
                                     break
                                 }
@@ -1402,15 +1455,24 @@ fun Bubble(
                         }
                     }
                     if (!synced && typedChars < displaySource.length) {
-                        // 음성이 꺼져 있거나 5초 안에 시작되지 않으면(타임아웃) 기존 빠른 타자(30ms/글자)로 폴백
-                        while (typedChars < displaySource.length) {
-                            delay(Greetings.REPLY_TYPING_INTERVAL_MS)
-                            // 1.0.52 — 소리가 5초보다 늦게 나오기 시작하면 그때부터라도 실제 재생 위치를 따라간다 (뒤로 가지는 않는다)
-                            val talking = voiceOn && spk != null && spk.speechStartedAt.value > 0L
-                            val next = if (talking) com.nexus.agent.voice.LiveSpeech.mapSpokenToDisplay(
-                                displaySource, spk!!.spokenChars.value, spk.speechTotalChars.value,
-                            ) else typedChars + 1
-                            typedChars = monotonicTyped(typedChars, next, displaySource.length)
+                        if (!voiceStillOn()) {
+                            // 1.0.53 — 음성 읽기가 꺼져 있으면 30ms/글자 느린 타자 대신 GPT급 초고속 타이핑(10ms · 청크)으로 쫙 완성
+                            val chunk = ReplyTyping.fastChunk(displaySource.length)
+                            while (typedChars < displaySource.length) {
+                                delay(Greetings.REPLY_TYPING_FAST_INTERVAL_MS)
+                                typedChars = monotonicTyped(typedChars, typedChars + chunk, displaySource.length)
+                            }
+                        } else {
+                            // 음성은 켜져 있는데 5초 안에 소리가 시작되지 않으면(타임아웃) 기존 빠른 타자(30ms/글자)로 폴백
+                            while (typedChars < displaySource.length) {
+                                delay(Greetings.REPLY_TYPING_INTERVAL_MS)
+                                // 1.0.52 — 소리가 5초보다 늦게 나오기 시작하면 그때부터라도 실제 재생 위치를 따라간다 (뒤로 가지는 않는다)
+                                val talking = voiceStillOn() && spk != null && spk.speechStartedAt.value > 0L
+                                val next = if (talking) com.nexus.agent.voice.LiveSpeech.mapSpokenToDisplay(
+                                    displaySource, spk!!.spokenChars.value, spk.speechTotalChars.value,
+                                ) else typedChars + 1
+                                typedChars = monotonicTyped(typedChars, next, displaySource.length)
+                            }
                         }
                     }
                     finishedTyping.add(typingKey)

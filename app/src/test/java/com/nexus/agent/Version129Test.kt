@@ -413,7 +413,8 @@ class Version129Test {
         // 1.0.30 — finish() 는 JSON 껍데기를 먼저 벗긴 뒤 태그를 떼고 clean 을 splitDisplayAndScript 에 넘긴다
         assertTrue(engine.contains("val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text)).first\n        val parts = VoiceTuning.splitDisplayAndScript(clean)"))
         // ChatItem 에는 본문(display)만 저장
-        assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources)"))
+        // 1.0.53 — 스트리밍으로 이미 나온 답인지(streamed)를 말풍선에 함께 전달한다
+        assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed)"))
         assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, deepOpinions = opinions)"))
         assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model)"))
         assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty(), generatedFiles = files.toList())"))

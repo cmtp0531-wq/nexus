@@ -763,6 +763,13 @@ class Speaker(private val app: NexusApp) {
     private val _speechTotalChars = MutableStateFlow(0)
     val speechTotalChars: StateFlow<Int> = _speechTotalChars
 
+    /**
+     * 1.0.53 — 발화 세션이 끝난 시각. 말풍선이 "스피커가 이미 다 읽고 끝났다"를 구분해
+     * 0부터 다시 타이핑하지 않고 바로 전체를 보여 주는 데 쓴다.
+     */
+    private val _speechEndedAt = MutableStateFlow(0L)
+    val speechEndedAt: StateFlow<Long> = _speechEndedAt
+
     /** 1.0.49 — 실제 첫 소리가 재생되는 바로 그 순간에만 발화 시작 시각 기록 (다운로드·합성 대기 제외) */
     private fun markSpeechStarted() {
         if (_speechStartedAt.value <= 0L) _speechStartedAt.value = System.currentTimeMillis()
@@ -770,6 +777,7 @@ class Speaker(private val app: NexusApp) {
 
     /** 1.0.49 — 발화 세션 종료(마지막 조각 완료·stop) 시 진행 상태 초기화 */
     private fun resetSpeechProgress() {
+        if (_speechStartedAt.value > 0L) _speechEndedAt.value = System.currentTimeMillis()
         _speechStartedAt.value = 0L
         _spokenChars.value = 0
         _speechTotalChars.value = 0
@@ -1710,6 +1718,7 @@ class Speaker(private val app: NexusApp) {
         cloudJob?.cancel()
         cloudJob = null
         stopLivePipeline()
+        _speechEndedAt.value = System.currentTimeMillis()
         _speechStartedAt.value = 0L
         _spokenChars.value = 0
         _speechTotalChars.value = 0

@@ -445,7 +445,8 @@ class Version148Test {
         val srBody = e.substring(sr, e.indexOf("private fun chatSystem(", sr))
         assertFalse("스트리밍 중 TTS 호출 금지", srBody.contains("speaker.say"))
         assertFalse(srBody.contains("sayAndWait"))
-        assertTrue(srBody.contains("return StreamedReply(reply, raw.toString())"))
+        // 1.0.53 — 스트리밍으로 화면에 나갔는지(streamed)를 함께 실어 보낸다 (말풍선 재타이핑 방지)
+        assertTrue(srBody.contains("return StreamedReply(reply, raw.toString(), raw.isNotEmpty())"))
 
         // Speaker: 클라우드 TTS 는 프리패치 큐(생산자 async + 순서 재생기) — 앞 재생이 끝나길 기다리지 않고 다음 조각을 미리 받는다
         val sp = src("src/main/java/com/nexus/agent/voice/Speaker.kt")
@@ -607,8 +608,8 @@ class Version148Test {
     @Test fun versionBumpedTo148() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(52, code)
-        assertTrue(props.contains("versionName=1.0.52"))
+        assertEquals(53, code)
+        assertTrue(props.contains("versionName=1.0.53"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.48"))
         assertTrue(readme.contains("## NOX 1.0.49"))

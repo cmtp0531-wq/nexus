@@ -21,6 +21,10 @@ object Greetings {
     const val REPLY_TYPING_INTERVAL_MS = 30L
     /** 방금 생성된 답변으로 볼 최신 시간 창(ms) — 히스토리를 다시 열면 타자 모션을 돌리지 않는다 */
     const val FRESH_REPLY_WINDOW_MS = 3500L
+    /** 1.0.53 — 음성 읽기가 꺼져 있을 때 GPT급 초고속 타이핑 간격(10ms)과 청크 기준 */
+    const val REPLY_TYPING_FAST_INTERVAL_MS = 10L
+    const val REPLY_TYPING_FAST_MIN_CHUNK = 8
+    const val REPLY_TYPING_FAST_CHUNK_DIVISOR = 16
 
     val lateNight: List<String> = listOf(
         "늦은 밤이에요. 무슨 생각을 하고 있나요?",
@@ -167,4 +171,58 @@ object Greetings {
 
     /** 시간대별 개수 요약 */
     fun counts(): List<Int> = listOf(lateNight.size, morning.size, day.size, evening.size)
+}
+
+/**
+ * 1.0.53 — AI 답변 말풍선 타이핑 정책 (순수 Kotlin · 단위 테스트 대상).
+ * 사용자 지시: "음성으로 읽을지 말지 토글해서 안읽으면 바로 쫙 타이핑속도 최대로해서 지피티급으로 빠르게해."
+ *  - 이미 스트리밍으로 화면에 출력된 응답(item.streamed)은 말풍선 전환 시 0부터 다시 타이핑하지 않는다.
+ *  - 음성이 켜져 있고 아직 읽는 중이면 지금 말한 위치(spokenMapped)부터 자연스럽게 이어서 보여 준다.
+ *  - 음성이 꺼져 있으면 10ms 간격 · 문장 크기 비례 청크(maxOf(8, length / 16))로 0.2~0.35초 안에 쫙 완성한다.
+ */
+object ReplyTyping {
+    const val FAST_INTERVAL_MS = Greetings.REPLY_TYPING_FAST_INTERVAL_MS
+    const val FAST_MIN_CHUNK = Greetings.REPLY_TYPING_FAST_MIN_CHUNK
+    const val FAST_CHUNK_DIVISOR = Greetings.REPLY_TYPING_FAST_CHUNK_DIVISOR
+
+    /** 한 번에 쫙 나오는 글자 수 — 문장이 길수록 더 큰 덩어리로 (최소 8글자) */
+    fun fastChunk(totalChars: Int): Int = maxOf(FAST_MIN_CHUNK, totalChars / FAST_CHUNK_DIVISOR)
+
+    /** 전체를 다 보여 주는 데 걸리는 tick 횟수 */
+    fun fastTicks(totalChars: Int, chunk: Int = fastChunk(totalChars)): Int {
+        if (totalChars <= 0) return 0
+        val c = chunk.coerceAtLeast(1)
+        return (totalChars + c - 1) / c
+    }
+
+    /** 전체를 다 보여 주는 데 걸리는 시간(ms) — 0.2~0.35초 안에 쫙 완성 */
+    fun fastDurationMs(totalChars: Int): Long = fastTicks(totalChars) * FAST_INTERVAL_MS
+
+    /** 이미 스트리밍으로 다 보여 준 답변을 말풍선 전환 시 즉시 전체로 보여 줄지 */
+    fun instant(alreadyStreamed: Boolean, voiceOn: Boolean, speechEnded: Boolean): Boolean =
+        alreadyStreamed && (!voiceOn || speechEnded)
+
+    /** 말풍선 첫 프레임의 표시 글자 수 (이미 나온 글자를 0부터 다시 타이핑하지 않게 한다) */
+    fun initialChars(
+        typingEligible: Boolean,
+        length: Int,
+        alreadyStreamed: Boolean,
+        voiceOn: Boolean,
+        speaking: Boolean,
+        speechEnded: Boolean,
+        spokenMapped: Int,
+    ): Int = when {
+        !typingEligible -> length
+        alreadyStreamed && (!voiceOn || speechEnded) -> length
+        alreadyStreamed && voiceOn && speaking -> spokenMapped.coerceIn(0, length)
+        else -> 0
+    }
+}
+
+/** 1.0.53 — 채팅 화면 상단 음성 읽기 원터치 토글 ("off" ↔ "final") */
+object VoiceFeedbackToggle {
+    const val OFF = "off"
+    const val ON = "final"
+    fun isOn(mode: String): Boolean = mode != OFF
+    fun next(mode: String): String = if (mode == OFF) ON else OFF
 }

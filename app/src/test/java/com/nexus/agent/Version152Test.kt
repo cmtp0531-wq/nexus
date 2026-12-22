@@ -222,10 +222,10 @@ class Version152Test {
         assertFalse("앱 프로세스에서 엔진을 직접 열면 엔진과 함께 앱이 꺼진다", client.contains("import com.google.mediapipe") || client.contains("import com.google.ai.edge"))
     }
 
-    @Test fun workCountNeverGoesNegativeAndVersionIs152() {
+    @Test fun workCountNeverGoesNegativeAndVersionIs153() {
         assertEquals(0, WorkStopPolicy.release(0)); assertEquals(1, WorkStopPolicy.release(2))
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
-        assertTrue(File(root, "version.properties").readText().contains("versionCode=52"))
-        assertTrue(File(root, "README.md").readText().contains("## NOX 1.0.52"))
+        assertTrue(File(root, "version.properties").readText().contains("versionCode=53"))
+        assertTrue(File(root, "README.md").readText().contains("## NOX 1.0.53"))
     }
 }

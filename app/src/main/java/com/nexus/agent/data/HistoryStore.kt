@@ -178,6 +178,11 @@ data class ChatSession(
      * 온디바이스·LAN 로컬 AI 로만 답한다.
      */
     val isLocalOnly: Boolean = false,
+    /**
+     * 1.0.53 — 제목이 자동 생성인지(첫 프롬프트 요약 또는 아직 AI 요지 제목 전).
+     * false 면 사용자가 직접 바꿨거나 이미 AI 제목을 한 번 붙인 방이라 AI 가 다시 덮어쓰지 않는다.
+     */
+    val autoTitle: Boolean = true,
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray()
@@ -231,6 +236,7 @@ data class ChatSession(
             .also { o -> if (summarizedCount > 0) o.put("summarizedCount", summarizedCount) }
             .also { o -> if (mode.isNotBlank() && mode != MODE_GENERAL) o.put("mode", cleanMode(mode)) }
             .also { o -> if (isLocalOnly) o.put("localOnly", true) }
+            .also { o -> if (!autoTitle) o.put("autoTitle", false) }
     }
 
     companion object {
@@ -357,6 +363,7 @@ data class ChatSession(
                 summarizedCount = o.optInt("summarizedCount", 0).coerceAtLeast(0),
                 mode = cleanMode(o.optString("mode", MODE_GENERAL)),
                 isLocalOnly = o.optBoolean("localOnly", false),
+                autoTitle = o.optBoolean("autoTitle", true),
             )
         }
 
@@ -379,6 +386,50 @@ data class ChatSession(
                 java.text.SimpleDateFormat("yyyy.M.d", java.util.Locale.US).apply { timeZone = tz }.format(java.util.Date(at))
             }
         }
+    }
+}
+
+/**
+ * 1.0.53 — 채팅 제목을 AI 가 요지로 짓게 하는 순수 로직 (단위 테스트 대상).
+ * 사용자 지시: "채팅 제목을 ai가 요지 파악해서 적어야지 왜 첫 프롬프트 그대로 적고있어"
+ *  - 첫 질문 + 첫 답변 앞부분을 가장 빠른 경량 AI 에게 주고 10~18자 한국어 명사형 제목을 받는다.
+ *  - 받은 제목에서 따옴표·마침표·줄바꿈·접두어("제목:")를 걷어 낸다.
+ *  - 사용자가 직접 바꿨거나 이미 AI 제목이 붙은 방(autoTitle=false)은 덮어쓰지 않는다.
+ */
+object ChatTitle {
+    /** 제목 길이 상한 (10~18자 내외) */
+    const val MAX_CHARS = 18
+    const val MAX_INPUT_CHARS = 400
+
+    fun system(): String =
+        "너는 대화방 제목을 짓는 도우미다. 첫 질문과 첫 답변을 읽고 대화의 핵심 요지를 10~18자의 깔끔한 한국어 명사형 제목 하나로만 답하라. " +
+            "따옴표·마침표·물음표·번호·설명 문장·접두어('제목:')를 붙이지 말고 제목 글자만 출력하라."
+
+    fun user(question: String, answer: String): String =
+        "첫 질문:\n" + question.trim().take(MAX_INPUT_CHARS) + "\n\n첫 답변:\n" + answer.trim().take(MAX_INPUT_CHARS) + "\n\n제목:"
+
+    /** 모델이 준 제목에서 따옴표·마침표·줄바꿈·접두어를 걷어 내고 18자 안으로 다듬는다. 못 쓰면 빈 문자열 */
+    fun sanitize(raw: String): String {
+        var t = raw.trim().lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        if (t.startsWith("```")) t = t.removePrefix("```").removeSuffix("```").trim()
+        t = t.trim('"', '\'', '“', '”', '‘', '’', '「', '」', '『', '』', '`', '*', '_', '·', ' ')
+        t = t.replace(Regex("^(?:대화\\s*)?(?:제목|타이틀)\\s*[:：\\-]\\s*"), "").trim()
+        t = t.trim('"', '\'', '“', '”', '‘', '’', '「', '」', '『', '』', '`', '*', '_', '·', ' ', ':', '：')
+        t = t.replace(Regex("[\\r\\n\\t]+"), " ").replace(Regex("\\s+"), " ").trim()
+        t = t.trimEnd('.', '。', '…', '!', '?')
+        t = t.trim('"', '\'', '“', '”', '『', '」', '「', '`', '*', ' ', ':', '：')
+        if (t.isEmpty()) return ""
+        if (t.length > MAX_CHARS) t = t.take(MAX_CHARS).trim().trimEnd('.', '…', ' ')
+        // 기호뿐이라 글자가 없는 응답은 버린다
+        return if (t.any { it.isLetterOrDigit() }) t else ""
+    }
+
+    /** 자동 제목인 방에만 AI 제목을 1회 반영한다. 사용자가 직접 바꿨거나 이미 적용된 방이면 null */
+    fun applyTo(session: ChatSession, aiTitle: String): ChatSession? {
+        if (!session.autoTitle) return null
+        val t = sanitize(aiTitle)
+        if (t.isBlank()) return null
+        return session.copy(title = t, autoTitle = false)
     }
 }
 
@@ -475,6 +526,28 @@ class ChatSessionStore(context: Context) {
         val keepActive = activeId
         upsert(session)
         if (activeId != keepActive) setActive(keepActive)
+    }
+
+    /**
+     * 1.0.53 — AI 가 지은 제목을 자동 제목인 방에만 1회 반영한다.
+     * 사용자가 직접 바꾼 방(autoTitle=false)과 이미 AI 제목이 붙은 방은 덮어쓰지 않는다.
+     */
+    @Synchronized
+    fun applyAutoTitle(id: Long, aiTitle: String): Boolean {
+        val cur = _sessions.value.firstOrNull { it.id == id } ?: return false
+        val next = ChatTitle.applyTo(cur, aiTitle) ?: return false
+        upsert(next)
+        return true
+    }
+
+    /** 1.0.53 — 사용자가 직접 제목을 바꿀 때. 이후 AI 자동 제목이 덮어쓰지 않는다 (autoTitle=false) */
+    @Synchronized
+    fun renameByUser(id: Long, newTitle: String): ChatSession? {
+        val cur = _sessions.value.firstOrNull { it.id == id } ?: return null
+        val t = newTitle.trim().replace(Regex("\\s+"), " ").take(ChatSession.MAX_TITLE).ifBlank { cur.title }
+        val next = cur.copy(title = t, autoTitle = false)
+        upsert(next)
+        return next
     }
 
     /** 1.0.46 — 이미지·동영상 스튜디오에서 새 요청/생성 시작·완료 시 그 방을 즉시 맨 위로 올린다 */
