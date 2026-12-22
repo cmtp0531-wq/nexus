@@ -279,6 +279,19 @@ data class ChatSession(
         fun modeColorKey(mode: String?): String = cleanMode(mode)
 
 
+        /**
+         * 1.0.51 — 예전 버전이 새 대화·초기 시작 때 자동으로 넣던 시작 인사 말풍선인지 판별한다.
+         * `"안녕하세요, NOX 입니다. 무엇을 할까요? 말하거나 입력해 주세요."` (에이전트 이름만 달라질 수 있다)
+         */
+        private val AUTO_GREETING = Regex("^안녕하세요,\\s*.+입니다\\.\\s*무엇을 할까요\\?\\s*말하거나 입력해 주세요\\.?$")
+
+        fun isAutoGreeting(item: com.nexus.agent.agent.ChatItem): Boolean =
+            item.role == com.nexus.agent.agent.Role.NEXUS && AUTO_GREETING.matches(item.text.trim())
+
+        /** 1.0.51 — 저장된 옛 대화방에 남아 있는 자동 시작 인사 말풍선만 걷어낸다 (사용자 말풍선·일반 AI 답변은 그대로). */
+        fun stripLegacyGreetings(messages: List<com.nexus.agent.agent.ChatItem>): List<com.nexus.agent.agent.ChatItem> =
+            if (messages.none { isAutoGreeting(it) }) messages else messages.filterNot { isAutoGreeting(it) }
+
         /** 첫 사용자 메시지에서 대화방 제목을 만든다. */
         fun titleFrom(text: String): String {
             val line = text.trim().lineSequence().firstOrNull().orEmpty()
@@ -334,7 +347,8 @@ data class ChatSession(
             return ChatSession(
                 id = o.optLong("id"),
                 title = o.optString("title").ifBlank { DEFAULT_TITLE },
-                messages = messages,
+                // 1.0.51 — 이전 버전이 자동으로 심어 둔 시작 인사 말풍선은 불러올 때 걷어낸다
+                messages = stripLegacyGreetings(messages),
                 createdAt = o.optLong("createdAt"),
                 updatedAt = o.optLong("updatedAt"),
                 projectId = o.optLong("projectId", 0L).takeIf { it > 0L },

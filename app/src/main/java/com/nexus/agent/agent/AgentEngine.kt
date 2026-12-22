@@ -332,17 +332,15 @@ class AgentEngine(private val app: NexusApp) {
         val store = app.sessionStore
         val existing = store.sessions.value
         val active = existing.firstOrNull { it.id == store.activeId } ?: existing.firstOrNull()
-        val s = active ?: store.create(listOf(greeting()), now = System.currentTimeMillis())
+        // 1.0.51 — 시작 인사 말풍선("안녕하세요, NOX 입니다. 무엇을 할까요? …") 자동 삽입 제거: 빈 대화방으로 시작하고
+        //          메시지가 없으면 홈 화면의 시간대별 인사말 + NOX 로고 빈 화면(WelcomeView)이 그대로 보인다.
+        val s = active ?: store.create(emptyList(), now = System.currentTimeMillis())
         _activeSessionId.value = s.id
         store.setActive(s.id)
         currentMode = ChatSession.cleanMode(s.mode)
         currentLocalOnly = s.isLocalOnly
-        val msgs = s.messages.ifEmpty { listOf(greeting()) }
-        _chat.value = msgs
-        if (s.messages.isEmpty()) persistCurrentSession()
+        _chat.value = s.messages
     }
-
-    private fun greeting() = ChatItem(Role.NEXUS, "안녕하세요, ${app.settings.agentNameOr()} 입니다. 무엇을 할까요? 말하거나 입력해 주세요.")
 
     /** 1.0.45 — 로컬 AI 전용 새 채팅방의 첫 안내 말풍선 */
     private fun localGreeting() = ChatItem(
@@ -449,7 +447,8 @@ class AgentEngine(private val app: NexusApp) {
         cancelProactive()
         consecutiveProactiveCount = 0
         lastProactiveAt = 0L
-        val s = app.sessionStore.create(listOf(greeting()), projectId = projectId, gemId = gemId)
+        // 1.0.51 — 새 대화는 빈 말풍선 목록으로 시작한다 (자동 시작 인사 말풍선 없음)
+        val s = app.sessionStore.create(emptyList(), projectId = projectId, gemId = gemId)
         // 1.0.49 — 새 방 ID 를 먼저 바꿔 이전 방 작업의 늦은 addChat·set 이 새 방을 덮지 않게 한다 (작업은 취소하지 않음)
         _activeSessionId.value = s.id
         currentMode = ChatSession.MODE_GENERAL
@@ -694,9 +693,8 @@ class AgentEngine(private val app: NexusApp) {
         _activeSessionId.value = id // 1.0.49 — 대상 방 ID 를 먼저 바꾼다 (이전 방 작업은 취소하지 않고 배경 계속)
         currentMode = ChatSession.cleanMode(s.mode)
         currentLocalOnly = s.isLocalOnly
-        val msgs = s.messages.ifEmpty { listOf(greeting()) }
-        _chat.value = msgs
-        if (s.messages.isEmpty()) app.sessionStore.upsert(s.copy(messages = msgs, updatedAt = System.currentTimeMillis()))
+        // 1.0.51 — 빈 대화방은 빈 목록 그대로 유지한다 (전환할 때마다 인사 말풍선을 다시 넣지 않는다)
+        _chat.value = s.messages
         app.sessionStore.setActive(id)
         recentActions = ""
         lastWasTask = false
@@ -839,8 +837,8 @@ class AgentEngine(private val app: NexusApp) {
         val lastUser = cur.indexOfLast { it.role == Role.USER }
         if (lastUser < 0) return
         val prompt = cur[lastUser].text
+        // 1.0.51 — 다시 생성해도 시작 인사 말풍선을 끼워 넣지 않는다
         val kept = cur.take(lastUser).toMutableList()
-        if (kept.isEmpty()) kept += greeting()
         _chat.value = kept
         persistCurrentSession()
         start(prompt)

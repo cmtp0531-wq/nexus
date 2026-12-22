@@ -76,9 +76,12 @@ object ConversationMemory {
         val t = s.trim().trimEnd('.', '!', '?', '~', '…')
         if (t.length < 6) return true
         if (t.lowercase() in TRIVIAL_EXACT) return true
-        // 첫 인사말("안녕하세요, NOX 입니다. 무엇을 할까요?") 같은 시작 인사는 요약에서 뺀다
+        // 1.0.51 — 자동 시작 인사는 더 이상 삽입하지 않지만, 옛 대화 기록에 남은
+        // 예전 시작 인사말("안녕하세요, NOX 입니다. 무엇을 할까요?")은 요약에서 뺀다
         if ((t.startsWith("안녕하세요") || t.startsWith("안녕,")) && t.length < 45) return true
         if (t.contains("무엇을 할까요") || t.contains("도와드릴까요") || t.contains("도와줄까")) return true
+        // 1.0.51 — 옛 시작 인사말 뒷문장("말하거나 입력해 주세요.")도 요약에서 뺀다
+        if (t.contains("말하거나 입력해 주세요")) return true
         return false
     }
 
