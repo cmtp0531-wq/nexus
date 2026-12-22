@@ -220,16 +220,16 @@ class Version129Test {
         assertTrue(src.contains("withTimeoutOrNull(TRANSLATE_TIMEOUT_MS)"))
         // generate 는 번역된 effectivePrompt 를 세 엔진 모두에 넘긴다
         assertTrue(src.contains("val effectivePrompt = translatePromptIfNeeded(prompt)"))
-        assertTrue(src.contains("nano.generateImage(effectivePrompt, aspectRatio, model, refImages)"))
-        assertTrue(src.contains("free.generateCloudflare(effectivePrompt, aspectRatio)"))
-        assertTrue(src.contains("free.generatePollinations(effectivePrompt, aspectRatio)"))
+        assertTrue(src.contains("else englishPrompt(), aspectRatio, model, refImages)"))
+        assertTrue(src.contains("free.generateCloudflare(englishPrompt(), aspectRatio)"))
+        assertTrue(src.contains("free.generatePollinations(englishPrompt(), aspectRatio)"))
         // 원본 한글 프롬프트가 그대로 엔진으로 가는 경로가 없어야 한다
         assertFalse(src.contains("free.generateCloudflare(prompt, aspectRatio)"))
         assertFalse(src.contains("free.generatePollinations(prompt, aspectRatio)"))
         assertFalse(src.contains("nano.generateImage(prompt, aspectRatio, model, refImages)"))
         // 번역에는 짧은 토큰 한도·비JSON 1줄 요청
         assertTrue(src.contains("json = false"))
-        assertTrue(src.contains("maxTokens = 160"))
+        assertTrue("묘사가 중간에 잘리지 않을 만큼 넉넉해야 한다", src.contains("maxTokens = 700"))
     }
 
     @Test fun pollinationsEndpointPinsFluxModelAndHidesLogo() {

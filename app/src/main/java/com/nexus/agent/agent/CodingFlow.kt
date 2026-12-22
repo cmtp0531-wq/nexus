@@ -64,7 +64,10 @@ object CodingFlow {
         val numbered = Regex("""^\s*\d+[.)\]]\s*(.+)$""", RegexOption.MULTILINE).findAll(text)
             .map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
         val defectWords = listOf("결함", "문제점", "버그", "오류가 있", "미흡", "누락", "실패")
-        val mentionsDefect = defectWords.any { text.contains(it) }
+        // 1.0.52 — "결함 없음"·"버그를 찾지 못했다" 처럼 **없다**고 한 줄은 결함으로 세지 않는다
+        val mentionsDefect = text.lines().any { line ->
+            defectWords.any { line.contains(it) } && !Regex("없|않|못했|못 했|해결|고쳐졌").containsMatchIn(line)
+        }
         val explicitPass = verdictPass && !verdictFail && !anyFail && numbered.isEmpty() && !mentionsDefect
         if (explicitPass) return CriticQA(true, emptyList(), raw)
         val parsed = when {
@@ -83,13 +86,38 @@ object CodingFlow {
         for (i in messages.indices.reversed()) {
             val m = messages[i]
             if (m.role != Role.NEXUS) continue
-            val fence = Regex("```([A-Za-z0-9_+.#-]*)[ \\t]*\\r?\\n([\\s\\S]*?)```").find(m.text) ?: continue
-            val code = fence.groupValues[2].trim()
-            if (code.isBlank()) continue
-            val lang = fence.groupValues[1].trim().lowercase().ifBlank { guessLang(code) }
-            return CodePiece(lang, code, m.text.substring(0, fence.range.first).trim())
+            if (!fenceRe.containsMatchIn(m.text)) continue
+            val piece = extractCode(m.text)
+            if (piece.code.isBlank()) continue
+            return piece
         }
         return null
+    }
+
+    private val fenceRe = Regex("```([A-Za-z0-9_+.#-]*)[ \\t]*\\r?\\n([\\s\\S]*?)```")
+
+    /** 완전히 새 결과물 하나를 가리키는 말 */
+    private val wholeThings = listOf(
+        "게임", "계산기", "사이트", "페이지", "웹앱", "앱", "어플", "프로그램", "툴", "도구", "시계", "퀴즈", "포트폴리오",
+        "클론", "투두", "메모장", "캘린더", "가계부", "시뮬레이", "테트리스", "마인크래프트", "스네이크", "코드",
+    )
+    private val refersBack = listOf(
+        "이거", "이것", "이 게임", "이 앱", "이 코드", "여기", "그거", "그 게임", "그 앱", "방금", "아까", "기존", "지금 거", "위에", "거기", "아티팩트",
+    )
+
+    /**
+     * 1.0.52 — 직전 결과물을 고치라는 말인가, 새로 만들라는 말인가.
+     * 예전에는 같은 방에 코드가 하나라도 있으면 "계산기 만들어줘" 도 앞의 게임 코드를 고치려 들었다.
+     */
+    fun wantsEdit(goal: String, prevCode: String): Boolean {
+        if (prevCode.isBlank()) return false
+        val t = goal.lowercase().trim()
+        if (t.startsWith("아티팩트 수정") || t.contains("아티팩트 실행 중")) return true
+        if (listOf("처음부터", "새로운", "새로 만들", "다른 게임", "다른 앱", "완전히 새").any { t.contains(it) }) return false
+        if (refersBack.any { t.contains(it) }) return true
+        val builds = buildVerbs.any { t.contains(it) } || t.contains("만들")
+        if (builds && wholeThings.any { t.contains(it) } && !Regex("추가|넣어|바꿔|수정|고쳐|빼").containsMatchIn(t)) return false
+        return true
     }
 
     /** "배경색 바꿔줘", "점수판 추가해" 같은 아티팩트 수정 지시인지 (코딩 모드에서 기존 아티팩트 수정 판단용) */
@@ -232,13 +260,25 @@ object CodingFlow {
         }
     }
 
-    /** 모델 응답에서 첫 코드 블록을 꺼낸다. 펜스가 없으면 통째로 코드로 본다. */
+    /**
+     * 모델 응답에서 코드 블록을 꺼낸다. 펜스가 없으면 통째로 코드로 본다.
+     * 1.0.52 — 블록이 여럿이면 첫 번째가 아니라 **완성된 HTML 문서 → 가장 긴 블록** 순으로 고른다
+     *          (앞에 설치 명령이나 예시 조각이 먼저 나오면 그걸 결과물로 저장하던 문제).
+     *          HTML 과 따로 나온 css·js 블록은 문서 안에 합친다.
+     */
     fun extractCode(raw: String): CodePiece {
         val t = raw.trim()
-        val fence = Regex("```([A-Za-z0-9_+.#-]*)[ \\t]*\\r?\\n([\\s\\S]*?)```").find(t)
+        val all = fenceRe.findAll(t).toList()
+        val rest = all.lastOrNull()?.let { t.substring(it.range.last + 1) } ?: t
+        // 마지막 블록이 닫히지 않은 채 끝났으면(잘림) 그쪽이 본문일 수 있다
+        val tailOpen = Regex("```([A-Za-z0-9_+.#-]*)[ \\t]*\\r?\\n([\\s\\S]+)$").find(rest)
+        fun isDoc(m: MatchResult) = m.groupValues[2].lowercase().let { it.contains("<!doctype html") || it.contains("<html") }
+        val fence = (all.filter { isDoc(it) }.maxByOrNull { it.groupValues[2].length } ?: all.maxByOrNull { it.groupValues[2].length })
+            ?.takeIf { f -> tailOpen == null || isDoc(f) || tailOpen.groupValues[2].length <= f.groupValues[2].length }
         if (fence != null) {
-            val code = fence.groupValues[2].trim()
-            val intro = (t.substring(0, fence.range.first) + "\n" + t.substring(fence.range.last + 1)).trim()
+            val body = fence.groupValues[2].trim()
+            val code = if (isDoc(fence)) mergeSideFiles(body, all.filter { it !== fence }) else body
+            val intro = fenceRe.replace(t.substring(0, fence.range.first) + "\n" + t.substring(fence.range.last + 1), "").trim()
             return CodePiece(fence.groupValues[1].trim().lowercase().ifBlank { guessLang(code) }, code, intro)
         }
         val open = Regex("```([A-Za-z0-9_+.#-]*)[ \\t]*\\r?\\n([\\s\\S]+)$").find(t)
@@ -247,6 +287,23 @@ object CodingFlow {
             return CodePiece(open.groupValues[1].trim().lowercase().ifBlank { guessLang(code) }, code, t.substring(0, open.range.first).trim())
         }
         return CodePiece(guessLang(t), t, "")
+    }
+
+    private fun mergeSideFiles(html: String, others: List<MatchResult>): String {
+        fun of(vararg langs: String) = others.filter { it.groupValues[1].trim().lowercase() in langs }.joinToString("\n") { it.groupValues[2].trim() }
+        // 문서가 바깥 파일(style.css · script.js)을 부르고 있을 때만 합친다 — 아니면 설명용 조각이다
+        var out = html
+        val cssLink = Regex("<link\\b[^>]*href\\s*=\\s*[\"'](?!https?:|//|data:)[^\"']+\\.css[\"'][^>]*>", RegexOption.IGNORE_CASE)
+        val jsLink = Regex("<script\\b[^>]*src\\s*=\\s*[\"'](?!https?:|//|data:)[^\"']+\\.js[\"'][^>]*>\\s*</script>", RegexOption.IGNORE_CASE)
+        val css = of("css"); val js = of("js", "javascript")
+        if (css.isNotBlank()) cssLink.find(out)?.let { out = out.replaceRange(it.range, "<style>\n$css\n</style>") }
+        if (js.isNotBlank()) jsLink.find(out)?.let { m ->
+            out = out.removeRange(m.range)
+            val end = out.lastIndexOf("</body>", ignoreCase = true)
+            val tag = "<script>\n$js\n</script>\n"
+            out = if (end >= 0) out.substring(0, end) + tag + out.substring(end) else out + "\n" + tag
+        }
+        return out
     }
 
     /** HTML `<title>`/`<h1>` 에서 아티팩트 이름 후보를 뽑는다. */

@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ui.MainActivity
 import java.util.concurrent.atomic.AtomicInteger
@@ -25,6 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal object WorkStopPolicy {
     fun shouldStopAfterStart(active: Int): Boolean = active <= 0
+    /** 작업 하나가 끝난 뒤의 활성 수. 절대 음수가 되지 않는다 */
+    fun release(active: Int): Int = (active - 1).coerceAtLeast(0)
     fun canStop(active: Int, foregroundStarted: Boolean): Boolean = foregroundStarted && active <= 0
 }
 
@@ -46,11 +47,21 @@ internal object WorkStopPolicy {
  *    메인 스레드에서 startForeground() 완료를 확인한 뒤 스스로 내려간다. 인스턴스가 아직 안 떴으면 onStartCommand 가 처리.
  *  - 앱 UI 가 실제 포그라운드(NexusApp.isAppInForeground)일 때만 startForegroundService() 를 호출해
  *    백그라운드(알림 브리핑·예약 작업 등)에서 불려 ForegroundServiceStartNotAllowedException 이 나는 것을 막는다.
+ *
+ * 1.0.52 — 남아 있던 강제 종료 경로 제거:
+ *  - 시작을 startService() 로 바꿨다. 앱이 화면에 보일 때는 startService() 만으로 충분하고, 이 경로에는
+ *    "몇 초 안에 startForeground() 를 부르지 않으면 앱을 죽인다"는 OS 규칙 자체가 적용되지 않는다.
+ *    메인 스레드가 잠깐 막히거나 시작·종료가 겹쳐도 ForegroundServiceDidNotStartInTimeException 이 날 수 없다.
+ *  - stopSelf() 대신 stopSelfResult(마지막 startId) 를 써서, 종료 직전에 새 작업이 들어오면 내려가지 않는다.
+ *  - 활성 작업 수가 음수로 내려가 다음 작업 때 서비스가 바로 꺼지던 문제를 고쳤다.
+ *  - Android 15 의 dataSync 6시간 제한(onTimeout)이 오면 스스로 내려간다 (안 내려가면 OS 가 앱을 죽인다).
  */
 class AgentWorkService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var foregroundStarted = false
+    /** 1.0.52 — 마지막으로 받은 시작 번호. 이보다 새 시작 요청이 대기 중이면 OS 가 종료를 거절한다 */
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -73,6 +84,12 @@ class AgentWorkService : Service() {
             }
         }.isSuccess
         runningInstance = this
+        lastStartId = startId
+        if (!foregroundStarted) {
+            // 포그라운드 전환이 거부됐으면(백그라운드 전환 직후·시간 한도 소진) 일반 서비스로 남아 있지 않고 바로 내려간다
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         // startForeground() 를 마친 뒤에야 활성 작업이 0 인지 보고 스스로 내려간다
         if (WorkStopPolicy.shouldStopAfterStart(activeCount.get())) requestStopIfIdle()
         return START_NOT_STICKY
@@ -90,8 +107,15 @@ class AgentWorkService : Service() {
             if (!WorkStopPolicy.canStop(activeCount.get(), foregroundStarted)) return@post
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             foregroundStarted = false
-            stopSelf()
+            stopSelfResult(lastStartId)
         }
+    }
+
+    /** 1.0.52 — Android 15(API 35)+ dataSync 시간 한도. 여기서 내려가지 않으면 OS 가 앱을 강제 종료한다 */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        foregroundStarted = false
+        stopSelf()
     }
 
     private fun ensureChannel() {
@@ -132,17 +156,17 @@ class AgentWorkService : Service() {
 
         /**
          * 작업 시작 — 중첩 호출되면 카운트만 올리고 알림 문구를 갱신한다.
-         * 1.0.50 — 앱 UI 가 실제 포그라운드일 때만 startForegroundService() 를 호출한다.
+         * 1.0.50 — 앱 UI 가 실제 포그라운드일 때만 서비스를 시작한다.
          *          백그라운드에서 부르면 Android 12+ 에서 ForegroundServiceStartNotAllowedException 으로 OS 가 프로세스를 죽인다.
          *          건너뛴 경우에도 카운트는 올려 두어 짝이 되는 stop() 과 균형을 맞춘다 (서비스 인스턴스가 없으면 그냥 0 으로 돌아온다).
          */
         fun start(context: Context, text: String = "답변 생성 중…") {
+            // 카운트는 짝이 되는 stop() 이 내린다. 시작에 실패해도 여기서 다시 내리지 않는다 (이중 감소 방지)
+            activeCount.incrementAndGet()
+            if (!NexusApp.isAppInForeground) return
             runCatching {
-                activeCount.incrementAndGet()
-                if (!NexusApp.isAppInForeground) return@runCatching
-                val intent = Intent(context, AgentWorkService::class.java).putExtra(EXTRA_TEXT, text)
-                ContextCompat.startForegroundService(context, intent)
-            }.onFailure { activeCount.decrementAndGet().coerceAtLeast(0) }
+                context.startService(Intent(context, AgentWorkService::class.java).putExtra(EXTRA_TEXT, text))
+            }
         }
 
         /**
@@ -151,7 +175,7 @@ class AgentWorkService : Service() {
          */
         fun stop(context: Context) {
             runCatching {
-                val left = activeCount.decrementAndGet().coerceAtLeast(0)
+                val left = activeCount.updateAndGet { WorkStopPolicy.release(it) }
                 if (left == 0) runningInstance?.requestStopIfIdle()
             }
         }

@@ -9,14 +9,19 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ui.MainActivity
+import com.nexus.agent.data.CrashLog
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,10 +84,22 @@ object WakeGate {
  * 1.0.41 — 상시 음성 대기 포그라운드 서비스.
  *  - 포그라운드 알림을 띄우고 저전력 루프를 돈다.
  *  - 큰 소리 → 1.2초 캡처 → 화자 프로필 대조 → 통과 시 MainActivity 를 깨워 즉시 듣기 시작.
+ *
+ * 1.0.52 — OS 강제 종료 경로 제거:
+ *  - 앱이 화면에 보일 때만 startService() 로 시작한다 ("제때 startForeground() 안 부르면 종료" 규칙이 없는 경로).
+ *  - 외부 stopService() 를 없앴다. [stop] 은 실행 중인 인스턴스에게 스스로 내려가라고 알리기만 한다.
+ *  - onStartCommand 는 어떤 경우에도 startForeground() 를 먼저 부르고, 실패하면 마이크 루프를 돌리지 않고 내려간다.
+ *  - START_NOT_STICKY: OS 가 백그라운드에서 되살리면 마이크 타입 포그라운드가 금지돼 죽으므로, 다음에 앱을 열 때 다시 켠다.
  */
 class AlwaysOnVoiceService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+            runCatching { CrashLog.write(filesDir, CrashLog.format("voice", t)) }
+        },
+    )
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastStartId = 0
     private var loopJob: Job? = null
     @Volatile private var recorder: AudioRecord? = null
 
@@ -91,27 +108,54 @@ class AlwaysOnVoiceService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        runningInstance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
+        // 무조건 startForeground() 먼저 — 끄기 요청이든 설정이 꺼져 있든 그 다음에 판단한다
+        val foreground = runCatching {
+            startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        }.isSuccess
+        lastStartId = startId
+        val settings = (application as NexusApp).settings
+        // 알림의 [끄기] 는 설정까지 꺼야 다음에 앱을 열 때 다시 켜지지 않는다
+        if (intent?.action == ACTION_STOP) settings.alwaysOnVoice = false
+        if (!foreground || !settings.alwaysOnVoice) {
+            shutDown()
             return START_NOT_STICKY
         }
-        runCatching { startForeground(NOTIF_ID, buildNotification()) }
         if (loopJob?.isActive != true) loopJob = scope.launch { runLoop() }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    /** 스스로 내려간다. 그 사이 새 시작 요청이 들어왔으면 stopSelfResult 가 거절돼 계속 실행된다 */
+    private fun shutDown() {
+        loopJob?.cancel()
+        loopJob = null
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelfResult(lastStartId)
+    }
+
+    private fun requestStopIfOff() {
+        mainHandler.post {
+            val on = runCatching { (application as NexusApp).settings.alwaysOnVoice && micGranted(this) }.getOrDefault(false)
+            if (!on) shutDown()
+        }
+    }
+
+    /** 다른 기능(음성 인식·통화)이 마이크를 쓰는 동안에는 녹음기를 놓아 준다 */
+    private fun releaseRecorder() {
+        val r = recorder ?: return
+        recorder = null
+        runCatching { r.stop() }
+        runCatching { r.release() }
     }
 
     override fun onDestroy() {
+        if (runningInstance === this) runningInstance = null
         loopJob?.cancel()
         scope.cancel()
-        val r = recorder
-        recorder = null
-        if (r != null) {
-            runCatching { r.stop() }
-            runCatching { r.release() }
-        }
+        releaseRecorder()
         super.onDestroy()
     }
 
@@ -121,11 +165,12 @@ class AlwaysOnVoiceService : Service() {
         val capLen = WakeGate.captureSamples()
         while (currentCoroutineContext().isActive) {
             if (!app.settings.alwaysOnVoice) {
-                stopSelf()
+                requestStopIfOff()
                 return
             }
             // 앱이 말하는 중 · 에이전트 작업 중 · 이미 듣는 중이면 마이크를 겹치지 않고 쉰다
-            if (app.speaker.speaking.value || app.agent.state.value.running || MainActivity.listeningActive) {
+            if (app.speaker.speaking.value || app.agent.state.value.running || MainActivity.listeningActive || app.voiceCallActive) {
+                releaseRecorder()
                 delay(300L)
                 continue
             }
@@ -242,18 +287,24 @@ class AlwaysOnVoiceService : Service() {
         /** 설정과 마이크 권한을 보고 서비스를 켜거나 끈다 (이미 켜져 있으면 그대로) */
         fun sync(context: Context) {
             val app = context.applicationContext as? NexusApp ?: return
-            val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            if (app.settings.alwaysOnVoice && micOk) start(context) else stop(context)
+            if (app.settings.alwaysOnVoice && micGranted(context)) start(context) else stop()
         }
 
+        fun micGranted(context: Context): Boolean =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+        @Volatile private var runningInstance: AlwaysOnVoiceService? = null
+
+        /** 앱이 화면에 보일 때만 켠다. 이미 떠 있으면 다시 시작하지 않는다 */
         fun start(context: Context) {
-            runCatching {
-                ContextCompat.startForegroundService(context, Intent(context, AlwaysOnVoiceService::class.java))
-            }
+            if (!NexusApp.isAppInForeground) return
+            if (runningInstance?.loopJob?.isActive == true) return
+            runCatching { context.startService(Intent(context, AlwaysOnVoiceService::class.java)) }
         }
 
-        fun stop(context: Context) {
-            runCatching { context.stopService(Intent(context, AlwaysOnVoiceService::class.java)) }
+        /** 실행 중이면 스스로 내려가게 한다. 아직 뜨는 중이면 onStartCommand 가 설정을 보고 내려간다 */
+        fun stop() {
+            runningInstance?.requestStopIfOff()
         }
     }
 }

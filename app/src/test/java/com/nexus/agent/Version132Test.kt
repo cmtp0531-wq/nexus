@@ -365,7 +365,7 @@ class Version132Test {
         assertTrue(engine.contains("val rounds = WebAnswer.followUpRounds(deep)"))
         assertTrue(engine.contains("for (round in 1..rounds)"))
         assertTrue(engine.contains("val pageLimit = WebAnswer.pageCount(deep)"))
-        assertTrue(engine.contains("fetchPages(first.sources, pageLimit, \"상위 페이지\")"))
+        assertTrue(engine.contains("fetchPages(if (deep) allHits.values.toList() else first.sources, if (deep) DEEP_READ_PAGES else pageLimit, \"상위 페이지\")"))
         assertTrue(engine.contains("WebAnswer.searchLimit(deep)"))
         assertTrue(engine.contains("WebAnswer.searchUser(aiGoal(goal), sources, pages, conversationContext)"))
         assertTrue(engine.contains("WebAnswer.quickUser(aiGoal(goal), sources, pages, conversationContext)"))

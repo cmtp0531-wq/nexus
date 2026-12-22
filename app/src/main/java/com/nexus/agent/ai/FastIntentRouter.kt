@@ -67,6 +67,17 @@ object FastIntentRouter {
         "good night", "morning",
     )
 
+    /**
+     * 1.0.52 — 인사·감정 표현이 들어 있는가. "어"·"응"·"hi"·"ok" 같은 짧은 말은 **단어로 떨어져 있을 때만** 인정한다
+     * ("어디"·"영어"·"this"·"tokyo" 가 잡담으로 잘못 분류되던 문제)
+     */
+    private fun hasSmallTalk(low: String): Boolean {
+        val tokens = low.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.toSet()
+        return smallTalkWords.any { w ->
+            if (w.length <= 2 || w.all { it in 'a'..'z' }) w in tokens || (w.first() in 'ㄱ'..'ㅎ' && low.contains(w)) else low.contains(w)
+        }
+    }
+
     /** 규칙만으로 빠르게 분류한다 (0ms · 네트워크 없음). 애매하면 UNKNOWN. */
     fun classifyByRules(text: String): IntentKind {
         val g = text.trim()
@@ -88,7 +99,7 @@ object FastIntentRouter {
         val strongCode = listOf("코딩", "코드", "html", "javascript", "typescript", "react", "three.js", "threejs", "webgl", "canvas", "게임", "프로그램", "앱 만들어", "웹사이트", "사이트 만들어", "버그", "아티팩트", "python", "파이썬", "자바", "java", "kotlin", "코틀린", "마인크래프트", "3d")
         if (strongCode.any { low.contains(it) }) return IntentKind.CODING
         // 4) 일반 소통 (짧고 인사·감정 위주)
-        if (g.length <= 30 && smallTalkWords.any { low.contains(it) }) return IntentKind.SMALL_TALK
+        if (g.length <= 30 && hasSmallTalk(low) && !workWords.any { low.contains(it) }) return IntentKind.SMALL_TALK
         if (g.length <= 12 && !workWords.any { low.contains(it) } && !writingWords.any { low.contains(it) }) return IntentKind.SMALL_TALK
         // 5) 글쓰기 (약한 신호 — 요청 형태일 때)
         if ((low.contains("써줘") || low.contains("써 줘") || low.contains("작성") || low.contains("write ")) &&
@@ -154,6 +165,12 @@ object FastIntentRouter {
             "SMALL_TALK = greetings, chit-chat, emotions. WORK = search, study, office, device control. " +
             "CODING = write/fix code, games, websites, artifacts. WRITING = essays, reports, emails, scripts."
 
+    /** 1.0.52 — 모델 이름을 -·/·.·: 로 나눈 조각에 이 말이 있는가 ("gemini"·"minimax" 가 "mini" 로 잡히지 않게) */
+    private fun hasPart(modelId: String, vararg words: String): Boolean {
+        val parts = modelId.lowercase().split('-', '/', '.', ':', '_', '@').toSet()
+        return words.any { it in parts }
+    }
+
     /** 모델이 가장 빠른 경량 모델인지 점수(높을수록 빠름) — Cerebras → Groq → Gemini Flash-Lite → Flash → Mini/Haiku/Instant */
     fun speedScore(providerId: String, modelId: String): Int {
         val p = providerId.trim().lowercase()
@@ -171,9 +188,9 @@ object FastIntentRouter {
         if (m.contains("flash-lite")) s += 60
         else if (m.contains("flash")) s += 40
         if (m.contains("instant") || m.contains("8b")) s += 55
-        else if (m.contains("lite") || m.contains("nano") || m.contains("small") || m.contains("mini") || m.contains("haiku") || m.contains("scout")) s += 30
+        else if (hasPart(m, "lite", "nano", "small", "mini", "haiku", "scout")) s += 30
         if (m.contains("oss-20b") || m.contains("20b") || m.contains("7b") || m.contains("12b") || m.contains("3b") || m.contains("1b")) s += 25
-        if (m.contains("pro") || m.contains("opus") || m.contains("sonnet") || m.contains("r1") || m.contains("reasoner")) s -= 45
+        if (hasPart(m, "pro", "opus", "sonnet", "fable", "r1", "reasoner", "reasoning", "thinking", "max")) s -= 45
         if (m.contains("coder") || m.contains("codestral")) s -= 10
         return s
     }
@@ -186,10 +203,11 @@ object FastIntentRouter {
     fun isLightweightCodingWeak(providerId: String, modelId: String): Boolean {
         val m = modelId.trim().lowercase()
         val p = providerId.trim().lowercase()
-        if (p == "groq" || p == "cerebras") return true
-        val weak = listOf("llama-4-scout", "llama-4-maverick", "scout", "flash-lite", "haiku", "mini", "nano", "instant", "-8b", "3b", "1b", "oss-20b", "20b", "flash")
-        // 'flash' 계열 중 Gemini Pro 급은 제외하지만 flash 는 코딩 주력이 아니다
-        return weak.any { m.contains(it) }
+        // 1.0.52 — 속도만 빠른 서버라도 큰 모델(gpt-oss-120b · Qwen3 235B · GLM · Kimi)은 코딩을 맡길 만하다
+        val big = m.contains("120b") || m.contains("235b") || m.contains("480b") || m.contains("glm-") || m.contains("kimi") || m.contains("coder")
+        if (p == "groq" || p == "cerebras") return !big
+        if (m.contains("flash-lite")) return true
+        return hasPart(m, "scout", "maverick", "haiku", "mini", "nano", "instant", "flash", "flashx", "small", "1b", "3b", "4b", "7b", "8b", "12b", "20b") && !m.contains("coder") && !m.contains("devstral")
     }
 
     private fun isGemini(item: ChainItem): Boolean {
@@ -203,6 +221,8 @@ object FastIntentRouter {
     private fun isGpt(item: ChainItem): Boolean {
         val p = item.providerId.lowercase()
         val m = item.modelId.lowercase()
+        // gpt-oss 는 공개 소형 모델이라 ChatGPT(GPT) 급으로 치지 않는다
+        if (m.contains("gpt-oss")) return false
         return p == "openai" || m.contains("gpt-") || m.contains("chatgpt") || m.startsWith("openai/")
     }
 
@@ -219,7 +239,7 @@ object FastIntentRouter {
         fun tier(item: ChainItem): Int = when (intent) {
             IntentKind.SMALL_TALK -> -speedScore(item.providerId, item.modelId)
             IntentKind.WORK -> when {
-                isGemini(item) && !item.modelId.lowercase().contains("pro") -> 0
+                isGemini(item) && !hasPart(item.modelId, "pro") -> 0
                 isGemini(item) -> 1
                 else -> 2
             }
@@ -230,7 +250,7 @@ object FastIntentRouter {
                     isClaude(item) -> 0
                     isGpt(item) -> 1
                     isDeepCoder(item) -> 2
-                    isGemini(item) && item.modelId.lowercase().contains("pro") -> 3
+                    isGemini(item) && hasPart(item.modelId, "pro") -> 3
                     isGemini(item) -> 4
                     else -> 5
                 }
@@ -238,7 +258,7 @@ object FastIntentRouter {
             IntentKind.WRITING -> when {
                 isGpt(item) -> 0
                 isClaude(item) -> 1
-                isGemini(item) && item.modelId.lowercase().contains("pro") -> 2
+                isGemini(item) && hasPart(item.modelId, "pro") -> 2
                 isGemini(item) -> 3
                 else -> 4
             }

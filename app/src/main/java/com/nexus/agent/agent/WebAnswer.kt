@@ -12,9 +12,14 @@ object WebAnswer {
 
     private val searchWords = listOf(
         "검색", "찾아줘", "찾아 봐", "찾아봐", "조사", "알아봐", "알아 봐", "뉴스", "최신", "실시간",
-        "웹에서", "인터넷", "기사", "출처", "날씨", "환율", "주가", "순위", "가격", "비교", "리뷰",
-        "현재", "오늘의", "지금", "요즘", "트렌드", "출시", "발표",
+        "웹에서", "인터넷", "기사", "출처", "날씨", "환율", "주가",
+        "오늘의", "트렌드",
     )
+
+    /** 1.0.52 — 이 말들은 최신 정보를 **묻는** 말일 때만 검색한다 ("지금 심심해" 를 검색하지 않게) */
+    private val softSearchWords = listOf("현재", "지금", "요즘", "출시", "발표", "올해", "이번 주", "이번주", "이번 달", "가격", "비교", "리뷰", "순위")
+    private val factAsk = Regex("누구|얼마|언제|몇|알려|어떤|어디|무슨|뭐가|나왔|인기|1위|결과|\\?")
+    private val personal = Regex("기분|심심|우울|힘들|배고|졸려|나 |내가|우리|너 |네가|뭐해|뭐 해|어때\\?*$")
 
     private val deviceWords = listOf(
         "열어", "틀어", "눌러", "켜줘", "켜 줘", "꺼줘", "꺼 줘", "알람", "타이머", "문자", "카톡",
@@ -33,7 +38,8 @@ object WebAnswer {
         val t = goal.lowercase().trim()
         if (t.isEmpty()) return false
         if (deviceWords.any { t.contains(it) }) return false
-        return searchWords.any { t.contains(it) }
+        if (searchWords.any { t.contains(it) }) return true
+        return softSearchWords.any { t.contains(it) } && factAsk.containsMatchIn(t) && !personal.containsMatchIn(t)
     }
 
     /** 1.0.32 — 질문이 명확히 심층 리서치(비교 분석·보고서·자세히 조사 …)를 요하는지 */

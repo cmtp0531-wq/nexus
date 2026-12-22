@@ -490,10 +490,10 @@ class Version133Test {
         assertTrue(img.contains("if (forVideo) ImagePromptHelper.VIDEO_TRANSLATE_SYSTEM else ImagePromptHelper.TRANSLATE_SYSTEM"))
         // 이미지 라우터: 번역된 effectivePrompt 가 나노바나나·Cloudflare·Pollinations 모두에 들어간다
         assertTrue(img.contains("val effectivePrompt = translatePromptIfNeeded(prompt)"))
-        assertTrue(img.contains("nano.generateImage(effectivePrompt, aspectRatio, model, refImages)"))
-        assertTrue(img.contains("free.generateCloudflare(effectivePrompt, aspectRatio)"))
-        assertTrue(img.contains("free.generatePollinations(effectivePrompt, aspectRatio)"))
-        assertTrue(img.contains("return ImagePromptHelper.expandProperNouns(p)"))
+        assertTrue(img.contains("else englishPrompt(), aspectRatio, model, refImages)"))
+        assertTrue(img.contains("free.generateCloudflare(englishPrompt(), aspectRatio)"))
+        assertTrue(img.contains("free.generatePollinations(englishPrompt(), aspectRatio)"))
+        assertTrue(img.contains("?: ImagePromptHelper.expandProperNouns(p)"))
 
         // 동영상 라우터: Agnes·Zhipu 모두 확장된 workReq.prompt 를 쓴다
         val router = src("src/main/java/com/nexus/agent/agent/VideoRouter.kt")

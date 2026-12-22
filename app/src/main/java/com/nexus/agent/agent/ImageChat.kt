@@ -31,7 +31,7 @@ object ImageChat {
     val QUICK_RATIOS: List<String> = listOf("1:1", "16:9", "9:16", "4:3")
 
     /** [이전 이미지] 에 붙이는 직전 요청 최대 길이 */
-    const val PRIOR_MAX_CHARS = 200
+    const val PRIOR_MAX_CHARS = 700
     /** [앞 대화] 에 붙이는 대화 맥락 최대 길이 */
     const val CONTEXT_MAX_CHARS = 360
     /** [앞 대화] 에 쓸 최근 줄 수 */
@@ -42,8 +42,11 @@ object ImageChat {
         "바꿔", "바꾸", "변경", "수정", "고쳐", "씌워", "씌우", "입혀", "입히", "벗겨",
         "지워", "없애", "줄여", "늘려", "키워", "올려", "내려", "돌려", "회전", "옮겨",
         "추가", "넣어", "넣고", "더해", "빼줘", "빼고", "다르게", "비슷하게", "말고", "대신",
-        "느낌으로", "스타일로", "분위기로", "버전으로", "색으로", "하게", "해줘",
+        "느낌으로", "스타일로", "분위기로", "버전으로", "색으로",
     )
+
+    /** 앞 그림을 고치라는 뜻이 분명한 말 */
+    private val STRONG_EDIT = listOf("바꿔", "바꾸", "변경", "수정", "고쳐", "씌워", "씌우", "입혀", "벗겨", "지워", "없애", "추가", "빼줘", "빼고", "말고", "대신")
 
     /** 직전 이미지·첨부 사진을 가리키는 표현 */
     private val REFERENCE_WORDS = listOf("방금", "아까", "이거", "그거", "여기", "위에", "이 사진", "이 이미지", "이 그림")
@@ -60,6 +63,12 @@ object ImageChat {
         val g = goal.trim()
         if (g.isEmpty()) return false
         if (FRESH_WORDS.any { g.contains(it) }) return false
+        if (REFERENCE_WORDS.any { g.contains(it) }) return true
+        // 1.0.52 — "수채화 스타일로 고양이 그려줘" 처럼 그릴 대상을 새로 말했으면 앞 결과물의 수정이 아니다
+        if (Regex("그려|만들어|생성").containsMatchIn(g) && STRONG_EDIT.none { g.contains(it) }) {
+            val subject = g.replace(Regex("\\S*\\s*(?:스타일|느낌|분위기|버전|색)(?:으로|로)"), " ").replace(Regex("(?:다시|한 ?번|더|좀|조금|\\S*게|그려.*|만들어.*|생성.*)"), " ").trim()
+            if (subject.length >= 2) return false
+        }
         return EDIT_WORDS.any { g.contains(it) } || REFERENCE_WORDS.any { g.contains(it) }
     }
 
@@ -121,11 +130,22 @@ object ImageChat {
         for (i in messages.indices.reversed()) {
             val m = messages[i]
             if (m.role == Role.NEXUS && m.generatedFiles.any { it.kind == "image" }) {
-                val prevUser = messages.take(i).lastOrNull { it.role == Role.USER && it.text.isNotBlank() }
-                if (prevUser != null) return prevUser.text.trim()
+                requestChain(messages.take(i), ::isEditFollowUp)?.let { return it }
             }
         }
         return null
+    }
+
+    /**
+     * 1.0.52 — 마지막 수정 요청 하나만 넘기면 처음에 무엇을 그렸는지 잊는다("모자 씌워줘" → 누구에게?).
+     * 새로 만든 요청부터 그 뒤의 수정들을 순서대로 이어 준다.
+     */
+    fun requestChain(before: List<ChatItem>, isEdit: (String) -> Boolean): String? {
+        val asks = before.filter { it.role == Role.USER && it.text.isNotBlank() }.map { it.text.trim() }
+        if (asks.isEmpty()) return null
+        val start = (asks.lastIndex downTo 0).firstOrNull { !isEdit(asks[it]) } ?: 0
+        val chain = asks.subList(start, asks.size)
+        return if (chain.size <= 1) chain.first() else (listOf(chain.first()) + chain.drop(1).takeLast(5)).joinToString(" → ")
     }
 
     /** 채팅 기록에서 직전에 만든 이미지 파일을 찾는다 (아웃박스에 실제로 있는 파일만). */

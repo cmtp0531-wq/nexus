@@ -200,7 +200,7 @@ class NexusApp : Application() {
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
             override fun onActivityStopped(activity: Activity) {
-                val left = startedActivities.decrementAndGet().coerceAtLeast(0)
+                val left = startedActivities.updateAndGet { (it - 1).coerceAtLeast(0) }
                 isAppInForeground = left > 0
             }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}

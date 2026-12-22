@@ -69,7 +69,10 @@ class NexusAccessibilityService : AccessibilityService() {
         val app = NexusApp.instance
         // 접근성 서비스가 켜져 있는 동안에는 앱이 백그라운드여도 원격 명령 리스너가 살아 있게 한다
         runCatching { app.sync.ensureStarted() }
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { sc ->
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, t: Throwable ->
+            // 1.0.52 — 오버레이 표시 오류로 앱 전체가 종료되지 않게 한다
+            runCatching { com.nexus.agent.data.CrashLog.write(filesDir, com.nexus.agent.data.CrashLog.format("overlay", t)) }
+        }).also { sc ->
             sc.launch {
                 combine(app.agent.state, app.settings.version) { s, _ -> s }.collect { s -> overlay.render(s) }
             }
@@ -305,7 +308,7 @@ class NexusAccessibilityService : AccessibilityService() {
         }
     }
 
-    suspend fun tap(x: Float, y: Float, durationMs: Long = 60): Boolean {
+    suspend fun tap(x: Float, y: Float, durationMs: Long = 30): Boolean {
         val p = Path().apply { moveTo(x, y) }
         return dispatch(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, durationMs)).build())
     }

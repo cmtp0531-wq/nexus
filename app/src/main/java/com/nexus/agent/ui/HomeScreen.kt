@@ -1387,7 +1387,12 @@ fun Bubble(
                         // 음성이 꺼져 있거나 5초 안에 시작되지 않으면(타임아웃) 기존 빠른 타자(30ms/글자)로 폴백
                         while (typedChars < displaySource.length) {
                             delay(Greetings.REPLY_TYPING_INTERVAL_MS)
-                            typedChars = monotonicTyped(typedChars, typedChars + 1, displaySource.length)
+                            // 1.0.52 — 소리가 5초보다 늦게 나오기 시작하면 그때부터라도 실제 재생 위치를 따라간다 (뒤로 가지는 않는다)
+                            val talking = voiceOn && spk != null && spk.speechStartedAt.value > 0L
+                            val next = if (talking) com.nexus.agent.voice.LiveSpeech.mapSpokenToDisplay(
+                                displaySource, spk!!.spokenChars.value, spk.speechTotalChars.value,
+                            ) else typedChars + 1
+                            typedChars = monotonicTyped(typedChars, next, displaySource.length)
                         }
                     }
                     finishedTyping.add(typingKey)

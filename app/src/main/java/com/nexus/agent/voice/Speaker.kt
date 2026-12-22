@@ -98,8 +98,8 @@ object VoiceTuning {
 
     /** 1.0.44 — 클라우드 TTS 전용 타임아웃(초) · 미리 내려받을 다음 조각 수 */
     const val CONNECT_TIMEOUT_SEC = 5L
-    const val READ_TIMEOUT_SEC = 20L
-    const val CALL_TIMEOUT_SEC = 45L
+    const val READ_TIMEOUT_SEC = 60L // 1.0.52 — 1,500자를 한 번에 합성하면 20초를 넘길 수 있다
+    const val CALL_TIMEOUT_SEC = 90L
     const val PREFETCH_AHEAD = 2
 
     /**
@@ -567,9 +567,12 @@ object VoiceTuning {
      */
     const val CODE_ONLY_SPEECH = "코드 작성 끝났어. 아티팩트 열어서 확인해 봐."
 
-    private val CODE_FENCE_BLOCK = Regex("```[\\s\\S]*?```")
+    private val CODE_FENCE_BLOCK = Regex("```[\\s\\S]*?(?:```|$)")
     private val HTML_TAG_RE = Regex("(?i)</?[a-zA-Z][a-zA-Z0-9-]*(\\s[^>]*)?>")
-    private val URL_RE = Regex("https?://\\S+")
+    private val URL_RE = Regex("(?:https?://|www\\.)[^\\s가-힣)]+")
+    private val CITE_RE = Regex("\\[\\d{1,3}(?:\\s*,\\s*\\d{1,3})*]")
+    private val RANGE_RE = Regex("(\\d)\\s*~\\s*(\\d)")
+    private val CODE_LINE_START = Regex("^(?:const|let|var|function|import|return|class|public|private|def|if\\s*\\(|for\\s*\\(|while\\s*\\()")
     private val CODE_LINE_HINT = Regex("[{};=<>]|=>|\\b(function|const|let|var|return|import|class|public|private|def|if\\s*\\(|for\\s*\\(|while\\s*\\(|console\\.|document\\.|window\\.|addEventListener)\\b")
 
     /**
@@ -578,15 +581,29 @@ object VoiceTuning {
      * 표 구분선·파이프, 장식 기호, LaTeX 블록·백슬래시를 TTS 에서 완전히 제거한다.
      * 200자를 넘는 정상 한국어 문단을 코드로 오인해 통째로 버리던 조건도 제거했다.
      */
+    /**
+     * 1.0.52 — 예전에는 "* 첫째 항목"·"**중요한** 문장"·"매출 = 3억" 처럼 `*` 나 `=` 가 들어간 줄을 코드로 보고 통째로 건너뛰어
+     * 답변 일부가 읽히지 않았다. 한글 문장이면 읽고, 코드 모양일 때만 버린다.
+     */
+    internal fun isCodeLine(t: String): Boolean {
+        if (t.startsWith("/*") || t.startsWith("//") || t.startsWith("*/")) return true
+        if (!CODE_LINE_HINT.containsMatchIn(t)) return false
+        if (t.endsWith(";") || t.endsWith("{") || t.contains("=>") || CODE_LINE_START.containsMatchIn(t)) return true
+        val hangul = t.count { it in '가'..'힣' }
+        return if (hangul == 0) t.any { it in "{};=<>" } else hangul * 5 < t.length
+    }
+
     fun stripForSpeech(text: String): String {
         if (text.isBlank()) return ""
-        var s = TTS_SCRIPT_BLOCK.replace(text, " ")
+        // 1.0.52 — 참고문헌 목록은 읽지 않는다
+        var s = TTS_SCRIPT_BLOCK.replace(text, " ").substringBefore("\n## 참고문헌")
+        s = RANGE_RE.replace(CITE_RE.replace(s, ""), "$1에서 $2")
         s = CODE_FENCE_BLOCK.replace(s, " ")
         s = stripSpeechNoise(s, " ")
         // 코드 같은 줄(중괄호·세미콜론·함수 선언 등)은 통째로 버린다
         val kept = s.lines().filterNot { line ->
             val t = line.trim()
-            t.isNotEmpty() && (CODE_LINE_HINT.containsMatchIn(t) || t.startsWith("/*") || t.startsWith("//") || t.startsWith("*"))
+            t.isNotEmpty() && isCodeLine(t)
         }
         s = kept.joinToString(" ")
         s = s.replace(Regex("[{|}]+"), " ")
@@ -906,6 +923,16 @@ class Speaker(private val app: NexusApp) {
                 applySystemVoice()
                 val copy = pending.toList(); pending.clear()
                 copy.forEach { (t, cb) -> speakSystem(t, cb) }
+            } else {
+                // 1.0.52 — 기기에 쓸 수 있는 TTS 가 없으면 기다리는 쪽(다시 듣기 등)이 영원히 멈추지 않게 풀어 준다
+                _lastError.value = "이 기기에서 음성 읽기를 시작하지 못했어요"
+                val copy = pending.toList(); pending.clear()
+                main.post {
+                    runCatching { tts?.shutdown() }; tts = null
+                    _speaking.value = false
+                    abandonAudioFocus()
+                    copy.forEach { (_, cb) -> cb?.invoke() }
+                }
             }
         }
     }
@@ -1080,7 +1107,7 @@ class Speaker(private val app: NexusApp) {
                         val f = synth[i]?.await()
                         // 현재 조각을 재생하는 동안 다음 문장을 미리 합성해 둔다 (끊김 없는 연결)
                         if (i + 1 < sub.size) startSynth(i + 1)
-                        if (f == null) continue
+                        if (f == null) { completedChars += sub[i].length; continue }
                         files += f
                         played++
                         lastPlayed = i
@@ -1172,7 +1199,9 @@ class Speaker(private val app: NexusApp) {
             val uid = if (isLast) lastId else "${id}_$idx"
             deviceChunks[uid] = DeviceChunk(base, piece.length)
             base += piece.length
-            tts?.speak(piece, if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, uid)
+            val r = tts?.speak(piece, if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, uid)
+            // 1.0.52 — 엔진이 받아 주지 않은 조각은 끝났다는 신호가 오지 않으므로 직접 정리한다
+            if (r != TextToSpeech.SUCCESS) main.post { finished(uid) }
         }
         startDeviceTick()
         _speaking.value = true
@@ -1228,7 +1257,7 @@ class Speaker(private val app: NexusApp) {
                         val result = pending[i]!!.await()
                         // 1.0.44 — 첫 조각이 오면 다음 조각들을 백그라운드로 병렬 프리패치한다
                         for (k in (i + 1)..minOf(i + VoiceTuning.PREFETCH_AHEAD, chunks.lastIndex)) start(k)
-                        if (isEmpty(result)) continue
+                        if (isEmpty(result)) { completedChars += chunks[i].length; continue }
                         val f = saveFile(result, i)
                         files += f
                         played++

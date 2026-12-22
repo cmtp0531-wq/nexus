@@ -64,7 +64,14 @@ class ModelCatalog(private val app: NexusApp) {
 
     fun keyFor(providerId: String): String? = app.secure.get("key_$providerId")
 
-    fun setKey(providerId: String, key: String?) = app.secure.put("key_$providerId", key)
+    fun setKey(providerId: String, key: String?) {
+        app.secure.put("key_$providerId", key)
+        // 1.0.52 — 키가 바뀌면 쓸 수 있는 모델도 달라지므로 이 제공업체의 '없는 모델' 기억을 지운다
+        val dead = app.settings.deadModels
+        if (dead.keys.any { it.startsWith("$providerId/") }) {
+            app.settings.deadModels = dead.filterKeys { !it.startsWith("$providerId/") }
+        }
+    }
 
     /** Cloudflare 계정 ID (32자리) — key_ 로 시작해 다른 키처럼 기기 간 동기화된다 */
     fun accountId(): String = app.secure.get(CF_ACCOUNT_KEY).orEmpty().trim()
@@ -100,7 +107,7 @@ class ModelCatalog(private val app: NexusApp) {
                         o.getString("id"), o.optString("label", o.getString("id")), o.optBoolean("vision"),
                         if (o.has("free")) o.optBoolean("free") else null, o.optInt("ctx"), o.optString("note")
                     )
-                }.distinctBy { it.id }
+                }.distinctBy { it.id }.filterNot { Providers.isRetired(providerId, it.id) }
             } else p.defaultModels
             modelsCache[providerId] = list
             return list
@@ -117,8 +124,12 @@ class ModelCatalog(private val app: NexusApp) {
             throw IllegalArgumentException("Cloudflare 계정 ID를 먼저 입력해야 최신 목록을 불러올 수 있습니다")
         }
         val list = clientFor(p).listModels(p, keyFor(providerId))
-        // 기본 모델(별칭 포함)은 목록에 없더라도 앞에 남겨 둔다
-        val merged = (p.defaultModels.filter { d -> list.none { it.id == d.id } } + list).distinctBy { it.id }
+        // 1.0.52 — 서버가 준 목록이 기준이다. 목록에 없는 기본 모델은 이미 없어진 것이므로 빼고,
+        //          목록에 잘 안 나오는 별칭(-latest · openrouter/auto 등)만 남겨 둔다
+        val alias = p.defaultModels.filter { d ->
+            list.none { it.id == d.id } && (list.isEmpty() || d.id.endsWith("-latest") || d.id.startsWith("openrouter/"))
+        }
+        val merged = (alias + list).distinctBy { it.id }.filterNot { Providers.isRetired(providerId, it.id) }
         val arr = JSONArray()
         merged.forEach {
             val o = JSONObject().put("id", it.id).put("label", it.label).put("vision", it.vision)

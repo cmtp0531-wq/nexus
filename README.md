@@ -7,6 +7,21 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.2.0 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.52 — 강제 종료 경로 제거 · 의도 분류 후 전문 AI 연결 · 코딩 실행 검사 · 논문 자료 조사 · 이미지 프롬프트 재작성
+
+- **OS 강제 종료 (`agent/AgentWorkService.kt` · `voice/AlwaysOnVoiceService.kt`)**: 앱이 화면에 보일 때만 `startService()` 로 시작한다. `startForegroundService()` 를 부르지 않으므로 `ForegroundServiceDidNotStartInTimeException` 이 생길 수 없다. `onStartCommand()` 는 `startForeground()` 를 먼저 끝내고, 할 일이 없을 때 서비스 안에서 `stopSelfResult()` 로 내려간다.
+- **모델 404 (`ai/Providers.kt` · `ai/ModelRouter.kt`)**: 없는 모델 ID 를 목록·추천·저장된 설정에서 뺐다. 실행 중 404 가 나온 모델은 기억해 다시 부르지 않고, 다음 모델이 답하면 화면에 알리지 않는다.
+- **답변 속도 (`ai/StreamRace.kt` · `ai/IntentGate.kt`)**: 명령·대화는 규칙으로 바로 가르고, 애매한 말만 가장 빠른 AI 가 최대 1.2초 안에 분류한다. 첫 글자가 늦으면 다른 모델을 함께 불러 먼저 답한 쪽을 쓴다.
+- **화면 조작 (`agent/FastPath.kt`)**: 버튼 이름 누르기·연속 탭·스크롤·뒤로/홈은 AI 를 거치지 않는다.
+- **방별 작업 (`agent/AgentEngine.kt`)**: 작업 상태를 방마다 따로 둔다. 다른 방으로 옮겨도 답은 원래 방에 저장된다.
+- **코딩 (`agent/CodingFlow.kt` · `agent/CodePatch.kt` · `agent/ArtifactProbe.kt`)**: 잘린 코드를 이어 쓰고, 결과 HTML 을 숨은 WebView 에서 실제로 실행해 JS 오류를 고친다. 수정은 바뀐 부분만 적용한다. Claude·OpenAI 키가 있으면 모델 목록에 없어도 코딩에 쓴다(유료 API 사용).
+- **자료조사 (`agent/Scholar.kt`)**: 심층리서치는 웹 여러 갈래와 Crossref·OpenAlex·arXiv 를 함께 찾는다. 읽지 못한 페이지는 근거에서 빼고, 없는 번호의 인용을 지우며, 다른 AI 가 자료와 대조한 뒤 실제 인용한 자료로 참고문헌을 붙인다.
+- **글쓰기·이미지·동영상 (`agent/Prompt.kt` · `ai/FreeImageClient.kt` · `agent/ImageChat.kt`)**: 긴 글을 끝까지 쓴다. 그림 요청은 피사체·관계·매체를 살려 다시 쓰고, 이어서 고칠 때 처음 요청부터의 흐름을 함께 넘긴다.
+- **음성 (`voice/Speaker.kt`)**: `*` 나 `=` 가 든 문장을 코드로 오인해 건너뛰던 문제를 고쳤다. 출처 번호·닫히지 않은 코드 블록·참고문헌은 읽지 않는다.
+- **화면 (`ui/MainActivity.kt`)**: 좁은 화면에서도 사이드바가 콘텐츠를 덮지 않고 민다.
+- **아티팩트 오류 (`submitArtifactError`)**: 다른 답을 만드는 중에 눌러도 끝나는 대로 이어서 고친다.
+- 테스트: `Version152Test.kt`
+
 ## NOX 1.0.51 — 대화 시작 인사 말풍선 제거 · 빈 대화방은 시간대별 인사말 + NOX 로고 빈 화면 · 옛 대화방의 자동 인사 말풍선 자동 정리
 
 - **시작 인사 말풍선 제거 (`agent/AgentEngine.kt`)**: 사용자 요청 **"그리고 대화 시작할때 안녕하세요 녹스입니다 지워"** — 새 대화(`newSession`)·앱 첫 실행(`init`)·대화방 전환(`switchSession`)·다시 생성(`regenerate`)에서 `greeting()` (`"안녕하세요, ${app.settings.agentNameOr()} 입니다. 무엇을 할까요? 말하거나 입력해 주세요."`) 말풍선을 자동으로 넣던 코드를 모두 제거했다. 이제 새 대화는 빈 목록(`emptyList()`)으로 시작하며, 메시지가 없으면 `HomeScreen` 의 `started = chat.any { it.role == Role.USER } || state.running` 이 false 라서 기존 시간대별 무작위 인사말 + NOX 로고 빈 화면(`WelcomeView`)이 그대로 보인다. 로컬 AI 전용 대화방의 첫 안내(`localGreeting`)는 그대로 유지한다.
