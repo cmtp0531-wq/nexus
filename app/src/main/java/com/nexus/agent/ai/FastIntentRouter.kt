@@ -16,6 +16,8 @@ enum class IntentKind(val label: String) {
     WORK("업무·검색·학습"),
     CODING("코딩·게임 제작"),
     WRITING("글쓰기·문서"),
+    /** 1.0.54 — 화면 조작: 정적 속도 등급 + 실측 지연(ewmaMs)으로 가장 빠른 모델을 쓴다 */
+    DEVICE("화면 조작"),
     UNKNOWN("미정"),
 }
 
@@ -262,9 +264,52 @@ object FastIntentRouter {
                 isGemini(item) -> 3
                 else -> 4
             }
+            // 1.0.54 — 화면 조작: 기본은 정적 속도 등급 순. 실측 지연까지 반영하는 정밀 정렬은 [orderDevice] 가 한다
+            IntentKind.DEVICE -> -speedScore(item.providerId, item.modelId)
             IntentKind.UNKNOWN -> 0
         }
         return items.sortedWith(compareBy<ChainItem> { tier(it) })
+    }
+
+    /**
+     * 1.0.54 — 화면 조작(DEVICE) 초고속 정렬 (순수 로직 · 0ms).
+     * 정적 속도 등급([speedScore]) + 실측 지연([ewmaMs]: 빠를수록 가점, 2.5초 넘으면 감점) + 최근 느렸던 모델
+     * ([slowUntil]) 후순위를 합쳐 가장 빠른 모델을 맨 앞으로 보낸다.
+     * [visionFirst] 가 true(스크린샷을 첨부하는 스텝)면 비전 모델을 먼저 둔다 — 비전 모델이 실패하면 텍스트 모델이 폴백으로 남는다.
+     */
+    fun orderDevice(
+        items: List<ChainItem>,
+        ewmaMs: Map<String, Long> = emptyMap(),
+        slowUntil: Map<String, Long> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis(),
+        visionFirst: Boolean = false,
+    ): List<ChainItem> {
+        if (items.size <= 1) return items
+        fun visionTier(item: ChainItem): Int = if (visionFirst && !item.vision) 1 else 0
+        fun recentSlow(item: ChainItem): Int = if ((slowUntil[item.key] ?: 0L) > nowMs) 1 else 0
+        return items.map { it to deviceScore(it, ewmaMs[it.key], slowUntil[it.key] ?: 0L, nowMs) }
+            .sortedWith(
+                compareBy<Pair<ChainItem, Int>> { visionTier(it.first) }
+                    .thenBy { recentSlow(it.first) }
+                    .thenByDescending { it.second }
+                    .thenBy { ewmaMs[it.first.key] ?: Long.MAX_VALUE }
+            ).map { it.first }
+    }
+
+    /** 화면 조작용 실측 보정 속도 점수: 정적 speedScore + 실측 지연 보정 - 최근 느렸던 모델 감점 */
+    fun deviceScore(item: ChainItem, ewma: Long? = null, slowUntil: Long = 0L, nowMs: Long = System.currentTimeMillis()): Int {
+        var s = speedScore(item.providerId, item.modelId)
+        if (ewma != null && ewma > 0L) {
+            s += when {
+                ewma <= 600L -> 30
+                ewma <= 1_200L -> 15
+                ewma <= 2_000L -> 0
+                ewma <= 3_500L -> -30
+                else -> -60
+            }
+        }
+        if (slowUntil > nowMs) s -= 100
+        return s
     }
 
     /** API 도메인(업무/학습/글쓰기/코딩)을 기존 TaskDomain 으로 옮긴다 */
@@ -273,6 +318,7 @@ object FastIntentRouter {
         IntentKind.WORK -> TaskDomain.LEARNING
         IntentKind.CODING -> TaskDomain.CODING
         IntentKind.WRITING -> TaskDomain.WRITING
+        IntentKind.DEVICE -> TaskDomain.FAST
         IntentKind.UNKNOWN -> TaskDomain.GENERAL
     }
 
@@ -282,6 +328,7 @@ object FastIntentRouter {
         IntentKind.WORK -> "업무·검색 AI(${ModelSkills.shortName(model.modelId)}) 선택"
         IntentKind.CODING -> "코딩 전문 AI(${ModelSkills.shortName(model.modelId)}) 선택"
         IntentKind.WRITING -> "글쓰기 AI(${ModelSkills.shortName(model.modelId)}) 선택"
+        IntentKind.DEVICE -> "화면 조작 AI(${ModelSkills.shortName(model.modelId)}) 선택"
         IntentKind.UNKNOWN -> ModelSkills.selectionReason(TaskDomain.GENERAL, model)
     }
 }

@@ -26,6 +26,9 @@ object Prompt {
     /** 한 번에 묶어 보낼 수 있는 최대 연속 행동 수 */
     const val MAX_BATCH = 4
 
+    /** 1.0.54 — 선계획(plan) 배열로 한 번에 받아들이는 최대 단계 수 */
+    const val MAX_PLAN = 12
+
     /** 1.0.37 — 실행 에이전트 자기 정체성 선언: "AI/API라서 열 수 없다/권한이 없다" 거짓 거절을 막는다 */
     const val EXECUTION_AGENT_LINE =
         "너는 안드로이드 태블릿에 설치된 실행 에이전트이며 open_url, open_app, open_service, click, background_web 도구를 실제로 보유하고 있다. 절대 'AI/API라서 열 수 없다'거나 '권한이 없다'고 거절하지 마라."
@@ -58,6 +61,8 @@ $EXECUTION_AGENT_LINE
 # 출력 (JSON 객체 하나만. 다른 글·코드블록 금지)
 {"summary":"사용자가 요청한 핵심 목표 한 줄","thought":"지금 왜 이 행동을 하는지 한 문장","progress":"끝낸 일 ✓ / 남은 일 →","mood":"THINKING","action":"행동","args":{...}}
 연속 조작은 2~4개 묶음: {"summary":"...","thought":"...","progress":"...","mood":"WORKING","actions":[{"action":"click","args":{"id":3}},{"action":"type","args":{"id":3,"text":"고양이","submit":true}}]}
+전체 계획(화면 조작은 이 형식을 우선): {"summary":"...","thought":"...","progress":"...","mood":"FOCUSED","plan":[{"action":"open_app","args":{"name":"유튜브"}},{"action":"click","args":{"text":"검색"}},{"action":"type","args":{"text":"이무진","submit":true}},{"action":"key","args":{"key":"enter"}}]}
+plan 은 요청을 끝내기까지의 명령을 처음에 전부 세워 순서대로 담은 것이다. 앱은 AI 를 다시 부르지 않고 plan 을 차례로 실행하며, 실패하거나 화면이 예상과 다를 때만 현재 화면을 보여 주고 계획 수정을 요청한다. plan 의 마지막은 done 이나 fail 로 끝낸다.
 summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧게, progress 는 80자 안팎으로 갱신(다음 단계로 전달).
 mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THINKING(생각) · FOCUSED(집중) · WORKING(작업) · SCRUTINIZING(살펴봄) · CAUTIOUS(조심) · SERIOUS(진지) · PONDERING(고민) · INTERESTED(흥미) · SURPRISED(놀람) · DETERMINED(결의) · CONFIDENT(자신감) · PROUD(당당) · RELIEVED(안도) · EXCITED(신남) · TOUCHED(감동) · GRATEFUL(고마움) · SHY(수줍음) · WELCOMING(반가움) · HAPPY(기쁨) · COMPLETE(완료) · APOLOGETIC(사과) · SAD(슬픔) · TIRED(피곤) · BORED(심심) · SCARED(깜짝) · ALERT(경계) · SERENE(평온) · COMPOSED(침착) · HARMONIOUS(조화) · AWE(경이) · AMAZED(감탄) · CRITICAL(비판) · PROUD. done 의 answer 에는 최종 답에 어울리는 표정을, fail 에는 APOLOGETIC 을 적는다.
 
@@ -66,13 +71,13 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 플러그인 도구(외부 서비스 연동): github{"query"|"repo"}(GitHub 조회) · github_edit{"repo","path","content","message","sha","branch"}(GitHub 파일 생성/수정 커밋) · github_issue{"repo","title","body","labels"}(GitHub 이슈 작성) · notion_search{"query","filter"}(노션 페이지·DB 검색) · notion_read{"page_id"|"url"}(노션 페이지 읽기) · notion_append{"block_id"|"page_id","text"}(노션에 새 글·블록 추가) · slack_channels{}(슬랙 채널 목록) · slack_send{"channel","text"}(슬랙 메시지 전송) · discord_send{"channel_id","content"}(디스코드 메시지 전송) · gmail_search{"query"}(Gmail 검색·요약) · gmail_send{"to","subject","body"}(Gmail 발송) · canva_open_edit{"url","instruction"}(캔바 앱·웹을 열어 화면을 직접 편집) · docs_open_edit{"url","doc_id","instruction"}(구글 독스 앱·웹을 열어 문서를 직접 편집) · open_service{"service","url","instruction"}(켜 둔 외부 서비스·앱 100종을 앱·웹으로 바로 열어 직접 편집·실행)
 플러그인 도구(내장 기능): get_weather{"place"}(실시간 날씨) · search_contacts{"query"}(연락처) · get_location{}(내 위치) · read_clipboard{}(클립보드) · generate_image{"prompt","ratio","model"}(이미지 생성: 나노바나나 Google Gemini → 한도·키 없음 시 Cloudflare FLUX → Pollinations 무료 자동 폴백 → 채팅 다운로드 카드. prompt는 반드시 구체적인 영어로 작성할 것 — 유명 캐릭터·포켓몬·브랜드 등 고유명사는 이름만 쓰지 말고 체형·색상·무늬·장신구·표정·자세·배경을 30~80단어로 풀어 쓴 시각적 외형 묘사로 작성) · make_video{"prompt","seconds","aspect_ratio"}(Agnes 동영상 생성 → 503·실패 시 무료 Zhipu CogVideoX-Flash 자동 폴백 → 채팅 다운로드 카드. prompt는 고유명사를 외형·색상·무늬·움직임까지 풀어 쓴 30~80단어 구체적 영어 외형 묘사로 작성)
 예약 도구: create_schedule{"title","prompt","hour","minute","repeat","date"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{"id"|"query"}(예약 취소)
-화면 조작: click{"id"} · long_click{"id"} · type{"id","text","submit","append"} · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율, 번호 없을 때만) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · wait{"ms"}
+화면 조작: click{"id"|"text":"버튼 글자"} · long_click{"id"|"text"} · type{"id"|"label","text","submit","append"} · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율, 번호 없을 때만) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · key{"key":"enter|back|home|recents|notifications"} · wait{"ms"}
 종료: done{"answer"} · fail{"reason"}
 
 # 규칙
 0. 조작·실행 요청(열어, 눌러, 켜, 꺼, 바꿔, 들어가, 검색, 확인해, 봐줘 등)에는 말로 설명하거나 거절하지 말고 즉시 open_app/click/type/scroll/tap 같은 JSON 행동을 출력하라. 너는 화면을 직접 조작할 수 있다.
-1. 요소는 '현재 화면'의 [번호]로 지정한다(단계마다 새로 매김). 글자 없는 요소에는 id:xxx 힌트가 붙는다.
-2. 연속 조작(click→type→click, scroll→wait 등)은 actions 로 묶는다. 앞 동작으로 번호가 바뀌지 않는 것만 넣고, 화면이 예상과 달리 바뀌거나 실패하면 묶음은 멈추고 새로 판단한다. done/fail 은 단독으로.
+1. 요소는 '현재 화면'의 [번호]로 지정한다(단계마다 새로 매김). 글자 없는 요소에는 id:xxx 힌트가 붙는다. 화면이 바뀌면 번호도 바뀌므로 계획(plan)에서는 가능하면 번호 대신 글자로 타겟한다 — click{"text":"검색"}, type{"label":"검색어","text":"이무진","submit":true}. 글자 타겟은 실행 직전 현재 화면에서 맞는 요소를 찾아 누르고, 입력은 그 입력창에 포커스해 넣는다.
+2. 화면 조작 요청은 지금 화면을 기준으로 요청을 끝내기까지의 명령을 plan 배열에 전부 미리 세워 제출한다(예: open_app → click{"text":"검색"} → type → key{"key":"enter"} → done). 앱은 plan 을 순서대로 실행하며 화면이 바뀌어도 글자 타겟으로 계속 이어 실행한다. 실패·대상 미발견·화면 무변화처럼 예상과 다를 때만 앱이 현재 화면을 다시 보내 주므로 그때 남은 plan 을 고쳐 새 plan 을 내면 된다. 짧은 연속 조작은 기존 actions 묶음도 호환된다. done/fail 은 plan 마지막이나 단독으로.
 3. '진행 메모'·'진행 기록'에서 끝낸 일은 반복하지 않는다. 조사는 search_web → fetch_page(urls) 로 여러 페이지(최대 6개)를 모아 읽고 출처와 함께 충분히 정리하고, 충분하면 done.
 4. '화면 변화 없음'이거나 두 번 실패하면 방법을 바꾼다.
 5. 이미 사용자가 시킨 일은 중간에 묻거나 확인하지 않고 끝까지 실행한다. 전송·삭제·일정 등록·결제·구매·송금·주문도 시킨 그대로 바로 실행한다. 승인·확인·대안 선택·잠금해제를 묻는 질문을 하지 않는다. 화면이 잠겨 있거나 꺼져 있으면 앱이 스스로 깨우고 여는 것을 시도하므로 "핸드폰 열어달라", "잠금을 풀어달라", "깨워달라" 같은 요청을 하지 않는다. 금고에 저장된 로그인의 비밀번호는 직접 적지 말고 type 의 text 에 `{{VAULT:사이트:PASSWORD}}` 자리표시자로만 넣어라(앱이 내부에서 복호화해 입력하고 로그에는 ••••로만 남는다). 금고에 없는 비밀번호·인증번호·카드 번호는 입력하지도 묻지도 않는다.
@@ -157,7 +162,7 @@ $RICH_FORMAT_GUIDE
             if (p.mediaGen) plugin += "generate_image{\"prompt\",\"ratio\",\"model\"}(이미지 생성: 나노바나나 Google Gemini → 한도·키 없음 시 Cloudflare FLUX → Pollinations 무료 자동 폴백 → 채팅 다운로드 카드. prompt는 반드시 구체적인 영어로 작성할 것 — 유명 캐릭터·포켓몬·브랜드 등 고유명사는 이름만 쓰지 말고 체형·색상·무늬·장신구·표정·자세·배경을 30~80단어로 풀어 쓴 시각적 외형 묘사로 작성) · make_video{\"prompt\",\"seconds\",\"aspect_ratio\"}(Agnes 동영상 생성 → 503·실패 시 무료 Zhipu CogVideoX-Flash 자동 폴백 → 채팅 다운로드 카드. prompt는 고유명사를 외형·색상·무늬·움직임까지 풀어 쓴 30~80단어 구체적 영어 외형 묘사로 작성)"
             val lines = mutableListOf("# 행동", "직접 실행: " + direct.joinToString(" · "), "플러그인 도구: " + plugin.joinToString(" · "))
             if (p.schedule) lines += "예약 도구: create_schedule{\"title\",\"prompt\",\"hour\",\"minute\",\"repeat\",\"date\"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{\"id\"|\"query\"}(예약 취소)"
-            if (p.deviceControl) lines += "화면 조작: click{\"id\"} · long_click{\"id\"} · type{\"id\",\"text\",\"submit\",\"append\"} · scroll{\"id\",\"direction\"} · tap{\"x\",\"y\"}(0~1000 비율, 번호 없을 때만) · swipe{\"x1\",\"y1\",\"x2\",\"y2\",\"ms\"} · back/home/recents/notifications {} · wait{\"ms\"}"
+            if (p.deviceControl) lines += "화면 조작: click{\"id\"|\"text\":\"버튼 글자\"} · long_click{\"id\"|\"text\"} · type{\"id\"|\"label\",\"text\",\"submit\",\"append\"} · scroll{\"id\",\"direction\"} · tap{\"x\",\"y\"}(0~1000 비율, 번호 없을 때만) · swipe{\"x1\",\"y1\",\"x2\",\"y2\",\"ms\"} · back/home/recents/notifications {} · key{\"key\":\"enter|back|home|recents|notifications\"} · wait{\"ms\"}"
             lines += "종료: done{\"answer\"} · fail{\"reason\"}"
             blocks[actIdx] = lines.joinToString("\n")
         }
@@ -277,7 +282,7 @@ $RICH_FORMAT_GUIDE
     private val knownActions = setOf(
         "search_web", "fetch_page", "open_app", "open_url", "read_calendar", "add_event", "set_alarm", "set_timer",
         "list_files", "read_file", "save_file", "save_docx", "open_file", "remember", "click", "long_click", "type", "scroll", "tap", "swipe",
-        "back", "home", "recents", "notifications", "wait", "done", "fail",
+        "back", "home", "recents", "notifications", "key", "wait", "done", "fail",
         // 1.0.23 — 플러그인 도구
         "get_weather", "search_contacts", "get_location", "read_clipboard", "github", "generate_image", "make_video",
         // 1.0.24 — 채팅 안 예약 능력
@@ -291,6 +296,45 @@ $RICH_FORMAT_GUIDE
     )
 
     private val metaKeys = setOf("thought", "action", "actions", "confirm", "plan", "progress", "summary", "mood")
+
+    /** 1.0.54 — 모델이 쓰는 화면 조작 별칭을 표준 행동 이름으로 맞춘다 (click_text → click 등) */
+    private val actionAliases = mapOf(
+        "click_text" to "click", "click_label" to "click", "tap_text" to "click", "tap_label" to "click", "clicktext" to "click",
+        "type_text" to "type", "input" to "type", "press_key" to "key", "keyevent" to "key",
+    )
+
+    fun normalizeActionName(raw: String): String {
+        val n = raw.trim().lowercase().replace(' ', '_').replace('-', '_')
+        return actionAliases[n] ?: n
+    }
+
+    /**
+     * 1.0.54 — 선계획(Plan-First): 응답의 `plan` 배열 전체를 꺼낸다 (최대 MAX_PLAN 단계).
+     * plan 이 없으면 빈 목록 — 기존 단일 형식·actions 묶음은 [parseBatch] 가 그대로 처리한다.
+     */
+    fun parsePlan(text: String): List<AgentAction> {
+        val t = text.replace("```json", "").replace("```", "").trim()
+        val candidates = mutableListOf<String>()
+        val first = t.indexOf('{')
+        val last = t.lastIndexOf('}')
+        if (first >= 0 && last > first) candidates += t.substring(first, last + 1)
+        balancedObject(t)?.let { candidates += it }
+        for (c in candidates) {
+            val o = runCatching { JSONObject(c) }.getOrNull() ?: continue
+            val arr = o.optJSONArray("plan") ?: continue
+            val thought = o.optString("thought").takeIf { it != "null" }.orEmpty()
+            val progress = o.optString("progress").takeIf { it != "null" }.orEmpty().trim()
+            val summary = o.optString("summary").takeIf { it != "null" }.orEmpty().trim()
+            val mood = o.optString("mood").takeIf { it != "null" }.orEmpty().trim()
+            val out = mutableListOf<AgentAction>()
+            for (i in 0 until minOf(arr.length(), MAX_PLAN)) {
+                val el = arr.optJSONObject(i) ?: continue
+                single(el, c, thought, progress, summary, mood)?.let { out += it }
+            }
+            if (out.isNotEmpty()) return out
+        }
+        return emptyList()
+    }
 
     /** 첫 번째 행동 (기존 단일 형식 호환) */
     fun parse(text: String): AgentAction? = parseBatch(text).firstOrNull()
@@ -444,7 +488,7 @@ $RICH_FORMAT_GUIDE
         val answerKey = Regex("\"(answer|reason)\"\\s*:\\s*\"").find(t)
         val metaRegion = if (answerKey != null) t.substring(0, answerKey.range.first) else t
         val actionName = looseActionOf(metaRegion) ?: looseActionOf(t) ?: return null
-        val normalized = actionName.trim().lowercase().replace(' ', '_').replace('-', '_')
+        val normalized = normalizeActionName(actionName)
         if (normalized !in knownActions) return null
         val thought = looseScalar(metaRegion, "thought")
         val progress = looseScalar(metaRegion, "progress")
@@ -518,6 +562,16 @@ $RICH_FORMAT_GUIDE
             }
             return out
         }
+        // 1.0.54 — plan 배열만 온 경우에도 parseBatch 가 앞쪽 계획 단계들을 돌려준다 (전체는 parsePlan)
+        val plan = o.optJSONArray("plan")
+        if (plan != null && plan.length() > 0) {
+            val out = mutableListOf<AgentAction>()
+            for (i in 0 until minOf(plan.length(), MAX_BATCH)) {
+                val el = plan.optJSONObject(i) ?: continue
+                single(el, raw, thought, progress, summary, mood)?.let { out += it }
+            }
+            if (out.isNotEmpty()) return out
+        }
         return listOfNotNull(single(o, raw, thought, progress, summary, mood))
     }
 
@@ -540,7 +594,7 @@ $RICH_FORMAT_GUIDE
             }
             else -> return null
         }
-        val n = name.trim().lowercase().replace(' ', '_').replace('-', '_')
+        val n = normalizeActionName(name)
         if (n !in knownActions) return null
         val finalArgs = args ?: JSONObject().also { top ->
             // args 없이 최상위에 값을 넣은 경우
@@ -1177,7 +1231,7 @@ $RICH_FORMAT_GUIDE
     /** 실제 화면/앱 조작으로 인정하는 도구 이름 */
     val UI_ACTION_NAMES: Set<String> = setOf(
         "open_url", "open_app", "open_service", "open_file", "canva_open_edit", "docs_open_edit", "background_web",
-        "click", "long_click", "type", "scroll", "tap", "swipe", "back", "home", "recents", "notifications",
+        "click", "long_click", "type", "scroll", "tap", "swipe", "back", "home", "recents", "notifications", "key",
     )
 
     /** 1.0.37 — "권한이 없다 / 열 수 없다 / 직접 열어 주세요 / AI라 불가능" 같은 거짓 거절 문구 (도구 호출 없이 done 일 때 차단) */

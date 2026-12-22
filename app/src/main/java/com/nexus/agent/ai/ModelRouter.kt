@@ -171,6 +171,14 @@ class ModelRouter(private val app: NexusApp) {
     /** 최근 첫 글자가 늦었던 모델 (일반 대화 순서에서 잠시 뒤로 미룬다) */
     private val slowUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** 1.0.54 — 모델별 실측 지연 지수이동평균(EWMA). 화면 조작(DEVICE) 라우팅에서 빠른 모델을 고르는 데 쓴다 */
+    private val ewmaMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun noteLatency(key: String, ms: Long) {
+        if (ms <= 0L) return
+        ewmaMs.merge(key, ms) { old, fresh -> (old * 3 + fresh) / 4 }
+    }
+
     private fun noteFirstToken(item: ChainItem, ms: Long) {
         if (ms > SLOW_FIRST_TOKEN_MS) slowUntil[item.key] = System.currentTimeMillis() + SLOW_MEMORY_MS else slowUntil.remove(item.key)
     }
@@ -240,9 +248,11 @@ class ModelRouter(private val app: NexusApp) {
         val ordered = spread(base)
         // 1.0.47 — 초고속 의도 분류에 맞는 전문 AI 를 맨 앞으로 (온라인일 때만 재정렬)
         val byIntent = if (online && intent != null && intent != IntentKind.UNKNOWN) FastIntentRouter.order(ordered, intent) else ordered
-        // 1.0.52 — 방금 첫 글자가 늦었던 모델은 일반 대화에서 잠시 뒤로 미룬다
+        // 1.0.54 — 화면 조작(DEVICE)은 정적 속도 등급만으로 부족하다: 실측 지연(ewmaMs)과 최근 느렸던 모델(slowUntil)까지 반영
         val nowMs = System.currentTimeMillis()
-        val quickFirst = if (effDomain == TaskDomain.FAST) byIntent.sortedBy { if ((slowUntil[it.key] ?: 0L) > nowMs) 1 else 0 } else byIntent
+        val tuned = if (online && intent == IntentKind.DEVICE) FastIntentRouter.orderDevice(byIntent, ewmaMs, slowUntil, nowMs) else byIntent
+        // 1.0.52 — 방금 첫 글자가 늦었던 모델은 일반 대화에서 잠시 뒤로 미룬다
+        val quickFirst = if (effDomain == TaskDomain.FAST) tuned.sortedBy { if ((slowUntil[it.key] ?: 0L) > nowMs) 1 else 0 } else tuned
         // 1.0.41 — 오프라인: 온라인 API(Gemini 등)를 불러 타임아웃 나지 않도록 온디바이스·LAN 로컬 서버만 남긴다
         return ModelRoutePlanner.forNetwork(quickFirst, online, localItem, baseUrlOf)
     }
@@ -341,6 +351,7 @@ class ModelRouter(private val app: NexusApp) {
             }
             if (text.isBlank()) throw LlmException(ErrType.EMPTY, "응답이 비어 있음")
             val ms = System.currentTimeMillis() - t0
+            noteLatency(item.key, ms)
             update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
             app.settings.addUsage(item.key)
             Attempt.Ok(text, item, ms, isTruncatedFinish(finish))
@@ -391,6 +402,8 @@ class ModelRouter(private val app: NexusApp) {
      */
     suspend fun complete(
         requireVision: Boolean = false,
+        /** 1.0.54 — 스크린샷을 첨부하는 스텝: 비전 모델을 앞세운다(없거나 실패하면 텍스트 모델 폴백 유지) */
+        visionFirst: Boolean = false,
         prefer: String? = null,
         hedgeAfterMs: Long = 0L,
         attemptTimeoutMs: Long = 60_000L,
@@ -408,6 +421,8 @@ class ModelRouter(private val app: NexusApp) {
         val effHedge = FastChatRoute.hedgeFor(effDomain, hedgeAfterMs)
         var cands = candidates(effDomain, coding, localOnly, intent)
         if (requireVision) cands = cands.filter { it.vision }
+        // 1.0.54 — 비전 모델을 먼저 앞세운다 (안정 정렬 · 비전 모델 안에서는 빠른 순서 유지 · 텍스트 모델은 폴백으로 남김)
+        if (visionFirst) cands = cands.sortedBy { if (it.vision) 0 else 1 }
         if (cands.isEmpty()) {
             throw LlmException(
                 ErrType.NO_KEY,
@@ -417,7 +432,8 @@ class ModelRouter(private val app: NexusApp) {
         }
         if (prefer != null) {
             val i = cands.indexOfFirst { it.key == prefer }
-            if (i > 0) cands = listOf(cands[i]) + cands.filterIndexed { j, _ -> j != i }
+            // 1.0.54 — 스크린샷 첨부 스텝에서는 비전이 아닌 모델을 sticky 때문에 앞으로 당기지 않는다
+            if (i > 0 && !(visionFirst && !cands[i].vision)) cands = listOf(cands[i]) + cands.filterIndexed { j, _ -> j != i }
         }
         // 1.0.36 — 스마트 모델 배정: 고른 모델과 이유를 상태 줄에 바로 알린다 (예: "코딩 특화 모델(codestral) 선택")
         runCatching { onPick(ModelSkills.selectionReason(effDomain, cands.first())) }
@@ -593,6 +609,7 @@ class ModelRouter(private val app: NexusApp) {
         val ms = System.currentTimeMillis() - started
         _active.value = app.catalog.labelFor(item)
         noteFirstToken(item, won.firstTokenMs)
+        noteLatency(item.key, if (won.firstTokenMs > 0L) won.firstTokenMs else ms)
         if (!won.partial) update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
         app.settings.addUsage(item.key)
         runCatching { onPick(ModelSkills.selectionReason(domain, item)) }

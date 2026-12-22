@@ -3140,8 +3140,16 @@ class AgentEngine(private val app: NexusApp) {
 
     companion object {
         // ── 1.0.36 — 아스트라 스카이다이브급 고속 화면 조작 튜닝 상수 ──
-        /** 화면 조작 스텝의 hedge 지연 (12초 → 3.5초) */
-        const val FAST_STEP_HEDGE_MS = 3_500L
+        /** 화면 조작 스텝의 hedge 지연 (12초 → 3.5초 → 1.0.54 1.2초): 1.2초 안에 답이 없으면 다음 빠른 모델과 바로 경주) */
+        const val FAST_STEP_HEDGE_MS = 1_200L
+        /** 1.0.54 — 계획 스텝 응답이 이 시간 안에 오면 그 모델을 sticky 로 유지한다. 1.8초 넘게 걸린 모델은 다음 스텝에서 더 빠른 모델을 다시 고른다 */
+        const val SCREEN_STICKY_FAST_MS = 1_800L
+        /** 1.0.54 — 계획의 라벨 타겟이 화면에 나타날 때까지 짧게 기다리는 최대 시간 */
+        const val PLAN_LABEL_WAIT_MS = 2_000L
+        /** 1.0.54 — 화면 조작 묶음 중간 idle 대기 상한 (350ms → 220ms) */
+        const val SCREEN_MID_IDLE_MAX_MS = 220L
+        /** 1.0.54 — 화면 조작 스텝 뒤 idle 대기 상한 (900ms → 450ms) */
+        const val SCREEN_STEP_IDLE_MAX_MS = 450L
         /** 경량 Set-of-Mark 캡처 최대 변 (1280 → 960) */
         const val FAST_SHOT_MAX_DIM = 960
         /** 경량 캡처 JPEG 품질 (70 → 55) */
@@ -3382,6 +3390,16 @@ class AgentEngine(private val app: NexusApp) {
         var preSnap: ScreenSnapshot? = null
         // 한 작업 안에서는 마지막으로 잘 답한 모델을 계속 쓴다 (모델이 자꾸 바뀌며 했던 일을 반복하는 문제 방지)
         var sticky: String? = null
+        // 1.0.54 — sticky 는 비전 여부까지 기억한다 (스크린샷 첨부 스텝에서는 비전 모델만 sticky 유지)
+        var stickyVision = false
+        // 1.0.54 — 선계획·연속실행(Plan-First): AI 가 세운 계획을 AI 재호출 없이 차례로 실행한다
+        val pendingPlan = ArrayDeque<AgentAction>()
+        var planTotal = 0
+        var planDone = 0
+        var planNoChange = 0
+        var replanning = false
+        /** 1.0.54 — 계획을 세운 화면의 signature ([번호]가 무효해졌는지 판단) */
+        var planBaseSig: Int? = null
         var progress = ""
         var finalMood: Mood? = null
         var requestSummary = _state.value.requestSummary.ifBlank {
@@ -3479,21 +3497,36 @@ class AgentEngine(private val app: NexusApp) {
                     val cacheKey = if (snap != null && !snap.ownAppInFront) ActionRouteCache.key(goal, snap.packageName, snap.signature.toString()) else null
                     val cachedRoute = cacheKey?.let { app.actionCache.get(it) }
                     var cachedRun = cachedRoute != null
+                    // 1.0.54 — 선계획·연속실행: 남은 계획이 있으면 AI 를 다시 부르지 않고 다음 명령을 바로 실행한다
+                    val fromPlan = pendingPlan.isNotEmpty()
+                    if (fromPlan) cachedRun = false
                     val replyText: String
                     val replyMs: Long
                     val modelLabel: String
-                    if (cachedRoute != null) {
+                    if (fromPlan) {
+                        // AI 호출 0회 — 이미 세워 둔 계획의 다음 명령
+                        replyText = ""
+                        replyMs = 0L
+                        val pa = pendingPlan.first()
+                        modelLabel = "계획 ${planDone + 1}/$planTotal"
+                        set { it.copy(status = "계획 ${planDone + 1}/$planTotal 실행 · ${PlanFirst.actionLabel(pa)}", stageMood = Mood.WORKING) }
+                    } else if (cachedRoute != null) {
                         replyText = cachedRoute.toModelJson()
                         replyMs = 0L
                         modelLabel = "캐시 · 모델 호출 0회"
                         set { it.copy(status = "반복 화면 · 저장된 동작 바로 실행", stageMood = Mood.WORKING) }
                     } else {
-                    // 1.0.36 — 고속 화면 조작: 저지연 모델(TaskDomain.FAST) 우선 + hedge 3.5초 + 경량 캡처(960·55) + 짧은 JSON(1024토큰)
+                    // 1.0.54 — 초고속 화면 조작: DEVICE 의도(가장 빠른 모델 최우선 · 실측 지연 반영) + hedge 1.2초 + 경량 캡처(960·55) + 짧은 JSON(1024토큰)
+                    //    스크린샷을 첨부하는 스텝(wantShot)은 비전 모델을 먼저 쓰고, 텍스트 트리만으로 충분한 스텝은 비전 없는 초고속 모델까지 앞에 둔다
+                    //    sticky 는 직전 응답이 빨랐을 때만 쓰고, 스크린샷 스텝에서는 비전 모델일 때만 쓴다
+                    if (wantShot && !stickyVision) sticky = null
                     val reply = app.router.complete(
                         prefer = gemPrefer() ?: sticky,
+                        visionFirst = wantShot,
                         hedgeAfterMs = FAST_STEP_HEDGE_MS,
                         attemptTimeoutMs = 75_000L,
                         domain = TaskDomain.FAST,
+                        intent = IntentKind.DEVICE,
                         onPick = { reason -> set { it.copy(status = reason) } },
                         onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
                     ) { item ->
@@ -3507,7 +3540,8 @@ class AgentEngine(private val app: NexusApp) {
                             shot
                         } else null
                         LlmRequest(
-                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + projectSuffix() + vaultPromptSuffix(),
+                            // 1.0.54 — 화면 조작 프롬프트 경량화: 코딩·글쓰기 프로젝트 지시(projectSuffix)는 붙이지 않는다
+                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + vaultPromptSuffix(),
                             user = if (img != null) userPrompt.replace(
                                 "\n다음 행동을 JSON 으로 출력하라.",
                                 "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."
@@ -3516,15 +3550,46 @@ class AgentEngine(private val app: NexusApp) {
                             maxTokens = FAST_ACTION_MAX_TOKENS,
                         )
                     }
-                    sticky = reply.item.key
+                    // 1.0.54 — 빨랐던(1.8초 이내) 모델만 sticky 유지. 느린 모델은 고정하지 않아 다음 스텝에서 더 빠른 모델을 다시 고른다
+                    sticky = if (reply.ms <= SCREEN_STICKY_FAST_MS) reply.item.key else null
+                    stickyVision = reply.item.vision
                     modelLabel = app.catalog.labelFor(reply.item)
                     replyText = reply.text
                     replyMs = reply.ms
                     set { it.copy(activeModel = reply.item.modelId) }
                     }
 
-                    // 3) 응답 해석 — 단일 형식 {"action":...} 과 묶음 형식 {"actions":[...]} 모두
-                    val actions = Prompt.parseBatch(replyText)
+                    // 3) 응답 해석 — 1.0.54 선계획(plan) 우선, 기존 단일 {"action":...} · 묶음 {"actions":[...]} 도 호환
+                    if (!fromPlan) {
+                        val planItems = Prompt.parsePlan(replyText)
+                        if (planItems.isNotEmpty()) {
+                            pendingPlan.clear()
+                            pendingPlan.addAll(planItems)
+                            planTotal = planItems.size
+                            planDone = 0
+                            planNoChange = 0
+                            planBaseSig = snap?.signature
+                            val wasReplan = replanning
+                            replanning = false
+                            val headP = planItems.first()
+                            val planTitle = if (wasReplan) "계획 수정" else "계획 수립"
+                            steps += StepLog(
+                                n,
+                                VoiceTuning.stripAudioTags(headP.thought).trim().ifBlank { "요청을 끝내기까지의 명령을 미리 계획했다" },
+                                planTitle, "plan ${planItems.size}단계", PlanFirst.describePlan(planItems),
+                                modelLabel, replyMs, true,
+                            )
+                            publishSteps(steps)
+                            if (headP.progress.isNotBlank()) progress = VoiceTuning.stripAudioTags(headP.progress).replace(Regex("\\s+"), " ").trim()
+                            if (headP.summary.isNotBlank()) requestSummary = VoiceTuning.stripAudioTags(headP.summary).replace(Regex("\\s+"), " ").trim().take(160)
+                            warnings.clear()
+                            set { it.copy(status = "$planTitle · ${planItems.size}단계", stageMood = Mood.FOCUSED) }
+                            // 다음 루프부터 AI 호출 없이 계획 1단계 실행
+                            continue
+                        }
+                        replanning = false
+                    }
+                    val actions = if (fromPlan) listOf(pendingPlan.first()) else Prompt.parseBatch(replyText)
                     if (actions.isEmpty()) {
                         val (cleanReply, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(replyText))
                         val plain = cleanReply
@@ -3581,23 +3646,25 @@ class AgentEngine(private val app: NexusApp) {
                         continue
                     }
                     parseFails = 0
-                    warnings.clear()
+                    if (!fromPlan) warnings.clear()
                     val head = actions.first()
                     // 1.0.31 — 모델이 thought·progress·summary 에 오디오 태그([laughs] 등)를 써도 화면에는 노출하지 않는다
                     fun plainUi(s: String): String = VoiceTuning.stripAudioTags(s).replace(Regex("\\s+"), " ").trim()
-                    if (head.progress.isNotBlank()) progress = plainUi(head.progress)
-                    if (head.summary.isNotBlank()) requestSummary = plainUi(head.summary).take(160)
-                    val headMood = Prompt.moodOf(head.mood)
-                    val headThought = plainUi(head.thought)
-                    set {
-                        it.copy(
-                            status = headThought.ifBlank { head.name }.take(160), progress = progress,
-                            thought = headThought.take(240), requestSummary = requestSummary,
-                            stageMood = headMood ?: Mood.FOCUSED,
-                        )
-                    }
-                    if (app.settings.voiceFeedback == "progress" && headThought.isNotBlank() && head.name !in setOf("done", "fail")) {
-                        app.speaker.say(headThought.take(60), flush = true)
+                    if (!fromPlan) {
+                        if (head.progress.isNotBlank()) progress = plainUi(head.progress)
+                        if (head.summary.isNotBlank()) requestSummary = plainUi(head.summary).take(160)
+                        val headMood = Prompt.moodOf(head.mood)
+                        val headThought = plainUi(head.thought)
+                        set {
+                            it.copy(
+                                status = headThought.ifBlank { head.name }.take(160), progress = progress,
+                                thought = headThought.take(240), requestSummary = requestSummary,
+                                stageMood = headMood ?: Mood.FOCUSED,
+                            )
+                        }
+                        if (app.settings.voiceFeedback == "progress" && headThought.isNotBlank() && head.name !in setOf("done", "fail")) {
+                            app.speaker.say(headThought.take(60), flush = true)
+                        }
                     }
 
                     // 4) 실행 — 묶음이면 순서대로. 실패·종료·큰 화면 변화가 있으면 남은 묶음은 멈추고 새 화면을 다시 묻는다.
@@ -3623,6 +3690,12 @@ class AgentEngine(private val app: NexusApp) {
                         val result = if (prev != null) {
                             if (action.name in readOnlyTools) ExecResult(true, "(단계 ${prev.first} 에서 이미 같은 요청을 했다. 그 결과를 다시 보여 준다 — 반복하지 말고 다음 일로 넘어가라)\n" + prev.second)
                             else ExecResult(true, "단계 ${prev.first} 에서 이미 완료한 일이라 다시 실행하지 않았다. 남은 일을 하거나 done.")
+                        } else if (fromPlan && PlanFirst.staleIdTarget(
+                                action, curSnap?.signature, planBaseSig,
+                                idEditableNow = action.name == "type" && curSnap?.elements?.getOrNull(action.args.optString("id").trim().toDoubleOrNull()?.toInt() ?: -1)?.editable == true,
+                            )) {
+                            // 1.0.54 — 화면이 바뀌어 [번호]가 다른 요소를 가리킬 수 있으면 누르지 않고 재계획을 요청한다
+                            ExecResult(false, "화면이 바뀌어 [번호]가 무효함 — 글자(라벨) 타겟이나 새 계획이 필요함", targetMissing = true)
                         } else execute(action, curSnap).also { r ->
                             if (dKey != null && r.ok) doneCache[dKey] = logN to r.observation
                             // 바뀐 내용을 다시 확인할 수 있도록, 관련된 읽기 결과는 버린다
@@ -3643,8 +3716,9 @@ class AgentEngine(private val app: NexusApp) {
                             // 1.0.36 — 아스트라 스카이다이브급 고속 클릭: 연속 배치 대기 최소화 + 화면 전환 폴링 350ms/60ms
                             val minWait = if (fastSwitch) minOf(app.settings.settleMs.toLong(), 120L) else minOf(app.settings.settleMs.toLong(), FAST_BATCH_SETTLE_MAX_MS)
                             // 1.0.52 — 묶음 중간에는 짧게만 기다린다 (영상·광고처럼 계속 바뀌는 화면에서 1.5초씩 묶이지 않게)
-                            if (!fastSwitch && i < actions.lastIndex) svc.awaitIdle(minWait, quietMs = 70, maxMs = 350)
-                            else svc.awaitIdle(minWait, quietMs = 110, maxMs = 900)
+                            // 1.0.54 — 스텝당 고정 대기 절반 수준으로 단축 (묶음 중간 350ms→220ms · 스텝 뒤 900ms→450ms)
+                            if (!fastSwitch && i < actions.lastIndex) svc.awaitIdle(minWait, quietMs = 70, maxMs = SCREEN_MID_IDLE_MAX_MS)
+                            else svc.awaitIdle(minWait, quietMs = 110, maxMs = SCREEN_STEP_IDLE_MAX_MS)
                             after = runCatching { svc.snapshot() }.getOrNull()
                             if (fastSwitch && after != null && curSnap != null &&
                                 after.packageName == curSnap.packageName && after.signature == curSnap.signature) {
@@ -3669,7 +3743,12 @@ class AgentEngine(private val app: NexusApp) {
 
                         // 1.0.37 — type/background_web 인자에 금고 비밀번호 평문이 섞여도 기록에는 •••• 로만 남긴다
                         val logArgs = if (action.name in setOf("type", "background_web")) app.vault.scrub(action.args.toString()) else action.args.toString()
-                        val log = StepLog(logN, VoiceTuning.stripAudioTags(action.thought).trim(), action.name, logArgs, app.vault.scrub(obs), modelLabel, if (i == 0) replyMs else 0L, result.ok)
+                        // 1.0.54 — 계획 스텝은 "계획 2/4 실행 (라벨 클릭: 검색)" 처럼 사고과정에 깔끔히 남긴다
+                        val log = if (fromPlan) {
+                            StepLog(logN, PlanFirst.stepThought(planDone + 1, planTotal, action), action.name, logArgs, app.vault.scrub(obs), modelLabel, if (i == 0) replyMs else 0L, result.ok)
+                        } else {
+                            StepLog(logN, VoiceTuning.stripAudioTags(action.thought).trim(), action.name, logArgs, app.vault.scrub(obs), modelLabel, if (i == 0) replyMs else 0L, result.ok)
+                        }
                         steps += log
                         publishSteps(steps)
                         if (!result.ok && !result.terminal) set { it.copy(stageMood = Mood.CAUTIOUS) }
@@ -3725,6 +3804,49 @@ class AgentEngine(private val app: NexusApp) {
                             return@withTimeout
                         }
 
+                        // 1.0.54 — 선계획 실행 판정: 성공하면 다음 계획 단계를 AI 재호출 없이 이어서, 실패·미발견·반복 무변화면 AI 재계획
+                        if (fromPlan) {
+                            val noChange = result.uiAction && after != null && curSnap != null && after.signature == curSnap.signature
+                            if (noChange) planNoChange++ else if (result.uiAction) planNoChange = 0
+                            val outcome = PlanFirst.StepOutcome(result.ok, result.targetMissing, noChange, result.uiAction)
+                            val verdict = PlanFirst.verdict(outcome, planNoChange, pendingPlan.size > 1)
+                            when (verdict) {
+                                PlanFirst.Verdict.CONTINUE -> {
+                                    pendingPlan.removeFirst()
+                                    planDone++
+                                    // 같은 화면에서 성공한 계획 스텝은 로컬 액션 캐시에도 저장 (반복 실행 시 AI 호출 0회)
+                                    if (!cachedRun && cacheKey != null) {
+                                        val argsText = action.name + " " + action.args.toString()
+                                        if (!ActionRouteCache.isRisky(goal, argsText)) {
+                                            app.actionCache.put(
+                                                cacheKey,
+                                                ActionRouteCache.CachedRoute(listOf(action.name to action.args.toString()), thought = action.thought, summary = action.summary),
+                                            )
+                                        }
+                                    }
+                                }
+                                PlanFirst.Verdict.CONFIRM -> {
+                                    pendingPlan.removeFirst()
+                                    planDone++
+                                    planNoChange = 0
+                                    warnings.clear()
+                                    warnings += PlanFirst.confirmNote(planTotal)
+                                    set { it.copy(status = "계획 ${planDone}/${planTotal} 완료 · 결과 확인 중", stageMood = Mood.SCRUTINIZING) }
+                                }
+                                PlanFirst.Verdict.REPLAN -> {
+                                    val why = if (!result.ok) obs.take(120) else "화면 변화 없음이 ${planNoChange}번 이어짐"
+                                    warnings.clear()
+                                    warnings += PlanFirst.replanNote(planDone + 1, planTotal, action, why, pendingPlan.drop(1))
+                                    pendingPlan.clear()
+                                    planNoChange = 0
+                                    replanning = true
+                                    set { it.copy(status = "예상과 달라 계획 수정 중", stageMood = Mood.CAUTIOUS) }
+                                }
+                            }
+                            // 이번 루프에서는 계획 한 단계만 실행한다 (다음 루프에서 AI 호출 없이 다음 단계 / 재계획 호출)
+                            break
+                        }
+
                         // 묶음의 다음 행동을 계속할지 판단
                         if (i < actions.lastIndex) {
                             if (!result.ok) break
@@ -3758,7 +3880,7 @@ class AgentEngine(private val app: NexusApp) {
                         }
                     }
                     // 1.0.36 — 성공한 단일/배치 액션을 같은 화면용 로컬 LRU 캐시에 저장 (삭제·결제·전송 등 위험 키워드는 제외)
-                    if (!cachedRun && cacheKey != null && executed > 0) {
+                    if (!fromPlan && !cachedRun && cacheKey != null && executed > 0) {
                         val argsText = actions.take(executed).joinToString(" ") { it.name + " " + it.args.toString() }
                         if (!ActionRouteCache.isRisky(goal, argsText)) {
                             app.actionCache.put(
@@ -3858,6 +3980,8 @@ class AgentEngine(private val app: NexusApp) {
         val answer: String? = null,
         /** 1.0.25 — 이 실행으로 만든 파일 (채팅 다운로드 카드로 붙인다) */
         val file: GeneratedFileAttachment? = null,
+        /** 1.0.54 — 글자 라벨 타겟을 화면에서 찾지 못해 계획 재수정이 필요한 상태 */
+        val targetMissing: Boolean = false,
     )
 
     private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? =
@@ -4301,8 +4425,17 @@ class AgentEngine(private val app: NexusApp) {
                 // ── 화면 조작 ──
                 "click", "long_click" -> {
                     needSvc()?.let { return it }
-                    val el = elementAt(snap, intArg("id", "index"))
-                        ?: return ExecResult(false, "번호 ${args.opt("id")} 요소가 현재 화면에 없음. 현재 화면 목록의 번호를 다시 확인하라.")
+                    // 1.0.54 — 번호(id) 뿐 아니라 글자 라벨(text·label·hint)로도 현재 화면에서 찾아 누른다
+                    val label = strArg("text", "label", "hint", "target")
+                    val idEl = elementAt(snap, intArg("id", "index"))
+                    val foundEl = if (idEl == null && label.isNotBlank()) ScreenActions.awaitLabel(svc!!, label, snap, PLAN_LABEL_WAIT_MS) else null
+                    val el = idEl ?: foundEl?.second
+                        ?: return ExecResult(
+                            false,
+                            if (label.isNotBlank()) "'$label' 요소를 현재 화면에서 찾지 못함. 현재 화면 목록의 번호나 글자를 다시 확인하라."
+                            else "번호 ${args.opt("id")} 요소가 현재 화면에 없음. 현재 화면 목록의 번호를 다시 확인하라.",
+                            targetMissing = label.isNotBlank(),
+                        )
                     gate(el.text)?.let { return it }
                     val ok = if (a.name == "click") clickNode(svc!!, el) else {
                         el.node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) ||
@@ -4335,8 +4468,15 @@ class AgentEngine(private val app: NexusApp) {
                     }
                     // 앱 내부에서만 복호화해 실제 입력란에 넣는다 (프롬프트·로그에는 자리표시자/•••• 만 남음)
                     val effectiveText = if (hasVault) VaultStore.resolveText(rawText, entries) else rawText
-                    // id 가 없으면 화면에서 편집 가능한 입력창을 찾아 쓴다
-                    val el = elementAt(snap, intArg("id", "index")) ?: snap?.elements?.firstOrNull { it.editable }
+                    // 1.0.54 — id 또는 대상 라벨(label·hint·target)로 입력창을 찾고, 둘 다 없으면 화면의 편집 가능한 입력창을 쓴다
+                    val label = strArg("label", "hint", "target", "field")
+                    val idEl = elementAt(snap, intArg("id", "index"))
+                    val labelEl = if (idEl == null && label.isNotBlank()) ScreenActions.awaitLabel(svc!!, label, snap, PLAN_LABEL_WAIT_MS)?.second else null
+                    val el = idEl ?: labelEl
+                        ?: (if (label.isBlank()) snap?.elements?.firstOrNull { it.editable } else null)
+                    if (el == null && label.isNotBlank()) {
+                        return ExecResult(false, "입력창 '$label'을(를) 현재 화면에서 찾지 못함. 현재 화면을 확인하라.", targetMissing = true)
+                    }
                     val (ok, msg0) = svc!!.smartType(el, effectiveText, args.optBoolean("append"), args.optBoolean("submit"), vaultSecret = hasVault)
                     val msg = if (hasVault) app.vault.scrub(msg0) + " (금고 자리표시자 " + VaultStore.maskText(rawText).take(80) + " → ••••)" else msg0
                     ExecResult(ok, msg, uiAction = true)
@@ -4365,6 +4505,27 @@ class AgentEngine(private val app: NexusApp) {
                     }
                     val ok = svc!!.performGlobalAction(g)
                     ExecResult(ok, if (ok) "${a.name} 실행" else "${a.name} 실패", uiAction = true)
+                }
+                // 1.0.54 — 계획의 key{"key":"enter|back|home|recents|notifications"} 명령
+                "key" -> {
+                    needSvc()?.let { return it }
+                    val k = strArg("key", "name", "value").lowercase()
+                    val g = when (k) {
+                        "back" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
+                        "home" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
+                        "recents" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS
+                        "notifications" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+                        else -> null
+                    }
+                    if (g != null) {
+                        val ok = svc!!.performGlobalAction(g)
+                        ExecResult(ok, if (ok) "$k 실행" else "$k 실패", uiAction = true)
+                    } else if (k in setOf("enter", "search", "go", "submit", "")) {
+                        val ok = svc!!.pressEnter()
+                        ExecResult(ok, if (ok) "엔터(제출) 누름" else "엔터 실패 — 포커스된 입력창이 없거나 제출 버튼을 찾지 못함", uiAction = true)
+                    } else {
+                        ExecResult(false, "알 수 없는 key: $k")
+                    }
                 }
                 "wait" -> {
                     val ms = (intArg("ms") ?: 1500).coerceIn(200, 10_000)

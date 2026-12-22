@@ -43,6 +43,9 @@ import kotlin.math.max
 class NexusAccessibilityService : AccessibilityService() {
 
     companion object {
+        /** 1.0.54 — 연속 캡처 최소 간격 (400ms → 180ms) */
+        const val MIN_SHOT_GAP_MS = 180L
+
         @Volatile
         var instance: NexusAccessibilityService? = null
             private set
@@ -269,6 +272,12 @@ class NexusAccessibilityService : AccessibilityService() {
         return ok to msg
     }
 
+    /** 1.0.54 — 계획의 key{"enter"} 명령: 지금 포커스된 입력창에 엔터(제출)를 보낸다 */
+    suspend fun pressEnter(): Boolean {
+        val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return false
+        return submitEnter(focused)
+    }
+
     /** IME 엔터(ACTION_IME_ENTER)로 제출한다. 앱이 무시하면 화면의 검색·전송 버튼을 누른다. */
     private suspend fun submitEnter(target: AccessibilityNodeInfo): Boolean {
         val imeEnter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
@@ -341,9 +350,9 @@ class NexusAccessibilityService : AccessibilityService() {
         quality: Int = 70,
         elements: List<UiElement> = emptyList(),
     ): String? {
-        // 시스템은 캡처 간격이 너무 짧으면 거부한다
+        // 1.0.54 — 시스템 캡처 간격 제한은 유지하되 스텝 지연을 줄이기 위해 최소 간격을 400ms → 180ms 로 단축
         val gap = SystemClock.uptimeMillis() - lastShotAt
-        if (gap < 400) delay(400 - gap)
+        if (gap < MIN_SHOT_GAP_MS) delay(MIN_SHOT_GAP_MS - gap)
         val bmp: Bitmap? = overlay.hiddenWhile {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
