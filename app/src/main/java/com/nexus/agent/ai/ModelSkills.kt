@@ -55,11 +55,11 @@ object ModelSkills {
 
     private val reasoningPattern = Regex("""(?:^|[/\-_.])(r1|qwq|o1|o3|o4|reason(?:er|ing)?)(?:$|[/\-_.0-9])""")
     private val gpt4oPattern = Regex("""gpt-4o|gpt-5|gpt-6|gpt-4\.1""")
-    private val oldMiniPattern = Regex("""(?:mini|nano|flash-lite|haiku|instant|small|tiny|8b|1b-|3b)""")
+    private val oldMiniPattern = Regex("""(?:^|[/\-_.])(?:mini|nano|flash-lite|haiku|instant|small|tiny|[1-8](?:\.\d)?b)(?:$|[/\-_.:])""")
 
     /**
      * 제공업체 ID·모델 ID 로 분야별 적합도 점수(0~100)와 강점·약점을 만든다.
-     *  - CODING (코딩·QA): codestral · claude · gemini-4-hydrogen · qwen.*coder · deepseek · gpt-4o/o3 우선
+     *  - CODING (코딩·QA): codestral · claude · qwen.*coder · deepseek · gpt-4o/o3 우선
      *  - WRITING (글쓰기·한국어): claude · gpt · gemini-pro/flash 우선
      *  - LEARNING (학습·논리·추론): gemini · claude · deepseek-r1 · o1/o3/o4 우선
      *  - FAST (빠른 검색·요약): groq · flash-lite · haiku 우선
@@ -111,7 +111,7 @@ object ModelSkills {
         if (m.endsWith(":free") || m == "openrouter/free") { add(TaskDomain.GENERAL, 4) }
         if (m.contains("pro") && (p == "openai" || p == "anthropic" || p == "gemini")) { add(TaskDomain.CRITIC, 6) }
         // 1.0.47 — 사용자 지시: 코딩은 Claude·ChatGPT(GPT) 최우선, Llama 4 Scout·Flash-Lite 같은 경량/비전 모델은 코딩 주력에서 제외
-        if (p == "openai" || m.contains("gpt-") || m.contains("chatgpt")) { add(TaskDomain.CODING, 16); add(TaskDomain.WRITING, 10) }
+        if (p == "openai" || (m.contains("gpt-") && !m.contains("gpt-oss")) || m.contains("chatgpt")) { add(TaskDomain.CODING, 16); add(TaskDomain.WRITING, 10) }
         if (m.contains("llama-4-scout") || m.contains("scout")) { add(TaskDomain.CODING, -28); add(TaskDomain.WRITING, -6) }
         if (m.contains("llama-4") || m.contains("maverick")) { add(TaskDomain.CODING, -14) }
         if (m.contains("flash-lite")) { add(TaskDomain.CODING, -8); add(TaskDomain.WRITING, -4) }

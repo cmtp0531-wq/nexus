@@ -102,8 +102,8 @@ class Version144Test {
         // 타임아웃 상수
         assertEquals(45, VoiceTuning.FIRST_FAST_MAX_CHARS)
         assertEquals(5L, VoiceTuning.CONNECT_TIMEOUT_SEC)
-        assertEquals(20L, VoiceTuning.READ_TIMEOUT_SEC)
-        assertEquals(45L, VoiceTuning.CALL_TIMEOUT_SEC)
+        assertEquals(60L, VoiceTuning.READ_TIMEOUT_SEC)
+        assertEquals(90L, VoiceTuning.CALL_TIMEOUT_SEC)
         assertEquals(2, VoiceTuning.PREFETCH_AHEAD)
         assertEquals(280, FishTuning.MAX_CHUNK_CHARS)
         assertEquals(5L, FishTuning.CONNECT_TIMEOUT_SEC)

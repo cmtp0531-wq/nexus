@@ -1,9 +1,12 @@
 package com.nexus.agent.ai
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -16,6 +19,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -30,7 +34,19 @@ data class LlmRequest(
     val json: Boolean = true,
     /** true 면 모델의 '생각' 단계를 최소로 줄여 응답을 빠르게 받는다 (Gemini thinkingLevel, gpt-oss reasoning_effort). */
     val fast: Boolean = true,
+    /** 1.0.52 — true 면 응답 앞뒤 공백을 그대로 둔다 (잘린 코드를 이어 붙일 때 들여쓰기가 깨지지 않게) */
+    val raw: Boolean = false,
+    /** 1.0.52 — true 면 한 번에 받는 호출도 내부적으로 SSE 로 받는다. 긴 코드·보고서가 읽기 제한 시간에 끊기지 않는다 */
+    val viaStream: Boolean = false,
+    /** 1.0.52 — 서버가 알려 준 종료 사유(stop · length · MAX_TOKENS …). 길이 한도로 잘린 답을 이어 받기 위해 쓴다 */
+    val onFinish: ((String) -> Unit)? = null,
+    /** 1.0.52 — 로컬 AI 가 만드는 중인 글 전체를 화면에 바로 보여 줄 때 쓴다 */
+    val onPartial: ((String) -> Unit)? = null,
 )
+
+/** 1.0.52 — 종료 사유가 '출력 한도에 걸려 잘림' 인가 */
+fun isTruncatedFinish(reason: String): Boolean =
+    reason.trim().lowercase() in setOf("length", "max_tokens", "max_output_tokens", "model_length")
 
 enum class ErrType { RATE_LIMIT, DAILY_LIMIT, AUTH, NOT_FOUND, BAD_REQUEST, SERVER, NETWORK, EMPTY, NO_KEY, BLOCKED }
 
@@ -51,11 +67,48 @@ suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
         }
 
         override fun onResponse(call: Call, response: Response) {
-            cont.resume(response)
+            // 받는 사이 취소됐으면 연결이 새지 않게 닫는다
+            cont.resume(response) { _, _, _ -> runCatching { response.close() } }
         }
     })
     cont.invokeOnCancellation { runCatching { cancel() } }
 }
+
+/**
+ * 1.0.52 — 호출을 실행하고 [block] 이 본문을 다 읽을 때까지 기다린다. 코루틴이 취소되는 **즉시** 소켓을 끊는다.
+ *
+ * 예전에는 Job 이 '완료'될 때만 call.cancel() 이 불렸는데, 읽기가 끝나야 완료되므로 중지 버튼·첫 글자 시간 초과·
+ * 병렬 경주에서 진 모델이 읽기 제한 시간(최대 90초)까지 붙잡고 있었다.
+ */
+internal suspend fun <T> Call.useCancellable(block: suspend (Response) -> T): T = coroutineScope {
+    val call = this@useCancellable
+    var finished = false
+    val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!finished) runCatching { call.cancel() }
+        }
+    }
+    try {
+        withContext(Dispatchers.IO) { call.execute().use { block(it) } }
+    } catch (e: IOException) {
+        currentCoroutineContext().ensureActive()
+        throw LlmException(ErrType.NETWORK, "네트워크 오류: ${e.message}")
+    } finally {
+        finished = true
+        watcher.cancel()
+    }
+}
+
+/** 1.0.52 — LLM 전용 HTTP 설정: 전체 시간 제한은 라우터가 맡고(코루틴 취소), 여기서는 조각 사이 침묵만 제한한다 */
+internal fun llmHttp(base: OkHttpClient): OkHttpClient = base.newBuilder()
+    .callTimeout(0, TimeUnit.MILLISECONDS)
+    .readTimeout(LLM_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+    .build()
+
+/** 추론 모델은 첫 글자 전까지 오래 조용할 수 있어 넉넉히 둔다 (멈춘 모델은 라우터의 첫 글자 경주가 먼저 거른다) */
+internal const val LLM_READ_TIMEOUT_SEC = 150L
 
 /** HTTP 상태 코드와 응답 본문으로 오류 종류를 판단한다. */
 fun classifyError(code: Int, body: String, retryAfterHeader: String?): LlmException {
@@ -71,12 +124,19 @@ fun classifyError(code: Int, body: String, retryAfterHeader: String?): LlmExcept
         }
         code == 401 || code == 403 -> LlmException(ErrType.AUTH, "키 인증 실패 또는 권한 없음: $msg", code)
         code == 402 -> LlmException(ErrType.DAILY_LIMIT, "크레딧 부족: $msg", code)
-        code == 404 -> LlmException(ErrType.NOT_FOUND, "모델 또는 주소를 찾을 수 없음: $msg", code)
+        // 1.0.52 — 종료된 모델을 400/410 으로 알려 주는 서버(Groq·OpenRouter·NVIDIA)도 '모델 없음'으로 본다
+        code == 404 || code == 410 || (code == 400 && isMissingModelMessage(lower)) -> LlmException(ErrType.NOT_FOUND, "모델 또는 주소를 찾을 수 없음: $msg", code)
         code == 400 || code == 413 || code == 422 -> LlmException(ErrType.BAD_REQUEST, "요청 형식 오류: $msg", code)
         code >= 500 -> LlmException(ErrType.SERVER, "서버 오류 ($code): $msg", code, retry)
         else -> LlmException(ErrType.SERVER, "알 수 없는 오류 ($code): $msg", code)
     }
 }
+
+/** 400 본문이 형식 문제가 아니라 '없어진 모델 이름' 을 뜻하는가 */
+internal fun isMissingModelMessage(lowerBody: String): Boolean = listOf(
+    "model_decommissioned", "has been decommissioned", "model_not_found", "is not a valid model id",
+    "model does not exist", "model not found", "no such model",
+).any { lowerBody.contains(it) }
 
 private fun extractErrorMessage(body: String): String = try {
     val o = JSONObject(body)
@@ -106,10 +166,63 @@ private fun parseRetryDelayInBody(body: String): Long? {
 }
 
 /** 모델이 준 글에서 생각 과정 태그와 코드 블록 표시를 걷어낸다. */
-fun cleanModelText(t: String): String =
-    t.replace(Regex("(?s)<think>.*?</think>"), "")
-        .replace(Regex("(?s)<thinking>.*?</thinking>"), "")
-        .trim()
+fun cleanModelText(t: String): String = stripThinking(t).trim()
+
+private val THINK_BLOCK = Regex("(?s)<think>.*?</think>")
+private val THINKING_BLOCK = Regex("(?s)<thinking>.*?</thinking>")
+
+/** 생각 태그만 걷고 앞뒤 공백은 그대로 둔다 */
+fun stripThinking(t: String): String = t.replace(THINK_BLOCK, "").replace(THINKING_BLOCK, "")
+
+/**
+ * 1.0.52 — 스트리밍 조각에서 `<think>…</think>` 를 실시간으로 걸러 낸다 (순수 Kotlin).
+ * 태그가 조각 경계에서 잘려 와도 화면·음성으로 새어 나가지 않는다. 답의 맨 앞에 나온 생각 블록만 대상으로 해서
+ * 본문 중간에 태그 이름을 언급하는 글은 건드리지 않는다.
+ */
+class ThinkFilter {
+    private val buf = StringBuilder()
+    private var state = 0 // 0: 맨 앞 확인 중, 1: 생각 블록 안, 2: 본문
+    private var close = ""
+
+    fun feed(delta: String): String {
+        if (state == 2) return delta
+        buf.append(delta)
+        while (true) {
+            if (state == 0) {
+                val t = buf.trimStart()
+                val open = OPEN.firstOrNull { t.startsWith(it) }
+                if (open != null) {
+                    close = "</" + open.substring(1)
+                    val rest = t.substring(open.length)
+                    buf.setLength(0); buf.append(rest)
+                    state = 1
+                    continue
+                }
+                if (OPEN.any { it.startsWith(t) }) return "" // 아직 태그인지 모름
+                state = 2
+                return drain()
+            }
+            val i = buf.indexOf(close)
+            if (i < 0) {
+                // 닫는 태그가 조각 경계에 걸칠 수 있으니 끝부분만 남긴다
+                val keep = close.length - 1
+                if (buf.length > keep) buf.delete(0, buf.length - keep)
+                return ""
+            }
+            buf.delete(0, i + close.length)
+            state = 0
+        }
+    }
+
+    /** 스트림이 끝났을 때 남은 글 (태그로 오해해 붙들고 있던 짧은 글) */
+    fun finish(): String = if (state == 0) drain() else ""
+
+    private fun drain(): String = buf.toString().also { buf.setLength(0) }
+
+    private companion object {
+        val OPEN = listOf("<think>", "<thinking>")
+    }
+}
 
 /**
  * 1.0.47 — SSE 스트리밍 조각 해석 (순수 Kotlin · 단위 테스트 대상).
@@ -154,6 +267,15 @@ object SseStream {
         }
     }
 
+    /** 1.0.52 — 마지막 조각의 종료 사유 (Gemini finishReason · OpenAI finish_reason). 없으면 null */
+    fun finishOf(data: String): String? {
+        if (data == DONE) return null
+        val o = runCatching { JSONObject(data) }.getOrNull() ?: return null
+        val c = o.optJSONArray("candidates")?.optJSONObject(0) ?: o.optJSONArray("choices")?.optJSONObject(0) ?: return null
+        val r = if (c.isNull("finishReason")) (if (c.isNull("finish_reason")) "" else c.optString("finish_reason")) else c.optString("finishReason")
+        return r.takeIf { it.isNotBlank() }
+    }
+
     /** 스트림 도중 서버가 보낸 error 객체(OpenRouter 등)의 메시지 */
     fun errorOf(data: String): String? {
         if (data == DONE) return null
@@ -179,9 +301,59 @@ interface LlmClient {
     }
 }
 
+/** 한 번에 보낼 수 있는 출력 토큰 상한 (거부하는 모델은 8192 → 2048 로 줄인다) */
+internal const val MAX_OUTPUT_TOKENS = 32_768
+private const val MAX_VARIANT_TRIES = 9
+private val PARAM_HINTS = listOf("response_format", "parameter", "json", "reasoning", "stream")
+
+/** 최종 텍스트 정리: 잘린 답은 끝 공백을 지키고(이어 붙이기용), raw 요청은 앞뒤 공백을 모두 지킨다 */
+private fun finalText(raw: String, req: LlmRequest, finish: String): String {
+    val t = stripThinking(raw)
+    return when {
+        req.raw -> t
+        isTruncatedFinish(finish) -> t.trimStart()
+        else -> t.trim()
+    }
+}
+
+/** 두 클라이언트가 함께 쓰는 SSE 읽기: 오류 확인 → 생각 태그 거르기 → 종료 사유 전달 */
+private suspend fun readSse(
+    r: Response, req: LlmRequest, who: String, onDelta: suspend (String) -> Unit, deltaOf: (String) -> String,
+): String {
+    if (!r.isSuccessful) throw classifyError(r.code, r.body?.string().orEmpty(), r.header("Retry-After"))
+    val source = r.body?.source() ?: throw LlmException(ErrType.EMPTY, "$who 스트림 본문이 비어 있음")
+    val sb = StringBuilder()
+    val filter = ThinkFilter()
+    var finish = ""
+    suspend fun emit(t: String) {
+        if (t.isEmpty()) return
+        sb.append(t)
+        onDelta(t)
+    }
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val line = source.readUtf8Line() ?: break
+        val data = SseStream.dataOf(line) ?: continue
+        if (data == SseStream.DONE) break
+        SseStream.errorOf(data)?.let {
+            val code = runCatching { JSONObject(data).optJSONObject("error")?.optInt("code", 500) }.getOrNull() ?: 500
+            throw classifyError(code, data, null)
+        }
+        emit(filter.feed(deltaOf(data)))
+        SseStream.finishOf(data)?.let { finish = it }
+    }
+    emit(filter.finish())
+    val out = finalText(sb.toString(), req, finish)
+    if (out.isBlank()) throw LlmException(ErrType.EMPTY, "$who 스트림 응답이 비어 있음 (finish=$finish)")
+    req.onFinish?.invoke(finish)
+    return out
+}
+
 // ─────────────────────────── Google Gemini (네이티브 API) ───────────────────────────
 
-class GeminiClient(private val http: OkHttpClient) : LlmClient {
+class GeminiClient(baseHttp: OkHttpClient) : LlmClient {
+
+    private val http: OkHttpClient by lazy { llmHttp(baseHttp) }
 
     /**
      * 요청 형식 단계. 앞쪽일수록 빠르다. 모델이 어떤 설정을 거부(400)하면 다음 단계로 내려가고,
@@ -241,19 +413,18 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
         throw last ?: LlmException(ErrType.BAD_REQUEST, "요청 형식 오류")
     }
 
-    private suspend fun call(p: Provider, key: String, model: String, req: LlmRequest, v: Variant): String {
-        val json = v.json
-        val mergeSystem = v.mergeSystem
+    private fun requestFor(p: Provider, key: String, model: String, req: LlmRequest, v: Variant, method: String): Request {
         val parts = JSONArray()
-        parts.put(JSONObject().put("text", if (mergeSystem) req.system + "\n\n" + req.user else req.user))
+        parts.put(JSONObject().put("text", if (v.mergeSystem) req.system + "\n\n" + req.user else req.user))
         // 이미지 거부(400) 폴백에서는 inlineData 를 아예 보내지 않는다
         if (!v.dropImages) req.imagesJpegB64.forEach {
             parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", it)))
         }
-        val gen = JSONObject()
-            .put("temperature", req.temperature)
-            .put("maxOutputTokens", req.maxTokens)
-        if (json) gen.put("responseMimeType", "application/json")
+        val gen = JSONObject().put("temperature", req.temperature).put(
+            // 생각을 줄이지 않는 요청은 생각 토큰도 이 한도에 들어가므로 여유를 준다
+            "maxOutputTokens", if (v.thinking == "budget0") req.maxTokens else req.maxTokens + (if (req.fast) 1_000 else 12_000)
+        )
+        if (v.json) gen.put("responseMimeType", "application/json")
         when (v.thinking) {
             "budget0" -> gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             null -> {}
@@ -262,43 +433,43 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
             .put("generationConfig", gen)
-        if (!mergeSystem) {
-            body.put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", req.system))))
-        }
+        if (!v.mergeSystem) body.put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", req.system))))
         val modelPath = if (model.startsWith("models/")) model else "models/$model"
-        val request = Request.Builder()
-            .url("${p.baseUrl}/$modelPath:generateContent")
+        return Request.Builder()
+            .url("${p.baseUrl}/$modelPath:$method")
             .header("x-goog-api-key", key)
             .post(body.toString().toRequestBody(JSON_TYPE))
             .build()
+    }
 
-        val resp = try {
-            http.newCall(request).await()
-        } catch (e: IOException) {
-            throw LlmException(ErrType.NETWORK, "네트워크 오류: ${e.message}")
+    private fun checkBlocked(o: JSONObject) {
+        o.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { r -> r.isNotBlank() }?.let { r ->
+            throw LlmException(ErrType.BLOCKED, "Gemini 가 요청을 차단함: $r")
         }
-        resp.use {
-            val text = it.body?.string().orEmpty()
-            if (!it.isSuccessful) throw classifyError(it.code, text, it.header("Retry-After"))
-            val o = JSONObject(text)
-            o.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { r -> r.isNotBlank() }?.let { r ->
-                throw LlmException(ErrType.BLOCKED, "Gemini 가 요청을 차단함: $r")
-            }
-            val cand = o.optJSONArray("candidates")?.optJSONObject(0)
-                ?: throw LlmException(ErrType.EMPTY, "Gemini 응답이 비어 있음")
-            val outParts = cand.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
-            val sb = StringBuilder()
-            for (i in 0 until outParts.length()) {
-                val part = outParts.getJSONObject(i)
-                if (part.optBoolean("thought", false)) continue
-                sb.append(part.optString("text"))
-            }
-            val out = cleanModelText(sb.toString())
-            if (out.isBlank()) {
-                throw LlmException(ErrType.EMPTY, "Gemini 응답이 비어 있음 (finishReason=${cand.optString("finishReason")})")
-            }
-            return out
+    }
+
+    private suspend fun call(p: Provider, key: String, model: String, req: LlmRequest, v: Variant): String {
+        val text = http.newCall(requestFor(p, key, model, req, v, "generateContent")).useCancellable { r ->
+            val t = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw classifyError(r.code, t, r.header("Retry-After"))
+            t
         }
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: throw LlmException(ErrType.EMPTY, "Gemini 응답을 해석할 수 없음")
+        checkBlocked(o)
+        val cand = o.optJSONArray("candidates")?.optJSONObject(0)
+            ?: throw LlmException(ErrType.EMPTY, "Gemini 응답이 비어 있음")
+        val outParts = cand.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
+        val sb = StringBuilder()
+        for (i in 0 until outParts.length()) {
+            val part = outParts.getJSONObject(i)
+            if (part.optBoolean("thought", false)) continue
+            sb.append(part.optString("text"))
+        }
+        val finish = cand.optString("finishReason")
+        val out = finalText(sb.toString(), req, finish)
+        if (out.isBlank()) throw LlmException(ErrType.EMPTY, "Gemini 응답이 비어 있음 (finishReason=$finish)")
+        req.onFinish?.invoke(finish)
+        return out
     }
 
     /**
@@ -331,58 +502,10 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
 
     private suspend fun callStream(
         p: Provider, key: String, model: String, req: LlmRequest, v: Variant, onDelta: suspend (String) -> Unit,
-    ): String = withContext(Dispatchers.IO) {
-        val parts = JSONArray()
-        parts.put(JSONObject().put("text", if (v.mergeSystem) req.system + "\n\n" + req.user else req.user))
-        if (!v.dropImages) req.imagesJpegB64.forEach {
-            parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", it)))
-        }
-        val gen = JSONObject().put("temperature", req.temperature).put("maxOutputTokens", req.maxTokens)
-        if (v.json) gen.put("responseMimeType", "application/json")
-        when (v.thinking) {
-            "budget0" -> gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-            null -> {}
-            else -> gen.put("thinkingConfig", JSONObject().put("thinkingLevel", v.thinking))
-        }
-        val body = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put("generationConfig", gen)
-        if (!v.mergeSystem) body.put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", req.system))))
-        val modelPath = if (model.startsWith("models/")) model else "models/$model"
-        val request = Request.Builder()
-            .url("${p.baseUrl}/$modelPath:streamGenerateContent?alt=sse")
-            .header("x-goog-api-key", key)
-            .header("Accept", "text/event-stream")
-            .post(body.toString().toRequestBody(JSON_TYPE))
-            .build()
-        val call = http.newCall(request)
-        currentCoroutineContext().job.invokeOnCompletion { runCatching { call.cancel() } }
-        val resp = try {
-            call.execute()
-        } catch (e: IOException) {
-            throw LlmException(ErrType.NETWORK, "네트워크 오류: ${e.message}")
-        }
-        resp.use { r ->
-            if (!r.isSuccessful) {
-                val text = r.body?.string().orEmpty()
-                throw classifyError(r.code, text, r.header("Retry-After"))
-            }
-            val source = r.body?.source() ?: throw LlmException(ErrType.EMPTY, "Gemini 스트림 본문이 비어 있음")
-            val sb = StringBuilder()
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val line = source.readUtf8Line() ?: break
-                val data = SseStream.dataOf(line) ?: continue
-                if (data == SseStream.DONE) break
-                val delta = SseStream.geminiDelta(data)
-                if (delta.isNotEmpty()) {
-                    sb.append(delta)
-                    onDelta(delta)
-                }
-            }
-            val out = cleanModelText(sb.toString())
-            if (out.isBlank()) throw LlmException(ErrType.EMPTY, "Gemini 스트림 응답이 비어 있음")
-            out
+    ): String = http.newCall(requestFor(p, key, model, req, v, "streamGenerateContent?alt=sse")).useCancellable { r ->
+        readSse(r, req, "Gemini", onDelta) { data ->
+            runCatching { JSONObject(data) }.getOrNull()?.let { checkBlocked(it) }
+            SseStream.geminiDelta(data)
         }
     }
 
@@ -428,7 +551,9 @@ class GeminiClient(private val http: OkHttpClient) : LlmClient {
 
 // ─────────────────────────── OpenAI 호환 API (Groq, OpenRouter, NVIDIA, Mistral, Cerebras, 직접 추가) ───────────────────────────
 
-class OpenAiClient(private val http: OkHttpClient) : LlmClient {
+class OpenAiClient(baseHttp: OkHttpClient) : LlmClient {
+
+    private val http: OkHttpClient by lazy { llmHttp(baseHttp) }
 
     /**
      * 요청 형식 단계: JSON 모드·추론 줄이기·system 병합·이미지 제거·temperature 생략을 모델이 거부(400)하면
@@ -445,7 +570,84 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
         val noTemperature: Boolean = false,
         /** 1.0.25 — max_tokens 8192 를 거부(400)하는 모델을 위한 작은 토큰 폴백 */
         val smallTokens: Boolean = false,
+        /** 1.0.52 — 이 모델에 보낼 출력 토큰 상한. 거부하면 8192 → 2048 로만 줄이고 나머지 설정은 유지한다 */
+        val tokenCap: Int = MAX_OUTPUT_TOKENS,
     )
+
+    /** 생각하는 데 쓴 토큰까지 출력 한도에 넣어 세는 모델인가 (한도를 빠듯하게 주면 빈 답이 온다) */
+    fun isReasoning(p: Provider, model: String): Boolean {
+        val m = model.trim().lowercase()
+        return when (p.id) {
+            "openai" -> rejectsTemperature(p, m)
+            "anthropic" -> Regex("claude-(opus|sonnet|haiku|fable|mythos)-[5-9]").containsMatchIn(m)
+            else -> m.contains("gpt-oss") || m.contains("deepseek-r1") || m.contains("reasoner") || m.contains("thinking") || m.contains("magistral")
+        }
+    }
+
+    /** 1.0.52 — 실제로 보낼 출력 한도: 생각하는 모델에는 생각할 몫을 더 얹는다 */
+    fun outputTokens(p: Provider, model: String, req: LlmRequest, cap: Int): Int {
+        val room = if (!isReasoning(p, model)) 0 else if (req.fast) 2_000 else 12_000
+        return (req.maxTokens + room).coerceIn(64, cap)
+    }
+
+    /** 출력 토큰 한도를 담는 매개변수 이름 */
+    fun tokenParam(p: Provider): String = if (p.id == "openai") "max_completion_tokens" else "max_tokens"
+
+    /** OpenAI 추론 모델(GPT-5 이후 · o 시리즈)은 temperature 를 받지 않는다 → 처음부터 빼서 헛된 왕복을 없앤다 */
+    fun rejectsTemperature(p: Provider, model: String): Boolean =
+        // Claude 4.7 이후(5.x 포함)도 temperature 를 거부한다
+        p.id == "anthropic" || p.id == "openai" && Regex("^(gpt-([5-9]|\\d{2})|o\\d)").containsMatchIn(model.trim().lowercase())
+
+    /**
+     * 1.0.52 — 400 오류 문구를 보고 문제 되는 설정 **하나만** 뺀 다음 형식을 고른다. 모르는 문구면 null (순서대로 내려간다).
+     * 예전에는 temperature 하나 때문에 JSON·system 까지 다 포기하고 왕복을 5번 했다.
+     */
+    fun repairFor(v: Variant, message: String, hasImages: Boolean): Variant? {
+        val m = message.lowercase()
+        return when {
+            !v.noTemperature && m.contains("temperature") -> v.copy(noTemperature = true)
+            v.reasoning && m.contains("reasoning") -> v.copy(reasoning = false)
+            v.json && (m.contains("response_format") || m.contains("json_object") || m.contains("json mode")) -> v.copy(json = false)
+            (m.contains("max_tokens") || m.contains("max_completion_tokens") || m.contains("maximum tokens") || m.contains("output tokens")) ->
+                when {
+                    v.tokenCap > 8192 -> v.copy(tokenCap = 8192)
+                    v.tokenCap > 2048 -> v.copy(tokenCap = 2048)
+                    else -> null
+                }
+            hasImages && !v.dropImages && (m.contains("image") || m.contains("multimodal") || m.contains("vision")) -> v.copy(dropImages = true)
+            !v.mergeSystem && (m.contains("system role") || m.contains("system message") || m.contains("developer instruction")) -> v.copy(mergeSystem = true)
+            else -> null
+        }
+    }
+
+    /** 형식 거부(400)면 [repairFor] → 정해진 단계 순으로 낮춰 가며 보낸다 */
+    private suspend fun attemptVariants(
+        p: Provider, model: String, req: LlmRequest, canRetry: () -> Boolean, send: suspend (Variant) -> String,
+    ): String {
+        val all = variantsFor(p, model, req)
+        val memoKey = "${p.id}/$model|${req.fast}|${req.json}|img=${req.imagesJpegB64.isNotEmpty()}"
+        val tried = LinkedHashSet<Variant>()
+        var v: Variant? = memo[memoKey] ?: all.first()
+        var last: LlmException? = null
+        while (v != null && tried.size < MAX_VARIANT_TRIES) {
+            val cur = v
+            tried += cur
+            try {
+                val out = send(cur)
+                memo[memoKey] = cur
+                return out
+            } catch (e: LlmException) {
+                val m = e.message.orEmpty().lowercase()
+                val paramProblem = e.type == ErrType.BAD_REQUEST ||
+                    (e.type == ErrType.NOT_FOUND && PARAM_HINTS.any { m.contains(it) })
+                if (!paramProblem || !canRetry()) throw e
+                last = e
+                v = repairFor(cur, m, req.imagesJpegB64.isNotEmpty())?.takeIf { it !in tried }
+                    ?: all.firstOrNull { it !in tried && all.indexOf(it) > all.indexOf(cur) }
+            }
+        }
+        throw last ?: LlmException(ErrType.BAD_REQUEST, "요청 형식 오류")
+    }
 
     private val memo = java.util.concurrent.ConcurrentHashMap<String, Variant>()
 
@@ -454,6 +656,7 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
         val lower = model.lowercase()
         return when {
             p.id == "openrouter" -> mapOf("reasoning" to JSONObject().put("effort", "low"))
+            p.id == "openai" && isReasoning(p, model) -> mapOf("reasoning_effort" to "low")
             lower.contains("gpt-oss") -> mapOf("reasoning_effort" to "low")
             p.id == "groq" && lower.contains("qwen3") -> mapOf("reasoning_effort" to "none")
             else -> null
@@ -462,20 +665,21 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
 
     fun variantsFor(p: Provider, model: String, req: LlmRequest): List<Variant> {
         val r = req.fast && reasoningParams(p, model) != null
+        val noTemp = rejectsTemperature(p, model)
         val img = req.imagesJpegB64.isNotEmpty()
         val out = mutableListOf<Variant>()
         // 1) 기본 (json 모드 + 추론 줄이기)
-        out += Variant(req.json, r)
+        out += Variant(req.json, r, noTemperature = noTemp)
         if (img) {
             // 2) 이미지가 원인이라면 json 모드는 유지한 채 이미지만 빼 본다
-            out += Variant(req.json, r, dropImages = true)
+            out += Variant(req.json, r, dropImages = true, noTemperature = noTemp)
         }
         // 3) 추론 줄이기 설정 제거
-        if (r) out += Variant(req.json, false, dropImages = img)
+        if (r) out += Variant(req.json, false, dropImages = img, noTemperature = noTemp)
         // 4) json(response_format) 모드 끔
-        out += Variant(false, false, dropImages = img)
+        out += Variant(false, false, dropImages = img, noTemperature = noTemp)
         // 5) system 메시지 거부 대응: user 앞에 합침
-        out += Variant(false, false, mergeSystem = true, dropImages = img)
+        out += Variant(false, false, mergeSystem = true, dropImages = img, noTemperature = noTemp)
         // 6) temperature 거부 대응: 생략
         out += Variant(false, false, mergeSystem = true, dropImages = img, noTemperature = true)
         // 7) 1.0.25 — 큰 max_tokens(8192)를 거부하는 모델 대응: 2048 로 낮춰 다시 보낸다
@@ -488,126 +692,10 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
         if (p.needsKey && key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "${p.name} API 키가 없습니다")
         val modelId = model.trim()
         if (modelId.isEmpty()) throw LlmException(ErrType.BAD_REQUEST, "모델 이름이 비어 있음")
-        val all = variantsFor(p, modelId, req)
-        val memoKey = "${p.id}/$modelId|${req.fast}|${req.json}|img=${req.imagesJpegB64.isNotEmpty()}"
-        val start = memo[memoKey]?.let { all.indexOf(it) }?.takeIf { it >= 0 } ?: 0
-        var last: LlmException? = null
-        for (i in start until all.size) {
-            val v = all[i]
-            try {
-                val out = call(p, key, modelId, req, v)
-                memo[memoKey] = v
-                return out
-            } catch (e: LlmException) {
-                val m = e.message.orEmpty().lowercase()
-                val paramProblem = e.type == ErrType.BAD_REQUEST ||
-                    (e.type == ErrType.NOT_FOUND && (m.contains("response_format") || m.contains("parameter") || m.contains("json") || m.contains("reasoning")))
-                if (!paramProblem) throw e
-                last = e
-            }
-        }
-        throw last ?: LlmException(ErrType.BAD_REQUEST, "요청 형식 오류")
+        return attemptVariants(p, modelId, req, canRetry = { true }) { v -> call(p, key, modelId, req, v) }
     }
 
-    private suspend fun call(p: Provider, key: String?, model: String, req: LlmRequest, v: Variant): String {
-        val json = v.json
-        val sys = req.system.trim()
-        val merged = v.mergeSystem || sys.isEmpty()
-        val userText = if (merged && sys.isNotEmpty()) sys + "\n\n" + req.user else req.user
-        val images = if (v.dropImages) emptyList() else req.imagesJpegB64
-        val messages = JSONArray()
-        if (!merged) messages.put(JSONObject().put("role", "system").put("content", sys))
-        if (images.isEmpty()) {
-            messages.put(JSONObject().put("role", "user").put("content", userText))
-        } else {
-            val content = JSONArray().put(JSONObject().put("type", "text").put("text", userText))
-            images.forEach {
-                content.put(
-                    JSONObject().put("type", "image_url")
-                        .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$it"))
-                )
-            }
-            messages.put(JSONObject().put("role", "user").put("content", content))
-        }
-        val body = JSONObject()
-            .put("model", model)
-            .put("messages", messages)
-            // 1.0.25 — 조사·설명 응답이 잘리지 않게 8192 까지 허용한다. 이 값을 거부하는 모델은 smallTokens 단계(2048)로 내려간다
-            // 1.0.49 — 16,384 까지 허용해 긴 답변(글쓰기·학습·코딩)이 중간에 잘리지 않게 한다
-            .put("max_tokens", if (v.smallTokens) req.maxTokens.coerceIn(64, 2048) else req.maxTokens.coerceIn(64, 16384))
-        if (!v.noTemperature) body.put("temperature", req.temperature.coerceIn(0.0, 1.0))
-        if (json) body.put("response_format", JSONObject().put("type", "json_object"))
-        if (v.reasoning) reasoningParams(p, model)?.forEach { (k, value) -> body.put(k, value) }
-
-        val rb = Request.Builder()
-            .url("${p.baseUrl.trim().trimEnd('/')}/chat/completions")
-            .post(body.toString().toRequestBody(JSON_TYPE))
-        if (!key.isNullOrBlank()) rb.header("Authorization", "Bearer ${key.trim()}")
-        // 빈 이름·빈 값 헤더는 OkHttp 가 예외를 내므로 걸러 낸다
-        p.extraHeaders.forEach { (hk, hv) -> if (hk.isNotBlank() && hv.isNotBlank()) rb.header(hk.trim(), hv.trim()) }
-
-        val resp = try {
-            http.newCall(rb.build()).await()
-        } catch (e: IOException) {
-            throw LlmException(ErrType.NETWORK, "네트워크 오류: ${e.message}")
-        }
-        resp.use {
-            val text = it.body?.string().orEmpty()
-            if (!it.isSuccessful) throw classifyError(it.code, text, it.header("Retry-After"))
-            val o = try { JSONObject(text) } catch (e: Exception) {
-                throw LlmException(ErrType.EMPTY, "응답을 해석할 수 없음: ${text.take(200)}")
-            }
-            // OpenRouter 는 200 응답 안에 error 를 넣어 보내기도 한다
-            o.optJSONObject("error")?.let { err ->
-                throw classifyError(err.optInt("code", 500), o.toString(), null)
-            }
-            val choice = o.optJSONArray("choices")?.optJSONObject(0)
-                ?: throw LlmException(ErrType.EMPTY, "응답에 choices 가 없음")
-            val msg = choice.optJSONObject("message") ?: JSONObject()
-            val content = when (val c = msg.opt("content")) {
-                is String -> c
-                is JSONArray -> (0 until c.length()).joinToString("") { i -> c.optJSONObject(i)?.optString("text").orEmpty() }
-                else -> ""
-            }
-            val out = cleanModelText(content)
-            if (out.isBlank()) throw LlmException(ErrType.EMPTY, "모델 응답이 비어 있음 (finish_reason=${choice.optString("finish_reason")})")
-            return out
-        }
-    }
-
-    /**
-     * 1.0.47 — OpenAI 호환 SSE 스트리밍 (`stream: true`).
-     * Groq·Cerebras·OpenAI·OpenRouter·Mistral·Anthropic 호환 주소 모두 이 경로로 1500타 수준 실시간 출력을 한다.
-     */
-    override suspend fun stream(p: Provider, key: String?, model: String, req: LlmRequest, onDelta: suspend (String) -> Unit): String {
-        if (p.needsKey && key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "${p.name} API 키가 없습니다")
-        val modelId = model.trim()
-        if (modelId.isEmpty()) throw LlmException(ErrType.BAD_REQUEST, "모델 이름이 비어 있음")
-        val all = variantsFor(p, modelId, req)
-        val memoKey = "${p.id}/$modelId|${req.fast}|${req.json}|img=${req.imagesJpegB64.isNotEmpty()}"
-        val start = memo[memoKey]?.let { all.indexOf(it) }?.takeIf { it >= 0 } ?: 0
-        var last: LlmException? = null
-        for (i in start until all.size) {
-            val v = all[i]
-            var emitted = false
-            try {
-                val out = callStream(p, key, modelId, req, v) { d -> emitted = true; onDelta(d) }
-                memo[memoKey] = v
-                return out
-            } catch (e: LlmException) {
-                val m = e.message.orEmpty().lowercase()
-                val paramProblem = e.type == ErrType.BAD_REQUEST ||
-                    (e.type == ErrType.NOT_FOUND && (m.contains("response_format") || m.contains("parameter") || m.contains("json") || m.contains("reasoning") || m.contains("stream")))
-                if (!paramProblem || emitted) throw e
-                last = e
-            }
-        }
-        throw last ?: LlmException(ErrType.BAD_REQUEST, "요청 형식 오류")
-    }
-
-    private suspend fun callStream(
-        p: Provider, key: String?, model: String, req: LlmRequest, v: Variant, onDelta: suspend (String) -> Unit,
-    ): String = withContext(Dispatchers.IO) {
+    private fun requestFor(p: Provider, key: String?, model: String, req: LlmRequest, v: Variant, stream: Boolean): Request {
         val sys = req.system.trim()
         val merged = v.mergeSystem || sys.isEmpty()
         val userText = if (merged && sys.isNotEmpty()) sys + "\n\n" + req.user else req.user
@@ -623,51 +711,69 @@ class OpenAiClient(private val http: OkHttpClient) : LlmClient {
             }
             messages.put(JSONObject().put("role", "user").put("content", content))
         }
-        val body = JSONObject()
-            .put("model", model)
-            .put("messages", messages)
-            .put("stream", true)
-            // 1.0.49 — 스트리밍도 16,384 까지 허용해 긴 답변이 토큰 한도로 중간에 끊기지 않게 한다
-            .put("max_tokens", if (v.smallTokens) req.maxTokens.coerceIn(64, 2048) else req.maxTokens.coerceIn(64, 16384))
+        val cap = if (v.smallTokens) minOf(v.tokenCap, 2048) else v.tokenCap
+        val body = JSONObject().put("model", model).put("messages", messages)
+            // 1.0.52 — OpenAI 직접 연결은 max_tokens 를 거부하는 모델(GPT-5 이후·o 시리즈)이 있어 새 이름으로 보낸다
+            .put(tokenParam(p), outputTokens(p, model, req, cap))
+        if (stream) body.put("stream", true)
         if (!v.noTemperature) body.put("temperature", req.temperature.coerceIn(0.0, 1.0))
         if (v.json) body.put("response_format", JSONObject().put("type", "json_object"))
         if (v.reasoning) reasoningParams(p, model)?.forEach { (k, value) -> body.put(k, value) }
         val rb = Request.Builder()
             .url("${p.baseUrl.trim().trimEnd('/')}/chat/completions")
-            .header("Accept", "text/event-stream")
             .post(body.toString().toRequestBody(JSON_TYPE))
+        if (stream) rb.header("Accept", "text/event-stream")
         if (!key.isNullOrBlank()) rb.header("Authorization", "Bearer ${key.trim()}")
+        // 빈 이름·빈 값 헤더는 OkHttp 가 예외를 내므로 걸러 낸다
         p.extraHeaders.forEach { (hk, hv) -> if (hk.isNotBlank() && hv.isNotBlank()) rb.header(hk.trim(), hv.trim()) }
-        val call = http.newCall(rb.build())
-        currentCoroutineContext().job.invokeOnCompletion { runCatching { call.cancel() } }
-        val resp = try {
-            call.execute()
-        } catch (e: IOException) {
-            throw LlmException(ErrType.NETWORK, "네트워크 오류: ${e.message}")
+        return rb.build()
+    }
+
+    private suspend fun call(p: Provider, key: String?, model: String, req: LlmRequest, v: Variant): String {
+        val text = http.newCall(requestFor(p, key, model, req, v, stream = false)).useCancellable { r ->
+            val t = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw classifyError(r.code, t, r.header("Retry-After"))
+            t
         }
-        resp.use { r ->
-            if (!r.isSuccessful) {
-                val text = r.body?.string().orEmpty()
-                throw classifyError(r.code, text, r.header("Retry-After"))
-            }
-            val source = r.body?.source() ?: throw LlmException(ErrType.EMPTY, "응답 스트림이 비어 있음")
-            val sb = StringBuilder()
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val line = source.readUtf8Line() ?: break
-                val data = SseStream.dataOf(line) ?: continue
-                if (data == SseStream.DONE) break
-                SseStream.errorOf(data)?.let { throw classifyError(500, data, null) }
-                val delta = SseStream.openAiDelta(data)
-                if (delta.isNotEmpty()) {
-                    sb.append(delta)
-                    onDelta(delta)
-                }
-            }
-            val out = cleanModelText(sb.toString())
-            if (out.isBlank()) throw LlmException(ErrType.EMPTY, "모델 스트림 응답이 비어 있음")
-            out
+        val o = try { JSONObject(text) } catch (e: Exception) {
+            throw LlmException(ErrType.EMPTY, "응답을 해석할 수 없음: ${text.take(200)}")
         }
+        // OpenRouter 는 200 응답 안에 error 를 넣어 보내기도 한다
+        o.optJSONObject("error")?.let { err -> throw classifyError(err.optInt("code", 500), o.toString(), null) }
+        val choice = o.optJSONArray("choices")?.optJSONObject(0)
+            ?: throw LlmException(ErrType.EMPTY, "응답에 choices 가 없음")
+        val msg = choice.optJSONObject("message") ?: JSONObject()
+        val content = when (val c = msg.opt("content")) {
+            is String -> c
+            is JSONArray -> (0 until c.length()).joinToString("") { i -> c.optJSONObject(i)?.optString("text").orEmpty() }
+            else -> ""
+        }
+        val finish = if (choice.isNull("finish_reason")) "" else choice.optString("finish_reason")
+        val out = finalText(content, req, finish)
+        if (out.isBlank()) throw LlmException(ErrType.EMPTY, "모델 응답이 비어 있음 (finish_reason=$finish)")
+        req.onFinish?.invoke(finish)
+        return out
+    }
+
+    /**
+     * 1.0.47 — OpenAI 호환 SSE 스트리밍 (`stream: true`).
+     * Groq·Cerebras·OpenAI·OpenRouter·Mistral·Anthropic 호환 주소 모두 이 경로로 1500타 수준 실시간 출력을 한다.
+     */
+    override suspend fun stream(p: Provider, key: String?, model: String, req: LlmRequest, onDelta: suspend (String) -> Unit): String {
+        if (p.needsKey && key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "${p.name} API 키가 없습니다")
+        val modelId = model.trim()
+        if (modelId.isEmpty()) throw LlmException(ErrType.BAD_REQUEST, "모델 이름이 비어 있음")
+        var emitted = false
+        // 조각을 이미 보냈으면 다른 형식으로 다시 보내 중복 출력하지 않는다
+        return attemptVariants(p, modelId, req, canRetry = { !emitted }) { v ->
+            callStream(p, key, modelId, req, v) { d -> emitted = true; onDelta(d) }
+        }
+    }
+
+    private suspend fun callStream(
+        p: Provider, key: String?, model: String, req: LlmRequest, v: Variant, onDelta: suspend (String) -> Unit,
+    ): String = http.newCall(requestFor(p, key, model, req, v, stream = true)).useCancellable { r ->
+        readSse(r, req, "모델", onDelta) { data -> SseStream.openAiDelta(data) }
     }
 
     override suspend fun listModels(p: Provider, key: String?): List<ModelInfo> {

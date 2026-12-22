@@ -1,0 +1,87 @@
+package com.nexus.agent.ai
+
+/**
+ * 1.0.52 — 한 마디를 **대화 / 태블릿 조작 / 애매함** 으로 가르는 첫 관문 (순수 로직 · 0ms).
+ *
+ * 예전에는 "정리해줘"·"다시"·"다음"·"만들" 같은 흔한 말이 하나만 있어도 화면을 읽고 단계별로 움직이는 느린 작업 경로로 갔다.
+ * 확실한 것은 여기서 바로 정하고, [Gate.UNSURE] 만 가장 빠른 AI 에게 한 글자로 물어본다.
+ */
+object IntentGate {
+
+    enum class Gate { CHAT, DEVICE, UNSURE }
+
+    /** 기기·앱·화면을 가리키는 말 */
+    private val deviceNouns = listOf(
+        "화면", "어플", "설정", "태블릿", "휴대폰", "핸드폰", "알람", "타이머", "캘린더", "리마인더", "파일", "폴더", "다운로드", "사진첩", "갤러리",
+        "스크린샷", "캡처", "배터리", "와이파이", "블루투스", "볼륨", "소리", "밝기", "잠금", "버튼", "아이콘", "알림창", "홈으로", "홈 화면",
+        "유튜브", "크롬", "네이버", "카톡", "카카오톡", "인스타", "넷플릭스", "멜론", "스포티파이", "지도", "문자", "메시지", "메모장", "삼성 노트", "삼성노트",
+        "댓글", "영상", "동영상", "노래", "음악", "브라우저", "탭", "창", "계정", "로그인", "장바구니", "연락처", "카메라", "일정",
+    )
+
+    /** 화면·기기 말고는 쓸 일이 거의 없는 조작 동사 */
+    private val hardVerbs = Regex(
+        "눌러|누르고|클릭|탭해|터치해|스크롤|스와이프|드래그|캡처해|캡쳐해|스크린샷 ?찍|뒤로 ?가|홈으로 ?가|화면 ?(?:꺼|켜|내려|올려|봐)|" +
+            "(?:볼륨|소리|밝기) ?(?:좀 ?)?(?:올려|내려|키워|줄여|높여|낮춰|바꿔|꺼)|(?:와이파이|블루투스|비행기 ?모드|손전등) ?(?:좀 ?)?(?:켜|꺼)"
+    )
+
+    /** 명령으로 끝나는 말 (기기를 가리키는 말과 함께일 때만 조작으로 본다) */
+    private val commandEnd = Regex(
+        "(?:열어|켜|꺼|틀어|재생해|멈춰|보내|전송해|삭제해|지워|설치해|저장해|옮겨|등록해|추가해|맞춰|취소해|주문해|예약해|올려|내려|들어가|접속해|띄워|실행해|" +
+            "바꿔|찾아|검색해|확인해|정리해|만들어|봐|읽어|써|적어|입력해|복사해|붙여넣어|다운받아|공유해)(?: ?(?:줘|주세요|줄래|줘요|봐|봐줘|놔|라|놔줘))?\\s*[.!~]*$"
+    )
+
+    /** 묻거나 설명·글을 바라는 말 — 답만 하면 된다 */
+    private val answerEnd = Regex(
+        "(?:뭐야|뭐지|뭔가요|뭐예요|무엇|왜|이유|어떻게|어떤|얼마나|누구|언제|어디|차이|의미|뜻|방법|할까|일까|좋을까|인가요|인가|나요|까요|을까|ㄹ까|은\\?|는\\?|\\?)|" +
+            "(?:설명|추천|번역|요약|비교|계산|조언|해석|풀이|상담|칭찬|위로|응원|농담|얘기|이야기|알려|말해|가르쳐|골라|정해|지어|생각해)(?:해|하)? ?(?:줘|주세요|줄래|봐|봐줘|주라)?\\s*[.!~]*$"
+    )
+    private val hardChat = Regex("설명해|추천해|번역해|요약해|뜻이|의미가|차이가|차이점|조언|농담|어떻게 생각|왜 그|무슨 뜻")
+    private val urlOrPath = Regex("https?://|www\\.|[A-Za-z]:\\\\|\\.(?:apk|pdf|docx?|xlsx?|pptx?|zip)\\b", RegexOption.IGNORE_CASE)
+    private val sequence = Regex("(?:열어서|들어가서|켜서|눌러서|찾아서|검색해서|가서).*(?:줘|해|봐|놔)")
+
+    fun decide(text: String): Gate {
+        val t = text.trim().lowercase()
+        if (t.isEmpty()) return Gate.CHAT
+        if (urlOrPath.containsMatchIn(t)) return Gate.DEVICE
+        val asks = answerEnd.containsMatchIn(t)
+        val noun = deviceNouns.any { t.contains(it) }
+        val command = commandEnd.containsMatchIn(t)
+        // "버튼을 누르면 왜 안 돼?" 처럼 묻는 말은 조작 단어가 있어도 명령이 아니다
+        if (hardVerbs.containsMatchIn(t)) return if (asks && !command) Gate.UNSURE else Gate.DEVICE
+        if (sequence.containsMatchIn(t) && noun) return Gate.DEVICE
+        if (noun && command) return if (hardChat.containsMatchIn(t)) Gate.UNSURE else Gate.DEVICE
+        if (noun) return if (asks) (if (t.contains("일정") || t.contains("배터리") || t.contains("파일")) Gate.UNSURE else Gate.CHAT) else Gate.UNSURE
+        // 기기를 가리키는 말이 없다: 묻거나 글을 바라면 대화, 짧은 조작 말만 있으면 애매함
+        if (asks) return Gate.CHAT
+        if (Regex("^(?:앱|이거|그거|저거|여기|거기|다음|이전|멈춰|다시|찾아|확인|지워|꺼|켜|열어)").containsMatchIn(t) && t.length <= 14) return Gate.UNSURE
+        if (Regex("(?:열어|켜|꺼|틀어|재생|설치|보내|전송|삭제|저장)").containsMatchIn(t)) return Gate.UNSURE
+        return Gate.CHAT
+    }
+
+    /** 분류 AI 가 제때 답하지 못했을 때의 결정 */
+    fun fallback(text: String): Gate {
+        val t = text.trim().lowercase()
+        return if (commandEnd.containsMatchIn(t) || deviceNouns.any { t.contains(it) } && !answerEnd.containsMatchIn(t)) Gate.DEVICE else Gate.CHAT
+    }
+
+    /** 출처를 모아 보고서를 써야 하는 요청인가. "비교"·"자세히"·"원인" 만으로는 느린 심층 조사로 보내지 않는다 */
+    fun wantsResearch(text: String): Boolean {
+        val t = text.lowercase()
+        return listOf(
+            "조사", "리서치", "research", "논문", "문헌", "선행연구", "선행 연구", "출처", "참고문헌", "근거 자료", "자료 찾", "자료를 찾", "자료 모", "심층",
+            "통계 자료", "시장 현황", "시장 분석", "동향", "보고서 형식", "학술", "교차 검증",
+        ).any { t.contains(it) }
+    }
+
+    const val CLASSIFY_LIMIT_MS = 1_200L
+
+    fun classifierSystem(): String =
+        "You route requests for an Android tablet assistant. Reply with exactly ONE letter.\n" +
+            "D = the user wants the tablet or an app operated (open, tap, play, send, change a setting, find a file, alarm, calendar).\n" +
+            "S = needs fresh facts from the web.\nC = code, app, game or web page must be built or fixed.\nW = a piece of writing must be produced.\n" +
+            "T = everything else: talk, questions, explanations, advice, translation, calculation.\nNo other text."
+
+    /** 분류 AI 의 답 한 글자. 알 수 없으면 null */
+    fun parseLetter(reply: String): Char? =
+        reply.trim().uppercase().firstOrNull { it.isLetter() }?.takeIf { it in "DSCWT" && reply.trim().length <= 12 }
+}

@@ -219,7 +219,7 @@ class CoreLogicTest {
         // Groq: Whisper·Guard 같은 비채팅 모델은 뺀다
         val groq = presets.first { it.id == "groq" }.defaultModels.map { it.id.lowercase() }
         assertTrue(groq.none { it.contains("whisper") || it.contains("guard") })
-        assertTrue(groq.size >= 15)
+        assertTrue(groq.size >= 5) // 1.0.52 — 서비스가 끝난 모델은 목록에서 뺐다
         // NVIDIA NIM 20종 이상, Z.ai·Claude·GPT 계열 포함
         assertTrue(presets.first { it.id == "nvidia" }.defaultModels.size >= 20)
         assertTrue(presets.first { it.id == "zai" }.defaultModels.any { it.id.startsWith("glm-4.7") })

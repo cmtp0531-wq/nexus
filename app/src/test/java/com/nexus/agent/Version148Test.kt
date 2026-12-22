@@ -589,7 +589,7 @@ class Version148Test {
     // ─────────── 8. 스트리밍 첫 토큰 헤지 (3초·FAST 2.5초 안에 첫 글자가 없으면 병렬 경주) ───────────
 
     @Test fun modelRouterStreamHedgesWhenFirstTokenIsSlow() {
-        assertEquals(2_500L, com.nexus.agent.ai.FastChatRoute.streamFirstTokenHedgeFor(com.nexus.agent.ai.TaskDomain.FAST))
+        assertEquals(1_500L, com.nexus.agent.ai.FastChatRoute.streamFirstTokenHedgeFor(com.nexus.agent.ai.TaskDomain.FAST))
         assertEquals(3_000L, com.nexus.agent.ai.FastChatRoute.streamFirstTokenHedgeFor(com.nexus.agent.ai.TaskDomain.GENERAL))
         assertEquals(3_000L, com.nexus.agent.ai.FastChatRoute.streamFirstTokenHedgeFor(com.nexus.agent.ai.TaskDomain.CODING))
         assertEquals(3_000L, com.nexus.agent.ai.FastChatRoute.streamFirstTokenHedgeFor(com.nexus.agent.ai.TaskDomain.WRITING))
@@ -598,15 +598,8 @@ class Version148Test {
         val r = src("src/main/java/com/nexus/agent/ai/ModelRouter.kt")
         assertTrue(r.contains("const val STREAM_FIRST_TOKEN_HEDGE_MS = 3_000L"))
         assertTrue(r.contains("fun streamFirstTokenHedgeFor(domain: TaskDomain): Long"))
-        assertTrue(r.contains("private class StreamRun("))
-        assertTrue(r.contains("private sealed interface StreamEvent"))
-        assertTrue(r.contains("private suspend fun streamWithFirstTokenHedge("))
-        assertTrue(r.contains("val firstTokenMs = FastChatRoute.streamFirstTokenHedgeFor(domain)"))
-        assertTrue(r.contains("val ev = withTimeoutOrNull(waitMs) { events.receive() }"))
-        assertTrue(r.contains("events.trySend(StreamEvent.First(run))"))
-        assertTrue(r.contains("에도 함께 물어봅니다"))
-        assertTrue(r.contains("alive.filter { it !== winner }.forEach { stopRun(it) }"))
-        assertTrue(r.contains("suspend fun forwardWinner(run: StreamRun, known: Result<RouterReply>? = null)"))
+        // 1.0.52 — 경주 자체는 순수 로직 StreamRace 로 옮겼다 (동작은 Version152Test 에서 검증)
+        assertTrue(r.contains("StreamRace.run("))
     }
 
     // ─────────── 9. 버전 48 ───────────
@@ -614,8 +607,8 @@ class Version148Test {
     @Test fun versionBumpedTo148() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(51, code)
-        assertTrue(props.contains("versionName=1.0.51"))
+        assertEquals(52, code)
+        assertTrue(props.contains("versionName=1.0.52"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.48"))
         assertTrue(readme.contains("## NOX 1.0.49"))

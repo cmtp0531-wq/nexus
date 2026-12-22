@@ -463,7 +463,7 @@ class Version145Test {
         assertTrue(e.contains("fun deleteFailed(index: Int): Boolean"))
         assertTrue(e.contains("ReadReceipts.markResent(item)"))
         assertTrue(e.contains("if (!OfflineChatPolicy.canResend(localOnly, online)) return false"))
-        assertTrue(e.contains("start(item.text, emptyList(), echoUser = false"))
+        assertTrue(e.contains("start(item.text, failedAttachments.remove(item.id).orEmpty(), echoUser = false"))
         assertTrue(e.contains("fun newLocalChat(): Boolean"))
         assertTrue(e.contains("localOnly = true"))
         assertTrue(e.contains("val localSession = currentSession()?.isLocalOnly == true || currentLocalOnly"))

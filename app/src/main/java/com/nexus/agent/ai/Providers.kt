@@ -117,19 +117,11 @@ object Providers {
                 ModelInfo("gemini-2.5-pro", "Gemini 2.5 Pro", vision = true, context = 1048576),
                 ModelInfo("gemini-2.5-flash", "Gemini 2.5 Flash", vision = true, free = true, context = 1048576),
                 ModelInfo("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", vision = true, free = true, context = 1048576),
-                ModelInfo("gemini-2.0-flash", "Gemini 2.0 Flash", vision = true, free = true, context = 1048576),
-                ModelInfo("gemini-2.0-flash-lite", "Gemini 2.0 Flash-Lite", vision = true, free = true, context = 1048576),
-                ModelInfo("gemini-1.5-pro", "Gemini 1.5 Pro", vision = true, context = 2097152),
-                ModelInfo("gemini-1.5-flash", "Gemini 1.5 Flash", vision = true, context = 1048576),
-                ModelInfo("gemini-1.5-flash-8b", "Gemini 1.5 Flash-8B", vision = true, free = true, context = 1048576),
-                ModelInfo("gemini-3-pro-preview", "Gemini 3 Pro (미리보기)", vision = true, context = 1048576),
                 ModelInfo("gemini-3-flash-preview", "Gemini 3 Flash (미리보기)", vision = true, context = 1048576),
                 ModelInfo("gemini-3.1-pro-preview", "Gemini 3.1 Pro (미리보기)", vision = true, context = 1048576),
                 ModelInfo("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite", vision = true, context = 1048576),
                 ModelInfo("gemini-3.5-flash", "Gemini 3.5 Flash", vision = true, context = 1048576),
-                ModelInfo("gemini-3.8-flash", "Gemini 3.8 Flash", vision = true, context = 1048576),
                 // 1.0.36 — Google 코딩·에이전트 무료 티어 (스마트 모델 배정에서 코딩·에이전트 작업 우선)
-                ModelInfo("gemini-4-hydrogen", "Gemini 4 Hydrogen (코딩·에이전트 무료)", vision = true, free = true, context = 1048576, note = "코딩·에이전트 특화"),
                 ModelInfo("gemma-3-27b-it", "Gemma 3 27B", vision = true, free = true, context = 131072),
                 ModelInfo("gemma-3-12b-it", "Gemma 3 12B", vision = true, free = true, context = 131072),
                 ModelInfo("gemma-3-4b-it", "Gemma 3 4B", vision = true, free = true, context = 131072),
@@ -151,12 +143,10 @@ object Providers {
             defaultModels = listOf(
                 ModelInfo("openrouter/free", "Free Models Router", vision = true, free = true, context = 200000),
                 ModelInfo("scaledown/toolcall-fast:free", "ScaleDown: Toolcall Fast (free)", vision = false, free = true, context = 100000),
-                ModelInfo("~recursive/flint-latest:free", "Recursive: Flint Latest (free)", vision = false, free = true, context = 262144),
                 ModelInfo("recursive/flint-v1.1:free", "Recursive: Flint 1.1 (free)", vision = false, free = true, context = 262144),
                 ModelInfo("scaledown/toolcall:free", "ScaleDown: Toolcall (free)", vision = false, free = true, context = 1000000),
                 ModelInfo("liquid/lfm-3-1.7b:free", "LiquidAI: LFM3-1.7B (free)", vision = false, free = true, context = 262144),
                 ModelInfo("nvidia/nemotron-3.5-super-vl:free", "NVIDIA: Nemotron 3.5 Super VL (free)", vision = true, free = true, context = 1000000),
-                ModelInfo("~z-ai/glm-latest:free", "Z.ai: GLM Latest (free)", vision = false, free = true, context = 1048576),
                 ModelInfo("z-ai/glm-5.3:free", "Z.ai: GLM 5.3 (free)", vision = false, free = true, context = 1048576),
                 ModelInfo("nvidia/nemotron-3.5-lightning:free", "NVIDIA: Nemotron 3.5 Lightning (free)", vision = false, free = true, context = 1000000),
                 ModelInfo("nvidia/nemotron-3-ultra-550b-a55b:free", "NVIDIA: Nemotron 3 Ultra (free)", vision = false, free = true, context = 1000000),
@@ -191,10 +181,8 @@ object Providers {
                 ModelInfo("anthropic/claude-opus-4.5", "Anthropic: Claude Opus 4.5", vision = true, free = false, context = 200000),
                 ModelInfo("anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5", vision = true, free = false, context = 1000000),
                 ModelInfo("google/gemini-4-neon", "Google: Gemini 4 Neon", vision = true, free = false, context = 1048576),
-                ModelInfo("google/gemini-4-hydrogen", "Google: Gemini 4 Hydrogen", vision = true, free = false, context = 1048576),
                 ModelInfo("google/gemini-4-carbon", "Google: Gemini 4 Carbon", vision = true, free = false, context = 1048576),
                 ModelInfo("google/gemini-4-argon", "Google: Gemini 4 Argon", vision = true, free = false, context = 1048576),
-                ModelInfo("google/gemini-3.8-flash", "Google: Gemini 3.8 Flash", vision = true, free = false, context = 1048576),
                 ModelInfo("google/gemini-3.5-flash", "Google: Gemini 3.5 Flash", vision = true, free = false, context = 1048576),
                 ModelInfo("google/gemini-3.1-pro-preview", "Google: Gemini 3.1 Pro Preview", vision = true, free = false, context = 1048576),
                 ModelInfo("google/gemini-2.5-pro-preview", "Google: Gemini 2.5 Pro Preview 06-05", vision = true, free = false, context = 1048576),
@@ -308,17 +296,8 @@ object Providers {
                 ModelInfo("meta-llama/llama-4-maverick-17b-128e-instruct", "Llama 4 Maverick (비전)", vision = true, free = true, context = 131072),
                 ModelInfo("meta-llama/llama-4-scout-17b-16e-instruct", "Llama 4 Scout (비전)", vision = true, free = true, context = 131072),
                 ModelInfo("qwen/qwen3-32b", "Qwen3 32B", free = true, context = 131072),
-                ModelInfo("qwen-qwq-32b", "QwQ 32B", free = true, context = 131072),
-                ModelInfo("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", free = true, context = 131072),
-                ModelInfo("deepseek-r1-distill-qwen-32b", "DeepSeek R1 Distill Qwen 32B", free = true, context = 131072),
-                ModelInfo("moonshotai/kimi-k2-instruct", "Kimi K2 Instruct", free = true, context = 131072),
-                ModelInfo("llama-3.1-70b-versatile", "Llama 3.1 70B Versatile", free = true, context = 131072),
-                ModelInfo("llama3-70b-8192", "Llama 3 70B", free = true, context = 8192),
-                ModelInfo("llama3-8b-8192", "Llama 3 8B", free = true, context = 8192),
-                ModelInfo("gemma2-9b-it", "Gemma 2 9B", free = true, context = 8192),
-                ModelInfo("mistral-saba-24b", "Mistral Saba 24B", free = true, context = 32768),
-                ModelInfo("compound-beta", "Compound Beta (검색·도구)", free = true, context = 131072),
-                ModelInfo("compound-beta-mini", "Compound Beta Mini", free = true, context = 131072),
+                ModelInfo("groq/compound", "Compound (검색·도구)", free = true, context = 131072),
+                ModelInfo("groq/compound-mini", "Compound Mini", free = true, context = 131072),
             ),
         ),
         Provider(
@@ -364,7 +343,6 @@ object Providers {
                 ModelInfo("qwen-3-235b-a22b-instruct-2507", "Qwen3 235B Instruct 2507", free = true, context = 131072),
                 ModelInfo("qwen-3-235b-a22b-thinking-2507", "Qwen3 235B Thinking 2507", free = true, context = 131072),
                 ModelInfo("zai-glm-4.6", "GLM 4.6", free = true, context = 131072),
-                ModelInfo("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", free = true, context = 131072),
             ),
         ),
         Provider(
@@ -442,10 +420,8 @@ object Providers {
                 ModelInfo("gpt-4.1-nano", "GPT-4.1 Nano", vision = true, free = false, context = 1047576),
                 ModelInfo("gpt-4o", "GPT-4o", vision = true, free = false, context = 128000),
                 ModelInfo("gpt-4o-mini", "GPT-4o mini", vision = true, free = false, context = 128000),
-                ModelInfo("chatgpt-4o-latest", "ChatGPT-4o (최신)", vision = true, free = false, context = 128000),
                 ModelInfo("gpt-4-turbo", "GPT-4 Turbo", vision = true, free = false, context = 128000),
                 ModelInfo("o1", "o1", vision = true, free = false, context = 200000),
-                ModelInfo("o1-mini", "o1 mini", free = false, context = 128000),
                 ModelInfo("o1-pro", "o1 Pro", free = false, context = 200000),
                 ModelInfo("o3", "o3", vision = true, free = false, context = 200000),
                 ModelInfo("o3-mini", "o3 mini", free = false, context = 200000),
@@ -462,6 +438,9 @@ object Providers {
             freeNote = "Anthropic 의 OpenAI 호환 주소(/v1/chat/completions)로 연결합니다. Claude 는 유료 API 이며 크레딧을 충전한 키가 필요합니다. " +
                 "긴 문맥과 코드·글쓰기에 강합니다.",
             defaultModels = listOf(
+                ModelInfo("claude-opus-5-6", "Claude Opus 5.6", vision = true, context = 1000000),
+                ModelInfo("claude-sonnet-5-6", "Claude Sonnet 5.6", vision = true, context = 1000000),
+                ModelInfo("claude-fable-5-2", "Claude Fable 5.2", vision = true, context = 1000000),
                 ModelInfo("claude-sonnet-5-5", "Claude Sonnet 5.5", vision = true, context = 1000000),
                 ModelInfo("claude-opus-5-5", "Claude Opus 5.5", vision = true, context = 1000000),
                 ModelInfo("claude-haiku-5-5", "Claude Haiku 5.5", vision = true, context = 1000000),
@@ -470,14 +449,7 @@ object Providers {
                 ModelInfo("claude-opus-4-7", "Claude Opus 4.7", vision = true, context = 1000000),
                 ModelInfo("claude-opus-4-6", "Claude Opus 4.6", vision = true, context = 1000000),
                 ModelInfo("claude-opus-4-5", "Claude Opus 4.5", vision = true, context = 200000),
-                ModelInfo("claude-sonnet-4-5", "Claude Sonnet 4.5", vision = true, context = 1000000),
                 ModelInfo("claude-haiku-4-5", "Claude Haiku 4.5", vision = true, context = 200000),
-                ModelInfo("claude-opus-4-1", "Claude Opus 4.1", vision = true, context = 200000),
-                ModelInfo("claude-opus-4-20250514", "Claude Opus 4", vision = true, context = 200000),
-                ModelInfo("claude-sonnet-4-20250514", "Claude Sonnet 4", vision = true, context = 200000),
-                ModelInfo("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", vision = true, context = 200000),
-                ModelInfo("claude-3-5-sonnet-latest", "Claude 3.5 Sonnet", vision = true, context = 200000),
-                ModelInfo("claude-3-5-haiku-latest", "Claude 3.5 Haiku", vision = true, context = 200000),
             ),
             extraHeaders = mapOf("anthropic-version" to "2023-06-01"),
         ),
@@ -500,8 +472,8 @@ object Providers {
     fun recommendedChain(): List<ChainItem> = listOf(
         ChainItem("gemini", "gemini-flash-latest", vision = true),
         ChainItem("gemini", "gemini-flash-lite-latest", vision = true),
-        // 1.0.36 — 코딩·에이전트 무료 티어 / 코딩 전용( Mistral Codestral )을 기본·추천 프리셋에 넣는다
-        ChainItem("gemini", "gemini-4-hydrogen", vision = true),
+        // 1.0.36 — 코딩·조사에 강한 모델과 코딩 전용(Mistral Codestral)을 기본·추천 프리셋에 넣는다
+        ChainItem("gemini", "gemini-pro-latest", vision = true),
         ChainItem("openrouter", "openrouter/free", vision = true),
         ChainItem("nvidia", "meta/llama-4-maverick-17b-128e-instruct", vision = true),
         ChainItem("groq", "openai/gpt-oss-120b", vision = false),
@@ -511,6 +483,76 @@ object Providers {
         ChainItem("nvidia", "openai/gpt-oss-120b", vision = false),
         ChainItem("groq", "openai/gpt-oss-20b", vision = false),
     )
+
+    /**
+     * 1.0.52 — 서비스가 끝났거나 존재하지 않아 404 를 돌려주는 모델 ID.
+     * 예전 버전이 저장한 체인·모델 목록에 남아 있어도 여기서 걸러 부르지 않는다.
+     */
+    private val RETIRED: Map<String, Set<String>> = mapOf(
+        "gemini" to setOf(
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-1.5-pro",
+            "gemini-1.5-flash",
+            "gemini-1.5-flash-8b",
+            "gemini-3-pro-preview",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
+        ),
+        "openrouter" to setOf(
+            "~recursive/flint-latest:free",
+            "~z-ai/glm-latest:free",
+            "google/gemini-4-hydrogen",
+            "google/gemini-3.8-flash",
+        ),
+        "groq" to setOf(
+            "qwen-qwq-32b",
+            "deepseek-r1-distill-llama-70b",
+            "deepseek-r1-distill-qwen-32b",
+            "llama-3.1-70b-versatile",
+            "llama3-70b-8192",
+            "llama3-8b-8192",
+            "gemma2-9b-it",
+            "mistral-saba-24b",
+            "compound-beta",
+            "compound-beta-mini",
+            "moonshotai/kimi-k2-instruct",
+        ),
+        "cerebras" to setOf(
+            "deepseek-r1-distill-llama-70b",
+        ),
+        "openai" to setOf(
+            "chatgpt-4o-latest",
+            "o1-mini",
+        ),
+        "anthropic" to setOf(
+            "claude-opus-4-1",
+            "claude-sonnet-4-5",
+            "claude-opus-4-20250514",
+            "claude-sonnet-4-20250514",
+            "claude-3-7-sonnet-latest",
+            "claude-3-5-sonnet-latest",
+            "claude-3-5-haiku-latest",
+        ),
+    )
+
+    fun isRetired(providerId: String, modelId: String): Boolean {
+        val id = modelId.trim().removePrefix("models/")
+        // OpenRouter 의 "~…-latest" 는 화면용 별칭이라 API 로 부르면 404 다
+        if (providerId == "openrouter" && id.startsWith("~")) return true
+        return RETIRED[providerId]?.contains(id) == true
+    }
+
+    /** 저장된 체인에서 없어진 모델을 뺀다. 다 빠지면 추천 체인으로 되돌린다 */
+    fun sanitizeChain(chain: List<ChainItem>): List<ChainItem> {
+        val alive = chain.filterNot { isRetired(it.providerId, it.modelId) }
+        if (alive.size == chain.size) return chain
+        val known = alive.map { it.key }.toSet()
+        // 빠진 모델의 제공업체가 체인에서 사라지면 그 제공업체의 추천 모델로 채워 준다
+        val lost = chain.map { it.providerId }.toSet() - alive.map { it.providerId }.toSet()
+        val refill = recommendedChain().filter { it.providerId in lost && it.key !in known }
+        return (alive + refill).ifEmpty { recommendedChain() }
+    }
 
     /** 기본 카탈로그 전체 모델 수 (테스트·안내용) */
     val defaultModelCount: Int get() = presets.sumOf { it.defaultModels.size }

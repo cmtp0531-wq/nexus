@@ -695,7 +695,9 @@ private fun ChatColumn(
                                 allowTyping = idx == chat.lastIndex,
                                 onReply = { onReplyChange(item) },
                                 onReact = { e -> app.agent.toggleReaction(idx, e) },
-                                onResend = if (item.role == Role.USER && item.sendFailed) ({ app.agent.resendFailed(idx) }) else null,
+                                onResend = if (item.role == Role.USER && item.sendFailed) ({
+                                    if (!app.agent.resendFailed(idx) && app.router.isOffline()) android.widget.Toast.makeText(app, OfflineChatPolicy.STILL_OFFLINE, android.widget.Toast.LENGTH_SHORT).show()
+                                }) else null,
                                 onDeleteFailed = if (item.role == Role.USER && item.sendFailed) ({ app.agent.deleteFailed(idx) }) else null,
                             )
                         }
@@ -893,7 +895,23 @@ private fun ChatColumn(
 
         // 1.0.45 — 인터넷이 끊겨 보낸 메시지가 있으면: 오프라인 안내 + [로컬 AI 새 채팅으로 전환]
         val hasFailedSend = chat.any { it.sendFailed }
-        if (hasFailedSend && !localOnly && !state.running) {
+        val netOnline by app.router.online.collectAsState()
+        // 1.0.52 — 다시 연결되면 같은 자리에서 바로 보낼 수 있게 한다
+        if (hasFailedSend && !localOnly && !state.running && netOnline) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel2)
+                    .padding(start = 12.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(OfflineChatPolicy.ONLINE_AGAIN, Modifier.weight(1f), color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Mist)
+                        .bouncyClick { app.agent.resendFailed(chat.indexOfLast { it.sendFailed }) }.padding(horizontal = 11.dp, vertical = 7.dp),
+                ) { Text(OfflineChatPolicy.SEND_AGAIN, color = NexusColors.Bg, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+            }
+        }
+        if (hasFailedSend && !localOnly && !state.running && !netOnline) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel2)
@@ -1387,7 +1405,12 @@ fun Bubble(
                         // 음성이 꺼져 있거나 5초 안에 시작되지 않으면(타임아웃) 기존 빠른 타자(30ms/글자)로 폴백
                         while (typedChars < displaySource.length) {
                             delay(Greetings.REPLY_TYPING_INTERVAL_MS)
-                            typedChars = monotonicTyped(typedChars, typedChars + 1, displaySource.length)
+                            // 1.0.52 — 소리가 5초보다 늦게 나오기 시작하면 그때부터라도 실제 재생 위치를 따라간다 (뒤로 가지는 않는다)
+                            val talking = voiceOn && spk != null && spk.speechStartedAt.value > 0L
+                            val next = if (talking) com.nexus.agent.voice.LiveSpeech.mapSpokenToDisplay(
+                                displaySource, spk!!.spokenChars.value, spk.speechTotalChars.value,
+                            ) else typedChars + 1
+                            typedChars = monotonicTyped(typedChars, next, displaySource.length)
                         }
                     }
                     finishedTyping.add(typingKey)

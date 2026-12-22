@@ -267,7 +267,8 @@ class LocalModelStore(context: Context) {
                 id = "gemma-4-e2b",
                 label = "Gemma 4 E2B IT (litertlm)",
                 fileName = "gemma-4-E2B-it.litertlm",
-                url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+                // 1.0.52 — 엔진과 함께 확인한 판으로 고정한다 (main 은 파일이 예고 없이 바뀐다)
+                url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it.litertlm",
                 sizeMb = 2367,
                 note = "추천 · Google 공식 Gemma 4 E2B (Apache-2.0) · 한국어·대화 품질 좋음 · 약 2.3GB · Wi‑Fi 에서 받으세요",
                 recommended = true,

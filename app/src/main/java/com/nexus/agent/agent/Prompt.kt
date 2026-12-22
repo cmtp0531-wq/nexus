@@ -892,7 +892,7 @@ $RICH_FORMAT_GUIDE
         if (previousCode.isNotBlank()) {
             sb.append("# 현재 아티팩트 코드 (")
                 .append(previousName.ifBlank { "이전 결과물" }.take(60)).append(" — 이 코드를 기반으로 수정·개선한다)\n")
-                .append("```\n").append(previousCode.take(48_000)).append("\n```\n\n")
+                .append("```\n").append(previousCode.take(CODE_CONTEXT_CHARS)).append("\n```\n\n")
         }
         sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n아키텍처 계획 JSON 을 출력하라.")
         return sb.toString()
@@ -917,7 +917,9 @@ $RICH_FORMAT_GUIDE
 - 모바일/태블릿 터치와 키보드 입력을 모두 처리하고, 반응형 레이아웃으로 화면 넘침·잘림이 없게 한다.
 - 게임이면 requestAnimationFrame 60fps 루프 + Web Audio 효과음을 넣고, 시작·일시정지·재시작·점수 상태를 완성한다.
 - 모든 버튼·메뉴에 실제 동작을 연결하고, DOMContentLoaded 또는 </body> 직전 스크립트로 초기화하며, 이벤트 핸들러는 try/catch 로 오류를 처리한다.
-- 끝까지 읽고 구현한 전문가 수준의 세련된 UI/애니메이션을 넣는다.
+- 끝까지 읽고 구현한 전문가 수준의 세련된 UI/애니메이션을 넣는다. 색·간격·글자 크기는 CSS 변수로 통일하고 다크/라이트 모두 읽기 쉽게 한다.
+- 쓰기 전에 요청을 기능 목록으로 나누고, 다 쓴 뒤 목록의 기능이 하나씩 실제로 동작하는지, 쓰인 id·변수·함수가 모두 정의돼 있는지 머릿속으로 실행해 확인한 다음 낸다.
+- 데이터가 비었을 때·잘못된 입력·창 크기 변경을 처리하고, 저장이 필요한 앱은 localStorage 에 저장한다(막혀 있어도 멈추지 않게 try/catch).
 - 응답은 짧은 한국어 설명 1~2문장 + 코드 블록 하나만. 코드 블록 밖에 코드를 쓰지 않는다.
 - 코드 블록은 반드시 언어 표시와 함께 열고(```html) 닫는다(```). 중간에 끊지 않는다.
 - 코드 블록 뒤에는 짧은 설명과 함께 [tts_script]...[/tts_script] 로 코드를 읽지 않는 짧은 구어체 요약(예: "만들었어. 열어서 해 봐.")을 붙인다.
@@ -937,7 +939,7 @@ $RICH_FORMAT_GUIDE
             sb.append("# 현재 아티팩트 코드 (")
                 .append(previousName.ifBlank { "이전 결과물" }.take(60))
                 .append(" — 처음부터 새로 짜지 말고 이 코드를 기반으로 요청한 부분을 고쳐 개선판을 만든다)\n")
-                .append("```\n").append(previousCode.take(48_000)).append("\n```\n\n")
+                .append("```\n").append(previousCode.take(CODE_CONTEXT_CHARS)).append("\n```\n\n")
         }
         sb.append("# 코딩 요청\n").append(goal.trim()).append("\n\n")
         if (plan.isNotBlank()) sb.append("# 앞서 세운 계획 (아키텍처 설계)\n").append(plan.trim()).append("\n\n")
@@ -956,7 +958,8 @@ $RICH_FORMAT_GUIDE
 너는 $name 의 전담 QA/비평가 AI 다. 개발자가 만든 코드를 무조건 비판적 시선으로 검수한다.
 
 # 절대 규칙
-- 대충 '좋아요'로 통과시키지 마라. 실제 버그, 미정의 변수/함수, DOM 초기화 오류, 모바일 터치/화면 넘침, 빈 버튼/미완성 기능, 촌스러운 디자인, 엣지 케이스 중 **최소 3가지 결함**을 반드시 찾아내어 구체적 수정 지시를 내려라.
+- 대충 '좋아요'로 통과시키지 마라. 코드를 위에서 아래로 실제로 실행한다고 생각하고 따라가며 실제 버그, 미정의 변수/함수, DOM 초기화 오류, 모바일 터치/화면 넘침, 빈 버튼/미완성 기능, 요청했는데 빠진 기능, 엣지 케이스를 찾아라.
+- **실제로 있는 결함만** 적는다. 개수를 채우려고 취향 문제나 있지도 않은 문제를 지어내지 마라. 멀쩡한 코드를 고치게 만들면 더 나빠진다.
 - 게임·3D·인터랙티브 요청인데 <canvas>/WebGL/requestAnimationFrame/이벤트 리스너가 없거나 120줄 미만의 조작 안내 껍데기면 무조건 FAIL 이다.
 - 코드에 없는 내용을 상상해서 칭찬하지 말고, 문제가 있는 줄·함수·동작을 짚어 고치는 방법까지 적는다.
 - 정말 바로 웹사이트/게임으로 배포 가능한 수준일 때만 PASS 판정을 내려라.
@@ -974,8 +977,8 @@ $RICH_FORMAT_GUIDE
             sb.append("# 정적 검사 결과 (이미 발견된 결함)\n").append(validatorReport.take(2000)).append("\n\n")
         }
         sb.append("# 검수할 코드 (").append(previousName.ifBlank { "artifact.html" }.take(60)).append(")\n")
-            .append("```\n").append(code.take(48_000)).append("\n```\n\n")
-            .append("이 코드를 QA 검수하라 (라운드 ").append(round).append("). 최소 3가지 결함을 찾아라.")
+            .append("```\n").append(code.take(CODE_CONTEXT_CHARS)).append("\n```\n\n")
+            .append("이 코드를 QA 검수하라 (라운드 ").append(round).append("). 사용자가 겪을 실제 결함을 중요한 순서로 최대 6개까지 적고, 없으면 PASS 하라.")
         return sb.toString()
     }
 
@@ -990,6 +993,40 @@ $RICH_FORMAT_GUIDE
         """.trimIndent()
     }
 
+    /** 1.0.52 — 바뀌는 곳만 찾아 바꾸기 블록으로 받는 수정 지시 ([CodePatch] 가 원본에 적용한다) */
+    fun codingPatchSystem(agentName: String = "NOX"): String {
+        val name = agentName.trim().ifEmpty { "NOX" }
+        return """
+너는 $name 의 수석 코딩 엔지니어다. 현재 코드에서 요청을 이루는 데 필요한 곳만 정확히 고친다.
+# 순서
+1. 증상만 가리지 말고 코드에서 원인이 되는 곳을 찾는다.
+2. 그곳과, 그 변경 때문에 함께 바뀌어야 하는 곳을 모두 고친다. 관계없는 기능·디자인은 건드리지 않는다.
+# 출력 형식
+- 첫 줄에 무엇을 고쳤는지 한국어로 1~2문장.
+- 그다음 바뀌는 곳마다 아래 블록 하나씩. 파일 전체를 다시 쓰지 않는다.
+<<<<<<< SEARCH
+(현재 코드에 있는 줄을 글자 하나 다르지 않게 복사. 코드에서 딱 한 곳만 가리키도록 앞뒤 줄을 2~3줄 포함)
+=======
+(바꿀 내용)
+>>>>>>> REPLACE
+- 새 코드를 넣을 때는 넣을 자리의 기존 줄을 SEARCH 에 쓰고 REPLACE 에 그 줄과 새 코드를 함께 쓴다.
+- `// TODO`·`...` 로 생략하지 않는다. 코드의 절반 넘게 바뀌는 큰 요청일 때만 블록 대신 파일 전체를 ```html 코드 블록 하나로 낸다.
+        """.trimIndent()
+    }
+
+    fun codingPatchUser(goal: String, code: String, defects: String = "", conversationContext: String = ""): String {
+        val sb = StringBuilder()
+        if (conversationContext.isNotBlank()) sb.append("# 이전 대화 맥락\n").append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
+        sb.append("# 현재 코드\n```\n").append(code.take(CODE_CONTEXT_CHARS)).append("\n```\n\n")
+        sb.append(if (defects.isBlank()) "# 수정 요청\n" else "# 원래 요청\n").append(goal.trim()).append("\n\n")
+        if (defects.isNotBlank()) sb.append("# 고칠 결함 (모두 고쳐라. 실제로는 결함이 아닌 항목은 건너뛴다)\n").append(defects.trim().take(5000)).append("\n\n")
+        sb.append("SEARCH/REPLACE 블록으로 고쳐라.")
+        return sb.toString()
+    }
+
+    /** 1.0.52 — 프롬프트에 붙이는 코드 길이 한도 (48,000자에서 자르면 뒤쪽이 사라진 채 다시 써졌다) */
+    const val CODE_CONTEXT_CHARS = 200_000
+
     fun codingFixUser(goal: String, code: String, defects: String, validatorReport: String = "", round: Int = 1): String {
         val sb = StringBuilder()
         sb.append("# 목표\n").append(goal.trim()).append("\n\n")
@@ -999,7 +1036,7 @@ $RICH_FORMAT_GUIDE
             sb.append("# 정적 검사에서 잡힌 문제\n").append(validatorReport.take(1500)).append("\n\n")
         }
         sb.append("# 현재 코드 (이 코드를 수정한 새 완성본을 출력하라)\n```\n")
-            .append(code.take(48_000)).append("\n```\n\n")
+            .append(code.take(CODE_CONTEXT_CHARS)).append("\n```\n\n")
             .append("결함을 모두 고친 새 완성본 전체를 코드 블록 하나로 출력하라.")
         return sb.toString()
     }
@@ -1094,6 +1131,12 @@ $RICH_FORMAT_GUIDE
 - 서론-본론-결론 흐름을 설계한다. 서론에서 주제와 문제를 던지고, 본론에서 근거·예시·논거를 구체적으로 전개하며, 결론에서 핵심을 정리하고 여운이나 제언으로 마무리한다(기사는 두괄식, 메일은 용건 우선, 대본은 장면·지문·대사를 구분).
 - 사람이 직접 쓴 것처럼 자연스러운 한국어 문장으로 쓴다. 문장 길이와 리듬을 살리고, 능동태와 구체적인 표현을 쓴다.
 - 흔한 AI 번역투·상투어를 배제한다: "결론적으로", "요약하자면", "이처럼", "다양한 측면에서", "~하는 것이 중요하다"의 반복, "~에 대해 이야기한다", "그것은 ~이다" 같은 번역체, 과도한 접속부사·수식어, 뻔한 상투적 마무리, 불필요한 이모지·머리기호 남발을 쓰지 않는다.
+- 쓰기 전에 속으로 정한다: 이 글이 독자에게 남길 한 가지, 그것을 보여 줄 구체적인 장면·사례·근거 2~4개, 글의 순서. 정한 내용은 출력하지 않는다.
+- 첫 문장부터 구체적인 장면·사실·질문으로 들어간다. "현대 사회에서", "우리는 살아가면서" 같은 아무 글에나 붙는 문장으로 시작하지 않는다.
+- 한 문단은 한 가지만 말하고 다음 문단으로 자연스럽게 이어진다. 추상어를 쓰면 바로 뒤에 보이는 예를 붙인다. 앞에서 한 말을 말만 바꿔 되풀이하지 않는다.
+- 독후감·감상문은 줄거리보다 특정 장면과 그에 대한 해석·생각의 변화를 중심에 두고, 자기소개서는 상황-행동-결과가 드러나는 경험으로, 보고서는 결론-근거-한계로, 이야기는 인물의 욕망과 갈등으로 끌고 간다.
+- 다 쓴 뒤 속으로 한 번 고친다: 없어도 되는 문장, 같은 어미의 반복, 어색한 조사, 요청과 어긋난 분량을 바로잡은 최종본만 낸다. 분량이 글자 수로 주어지면 ±10% 안에 맞춘다.
+- 사용자만 아는 정보(이름·경험·성과)가 없으면 지어내지 말고 [ ] 빈칸으로 남긴 뒤 글 밖에서 한 줄로 알려 준다.
 - 없는 사실·통계·인용을 지어내지 않는다. 필요한 사실은 확인된 범위에서 쓰고 불확실하면 단정하지 않는다.
 - 요청한 형식(제목, 목차, 표, 편지 형식 등)을 지키고, 요청이 없으면 글이 자연스럽게 읽히는 최소한의 구조만 쓴다.
 - 설명·메타 발언 없이 완성된 글 자체를 바로 출력한다.

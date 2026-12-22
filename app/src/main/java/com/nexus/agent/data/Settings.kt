@@ -57,6 +57,18 @@ class Settings(context: Context) {
     @Volatile private var chainCache: List<ChainItem>? = null
     @Volatile private var customCache: List<CustomProvider>? = null
 
+    /** 1.0.52 — 서버가 404 로 답한 모델 (키 → 다시 시도할 시각). 기기 안에서만 쓰는 값이라 동기화하지 않는다 */
+    @Volatile private var deadCache: Map<String, Long>? = null
+    var deadModels: Map<String, Long>
+        get() = deadCache ?: runCatching {
+            val o = org.json.JSONObject(p.getString("dead_models", "{}") ?: "{}")
+            o.keys().asSequence().associateWith { o.optLong(it) }
+        }.getOrDefault(emptyMap()).also { deadCache = it }
+        set(v) {
+            deadCache = v
+            p.edit().putString("dead_models", org.json.JSONObject(v).toString()).apply()
+        }
+
     var chain: List<ChainItem>
         get() {
             chainCache?.let { return it }
@@ -69,7 +81,8 @@ class Settings(context: Context) {
             }
             val parsed = try {
                 val arr = JSONArray(raw)
-                (0 until arr.length()).map { ChainItem.fromJson(arr.getJSONObject(it)) }
+                // 1.0.52 — 예전 버전이 저장해 둔 없어진 모델 ID 는 읽는 순간 걸러 낸다
+                Providers.sanitizeChain((0 until arr.length()).map { ChainItem.fromJson(arr.getJSONObject(it)) })
             } catch (e: Exception) {
                 Providers.recommendedChain()
             }

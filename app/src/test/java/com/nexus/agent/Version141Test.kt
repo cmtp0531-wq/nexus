@@ -223,7 +223,7 @@ class Version141Test {
         assertTrue(r.contains("NET_CAPABILITY_INTERNET"))
         assertTrue(r.contains("fun localOnDeviceItem(): ChainItem?"))
         assertTrue(r.contains("fun hasOfflineModel(): Boolean"))
-        assertTrue(r.contains("ModelRoutePlanner.forNetwork(byIntent, online, localItem, baseUrlOf)"))
+        assertTrue(r.contains("ModelRoutePlanner.forNetwork(quickFirst, online, localItem, baseUrlOf)"))
         assertTrue(plannerSrc().contains("object ModelRoutePlanner"))
         assertTrue(plannerSrc().contains("object OfflineChat"))
 
@@ -262,7 +262,7 @@ class Version141Test {
         // 같은 대화가 이어져도 같은 제공업체만 반복되지 않는다
         assertTrue(picks.take(3).toSet().size >= 3)
 
-        // CODING: 최고점 특화 모델(hydrogen 92 · codestral 86)이 상위 밴드를 이루고 사용량에 따라 번갈아 1순위
+        // CODING: 최고점 특화 모델(claude · codestral 86)이 상위 밴드를 이루고 사용량에 따라 번갈아 1순위
         val hydrogen = ChainItem("gemini", "gemini-4-hydrogen", vision = true)
         val codestral = ChainItem("mistral", "codestral-latest", vision = false)
         val codingPool = listOf(gemini, codestral, hydrogen, openrouter, groq)
@@ -604,7 +604,7 @@ class Version141Test {
         assertFalse("Gemma 4 E2B 는 공개 직접 다운로드", first.gated)
         assertTrue(LocalModelStore.isSupportedFile(first.fileName))
         assertEquals(
-            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it.litertlm",
             first.url,
         )
         assertEquals(2367, first.sizeMb)

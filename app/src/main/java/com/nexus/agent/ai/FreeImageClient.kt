@@ -167,7 +167,14 @@ object PollinationsApi {
         ratio?.trim()?.takeIf { it in ASPECT_RATIOS } ?: "1:1"
 
     /** 1.0.35 — 긴 프롬프트를 URL 경로에 안전한 길이로 자른다 (기본 360자) */
-    fun clipPrompt(prompt: String): String = prompt.trim().take(MAX_PROMPT_PATH_CHARS)
+    fun clipPrompt(prompt: String): String {
+        val p = prompt.trim()
+        if (p.length <= MAX_PROMPT_PATH_CHARS) return p
+        val cut = p.take(MAX_PROMPT_PATH_CHARS)
+        // 1.0.52 — 묘사가 단어 중간에서 끊기지 않게 마지막 쉼표·마침표에서 자른다
+        val at = cut.lastIndexOfAny(charArrayOf(',', '.', ';'))
+        return if (at > MAX_PROMPT_PATH_CHARS * 2 / 3) cut.substring(0, at) else cut
+    }
 
     /**
      * 1.0.35 — 429/402 무료 한도 응답에서 1회 자동 재시도할 대기 시간(ms).
@@ -273,7 +280,7 @@ object ImagePromptHelper {
     const val QUALITY_SUFFIX = "sharp focus, rich fine texture, detailed materials, cinematic lighting, soft rim light, balanced rule-of-thirds composition, depth of field, volumetric atmosphere, 8k high detail, clear subject"
     const val DEFAULT_PROMPT = "a beautiful detailed illustration, $QUALITY_SUFFIX"
     /** 1.0.33 — 30~80단어 시각 묘사 확장 프롬프트를 담을 수 있게 600자로 확대 */
-    const val MAX_PROMPT_CHARS = 600
+    const val MAX_PROMPT_CHARS = 1_400
     const val VIDEO_MOTION_SUFFIX = "smooth natural motion, gentle camera movement"
 
     /**
@@ -287,11 +294,16 @@ Rules:
 2. Example: 블래키 -> Umbreon-like sleek black fox-like creature with long ears, glowing yellow circular rings on forehead, ears, legs and tail, crimson eyes, dark blue-black fur, standing in a moonlit forest, cinematic lighting, high detail
 3. Keep the main subject exactly as requested and preserve every detail (number, color, style, mood, background, composition, motion/camera movement for video). Never replace the subject with something else.
 4. Output ONLY the English prompt on a single line — no quotes, no explanation, no Korean, no prefix like "Prompt:".
-5. Make the picture rich and beautiful: include lighting (cinematic, golden hour, soft rim light, dramatic glow), composition (close-up, wide shot, centered hero, dynamic angle), and texture/material detail (fluffy, glossy, brushed metal, wet reflections, intricate patterns)."""
+5. Make the picture rich and beautiful: include lighting (cinematic, golden hour, soft rim light, dramatic glow), composition (close-up, wide shot, centered hero, dynamic angle), and texture/material detail (fluffy, glossy, brushed metal, wet reflections, intricate patterns).
+6. The requested medium wins over rule 5: if the user asks for watercolor, flat icon, logo, pixel art, webtoon, sketch, sticker, 3D render or a photo, start with that medium and use only lighting and texture words that fit it. If no style is given, pick the one that suits the subject.
+7. The first 300 characters must already contain the subject, its key traits, the action, the setting and the style, in that order of importance; put lighting and mood after that. Some engines cut the rest.
+8. State counts, positions and relations explicitly ("two cats, the left one white, the right one black"; "the astronaut is riding the horse"). Say what IS in the picture instead of what is not: turn "no people" into "an empty street".
+9. If letters must appear in the picture, keep them exactly as given inside double quotes, even when they are Korean, and say where they are placed.
+10. If the input has [이전 이미지] and [수정 지시], write ONE prompt for the complete final picture: keep every subject and detail of the previous picture and apply only the requested change."""
 
     /** 동영상용 — 같은 외형 묘사 규칙에 자연스러운 움직임·카메라 무브를 한 줄 안에 덧붙이게 한다 */
     const val VIDEO_TRANSLATE_SYSTEM = TRANSLATE_SYSTEM +
-        "\n5. This is for a short VIDEO: also describe natural motion and camera movement (for example slow pan, wind in fur, drifting clouds, flowing water) inside the same single line."
+        "\n11. This is for a short VIDEO of a single continuous shot: choose ONE main action that can really happen within a few seconds, say how it begins and ends, and never list several scenes or cuts. Keep the subject's look constant.\n12. For the VIDEO also describe natural motion and camera movement (for example slow pan, wind in fur, drifting clouds, flowing water) inside the same single line."
 
     /** 1.0.33 — 고유명사를 실제 외형 묘사로 풀어 쓰는 폴백 시각 사전 (LLM 번역 실패 시에도 일반 엔진에 외형이 전달된다) */
     val VISUAL_EXPANSIONS: List<Pair<String, String>> = listOf(
@@ -323,7 +335,7 @@ Rules:
     }
 
     /** 한글 음절/자모 포함 여부 */
-    fun needsTranslation(prompt: String): Boolean = prompt.any { ch ->
+    fun needsTranslation(prompt: String): Boolean = prompt.replace(Regex("\"[^\"]{1,40}\""), "").any { ch ->
         ch in '가'..'힣' || ch in 'ㄱ'..'ㅎ' || ch in 'ㅏ'..'ㅣ'
     }
 
@@ -413,6 +425,16 @@ Rules:
     fun usableTranslation(raw: String): String? {
         val c = cleanLlmPrompt(raw)
         return c.takeIf { it.isNotBlank() && !needsTranslation(it) && it.any { ch -> ch.isLetter() } }
+    }
+
+    /** 1.0.52 — 짧은 영어 요청("a cat")도 묘사를 풍부하게 해 줄 필요가 있는가 */
+    fun isThin(prompt: String): Boolean = prompt.trim().split(SPACES).size < 12
+
+    /** 사진을 직접 고칠 수 있는 엔진(나노바나나)에는 그림 묘사가 아니라 **편집 지시**를 준다 */
+    fun editInstruction(request: String): String {
+        val ask = request.substringAfter("[수정 지시]", request).trim()
+        return "Edit the attached image. Requested change (Korean): $ask\n" +
+            "Apply only this change. Keep the same subject identity, face, pose, composition, colors, lighting and art style everywhere else, and blend the edit naturally."
     }
 }
 
@@ -643,7 +665,7 @@ class ImageRouter(
 
     companion object {
         /** 1.0.29 — 한글 프롬프트 번역을 기다리는 최대 시간. 넘기면 기본 단어 치환 폴백으로 바로 간다. */
-        const val TRANSLATE_TIMEOUT_MS = 7_000L
+        const val TRANSLATE_TIMEOUT_MS = 15_000L
     }
 
     fun hasGemini(): Boolean = nano.hasKey()
@@ -661,7 +683,7 @@ class ImageRouter(
     suspend fun translatePromptIfNeeded(prompt: String): String {
         val p = prompt.trim()
         if (p.isEmpty()) return p
-        if (!ImagePromptHelper.needsTranslation(p)) return ImagePromptHelper.expandProperNouns(p)
+        if (!ImagePromptHelper.needsTranslation(p)) return (if (ImagePromptHelper.isThin(p)) translateWithChatAi(p) else null) ?: ImagePromptHelper.expandProperNouns(p)
         return translateWithChatAi(p) ?: ImagePromptHelper.fallbackTranslate(p)
     }
 
@@ -672,7 +694,7 @@ class ImageRouter(
     suspend fun translateForVideo(prompt: String): String {
         val p = prompt.trim()
         if (p.isEmpty()) return p
-        if (!ImagePromptHelper.needsTranslation(p)) return ImagePromptHelper.expandProperNouns(p)
+        if (!ImagePromptHelper.needsTranslation(p)) return (if (ImagePromptHelper.isThin(p)) translateWithChatAi(p, forVideo = true) else null) ?: ImagePromptHelper.expandProperNouns(p)
         return translateWithChatAi(p, forVideo = true) ?: ImagePromptHelper.fallbackTranslate(p, forVideo = true)
     }
 
@@ -680,13 +702,14 @@ class ImageRouter(
     private suspend fun translateWithChatAi(prompt: String, forVideo: Boolean = false): String? {
         return try {
             val raw = withTimeoutOrNull(TRANSLATE_TIMEOUT_MS) {
-                app.router.complete(attemptTimeoutMs = TRANSLATE_TIMEOUT_MS) { _ ->
+                // 1.0.52 — 앞 모델이 3초 안에 못 주면 다음 모델도 함께 부른다. 번역이 늦어 단어 치환으로 떨어지면 그림이 엉뚱해진다
+                app.router.complete(hedgeAfterMs = 3_000L, attemptTimeoutMs = TRANSLATE_TIMEOUT_MS, domain = com.nexus.agent.ai.TaskDomain.WRITING) { _ ->
                     LlmRequest(
                         system = if (forVideo) ImagePromptHelper.VIDEO_TRANSLATE_SYSTEM else ImagePromptHelper.TRANSLATE_SYSTEM,
                         user = prompt,
                         json = false,
                         temperature = 0.2,
-                        maxTokens = 160,
+                        maxTokens = 700,
                     )
                 }.text
             }
@@ -707,7 +730,13 @@ class ImageRouter(
     ): ImageGenResult {
         if (prompt.trim().isEmpty()) throw IOException("이미지 프롬프트를 입력해 주세요.")
         // 1.0.29 — 한글이 섞여 있으면 엔진 호출 전에 영어 프롬프트로 바꾼다 (고양이 → cat)
-        val effectivePrompt = translatePromptIfNeeded(prompt)
+        // 1.0.52 — 필요한 엔진에서만 한 번 번역한다 (사진 편집은 번역 없이 편집 지시를 바로 준다)
+        var english: String? = null
+        suspend fun englishPrompt(): String {
+            english?.let { return it }
+            val effectivePrompt = translatePromptIfNeeded(prompt)
+            return effectivePrompt.also { english = it }
+        }
         val chosen = ImageRouting.validEngine(engine)
         val plan = ImageRouting.plan(chosen, hasGemini(), hasCloudflare())
         val notes = mutableListOf<String>()
@@ -726,7 +755,7 @@ class ImageRouter(
             try {
                 val res: ImageGenResult = when (step) {
                     ImageRouting.NANO -> {
-                        val r = nano.generateImage(effectivePrompt, aspectRatio, model, refImages)
+                        val r = nano.generateImage(if (refImages.isNotEmpty()) ImagePromptHelper.editInstruction(prompt) else englishPrompt(), aspectRatio, model, refImages)
                         ImageGenResult(
                             imageB64 = r.imageB64,
                             mime = r.mime,
@@ -736,8 +765,8 @@ class ImageRouter(
                             text = r.text,
                         )
                     }
-                    ImageRouting.CLOUDFLARE -> free.generateCloudflare(effectivePrompt, aspectRatio)
-                    else -> free.generatePollinations(effectivePrompt, aspectRatio)
+                    ImageRouting.CLOUDFLARE -> free.generateCloudflare(englishPrompt(), aspectRatio)
+                    else -> free.generatePollinations(englishPrompt(), aspectRatio)
                 }
                 var note = notes.joinToString(" ")
                 if (refImages.isNotEmpty() && step != ImageRouting.NANO) {

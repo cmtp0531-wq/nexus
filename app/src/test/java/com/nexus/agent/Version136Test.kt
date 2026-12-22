@@ -241,15 +241,13 @@ class Version136Test {
     @Test fun catalogHasCodestralAndGemini4HydrogenAndRoutingUsesSkills() {
         val gemini = Providers.presets.firstOrNull { it.id == "gemini" }
         assertNotNull(gemini)
-        val hydro = gemini!!.defaultModels.firstOrNull { it.id == "gemini-4-hydrogen" }
-        assertNotNull(hydro)
-        assertTrue(hydro!!.free == true)
-        assertTrue(hydro.vision == true)
+        // 1.0.52 — 존재하지 않는 모델 ID 는 카탈로그·추천 체인에서 뺐다
+        assertFalse(gemini!!.defaultModels.any { it.id == "gemini-4-hydrogen" })
         val mistral = Providers.presets.firstOrNull { it.id == "mistral" }
         assertNotNull(mistral)
         assertTrue(mistral!!.defaultModels.any { it.id == "codestral-latest" })
         val chain = Providers.recommendedChain()
-        assertTrue(chain.any { it.providerId == "gemini" && it.modelId == "gemini-4-hydrogen" })
+        assertFalse(chain.any { Providers.isRetired(it.providerId, it.modelId) })
         assertTrue(chain.any { it.providerId == "mistral" && it.modelId == "codestral-latest" })
         val router = src("src/main/java/com/nexus/agent/ai/ModelRouter.kt")
         assertTrue(router.contains("fun candidates(domain: TaskDomain"))
@@ -284,7 +282,7 @@ class Version136Test {
     @Test fun codingCriticPromptIsUnconditionallyCritical() {
         val critic = Prompt.codingCriticSystem("NOX")
         assertTrue(critic.contains("대충 '좋아요'로 통과시키지 마라"))
-        assertTrue(critic.contains("최소 3가지 결함"))
+        assertFalse("없는 결함을 지어내게 하면 멀쩡한 코드를 망친다", critic.contains("최소 3가지 결함"))
         assertTrue(critic.contains("PASS"))
         assertTrue(critic.contains("FAIL"))
         assertTrue(critic.contains("배포 가능한 수준"))
@@ -382,7 +380,7 @@ class Version136Test {
         assertTrue(rc.contains("while (round <= MAX_QA_ROUNDS)"))
         assertTrue(rc.contains("CodingFlow.parseCriticQA"))
         assertTrue(rc.contains("Prompt.codingCriticSystem"))
-        assertTrue(rc.contains("Prompt.codingFixSystem"))
+        assertTrue(rc.contains("Prompt.codingPatchSystem"))
         assertTrue(rc.contains("QA 검수 통과 · 수정"))
         assertTrue(rc.contains("CodingFlow.productionSteps()"))
         assertTrue(rc.contains("lastArtifactCode = piece.code"))

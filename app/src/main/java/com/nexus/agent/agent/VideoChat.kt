@@ -27,7 +27,7 @@ object VideoChat {
     val QUICK_SECONDS: List<Int> = listOf(4, 5, 6, 8, 10, 12)
     const val DEFAULT_SECONDS = 5
     const val DEFAULT_RATIO = "16:9"
-    const val PRIOR_MAX_CHARS = 200
+    const val PRIOR_MAX_CHARS = 700
     const val CONTEXT_MAX_CHARS = 360
     const val CONTEXT_LINES = 4
 
@@ -35,8 +35,9 @@ object VideoChat {
         "바꿔", "바꾸", "변경", "수정", "고쳐", "씌워", "입혀", "벗겨", "지워", "없애", "줄여", "늘려", "키워",
         "올려", "내려", "돌려", "회전", "옮겨", "추가", "넣어", "넣고", "더해", "빼줘", "빼고", "다르게",
         "비슷하게", "말고", "대신", "느리게", "빠르게", "길게", "짧게", "이어서", "분위기로", "스타일로",
-        "느낌으로", "하게", "해줘", "취소",
+        "느낌으로", "취소",
     )
+    private val STRONG_EDIT = listOf("바꿔", "바꾸", "변경", "수정", "고쳐", "씌워", "입혀", "벗겨", "지워", "없애", "추가", "빼줘", "빼고", "말고", "대신", "이어서")
     private val REFERENCE_WORDS = listOf("방금", "아까", "이거", "그거", "여기", "위에", "이 영상", "이 동영상", "이 장면")
     private val FRESH_WORDS = listOf("새로", "다른 영상", "새 동영상", "별개로", "새로 만들어")
 
@@ -44,6 +45,12 @@ object VideoChat {
         val g = goal.trim()
         if (g.isEmpty()) return false
         if (FRESH_WORDS.any { g.contains(it) }) return false
+        if (REFERENCE_WORDS.any { g.contains(it) }) return true
+        // 1.0.52 — "수채화 스타일로 고양이 그려줘" 처럼 그릴 대상을 새로 말했으면 앞 결과물의 수정이 아니다
+        if (Regex("만들어|생성|영상").containsMatchIn(g) && STRONG_EDIT.none { g.contains(it) }) {
+            val subject = g.replace(Regex("\\S*\\s*(?:스타일|느낌|분위기|버전|색)(?:으로|로)"), " ").replace(Regex("(?:다시|한 ?번|더|좀|조금|\\S*게|그려.*|만들어.*|생성.*|영상.*|동영상.*)"), " ").trim()
+            if (subject.length >= 2) return false
+        }
         return EDIT_WORDS.any { g.contains(it) } || REFERENCE_WORDS.any { g.contains(it) }
     }
 
@@ -90,8 +97,7 @@ object VideoChat {
         for (i in messages.indices.reversed()) {
             val m = messages[i]
             if (m.role == Role.NEXUS && m.generatedFiles.any { it.kind == "video" }) {
-                val prevUser = messages.take(i).lastOrNull { it.role == Role.USER && it.text.isNotBlank() }
-                if (prevUser != null) return prevUser.text.trim()
+                ImageChat.requestChain(messages.take(i), ::isEditFollowUp)?.let { return it }
             }
         }
         return null

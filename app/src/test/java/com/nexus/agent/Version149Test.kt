@@ -363,22 +363,14 @@ class Version149Test {
     @Test fun streamingIsNotCutByShortAttemptTimeoutAfterFirstToken() {
         assertEquals(180_000L, com.nexus.agent.ai.FastChatRoute.STREAM_TOTAL_TIMEOUT_MS)
         val r = routerSrc()
-        val body = r.substring(r.indexOf("private fun CoroutineScope.launchStreamRun("), r.indexOf("suspend fun stream("))
-        // 예전: 스트리밍 전체를 attemptTimeoutMs 로 감싸 취소하던 withTimeout(effTimeout) 제거
-        assertFalse("긴 답변 전체에 짧은 attemptTimeoutMs 를 걸면 안 된다", body.contains("withTimeout(effTimeout) {"))
-        // 첫 토큰 전까지만 effTimeout, 이후 180초 전체 허용
-        assertTrue(body.contains("val first = CompletableDeferred<Unit>()"))
-        assertTrue(body.contains("val firstReady = withTimeoutOrNull(effTimeout) {"))
-        assertTrue(body.contains("first.onAwait { true }"))
-        assertTrue(body.contains("streamJob.onAwait { false }"))
-        assertTrue(body.contains("withTimeoutOrNull(FastChatRoute.STREAM_TOTAL_TIMEOUT_MS) { streamJob.await() }"))
-        assertTrue(body.contains("streamJob.cancel(CancellationException(\"첫 토큰"))
-        assertTrue(body.contains("FastChatRoute.STREAM_TOTAL_TIMEOUT_MS = 180_000L") || r.contains("const val STREAM_TOTAL_TIMEOUT_MS = 180_000L"))
+        // 1.0.52 — 첫 글자 한도와 전체 한도를 따로 두는 규칙은 StreamRace 로 옮겼다 (동작은 Version152Test 에서 검증)
+        assertTrue(r.contains("firstTokenTimeoutMs ="))
+        assertTrue(r.contains("FastChatRoute.STREAM_TOTAL_TIMEOUT_MS"))
 
         // 토큰 한도: OpenAI 호환 16,384 · 학습/검색 8,192
         val llm = src("src/main/java/com/nexus/agent/ai/LlmClients.kt")
         assertFalse(llm.contains("coerceIn(64, 8192)"))
-        assertTrue(llm.contains("coerceIn(64, 16384)"))
+        assertFalse("16,384 로 잘라 긴 코드가 끊기면 안 된다", llm.contains("coerceIn(64, 16384)"))
         assertTrue(Prompt.ModeTuning.forMode("learning").maxTokens >= 8192)
         assertTrue(Prompt.ModeTuning.forMode("search").maxTokens >= 8192)
         assertTrue(Prompt.ModeTuning.forMode("general").maxTokens >= 8192)
@@ -518,8 +510,8 @@ class Version149Test {
     @Test fun versionBumpedTo149() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(51, code)
-        assertTrue(props.contains("versionName=1.0.51"))
+        assertEquals(52, code)
+        assertTrue(props.contains("versionName=1.0.52"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.49"))
         assertTrue(readme.contains("Version149Test.kt"))

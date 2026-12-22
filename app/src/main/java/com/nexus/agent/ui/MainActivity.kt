@@ -17,8 +17,11 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.collectAsState
@@ -488,7 +491,7 @@ fun NexusRoot(activity: MainActivity) {
         }
         val content: @Composable () -> Unit = {
             // 1.0.38 — 다른 AI 앱처럼 새 창 슬라이드 대신 콘텐츠만 부드럽게 페이드 전환한다
-            Crossfade(targetState = screen, animationSpec = NexusMotion.springLowBouncy(), label = "screen") { s ->
+            Crossfade(targetState = screen, animationSpec = tween(130, easing = NexusMotion.EaseOut), label = "screen") { s ->
                 when {
                     s == Screen.HOME -> HomeScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
                     // 1.0.43 — 자동화도 일반 채팅(HomeScreen)과 같은 ☰ · 자동화 팀 드롭다운 · ＋ 헤더를 직접 그린다
@@ -510,22 +513,26 @@ fun NexusRoot(activity: MainActivity) {
                 Box(Modifier.weight(1f).fillMaxHeight()) { content() }
             }
         } else {
-            // 좁은 폰 세로 화면에서만 슬라이드 오버레이 드로어를 허용한다
-            Box(Modifier.fillMaxSize()) {
-                content()
-                val scrim by animateFloatAsState(if (sidebarOpen) 1f else 0f, NexusMotion.springSnappy(), label = "scrim")
-                if (sidebarOpen || scrim > 0.01f) {
-                    Box(
-                        Modifier.fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.5f * scrim))
-                            .clickable(enabled = sidebarOpen) { sidebarOpen = false }
-                    )
+            // 1.0.52 — 좁은 화면도 덮지 않는다: 사이드바가 들어온 만큼 콘텐츠를 오른쪽으로 민다
+            val open by animateFloatAsState(
+                if (sidebarOpen) 1f else 0f,
+                spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow), label = "push",
+            )
+            Box(Modifier.fillMaxSize().clipToBounds()) {
+                Box(Modifier.fillMaxSize().graphicsLayer { translationX = sidebarWidth.toPx() * open.coerceIn(0f, 1f) }) {
+                    content()
+                    // 밀려난 콘텐츠를 누르면 사이드바만 닫힌다
+                    if (sidebarOpen) {
+                        Box(
+                            Modifier.fillMaxSize().clickable(
+                                interactionSource = remember { MutableInteractionSource() }, indication = null,
+                            ) { sidebarOpen = false }
+                        )
+                    }
                 }
-                AnimatedVisibility(
-                    visible = sidebarOpen,
-                    enter = slideInHorizontally(NexusMotion.springLowBouncy()) { -it } + fadeIn(tween(160)),
-                    exit = slideOutHorizontally(NexusMotion.springSnappy()) { -it } + fadeOut(tween(140)),
-                ) { sidebar() }
+                if (sidebarOpen || open > 0.01f) {
+                    Box(Modifier.fillMaxHeight().graphicsLayer { translationX = -sidebarWidth.toPx() * (1f - open.coerceIn(0f, 1f)) }) { sidebar() }
+                }
             }
         }
         // 1.0.34 — 클로드 스타일 전체화면 아티팩트 뷰어 (어느 화면 위에도 바로 덮는다 — 화면 이동 없음)

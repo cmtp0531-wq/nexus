@@ -144,8 +144,8 @@ class Version147Test {
         assertTrue(l.contains("object SseStream"))
         val r = routerSrc()
         assertTrue(r.contains("suspend fun stream("))
-        assertTrue(r.contains("app.catalog.clientFor(p).stream("))
-        assertTrue(r.contains("onRestart()"))
+        assertTrue(r.contains("raceStreams("))
+        assertTrue(r.contains("onRestart = onRestart"))
 
         // 제미나이 라이브식 음성 동기화 (순수)
         assertEquals(6.5f, LiveSpeech.CHARS_PER_SECOND)

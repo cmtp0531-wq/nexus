@@ -51,23 +51,25 @@ class Version150Test {
         assertTrue(stopIdle.contains("mainHandler.post"))
         assertTrue(stopIdle.contains("WorkStopPolicy.canStop(activeCount.get(), foregroundStarted)"))
         assertTrue(stopIdle.contains("stopForeground(STOP_FOREGROUND_REMOVE)"))
-        assertTrue(stopIdle.contains("stopSelf()"))
+        assertTrue(stopIdle.contains("stopSelfResult(lastStartId)"))
         assertTrue(s.contains("Handler(Looper.getMainLooper())"))
 
         // stop() 은 카운트만 내리고 실행 중 인스턴스에 자기 종료를 맡긴다
         val stopFn = s.substring(s.indexOf("fun stop(context: Context"), s.indexOf("fun activeCount()"))
-        assertTrue(stopFn.contains("activeCount.decrementAndGet().coerceAtLeast(0)"))
+        assertTrue(stopFn.contains("activeCount.updateAndGet { WorkStopPolicy.release(it) }"))
         assertTrue(stopFn.contains("if (left == 0) runningInstance?.requestStopIfIdle()"))
         assertFalse(stopFn.contains("stopSelf("))
 
         // start(): 앱 UI 가 실제 포그라운드일 때만 startForegroundService()
         val startFn = s.substring(s.indexOf("fun start(context: Context"), s.indexOf("fun stop(context: Context"))
-        val gateIdx = startFn.indexOf("if (!NexusApp.isAppInForeground) return@runCatching")
-        val fgsIdx = startFn.indexOf("ContextCompat.startForegroundService(context, intent)")
+        val gateIdx = startFn.indexOf("if (!NexusApp.isAppInForeground) return")
+        val fgsIdx = startFn.indexOf("context.startService(")
         assertTrue("포그라운드 게이트 존재", gateIdx >= 0)
-        assertTrue("게이트를 통과한 뒤에만 startForegroundService", fgsIdx > gateIdx)
+        assertTrue("게이트를 통과한 뒤에만 서비스 시작", fgsIdx > gateIdx)
         assertTrue(startFn.contains("activeCount.incrementAndGet()"))
-        assertTrue(startFn.contains(".onFailure { activeCount.decrementAndGet().coerceAtLeast(0) }"))
+        // 1.0.52 — 강제 종료 규칙이 붙는 startForegroundService 를 아예 부르지 않고, 카운트를 두 번 내리지 않는다
+        assertFalse(startFn.contains("startForegroundService("))
+        assertFalse(startFn.contains("decrementAndGet"))
         assertTrue(s.contains("AtomicInteger(0)"))
 
         // 순수 종료 정책
@@ -90,7 +92,7 @@ class Version150Test {
         assertTrue(a.contains("startedActivities.incrementAndGet()"))
         assertTrue(a.contains("isAppInForeground = startedActivities.get() > 0"))
         assertTrue(a.contains("override fun onActivityStopped(activity: Activity)"))
-        assertTrue(a.contains("startedActivities.decrementAndGet().coerceAtLeast(0)"))
+        assertTrue(a.contains("startedActivities.updateAndGet { (it - 1).coerceAtLeast(0) }"))
         assertTrue(a.contains("isAppInForeground = left > 0"))
 
         // ONNX 오프라인 신경망 TTS 워밍업은 onCreate 즉시가 아니라 4초 지연 + runCatching
@@ -243,8 +245,8 @@ class Version150Test {
     @Test fun versionBumpedTo150() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(51, code)
-        assertTrue(props.contains("versionName=1.0.51"))
+        assertEquals(52, code)
+        assertTrue(props.contains("versionName=1.0.52"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.50"))
         assertTrue(readme.contains("Version150Test.kt"))

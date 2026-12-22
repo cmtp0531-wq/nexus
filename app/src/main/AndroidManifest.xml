@@ -99,6 +99,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 1.0.52 — 로컬 AI 엔진: 별도 프로세스라서 엔진이 죽어도 앱은 꺼지지 않는다 -->
+        <service
+            android:name=".ai.LocalAiService"
+            android:exported="false"
+            android:process=":localai" />
+
         <!-- 1.0.37 — 알림 감시: 카톡·Gmail·클래스룸·GitHub 등 주요 알림을 메모리 안 최근 50건까지 받아 브리핑한다 -->
         <service
             android:name=".device.NoxNotificationListener"

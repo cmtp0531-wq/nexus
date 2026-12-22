@@ -24,7 +24,7 @@ data class ValidationReport(
 ) {
     fun toPromptText(): String =
         if (ok) "정적 검사 통과 (발견된 결함 없음)"
-        else defects.joinToString("\\n") { "- [${it.rule}] ${it.message}" }
+        else defects.joinToString("\n") { "- [${it.rule}] ${it.message}" }
 }
 
 object CodingValidator {
@@ -47,7 +47,7 @@ object CodingValidator {
         if (raw.contains("```")) defects += checkCodeFenceClosed(raw)
         defects += validateCode(body, goal).defects
         val distinct = defects.distinctBy { it.rule to it.message }
-        return ValidationReport(distinct, distinct.isEmpty(), summarize(distinct))
+        return ValidationReport(distinct, distinct.none { it.severity == "error" }, summarize(distinct))
     }
 
     /** 코드 본문만 검사한다 (언어 추정 포함). */
@@ -65,11 +65,12 @@ object CodingValidator {
             defects += checkDomReady(c)
             defects += checkErrorHandling(c)
         }
-        defects += checkBracketBalance(c)
+        // 1.0.52 — HTML 은 본문 글자("don't" · "3) 규칙")가 괄호 세기를 망치므로 <script>·<style> 안만 센다
+        if (html) codeRegions(c).forEach { defects += checkBracketBalance(it) } else if (!looksLikeProse(c)) defects += checkBracketBalance(c)
         defects += checkPlaceholders(c)
         if (goal.isNotBlank()) defects += checkInteractiveGoal(c, goal)
         val distinct = defects.distinctBy { it.rule to it.message }
-        return ValidationReport(distinct, distinct.isEmpty(), summarize(distinct))
+        return ValidationReport(distinct, distinct.none { it.severity == "error" }, summarize(distinct))
     }
 
     /** 게임·3D·인터랙티브 앱·시뮬레이션 요청인지 */
@@ -153,6 +154,18 @@ object CodingValidator {
         return out
     }
 
+    private val scriptRegion = Regex("<script\\b([^>]*)>([\\s\\S]*?)</script\\s*>", RegexOption.IGNORE_CASE)
+    private val styleRegion = Regex("<style\\b[^>]*>([\\s\\S]*?)</style\\s*>", RegexOption.IGNORE_CASE)
+
+    /** HTML 안의 실제 코드 조각들 (JSON·셰이더처럼 자바스크립트가 아닌 script 는 뺀다) */
+    fun codeRegions(html: String): List<String> =
+        scriptRegion.findAll(html).filter { m ->
+            val type = Regex("type\\s*=\\s*[\"']([^\"']*)", RegexOption.IGNORE_CASE).find(m.groupValues[1])?.groupValues?.get(1)?.lowercase().orEmpty()
+            type.isEmpty() || type.contains("javascript") || type == "module"
+        }.map { it.groupValues[2] }.toList() + styleRegion.findAll(html).map { it.groupValues[1] }
+
+    private fun looksLikeProse(code: String): Boolean = code.none { it == '{' || it == ';' || it == '=' }
+
     /** 문자열·주석을 공백으로 지워 괄호 세기가 문자열 내용에 속지 않게 한다. */
     private fun stripStringsAndComments(code: String): String {
         val sb = StringBuilder(code.length)
@@ -167,6 +180,16 @@ object CodingValidator {
                 sb.append(' '); sb.append(' '); i += 2
                 while (i < n && !(code[i] == '*' && i + 1 < n && code[i + 1] == '/')) { sb.append(if (code[i] == '\n') '\n' else ' '); i++ }
                 if (i < n) { sb.append(' '); sb.append(' '); i += 2 }
+            } else if (ch == '/' && isRegexStart(code, i)) {
+                // 정규식 /[(]/ 안의 괄호도 세지 않는다
+                var j = i + 1; var cls = false
+                while (j < n && code[j] != '\n') {
+                    val c = code[j]
+                    if (c == '\\') { j += 2; continue }
+                    if (c == '[') cls = true else if (c == ']') cls = false else if (c == '/' && !cls) break
+                    j++
+                }
+                if (j < n && code[j] == '/') { repeat(j - i + 1) { sb.append(' ') }; i = j + 1 } else { sb.append(ch); i++ }
             } else if (ch == '"' || ch == '\'' || ch == '`') {
                 val quote = ch
                 sb.append(' '); i++
@@ -174,6 +197,8 @@ object CodingValidator {
                     val c = code[i]
                     if (c == '\\' && i + 1 < n) { sb.append(' '); sb.append(' '); i += 2; continue }
                     if (c == quote) { sb.append(' '); i++; break }
+                    // 작은·큰따옴표 문자열은 한 줄을 넘지 않는다 (닫히지 않은 따옴표 하나가 뒤를 다 지우지 않게)
+                    if (c == '\n' && quote != '`') break
                     sb.append(if (c == '\n') '\n' else ' ')
                     i++
                 }
@@ -182,6 +207,12 @@ object CodingValidator {
             }
         }
         return sb.toString()
+    }
+
+    private fun isRegexStart(code: String, at: Int): Boolean {
+        var k = at - 1
+        while (k >= 0 && (code[k] == ' ' || code[k] == '\t')) k--
+        return k < 0 || code[k] in "(,=:[!&|?{};\n+"
     }
 
     private val placeholderPatterns = listOf(
