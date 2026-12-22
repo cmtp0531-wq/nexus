@@ -112,6 +112,8 @@ data class ChatItem(
     val id: Long = UniqueIds.next(),
     /** 1.0.53 — streamText 스트리밍으로 이미 화면에 출력된 응답인지 (말풍선 전환 시 0부터 다시 타이핑하지 않는다) */
     val streamed: Boolean = false,
+    /** 1.0.55 — ✨ 프롬프트 자동수정으로 다듬어진 프롬프트 (원문 말풍선 아래 작은 캡션으로 표시) */
+    val refinedPrompt: String = "",
 )
 
 data class AgentState(
@@ -1021,6 +1023,77 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
+        // 1.0.55 — ✨ 프롬프트 자동수정: 켜져 있고 0초 즉시 명령·단순 인사·첨부가 아니면
+        //          초고속 경량 AI 로 원문을 다듬은 뒤(최대 2초, 실패 시 원문 폴백) 본 작업을 실행한다
+        val autoRewrite = echoUser && attachments.isEmpty() && app.settings.autoRewritePrompt &&
+            Prompt.shouldAutoRewrite(goal) &&
+            !runCatching { app.router.isOffline() }.getOrDefault(false) &&
+            !(currentSession()?.isLocalOnly == true || currentLocalOnly) &&
+            !app.voiceCallActive
+        if (!autoRewrite) {
+            startInternal(goal, attachments, echoUser, replyToId, replyToSender, replyToText)
+            return
+        }
+        val sid = _activeSessionId.value ?: -1L
+        addChat(
+            userBubble(
+                ChatItem(
+                    Role.USER, goal, replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText,
+                )
+            )
+        )
+        _state.value = AgentState(
+            running = true, goal = goal, status = "✨ 프롬프트를 다듬는 중…", startedAt = System.currentTimeMillis(),
+            chatting = true, requestSummary = goal.trim().lineSequence().firstOrNull().orEmpty().take(120), stageMood = Mood.THINKING,
+        )
+        job = launchSessionWork(sid, "프롬프트 다듬는 중…") {
+            val refined = refinePrompt(goal)
+            markRefinedPrompt(goal, refined)
+            startInternal(refined, attachments, echoUser = false, replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText)
+        }
+    }
+
+    /** 1.0.55 — ✨ 프롬프트 자동수정: FAST 모델로 원문을 다듬는다. 2초 넘거나 실패하면 원문 그대로 */
+    private suspend fun refinePrompt(goal: String): String {
+        val t = goal.trim()
+        val out = kotlinx.coroutines.withTimeoutOrNull(Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS) {
+            runCatching {
+                app.router.complete(
+                    hedgeAfterMs = 400L, attemptTimeoutMs = Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS,
+                    domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK,
+                ) {
+                    LlmRequest(
+                        system = Prompt.PROMPT_AUTO_REWRITE_SYSTEM,
+                        user = Prompt.autoRewriteUser(t),
+                        temperature = 0.1, maxTokens = 320, json = false, fast = true,
+                    )
+                }.text
+            }.getOrElse { if (it is CancellationException) throw it; null }
+        }
+        return Prompt.cleanAutoRewrite(t, out)
+    }
+
+    /** 1.0.55 — 방금 보낸 사용자 말풍선에 "✨ 다듬은 프롬프트" 캡션을 붙인다 (원문과 같으면 붙이지 않는다) */
+    private fun markRefinedPrompt(original: String, refined: String) {
+        val orig = original.trim()
+        if (refined == orig) return
+        if (isStaleBackgroundCall()) {
+            val room = currentSession() ?: return
+            val at = room.messages.indexOfLast { it.role == Role.USER && it.text.trim() == orig && it.refinedPrompt.isBlank() }
+            if (at < 0) return
+            app.sessionStore.upsertBackground(
+                room.copy(messages = room.messages.toMutableList().also { it[at] = it[at].copy(refinedPrompt = refined) })
+            )
+            return
+        }
+        val cur = _chat.value
+        val idx = cur.indexOfLast { it.role == Role.USER && it.text.trim() == orig && it.refinedPrompt.isBlank() }
+        if (idx < 0) return
+        _chat.value = cur.toMutableList().also { it[idx] = it[idx].copy(refinedPrompt = refined) }
+        persistCurrentSession(touch = false)
+    }
+
+    private fun startInternal(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
         // 1.0.47 — 초고속 의도 분류(규칙 0ms): ① 일반 소통 → 가장 빠른 AI ② 업무·검색·학습 → Gemini ③ 코딩 → Claude·GPT ④ 글쓰기 → GPT·Claude
         fastIntent = FastIntentRouter.classifyByRules(goal)
         turnAttachments = attachments
@@ -3375,6 +3448,11 @@ class AgentEngine(private val app: NexusApp) {
         return Fast(answer, StepLog(1, "간단한 명령이라 AI 없이 바로 처리", name, cmd.toString(), msg, "빠른 처리", System.currentTimeMillis() - t0, true))
     }
 
+    /** 1.0.55 — 거절 응답 뒤 모델에게 넣는 경고. 백그라운드 작업이면 "OS 보안상/백그라운드라서 할 수 없다"를 막고 실제 실행을 재촉한다 */
+    private fun refusalWarning(backgroundHint: Boolean): String =
+        "직전 응답은 화면을 조작할 수 없다는 거절이었다. " +
+            (if (backgroundHint) BackgroundWebPolicy.REFUSAL_WARNING else Prompt.REFUSAL_WARNING)
+
     private suspend fun run(goal: String, conversationContext: String, maxSteps: Int, backgroundHint: Boolean = false) {
         val steps = mutableListOf<StepLog>()
         val warnings = mutableListOf<String>()
@@ -3618,7 +3696,7 @@ class AgentEngine(private val app: NexusApp) {
                             steps += StepLog(n, "", "거절", "", "거절·변명 응답(실행 안 함): " + plainDisplay.take(200), modelLabel, replyMs, false)
                             publishSteps(steps)
                             warnings.clear()
-                            warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
+                            warnings += refusalWarning(backgroundHint)
                             if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@withTimeout }
                             continue
                         }
@@ -3774,7 +3852,7 @@ class AgentEngine(private val app: NexusApp) {
                                 )
                                 publishSteps(steps)
                                 warnings.clear()
-                                warnings += "직전 응답은 화면을 조작할 수 없다는 거절이었다. " + Prompt.REFUSAL_WARNING
+                                warnings += refusalWarning(backgroundHint)
                                 if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@withTimeout }
                                 break
                             }

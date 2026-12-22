@@ -226,6 +226,8 @@ data class ChatSession(
             if (m.unreadCount > 0) o.put("unreadCount", m.unreadCount)
             if (m.justReadAt > 0L) o.put("justReadAt", m.justReadAt)
             if (m.sendFailed) o.put("sendFailed", true)
+            // 1.0.55 — ✨ 프롬프트 자동수정으로 다듬은 프롬프트 캡션
+            if (m.refinedPrompt.isNotBlank()) o.put("refinedPrompt", m.refinedPrompt)
             arr.put(o)
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
@@ -348,6 +350,7 @@ data class ChatSession(
                     unreadCount = m.optInt("unreadCount", 0).coerceAtLeast(0),
                     justReadAt = m.optLong("justReadAt", 0L),
                     sendFailed = m.optBoolean("sendFailed", false),
+                    refinedPrompt = m.optString("refinedPrompt"),
                 )
             }
             return ChatSession(

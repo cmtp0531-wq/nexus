@@ -225,7 +225,7 @@ class Version152Test {
     @Test fun workCountNeverGoesNegativeAndVersionIs153() {
         assertEquals(0, WorkStopPolicy.release(0)); assertEquals(1, WorkStopPolicy.release(2))
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
-        assertTrue(File(root, "version.properties").readText().contains("versionCode=54"))
+        assertTrue(File(root, "version.properties").readText().contains("versionCode=55"))
         assertTrue(File(root, "README.md").readText().contains("## NOX 1.0.53"))
     }
 }

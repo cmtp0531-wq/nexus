@@ -415,6 +415,8 @@ fun SettingsScreen(activity: MainActivity) {
             ToggleRow("먼저 말 걸기 (혼잣말)", "앱이 켜져 있고 45~90초 조용하면 대화 맥락을 이어 가볍게 먼저 한마디 걸어요", s.proactiveChat) { s.proactiveChat = it }
             // 1.0.49 — ✨ 프롬프트 보조: 목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강
             ToggleRow("✨ 프롬프트 보조", "목적에 맞게 요청을 구조화·보강해 AI 에 전달합니다. 화면 말풍선에는 원문 그대로 남아요", s.promptAssistEnabled) { s.promptAssistEnabled = it }
+            // 1.0.55 — ✨ 프롬프트 자동수정: 전송 전 원문을 깔끔한 프롬프트로 다듬어 실행
+            ToggleRow("✨ 프롬프트 자동수정", "전송 시 대충 쓴 문장·오타·짧은 요청을 AI가 의도에 맞게 깔끔한 프롬프트로 자동 다듬어 실행해요", s.autoRewritePrompt) { s.autoRewritePrompt = it }
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = { app.agent.clearChat() }) { Text("새 대화 시작") }
         }

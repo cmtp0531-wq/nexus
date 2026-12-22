@@ -39,10 +39,37 @@ object IntentGate {
     private val urlOrPath = Regex("https?://|www\\.|[A-Za-z]:\\\\|\\.(?:apk|pdf|docx?|xlsx?|pptx?|zip)\\b", RegexOption.IGNORE_CASE)
     private val sequence = Regex("(?:열어서|들어가서|켜서|눌러서|찾아서|검색해서|가서).*(?:줘|해|봐|놔)")
 
+    /** 1.0.55 — "뒤에서 / 백그라운드로 / 숨겨서 / 따로 띄워서" 같은 백그라운드 실행 표현 */
+    private val backgroundMarkers = listOf(
+        "뒤에서", "백그라운드", "숨겨서", "숨기고", "숨긴 채", "따로 띄워", "따로 띄우", "따로 실행", "따로 돌려",
+        "조용히 처리", "화면에 안 띄", "화면 안 띄", "화면에 띄우지", "안 띄우고", "몰래",
+    )
+
+    /** 백그라운드 표현과 함께 오면 조작 요청으로 보는 동사 */
+    private val backgroundTaskVerbs = Regex(
+        "해\\s*줘|해\\s*놔|해놔|해\\s*봐|시켜|처리|실행|열어|켜|꺼|틀어|눌러|누르|클릭|보내|전송|찾아|검색|확인|정리|수정|편집|입력|다운|올려|넣어|예약|주문|재생|띄워|띄우|돌려|작성|읽어|지워|삭제|설치|저장|공유|결제"
+    )
+
+    /** "해 놔 / 찾아 놔" 같은 백그라운드 성격 어미 */
+    private val backgroundEnding = Regex("(?:해|찾아|확인해|처리해|수정해|정리해|넣어|올려|돌려|해\\s*둬|해\\s*놔)\\s*놔")
+
+    /**
+     * 1.0.55 — 백그라운드 실행을 명시한 조작·웹·앱 요청인가.
+     * "뒤에서 유튜브 틀어줘" / "백그라운드로 노션에 회의록 정리해줘" / "따로 띄워서 카톡 보내줘" 처럼
+     * 백그라운드 표현이 조작 동사와 함께 오면 대화(Gate.CHAT)로 새지 않고 Gate.DEVICE 로 보낸다.
+     */
+    fun isBackgroundCommand(text: String): Boolean {
+        val t = text.trim().lowercase()
+        if (t.isEmpty()) return false
+        if (backgroundEnding.containsMatchIn(t)) return true
+        return backgroundMarkers.any { t.contains(it) } && backgroundTaskVerbs.containsMatchIn(t)
+    }
+
     fun decide(text: String): Gate {
         val t = text.trim().lowercase()
         if (t.isEmpty()) return Gate.CHAT
         if (urlOrPath.containsMatchIn(t)) return Gate.DEVICE
+        if (isBackgroundCommand(t)) return Gate.DEVICE
         val asks = answerEnd.containsMatchIn(t)
         val noun = deviceNouns.any { t.contains(it) }
         val command = commandEnd.containsMatchIn(t)

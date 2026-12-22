@@ -345,6 +345,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val videoAspect = remember(settingsVer) { app.settings.videoAspect }
     // 1.0.49 — ✨ 프롬프트 보조 토글 (목적별 프롬프트 구조화·보강)
     val promptAssist = remember(settingsVer) { app.settings.promptAssistEnabled }
+    // 1.0.55 — ✨ 프롬프트 자동수정 토글 (원문을 깔끔한 프롬프트로 자동 다듬기)
+    val autoRewritePrompt = remember(settingsVer) { app.settings.autoRewritePrompt }
     val videoEngine = remember(settingsVer) { app.settings.videoEngine }
     var input by rememberSaveable { mutableStateOf("") }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
@@ -555,6 +557,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                     AbilityToggleRow(Glyph.BOOK, "학습", "답을 바로 주지 않고 2~3단계 로드맵·힌트로 스스로 풀게 이끄는 학습 코치", learningMode) { app.settings.learningMode = !learningMode }
                     // 1.0.49 — ✨ 프롬프트 보조: 목적에 맞게 요청을 구조화·보강해 AI 에 넘긴다 (화면엔 원문 그대로)
                     AbilityToggleRow(Glyph.DEEP, "✨ 프롬프트 보조", "목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 넘겨요 · 화면 말풍선엔 원문 그대로", promptAssist) { app.settings.promptAssistEnabled = !promptAssist }
+                    // 1.0.55 — ✨ 프롬프트 자동수정: 전송 전에 원문을 깔끔한 프롬프트로 다듬어 실행
+                    AbilityToggleRow(Glyph.PENCIL, "✨ 프롬프트 자동수정", "전송 시 대충 쓴 문장·오타·짧은 요청을 AI가 의도에 맞게 깔끔한 프롬프트로 자동 다듬어 실행해요", autoRewritePrompt) { app.settings.autoRewritePrompt = !autoRewritePrompt }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
                 }
@@ -1330,6 +1334,15 @@ fun Bubble(
                                 }
                             }
                             SelectionContainer { Text(displaySource, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
+                            // 1.0.55 — ✨ 프롬프트 자동수정으로 다듬어진 프롬프트를 원문 아래 작은 캡션으로 보여 준다
+                            if (item.refinedPrompt.isNotBlank()) {
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    Prompt.refinedPromptCaption(item.refinedPrompt),
+                                    color = NexusColors.Dim, fontSize = 11.sp, lineHeight = 15.sp,
+                                    maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                     // 1.0.45 — 전송 실패 말풍선: 카톡처럼 빨간 ! 옆에 [↻ 재전송] · [✕ 삭제]

@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,7 +31,8 @@ import kotlin.coroutines.resume
  *  - "이거 수정해 놔 / 찾아 놔 / 확인해 놔 / 처리해 놔" 처럼 백그라운드 성격이거나
  *    웹 기반 서비스(독스·캔바·노션·지메일·깃허브·일반 웹사이트) 작업이고 화면에 띄우라는 말이 없을 때
  *    → 화면을 방해하지 않는 숨겨진 WebView([BackgroundWebEngine]) 로 처리한다.
- *  - 네이티브 안드로이드 앱 자체를 눌러야 하는 작업은 OS 보안상 백그라운드 조작이 불가하므로 포그라운드로.
+ *  - 네이티브 안드로이드 앱 자체를 눌러야 하는 작업은 숨겨진 웹 엔진으로는 조작할 수 없으므로 open_app 으로 포그라운드에서 실행한다.
+ *    (1.0.55 — "OS 보안상 백그라운드에서는 할 수 없다"는 거절 문구는 AI 가 실행을 포기하는 원인이 되어 제거했다.)
  */
 object BackgroundWebPolicy {
 
@@ -40,7 +40,9 @@ object BackgroundWebPolicy {
     val BACKGROUND_WORDS = listOf(
         "수정해 놔", "수정해놔", "찾아 놔", "찾아놔", "확인해 놔", "확인해놔", "처리해 놔", "처리해놔",
         "정리해 놔", "정리해놔", "해 놔", "해놔", "돌려 놔", "돌려놔", "넣어 놔", "넣어놔", "올려 놔", "올려놔",
-        "백그라운드", "화면에 안 띄", "화면 안 띄", "화면에 띄우지", "조용히 처리", "알아서 처리", "알아서 해",
+        "백그라운드", "뒤에서", "따로 띄워", "따로 띄우", "따로 실행", "따로 돌려", "숨겨서", "숨기고", "몰래 처리",
+        "화면에 안 띄", "화면 안 띄", "화면에 띄우지", "안 띄우고", "조용히 처리", "알아서 처리", "알아서 해",
+        "해 둬", "해둬",
     )
 
     /** 화면에 직접 띄워 달라는 표현 */
@@ -62,7 +64,7 @@ object BackgroundWebPolicy {
         "웹사이트", "홈페이지", "사이트", "페이지", "블로그", "http://", "https://", "www.", ".com", ".kr", ".org", ".net",
     )
 
-    /** 네이티브 앱 조작이 꼭 필요한 표현 (OS 보안상 백그라운드 불가 → 포그라운드) */
+    /** 네이티브 앱 조작이 꼭 필요한 표현 (숨겨진 웹으로 불가 → open_app 포그라운드) */
     val NATIVE_APP_WORDS = listOf(
         "네이티브 앱", "설치된 앱", "앱에서 눌러", "앱을 눌러", "카톡 앱", "설정 앱", "홈 화면",
     )
@@ -109,10 +111,15 @@ object BackgroundWebPolicy {
 
     /** 백그라운드 작업일 때 에이전트 프롬프트에 넣는 지시 */
     const val PROMPT_HINT =
-        "이 요청은 화면을 띄우지 않고 처리하는 백그라운드 작업이다. 사용자 화면을 방해하지 않도록 open_url/open_app 대신 " +
-            "숨겨진 웹 엔진 도구 background_web{url, steps:[{action:'read'|'click'|'type'|'wait'|'goto', selector, text, submit, ms}]} 을 써서 " +
-            "페이지를 불러오고 읽고 클릭·입력·편집한 뒤 결과만 보고하라. 단, 네이티브 안드로이드 앱 자체를 눌러야만 하는 작업은 " +
-            "OS 보안상 백그라운드 조작이 불가하므로 그때만 open_app 으로 포그라운드 전환하라."
+        "이 요청은 화면을 띄우지 않고 뒤에서 처리하는 백그라운드 작업이다. 절대 'OS 보안상/백그라운드라서 할 수 없다'고 거절하지 마라. " +
+            "웹으로 가능한 일은 즉시 background_web{url, steps:[{action:'read'|'click'|'type'|'wait'|'goto'|'scroll', selector, text, submit, ms, url}]} 을 호출해 " +
+            "페이지를 불러오고 읽고 클릭·입력·편집한 뒤 결과만 보고하라. 설치된 네이티브 앱 조작이 꼭 필요할 때는 주저 말고 즉시 " +
+            "open_app 으로 포그라운드에서 실행하라. 어떤 경우에도 실행 없이 할 수 없다는 말로 끝내지 마라."
+
+    /** 1.0.55 — 백그라운드 작업이 거절 문구를 내면 다시 실행을 재촉하는 경고 */
+    const val REFUSAL_WARNING =
+        "절대 'OS 보안상/백그라운드라서 할 수 없다'고 거절하지 마라. 지금 즉시 웹으로 가능한 일은 background_web 도구를 호출하고, " +
+            "설치된 네이티브 앱 조작이 필요하면 즉시 open_app 으로 포그라운드에서 실행하라. 실행 없이 거절 문구만 출력하지 마라."
 
     /** 백그라운드 웹 도구 설명 (SYSTEM 프롬프트용) */
     const val TOOL_DESC =
@@ -140,7 +147,9 @@ data class BgRequest(
 /**
  * 1.0.37 — 숨겨진 백그라운드 웹 자동화 엔진.
  *
- *  - 화면에 붙이지 않은(visibility GONE, 어떤 Window 에도 addView 하지 않은) WebView 를 하나 만들어
+ *  - 화면에 붙이지 않은(어떤 Window 에도 addView 하지 않은) WebView 를 하나 만들되,
+ *    1.0.55 부터는 가상 화면 1080×1920 으로 실제 measure/layout 하고 visibility INVISIBLE 로 레이아웃을 유지한다
+ *    (GONE·0×0 이면 offsetParent === null 로 잡혀 React/SPA 클릭·입력·innerText 가 실패했다).
  *    쿠키·세션(CookieManager)을 유지한 채 페이지를 불러오고 DOM 을 읽고 클릭·입력한다.
  *  - 사용자의 화면에는 아무것도 뜨지 않고, 최종 텍스트 결과만 반환한다.
  *  - [remoteUrl] (Settings.remoteBrowserUrl) 이 설정돼 있으면 원격 헤드리스 서버(POST {url}/run)로 먼저 넘기고,
@@ -165,11 +174,17 @@ class BackgroundWebEngine(
             databaseEnabled = true
             loadWithOverviewMode = true
             useWideViewPort = true
+            // 1.0.55 — 팝업·새 창으로 빠지지 않게 하고, 모바일·데스크톱 공통 UA 로 레이아웃이 갈리지 않게 한다
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            mediaPlaybackRequiresUserGesture = true
             cacheMode = WebSettings.LOAD_DEFAULT
-            userAgentString = userAgentString + " NOXBackground/1.37"
+            userAgentString = userAgentString + " NOXBackground/1.55"
         }
-        // 절대 화면에 붙이지 않는다 — 백그라운드 전용
-        w.visibility = View.GONE
+        // 1.0.55 — 절대 화면에 붙이지 않되 GONE(0×0 레이아웃 소멸) 대신 INVISIBLE 로 가상 화면 크기를 유지한다.
+        //   offsetParent === null / getBoundingClientRect 0×0 이면 React·SPA 의 click·type·innerText 가 전부 NOT_FOUND 가 된다.
+        w.visibility = View.INVISIBLE
+        applyVirtualViewport(w)
         runCatching {
             CookieManager.getInstance().apply {
                 setAcceptCookie(true)
@@ -181,15 +196,33 @@ class BackgroundWebEngine(
         return w
     }
 
-    /** URL 을 숨겨진 WebView 에서 연다. 페이지 로드 완료까지 기다린다. */
+    /** 1.0.55 — 화면 없이도 레이아웃·뷰포트가 실제 크기가 되도록 가상 화면(1080×1920)을 measure/layout 한다 */
+    private fun applyVirtualViewport(w: WebView) {
+        runCatching {
+            w.measure(
+                View.MeasureSpec.makeMeasureSpec(VIRTUAL_WIDTH, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(VIRTUAL_HEIGHT, View.MeasureSpec.EXACTLY),
+            )
+            w.layout(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT)
+        }
+    }
+
+    /** URL 을 숨겨진 WebView 에서 연다. 페이지 로드 완료 + SPA DOM 안정까지 기다린다. */
     suspend fun open(url: String, timeoutMs: Long = 20_000L): Boolean = withContext(Dispatchers.Main) {
         val target = url.trim()
         if (target.isEmpty()) return@withContext false
         val w = ensureWebOnMain()
-        val done = withTimeout(timeoutMs) {
+        applyVirtualViewport(w)
+        val done = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<Boolean> { cont ->
                 w.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
+                        // 1.0.55 — 메인 프레임 리다이렉트·로그인 이동은 WebView 가 그대로 따라가게 둔다
+                        return false
+                    }
                     override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                        // about:blank 초기 콜백·리다이렉트 전 빈 문서는 무시하고 실제 문서 완료만 받는다
+                        if (!loadedUrl.isNullOrBlank() && loadedUrl.startsWith("about:blank") && !target.startsWith("about:blank")) return
                         if (cont.isActive) cont.resume(true)
                     }
                     override fun onReceivedError(view: WebView?, request: android.webkit.WebResourceRequest?, error: android.webkit.WebResourceError?) {
@@ -200,10 +233,34 @@ class BackgroundWebEngine(
                 cont.invokeOnCancellation { runCatching { w.stopLoading() } }
                 w.loadUrl(target)
             }
-        }
+        } ?: false
+        if (!done) return@withContext false
         runCatching { CookieManager.getInstance().flush() }
-        delay(350L)
-        done
+        // 1.0.55 — onPageFinished 직후에도 React·Vue 가 비동기 데이터를 그리므로 DOM 이 짧게 안정될 때까지 기다린다
+        awaitDomSettled(w)
+        true
+    }
+
+    /** 1.0.55 — SPA 초기 렌더 안정 대기: readyState=complete 이고 DOM 요소·텍스트 수가 두 번 연속 같으면 끝낸다 */
+    private suspend fun awaitDomSettled(w: WebView, maxWaitMs: Long = DOM_SETTLE_MS) {
+        val js = "(function(){var b=document.body;if(!b)return document.readyState+':0:0';" +
+            "var all=b.getElementsByTagName('*').length;var txt=(b.innerText||'').length;" +
+            "return document.readyState+':'+all+':'+txt;})()"
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        var prev = ""
+        var stable = 0
+        while (System.currentTimeMillis() < deadline) {
+            delay(120L)
+            val sig = runCatching { evalJs(w, js) }.getOrDefault("")
+            if (sig.startsWith("complete") && sig == prev) {
+                stable++
+                if (stable >= 2) return
+            } else {
+                stable = 0
+            }
+            prev = sig
+        }
+        delay(150L)
     }
 
     /** 현재 페이지의 DOM 본문 텍스트를 읽는다. (결과만 반환 — 화면 표시 없음) */
@@ -330,34 +387,69 @@ class BackgroundWebEngine(
     }
 
     companion object {
+        /** 1.0.55 — 화면에 붙지 않은 숨겨진 WebView 의 가상 뷰포트 크기 */
+        const val VIRTUAL_WIDTH = 1080
+        const val VIRTUAL_HEIGHT = 1920
+        /** 1.0.55 — SPA 초기 렌더 DOM 안정 대기 최대 시간 */
+        const val DOM_SETTLE_MS = 2_500L
+
         /** JS 문자열 리터럴로 안전하게 감싼다 */
         fun jsQuote(s: String): String = JSONObject.quote(s)
 
-        /** 셀렉터가 있으면 그 요소, 없으면 글자(text)가 일치/포함되는 클릭 가능한 요소를 찾아 클릭하는 JS */
+        /**
+         * 1.0.55 — 셀렉터가 있으면 그 요소, 없으면 글자(text)가 일치/포함되는 클릭 가능한 요소를 찾아 클릭하는 JS.
+         *  - getBoundingClientRect 기준으로 보이는(visible) 요소만 우선 찾는다 (offsetParent === null 인 숨은 요소 무시).
+         *  - 정확히 같은 글자 → 포함하는 글자 순, a/button/[role=button] 같은 상호작용 요소를 먼저 찾는다.
+         *  - React·SPA 호환: PointerEvent/MouseEvent(down/up) 후 click() 을 쏜다.
+         */
         fun clickJs(selector: String, text: String): String =
-            "(function(){var el=null;var sel=${jsQuote(selector)};var t=${jsQuote(text)};" +
-                "if(sel){try{el=document.querySelector(sel)}catch(e){}}" +
-                "if(!el){var all=document.querySelectorAll('a,button,input,[role=button],[role=link],label,span,div');" +
-                "for(var i=0;i<all.length;i++){var e=all[i];var s=(e.innerText||e.value||e.getAttribute('aria-label')||'').trim();" +
-                "if(s&&(t===''||s.indexOf(t)>=0)){el=e;break;}}}" +
-                "if(!el)return 'NOT_FOUND';el.scrollIntoView({block:'center'});el.click();" +
-                "return 'CLICKED:'+((el.innerText||el.value||el.tagName||'').slice(0,40));})()"
+            "(function(){var el=null;var sel=${jsQuote(selector)};var t=${jsQuote(text)}.trim();" +
+                "function vis(e){if(!e)return false;try{var r=e.getBoundingClientRect();var s=window.getComputedStyle(e);" +
+                "return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'&&s.pointerEvents!=='none';}catch(x){return false;}}" +
+                "function label(e){return ((e.innerText||e.value||e.getAttribute('aria-label')||e.getAttribute('title')||'')+'').trim();}" +
+                "function findByText(list,word,exact){for(var i=0;i<list.length;i++){var e=list[i];if(!vis(e))continue;" +
+                "var s=label(e);if(!s)continue;if(exact?(s===word||(s.indexOf(word)>=0&&s.length<=word.length+4)):s.indexOf(word)>=0)return e;}return null;}" +
+                "if(sel){try{var cand=document.querySelectorAll(sel);for(var i=0;i<cand.length;i++){if(vis(cand[i])){el=cand[i];break;}}if(!el&&cand.length>0)el=cand[0];}catch(e){}}" +
+                "var inter=document.querySelectorAll('a,button,input[type=button],input[type=submit],[role=button],[role=link],[role=tab],[role=menuitem],label,summary');" +
+                "if(!el&&t!==''){el=findByText(inter,t,true)||findByText(inter,t,false);}" +
+                "if(!el&&t!==''){var all=document.querySelectorAll('span,div,p,li,td,h1,h2,h3,h4,strong,b');el=findByText(all,t,true)||findByText(all,t,false);}" +
+                "if(!el&&t===''){for(var j=0;j<inter.length;j++){if(vis(inter[j])){el=inter[j];break;}}}" +
+                "if(!el)return 'NOT_FOUND';" +
+                "try{el.scrollIntoView({block:'center',inline:'center'});}catch(e){}" +
+                "try{if(el.focus)el.focus();}catch(e){}" +
+                "var r=el.getBoundingClientRect();var o={bubbles:true,cancelable:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0};" +
+                "try{if(typeof PointerEvent!=='undefined')el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(e){}" +
+                "try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(e){}" +
+                "try{if(typeof PointerEvent!=='undefined')el.dispatchEvent(new PointerEvent('pointerup',o));}catch(e){}" +
+                "try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(e){}" +
+                "try{if(typeof el.click==='function'){el.click();}else{el.dispatchEvent(new MouseEvent('click',o));}}catch(e){return 'CLICK_ERROR:'+e;}" +
+                "return 'CLICKED:'+((el.innerText||el.value||el.tagName||'').slice(0,40).trim());})()"
 
-        /** 셀렉터(또는 placeholder/aria-label/글자)에 해당하는 입력란에 값을 넣고 input·change 이벤트를 쏘는 JS. [text] 값은 반환하지 않는다. */
+        /**
+         * 1.0.55 — 셀렉터(또는 placeholder/aria-label/글자)에 해당하는 보이는 입력란에 값을 넣고 input·change 이벤트를 쏘는 JS.
+         * [text] 값은 반환하지 않는다.
+         */
         fun typeJs(selector: String, text: String, submit: Boolean): String =
             "(function(){var el=null;var sel=${jsQuote(selector)};var v=${jsQuote(text)};" +
-                "if(sel){try{el=document.querySelector(sel)}catch(e){}}" +
-                "if(!el){var all=document.querySelectorAll('input,textarea,[contenteditable=true],[role=textbox]');" +
-                "if(all.length===1){el=all[0];}else{for(var i=0;i<all.length;i++){var e=all[i];" +
+                "function vis(e){if(!e)return false;try{var r=e.getBoundingClientRect();var s=window.getComputedStyle(e);" +
+                "return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';}catch(x){return false;}}" +
+                "if(sel){try{var cand=document.querySelectorAll(sel);for(var i=0;i<cand.length;i++){if(vis(cand[i])){el=cand[i];break;}}if(!el&&cand.length>0)el=cand[0];}catch(e){}}" +
+                "if(!el){var all=document.querySelectorAll('input:not([type=hidden]),textarea,[contenteditable=true],[role=textbox]');" +
+                "var lab=sel.toLowerCase();var byLab=null;var firstVis=null;" +
+                "for(var i=0;i<all.length;i++){var e=all[i];if(!vis(e))continue;if(!firstVis)firstVis=e;" +
                 "var s=((e.placeholder||e.getAttribute('aria-label')||e.name||e.id||'')+'').toLowerCase();" +
-                "if(sel&&s.indexOf(sel.toLowerCase())>=0){el=e;break;}if(!el&&e.offsetParent!==null){el=e;}}}}" +
-                "if(!el)return 'NOT_FOUND';el.focus();" +
-                "if(el.isContentEditable){el.innerText=v;}else{" +
+                "if(lab&&s.indexOf(lab)>=0){byLab=e;break;}}" +
+                "el=byLab||firstVis;" +
+                "if(!el){for(var k=0;k<all.length;k++){if(all[k].tagName!=='SELECT'){el=all[k];break;}}}}" +
+                "if(!el)return 'NOT_FOUND';try{el.focus();}catch(e){}" +
+                "if(el.isContentEditable){try{el.textContent=v;}catch(e){el.innerText=v;}}" +
+                "else{" +
                 "var proto=el.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;" +
                 "var d=Object.getOwnPropertyDescriptor(proto,'value');if(d&&d.set){d.set.call(el,v);}else{el.value=v;}}" +
-                "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                (if (submit) "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));" +
-                    "el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',bubbles:true}));" +
+                "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}" +
+                "el.dispatchEvent(new Event('change',{bubbles:true}));" +
+                (if (submit) "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));" +
+                    "el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));" +
                     "try{if(el.form){var sb=el.form.querySelector('button[type=submit],input[type=submit]');if(sb){sb.click();}else{el.form.submit();}}}catch(e){}" else "") +
                 "return 'TYPED:'+(el.tagName||'EL')+':'+v.length;})()"
 

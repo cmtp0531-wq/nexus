@@ -340,6 +340,15 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("prompt_assist", v).apply(); bump() }
 
     /**
+     * 1.0.55 — ✨ 프롬프트 자동수정 토글 (기본 꺼짐).
+     * 켜 두면 전송한 원문(오타·구어체·모호한 짧은 요청)을 초고속 경량 AI 가 의도를 유지한 깔끔한 프롬프트로 다듬어 실행하고,
+     * 채팅 말풍선에 "✨ 다듬은 프롬프트: ..." 캡션으로 무엇이 바뀌었는지 보여 준다. 인사·초단문 즉시 명령은 건너뛴다.
+     */
+    var autoRewritePrompt: Boolean
+        get() = p.getBoolean("auto_rewrite_prompt", AUTO_REWRITE_PROMPT_DEFAULT)
+        set(v) { p.edit().putBoolean("auto_rewrite_prompt", v).apply(); bump() }
+
+    /**
      * 1.0.36 — 피클식 친구 채팅 UX: 앱이 켜져 있고 45~90초 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다(혼잣말).
      * 설정에서 조용히 끄고 켤 수 있다.
      */
@@ -631,6 +640,8 @@ class Settings(context: Context) {
         const val SMART_ROUTING_DEFAULT = true
         /** 1.0.49 — ✨ 프롬프트 보조 (목적별 프롬프트 구조화·보강) 기본 켜짐 */
         const val PROMPT_ASSIST_DEFAULT = true
+        /** 1.0.55 — ✨ 프롬프트 자동수정 (원문을 깔끔한 프롬프트로 자동 다듬기) 기본 꺼짐 */
+        const val AUTO_REWRITE_PROMPT_DEFAULT = false
         /** 1.0.36 — 먼저 말 걸기(혼잣말) 기본 켜짐 */
         const val PROACTIVE_CHAT_DEFAULT = true
 

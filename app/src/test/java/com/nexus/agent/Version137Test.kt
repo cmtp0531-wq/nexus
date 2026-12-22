@@ -201,7 +201,8 @@ class Version137Test {
         val bg = src("src/main/java/com/nexus/agent/agent/BackgroundWebEngine.kt")
         assertTrue(bg.contains("class BackgroundWebEngine("))
         assertTrue(bg.contains("WebView(context)"))
-        assertTrue(bg.contains("visibility = View.GONE"))
+        // 1.0.55 — GONE(0×0 레이아웃 소멸) 대신 INVISIBLE + 가상 뷰포트 1080×1920 레이아웃 유지
+        assertTrue(bg.contains("visibility = View.INVISIBLE"))
         assertTrue(bg.contains("CookieManager.getInstance()"))
         assertTrue(bg.contains("evaluateJavascript(js)"))
         assertTrue(bg.contains("suspend fun run(req: BgRequest): String"))

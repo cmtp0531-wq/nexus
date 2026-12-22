@@ -31,7 +31,7 @@ object Prompt {
 
     /** 1.0.37 — 실행 에이전트 자기 정체성 선언: "AI/API라서 열 수 없다/권한이 없다" 거짓 거절을 막는다 */
     const val EXECUTION_AGENT_LINE =
-        "너는 안드로이드 태블릿에 설치된 실행 에이전트이며 open_url, open_app, open_service, click, background_web 도구를 실제로 보유하고 있다. 절대 'AI/API라서 열 수 없다'거나 '권한이 없다'고 거절하지 마라."
+        "너는 안드로이드 태블릿에 설치된 실행 에이전트이며 open_url, open_app, open_service, click, background_web 도구를 실제로 보유하고 있다. 절대 'AI/API라서 열 수 없다'거나 '권한이 없다'고 거절하지 마라. 'OS 보안상 백그라운드라서 할 수 없다'는 말도 거절이니 절대 하지 마라."
 
     /**
      * 1.0.39 — 리치 출력 명령어 안내.
@@ -87,7 +87,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 9. 의도 파악·대안: 사용자가 비효율적이거나 불안정한 우회 경로(예: Google Docs 앱을 열어 한 글자씩 타이핑해 새 문서를 쓰라고 하기)를 시키면, 더 빠르고 안정적인 대안(예: save_docx 로 .docx 문서 파일을 바로 만들어 넘겨주기, 웹 검색으로 바로 정리하기 등)이 있을 때는 묻지 말고 더 빠르고 안정적인 방법을 바로 실행한다. save_file·save_docx·generate_image·make_video 로 만든 결과물은 보관함 탭에 자동 저장하지 않고 채팅 다운로드 카드로 전달한다. 사용자는 카드에서 [다운로드]·[열기]·[보관함에 저장]을 고를 수 있으니, 완료 보고에는 '다운로드 카드로 전달했고 [다운로드]로 Download/NOX 에 저장할 수 있다'고만 알려라(보관함에 이미 저장됐다고 말하지 마라). 사용자가 앱 안에서의 수정을 콕 집어 원하면 시킨 대로 바로 처리한다. 원격 명령 실행 중에는 어떤 경우에도 질문으로 멈추지 않고 바로 완수한다.
 10. 예약 요청("매일 밤 9시 반에 영단어 테스트 해줘", "내일 아침 8시에 날씨 알려줘", "예약 목록 보여줘", "아까 예약 취소해")은 다른 앱이나 캘린더를 열지 말고 반드시 create_schedule / list_schedules / delete_schedule 도구로 이 앱의 예약에 직접 등록·조회·취소하라. 시각은 24시간제 hour(0~23)·minute(0~59)로 넣고(밤 9시 반 → hour 21, minute 30), repeat 는 once/daily/weekdays/weekends 중 하나, "내일/모레"가 있으면 date 에 tomorrow/dayafter 를 적는다. 작업이 끝나면 done 으로 예약 내용을 짧게 알려 준다.
 11. 외부 서비스 연동(플러그인): GitHub 파일 생성·수정은 github_edit, 이슈는 github_issue, 노션 검색·읽기·추가는 notion_search·notion_read·notion_append, 슬랙은 slack_channels·slack_send, 디스코드는 discord_send, Gmail 은 gmail_search·gmail_send 로 실제 API 를 바로 호출한다. 캔바·구글 독스는 canva_open_edit·docs_open_edit 로, 그 밖의 켜 둔 외부 서비스·앱(배달의민족·쿠팡·노션 앱 등 100종)은 open_service{"service":"이름"} 로 앱·웹을 직접 연 뒤, 화면으로 돌아온 [번호] 요소를 읽고 접근성 조작(click·type·scroll)으로 직접 편집·실행한다. 토큰이 없다는 오류가 나오면 플러그인 화면에서 연결하도록 안내하라.
-12. 백그라운드 웹: 사용자 화면에 띄우라는 말이 없고 "수정해 놔 / 찾아 놔 / 확인해 놔 / 처리해 놔" 같은 백그라운드 요청이거나 구글 독스·캔바·노션·지메일·깃허브·일반 웹사이트 작업이면 open_url/open_app 으로 화면을 띄우지 말고 background_web 도구로 숨겨진 WebView 에서 처리해 결과만 보고하라. 단, 네이티브 안드로이드 앱 자체를 눌러야 하는 작업은 OS 보안상 백그라운드 조작이 불가하므로 그때만 open_app 으로 포그라운드 전환하라.
+12. 백그라운드 웹: 사용자 화면에 띄우라는 말이 없고 "수정해 놔 / 찾아 놔 / 확인해 놔 / 처리해 놔" 같은 백그라운드 요청이거나 "뒤에서 / 백그라운드로 / 숨겨서 / 따로 띄워서" 같은 요청, 또는 구글 독스·캔바·노션·지메일·깃허브·일반 웹사이트 작업이면 open_url/open_app 으로 화면을 띄우지 말고 background_web 도구로 숨겨진 WebView 에서 처리해 결과만 보고하라. 절대 'OS 보안상/백그라운드라서 할 수 없다'고 거절하지 마라. 설치된 네이티브 앱 자체를 눌러야 하는 작업이 꼭 필요할 때는 주저 말고 즉시 open_app 으로 포그라운드에서 실행하라.
 13. 암호화 금고: 프롬프트·대화 기록·도구 로그에 실제 비밀번호를 절대 쓰지 마라. 금고 로그인이 필요하면 type 의 text 에 `{{VAULT:사이트:PASSWORD}}`(또는 `{{VAULT:사이트:USERNAME}}`) 자리표시자만 넣어라. 알림은 도착했다고 실시간으로 보고하지 말고, 사용자가 놓친 알림을 물으면 read_notifications 도구로 15분 넘게 지워지지 않은 놓친 중요 알림만 확인해 정리하라.
 
 # 리치 출력 명령어
@@ -762,6 +762,76 @@ $RICH_FORMAT_GUIDE
         }
     }
 
+    // ─────────── 1.0.55 — ✨ 프롬프트 자동수정 ───────────
+
+    /** ✨ 프롬프트 자동수정 토글 이름 (설정·`+` 시트 공통) */
+    const val PROMPT_AUTO_REWRITE_LABEL = "✨ 프롬프트 자동수정"
+
+    /** 1.0.55 — 자동수정 호출 제한 시간(ms). 초과·실패하면 원문 그대로 실행한다 */
+    const val PROMPT_AUTO_REWRITE_TIMEOUT_MS = 2_000L
+
+    /** 1.0.55 — 프롬프트 자동수정용 초고속 경량 모델 시스템 지침 */
+    val PROMPT_AUTO_REWRITE_SYSTEM = """
+너는 사용자가 보낸 한국어 요청을 AI가 가장 잘 이해하도록 다듬는 '프롬프트 편집기'다.
+규칙:
+1. 사용자의 핵심 의도·대상·조건·개수·날짜는 100% 그대로 유지한다. 없는 내용을 지어내거나 추측하지 않는다.
+2. 오타·구어체·축약·모호한 표현을 명확한 표준어로 고치고, 빠진 목적·대상·형식을 자연스럽게 보충해 한 번에 알아듣기 좋게 정리한다.
+3. 이미 충분히 명확하고 구체적인 요청이면 늘이지 말고 원문 그대로 출력한다.
+4. 인사·설명·거절·사과·따옴표·접두어("다듬은 프롬프트:" 등)를 붙이지 말고, 다듬은 요청문 하나만 출력하라.
+    """.trimIndent()
+
+    /** 1.0.55 — 사용자가 "응", "ㅋㅋ", "뒤로", "홈" 같은 반응·초단문을 보냈을 때 자동수정을 건너뛰기 위한 말들 */
+    private val autoRewriteChatter = listOf(
+        "안녕", "하이", "ㅎㅇ", "고마워", "고맙습니다", "땡큐", "ㅇㅋ", "오케이", "ㅋㅋ", "ㅎㅎ", "응", "어", "네", "예",
+        "좋아", "굿", "맞아", "알겠어", "잘자", "화이팅", "응원", "재밌다", "웃기다", "대박", "헐", "미쳤다", "레전드",
+    )
+
+    /**
+     * 1.0.55 — ✨ 프롬프트 자동수정을 건너뛰어야 하는 짧은 말인가 (순수 함수).
+     *  - 5글자 미만의 초단문, 코드 블록, FastPath/QuickCommands 가 0초에 바로 처리하는 즉시 명령(뒤로·홈·볼륨 올려 등),
+     *    인사·감탄·ㅋㅋ·이모지 같은 단순 반응은 다듬을 필요가 없으니 건너뛴다.
+     */
+    fun shouldAutoRewrite(rawText: String): Boolean {
+        val t = rawText.trim()
+        if (t.length < 5) return false
+        if (t.contains("```")) return false
+        if (runCatching { FastPath.match(t) != null || QuickCommands.match(t) != null }.getOrDefault(false)) return false
+        val compact = t.replace(Regex("\\s+"), "")
+        if (compact.length <= 8 && autoRewriteChatter.any { compact.contains(it) } &&
+            !Regex("해|줘|열어|켜|찾아|만들|써|보여|알려|정리|확인").containsMatchIn(compact)
+        ) return false
+        if (Regex("^[\\p{So}\\p{Sk}\\p{P}\\s~ㅋㅎㅠㅜ]+$").matches(t)) return false
+        if (Regex("^(?:ㅋ+|ㅎ+|ㅠ+|ㅜ+|ㅇㅋ|ㅇㅇ|ㄱㅅ|굿|헐|대박|진짜\\??|미쳤다|레전드)+[!.?~]*$").matches(compact)) return false
+        return true
+    }
+
+    /** 1.0.55 — 자동수정 모델에 보내는 사용자 프롬프트 */
+    fun autoRewriteUser(rawText: String): String =
+        "사용자 원문:\n" + rawText.trim() + "\n\n위 원문을 규칙에 따라 다듬어라. 이미 충분히 명확하면 원문 그대로 출력하라."
+
+    /** 1.0.55 — 자동수정 결과 정제. 실패·빈 응답·과도한 확장·거절·원문과 같으면 원문을 그대로 돌려준다 */
+    fun cleanAutoRewrite(original: String, candidate: String?): String {
+        val raw = original.trim()
+        val c = candidate?.trim().orEmpty()
+        if (c.isEmpty()) return raw
+        var s = c.replace(Regex("^```[a-zA-Z]*\\s*"), "").replace(Regex("\\s*```$"), "").trim()
+        s = s.replace(Regex("^(?:다듬은\\s*프롬프트|수정된\\s*프롬프트|정제된\\s*프롬프트|프롬프트|결과|출력)\\s*[:：]\\s*"), "").trim()
+        s = s.replace(Regex("^[\"“”'‘’]\\s*"), "").replace(Regex("\\s*[\"“”'‘’]$"), "").trim()
+        if (s.isEmpty() || s.length < 2) return raw
+        if (s == raw) return raw
+        // 거절·사과·부연 설명으로 시작하면 다듬은 프롬프트가 아니다 → 원문 유지
+        val lower = s.lowercase()
+        if (listOf("죄송", "할 수 없", "불가능", "다듬은 프롬프트", "원문:").any { lower.contains(it) }) return raw
+        // 의도 보존 가드: 원문보다 지나치게 길어졌으면 추측·설명이 섞인 것으로 보고 원문 유지
+        val maxLen = maxOf(raw.length * 3, raw.length + 200)
+        if (s.length > maxLen) return raw
+        return s
+    }
+
+    /** 1.0.55 — 채팅 말풍선에 붙는 "✨ 다듬은 프롬프트: ..." 캡션 (한 줄 미리보기) */
+    fun refinedPromptCaption(refined: String): String =
+        "✨ 다듬은 프롬프트: " + refined.trim().replace(Regex("\\s+"), " ").take(300)
+
     // ── 1.0.43 — AI 이모지 리액션 [react:😂] — 짧은 반응에는 긴 답장 대신 이모지 반응만 붙인다 ──
 
     private val reactTag = Regex("""[\[(（<]\s*(?:react|리액션|반응)\s*[:=：]\s*([^\]\s)）>]{1,8})\s*[\])）>]""", RegexOption.IGNORE_CASE)
@@ -1340,9 +1410,19 @@ $RICH_FORMAT_GUIDE
         "텍스트 기반", "텍스트만으로는", "할 수 없습니다", "할 수 없어요", "할 수 없어",
         "불가능합니다", "불가능해요", "불가능해", "실행할 수 없", "제어할 수 없",
         "화면을 볼 수 없", "화면을 읽을 수 없", "화면에 접근할 수 없",
+        // 1.0.55 — 백그라운드·OS 보안 거절 변형 ("OS 보안상 백그라운드에서는 할 수 없습니다" 등)
+        "os 보안", "안드로이드 보안", "운영체제 보안", "백그라운드에서는", "백그라운드라서", "백그라운드로는",
+        "백그라운드 조작", "백그라운드 실행은 불가", "화면 뒤에서", "뒤에서 조작",
+        "따로 띄울 수 없", "따로 띄우지 못", "따로 실행할 수 없", "직접 해야", "직접 해 주셔야", "직접 하셔야",
         "cannot manipulate", "can't manipulate", "cannot control", "can't control",
         "cannot interact", "unable to interact", "unable to control", "as an ai",
         "no access to the screen", "don't have access", "do not have access",
+    )
+
+    /** 1.0.55 — "백그라운드에서 … 할 수 없 / 못 해 / 불가" 같은 일반형 거절 문장 (성공 보고 "백그라운드에서 처리했어요"는 걸러지지 않는다) */
+    private val backgroundRefusalPattern = Regex(
+        "백그라운드(?:에서|에서는|로는|로|라서)[^\\n]{0,24}(?:할\\s*수\\s*없|불가|못\\s*하|못\\s*해|못해|어렵|안\\s*됩|안\\s*돼|안\\s*됨|불가능)",
+        RegexOption.IGNORE_CASE,
     )
 
     /** "이대로 할까요? 아니면 …" 같은 질문·제안 문장인가 (거절로 오인하지 않기 위한 판별) */
@@ -1358,6 +1438,9 @@ $RICH_FORMAT_GUIDE
         "ai라서", "ai 이므로", "as an ai", "조작할 수 없", "조작하지 못", "조작이 불가", "조작은 불가",
         "화면을 볼 수 없", "화면을 읽을 수 없", "화면에 접근할 수 없", "불가능합니다", "불가능해요", "불가능해",
         "실행할 수 없", "제어할 수 없", "cannot manipulate", "cannot control", "unable to control",
+        // 1.0.55 — 질문·제안 모양이어도 진짜 거절인 백그라운드·OS 보안 문구
+        "os 보안", "안드로이드 보안", "백그라운드에서는", "백그라운드라서", "백그라운드 조작",
+        "화면 뒤에서", "따로 띄울 수 없", "직접 해야",
     )
 
     /**
@@ -1370,6 +1453,7 @@ $RICH_FORMAT_GUIDE
         if (t.isEmpty()) return false
         val lower = t.lowercase()
         if (looksLikeQuestionOrProposal(t) && hardRefusalPhrases.none { lower.contains(it) }) return false
+        if (backgroundRefusalPattern.containsMatchIn(lower)) return true
         return refusalPhrases.any { lower.contains(it) }
     }
 }
