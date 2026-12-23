@@ -356,12 +356,45 @@ object VoiceTuning {
     /** [splitDisplayAndScript] 결과: 화면에 보여 줄 본문과 음성으로 읽을 대본 */
     data class DisplayAndSpeech(val displayText: String, val ttsScript: String)
 
+    // ─────────── 1.0.60 — TTS 대본 태그 모든 변형 차단 ───────────
+    //  `[tts_script]`·`<tts_script>`·`(tts_script)`·`【tts_script】`·`[tts-script]`·`[tts script]`·`<tts-script>`·
+    //  `[tts_script: ...]`·`tts_script:`·`[음성 대본]` 등 괄호·꺾쇠·전각괄호·밑줄/하이픈/공백 변형을 모두 인식한다.
+    private const val TTS_OPEN_BR = "[\\[<(<（【{［＜〔]"
+    private const val TTS_CLOSE_BR = "[\\]>)）】}］＞〕]"
+    private const val TTS_TAG_NAME = "(?:tts[ \\t._-]*script|voice[ \\t._-]*script|음성[ \\t]*대본)"
+    private const val TTS_OPEN_SUFFIX = "(?:[ \\t]*[:=：]([^\\]>)）】}］＞〕\\n]*))?[ \\t]*" + TTS_CLOSE_BR
+
+    /** `[tts_script: ...]` 처럼 여는 괄호 안에 덧붙은 대본 조각. `language=ko` 같은 속성은 대본이 아니다. */
+    private fun ttsSuffixScript(suffix: String): String {
+        val s = suffix.trim()
+        if (s.isEmpty()) return ""
+        if (s.none { it in '가'..'힣' } && Regex("^[A-Za-z_][A-Za-z0-9_-]*[ \\t]*[=:]").containsMatchIn(s)) return ""
+        return s
+    }
+
     private val TTS_SCRIPT_BLOCK = Regex(
-        "\\[\\s*tts_script\\s*\\](.*?)\\[\\s*/\\s*tts_script\\s*\\]",
+        TTS_OPEN_BR + "[ \\t]*" + TTS_TAG_NAME + TTS_OPEN_SUFFIX + "(.*?)" +
+            TTS_OPEN_BR + "[ \\t]*/[ \\t]*" + TTS_TAG_NAME + "[ \\t]*" + TTS_CLOSE_BR,
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
-    private val TTS_SCRIPT_OPEN = Regex("\\[\\s*tts_script\\s*\\]", RegexOption.IGNORE_CASE)
-    private val TTS_SCRIPT_CLOSE = Regex("\\[\\s*/\\s*tts_script\\s*\\]", RegexOption.IGNORE_CASE)
+    private val TTS_SCRIPT_OPEN = Regex(TTS_OPEN_BR + "[ \\t]*" + TTS_TAG_NAME + TTS_OPEN_SUFFIX, RegexOption.IGNORE_CASE)
+    private val TTS_SCRIPT_CLOSE = Regex(TTS_OPEN_BR + "[ \\t]*/[ \\t]*" + TTS_TAG_NAME + "[ \\t]*" + TTS_CLOSE_BR, RegexOption.IGNORE_CASE)
+
+    /** 1.0.60 — 여는 태그 없이 본문 끝에 붙는 단독 라벨 줄(`tts_script:`, `음성 대본:`) */
+    private val TTS_LABEL_INLINE = Regex(
+        "(?m)^[ \\t]*(?:[-*•>][ \\t]*)?" + TTS_TAG_NAME + "[ \\t]*[:：][ \\t]*(.*)$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TTS_LABEL_LINE = Regex(
+        "(?m)^[ \\t]*(?:[-*•>][ \\t]*)?" + TTS_TAG_NAME + "[ \\t]*[:：]?[ \\t]*$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TTS_LABEL_COLON = Regex("(?:" + TTS_TAG_NAME + ")[ \\t]*[:：]", RegexOption.IGNORE_CASE)
+    /** 1.0.60 — 닫는 괄호조차 잘린 `[tts_script`·`<tts_script: 대본` 같은 꼬리도 본문에서 자른다 */
+    private val TTS_OPEN_PARTIAL = Regex(
+        TTS_OPEN_BR + "[ \\t]*" + TTS_TAG_NAME + "(?:[ \\t]*[:=：][ \\t]*([^\\n]*))?[ \\t\\r\\n]*\\z",
+        RegexOption.IGNORE_CASE,
+    )
 
     /**
      * 1.0.31 — 오디오 태그는 영문 소문자·밑줄 3~20자(`[laughs]`, `[sighs]`, `[excited]`, `[curious]`, `[whispers]` …)만.
@@ -388,6 +421,8 @@ object VoiceTuning {
         var s = input
         s = TTS_SCRIPT_OPEN.replace(s, " ")
         s = TTS_SCRIPT_CLOSE.replace(s, " ")
+        s = TTS_LABEL_LINE.replace(s, " ")
+        s = TTS_LABEL_COLON.replace(s, " ")
         s = stripRichTags(s)
         s = MOOD_BLOCK.replace(s, " ")
         s = MOOD_TAG_ANY.replace(s, " ")
@@ -427,29 +462,47 @@ object VoiceTuning {
     fun splitDisplayAndScript(rawText: String): DisplayAndSpeech {
         val raw = rawText ?: ""
         val scripts = mutableListOf<String>()
-        // 1) 닫힌 블록을 모두 걷어 내고 내부 대본을 모은다
+        fun addScript(part: String) {
+            val cleaned = TTS_SCRIPT_CLOSE.replace(TTS_SCRIPT_OPEN.replace(part, " "), " ").trim()
+            if (cleaned.isNotEmpty()) scripts += cleaned
+        }
+        // 1) 닫힌 블록을 모두 걷어 내고 내부 대본을 모은다 (모든 괄호·꺾쇠·전각괄호 변형)
         var body = TTS_SCRIPT_BLOCK.replace(raw) { m ->
-            val body = m.groupValues[1].trim()
-            if (body.isNotEmpty()) scripts += body
+            addScript(ttsSuffixScript(m.groupValues[1]))
+            addScript(m.groupValues[2])
             " "
         }
-        // 2) 닫는 태그가 없는 미완성(스트리밍·잘림) 블록: 여는 태그 뒤 전부를 대본으로 본다
+        // 2) 닫는 태그가 없는 미완성(스트리밍·잘림) 블록: 여는 태그(또는 `[음성 대본]`) 뒤 전부를 대본으로 본다
         TTS_SCRIPT_OPEN.find(body)?.let { m ->
-            val rest = body.substring(m.range.last + 1)
-            val tail = TTS_SCRIPT_CLOSE.replace(rest, " ").trim()
-            if (tail.isNotEmpty()) scripts += tail
+            addScript(ttsSuffixScript(m.groupValues[1]))
+            addScript(body.substring(m.range.last + 1))
             body = body.substring(0, m.range.first)
         }
-        // 3) 짝 없는 닫는 태그·남은 태그 표시 제거 + 빈 줄 정리
+        // 3) 1.0.60 — 여는 태그 없이 `tts_script:`·`[음성 대본]`·`음성 대본:` 라벨 줄이 붙은 경우도 대본으로 분리
+        TTS_OPEN_PARTIAL.find(body)?.let { m ->
+            addScript(ttsSuffixScript(m.groupValues[1]))
+            body = body.substring(0, m.range.first)
+        }
+        TTS_LABEL_INLINE.find(body)?.let { m ->
+            addScript(m.groupValues[1])
+            addScript(body.substring(m.range.last + 1))
+            body = body.substring(0, m.range.first)
+        }
+        TTS_LABEL_LINE.find(body)?.let { m ->
+            addScript(body.substring(m.range.last + 1))
+            body = body.substring(0, m.range.first)
+        }
+        // 4) 짝 없는 닫는 태그·남은 태그 표시 제거 + 빈 줄 정리
         body = TTS_SCRIPT_CLOSE.replace(body, " ")
         body = TTS_SCRIPT_OPEN.replace(body, " ")
+        body = TTS_LABEL_LINE.replace(body, " ")
         body = tidyText(body)
         var script = scripts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
         // 대본이 비면 본문을 대본으로 폴백하되, 이때도 본문에 있던 오디오 태그는 살려 둔다
         if (script.isEmpty()) script = body
         var display = body
-        // 대본 블록만 있고 본문이 비면 대본으로 빈 말풍선을 막는다
-        if (display.isEmpty() && script.isNotEmpty()) display = script
+        // 대본 블록만 있고 본문이 비면 대본으로 빈 말풍선을 막는다 (태그 기호는 완전히 벗긴 뒤)
+        if (display.isEmpty() && script.isNotEmpty()) display = stripAudioTags(script)
         // 1.0.31 — 화면 표시용 본문에서만 오디오 태그를 모두 지운다([1]·[독서감상문] 등은 유지)
         display = tidyText(stripAudioTags(display))
         return DisplayAndSpeech(display, script)

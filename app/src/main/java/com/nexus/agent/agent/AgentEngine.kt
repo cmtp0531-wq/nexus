@@ -1499,9 +1499,13 @@ class AgentEngine(private val app: NexusApp) {
     // ─────────── 순수 대화 경로 (경량 1회 호출) ───────────
 
     /** 1.0.47 — 현재 활성 TTS 엔진이 오디오 태그를 지원할 때만 감정 태그를 허용하는 [tts_script] 지침 */
-    private fun ttsScript(): String = Prompt.ttsScriptInstruction(
-        Prompt.audioTagsSupportedBy(app.settings.ttsEngine, app.settings.elevenModelId, app.settings.fishModel)
-    )
+    private fun ttsScript(): String {
+        // 1.0.60 — 음성 읽기가 꺼져 있고 통화 중도 아니면 [tts_script] 대본 지침을 아예 넣지 않는다(생성·노출 원천 차단)
+        if (app.settings.voiceFeedback == "off" && !app.voiceCallActive) return ""
+        return Prompt.ttsScriptInstruction(
+            Prompt.audioTagsSupportedBy(app.settings.ttsEngine, app.settings.elevenModelId, app.settings.fishModel)
+        )
+    }
 
     /** 1.0.49 — 스트리밍 결과 (음성은 응답 완료 후 최종 확정 텍스트를 통째로 1회만 읽는다) */
     private class StreamedReply(val reply: RouterReply, val raw: String, /** 1.0.53 — 스트리밍으로 화면에 실제 조각이 나갔는지 */ val streamed: Boolean = false)

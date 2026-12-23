@@ -7,6 +7,14 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.60 — TTS 스크립트(`tts_script`) 화면 노출 완전 차단 · 변형 태그 전부 인식 · 스트리밍 꼬리 은폐 · 음성 OFF 시 대본 생성 생략
+
+- **모든 변형 TTS 대본 태그 인식 (`voice/Speaker.kt` `VoiceTuning`)**: `[tts_script]` 뿐 아니라 `<tts_script>`, `(tts_script)`, `【tts_script】`, `[tts-script]`, `[tts script]`, `<tts-script>`, `[tts_script: ...]`, `tts_script:` , `[음성 대본]` 등 대괄호·꺾쇠·전각괄호·괄호·밑줄/하이픈/공백 변형을 대소문자 구분 없이 모두 TTS 대본 태그로 인식한다. `TTS_SCRIPT_BLOCK`/`TTS_SCRIPT_OPEN`/`TTS_SCRIPT_CLOSE` 와 라벨(`TTS_LABEL_LINE`/`TTS_LABEL_INLINE`)을 확장해 `displayText` 에서 대본 블록을 100% 제거하고 대본만 `ttsScript` 로 추출한다.
+- **여는 태그 없는 라벨 줄 제거**: `tts_script:`, `음성 대본:`, `[음성 대본]` 같은 라벨 줄이 본문 끝에 붙어도 대본으로 분리해 화면에 남기지 않는다. `displayText` 가 비고 대본만 있을 때는 태그 기호를 완전히 벗긴 대본으로 말풍선을 채운다.
+- **스트리밍 중 태그 꼬리 은폐 (`agent/StreamText.kt` `tail`)**: 쓰는 도중 미완성인 `<tts_script`, `【tts_script`, `(tts_script`, `[tts_script`, `[tts-script`, `tts_script:` 같은 꼬리를 잘라내 화면에 한 글자도 보이지 않게 막는다.
+- **음성 OFF 시 대본 지침 생략 (`agent/AgentEngine.kt` `ttsScript()`)**: `voiceFeedback == "off"` 이고 통화 중이 아니면 `ttsScript()` 가 빈 문자열을 반환해 프롬프트에 `[tts_script]` 지침을 아예 넣지 않는다. 음성이 켜져 있거나 통화 중일 때는 기존처럼 생성하되 위 방어막으로 화면 노출을 차단한다.
+- **테스트**: `Version160Test.kt` 추가 — 모든 괄호·구두점 변형 태그의 본문 제거·대본 추출, 라벨 줄 제거, 빈 본문 대본 폴백, 스트리밍 미완성 꼬리 제거, 음성 OFF 시 `ttsScript()` 생략, 버전 60 검증.
+
 ## NOX 1.0.59 — 앞 대화 기억 확장(24턴·더 이전 흐름·회상 복원) · 자연스러운 츤데레 말투 · 거짓 실행 금지 · 리액션 중복 제거 · 선톡 완화
 
 - **세션 앞 대화 기억 유지 (`agent/ConversationMemory.kt`)**: `RECENT_RAW_TURNS` 8 → **24**(12왕복), 최신 4턴은 `LATEST_TURN_MAX_CHARS` 2,500자·나머지 20턴은 `RAW_TURN_MAX_CHARS` 1,000자, `RAW_CONTEXT_MAX_CHARS` 12,000 → **30,000**. 최근 24턴보다 오래된 턴은 `olderOverviewBlock` 으로 `[더 이전 대화 흐름]`(시간순 1줄씩, 최대 1,500자) 압축을 `buildRawContext`·`relatedOnlyContext` 에 항상 포함한다. `isRecallQuestion`("그전에"·"아까"·"앞의"·"앞에"·"이전"·"처음"·"무슨 대화"·"무슨 얘기"·"방금 전" 등)이면 키워드 매칭이 0건이어도 `recallOldTurns` 로 older 의 앞·뒤 구간 주요 발화를 자동 복원해 "그전엔 아무 대화도 안 했어"라고 답하는 단절을 막는다.

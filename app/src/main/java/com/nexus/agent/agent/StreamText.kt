@@ -12,7 +12,20 @@ object StreamText {
     // 안드로이드의 정규식 엔진은 짝 없는 } 를 문법 오류로 보고 앱을 멈춘다. PC 테스트에서는 드러나지 않으니 반드시 \\} 로 쓴다
     private val boxOpen = Regex("\\{boxstart:?([^}\\n]*)\\}\\s*")
     private val boxClose = Regex("\\s*\\{\\s*(?:boxend|/\\s*boxstart)\\s*\\}")
-    private val tail = Regex("(?:\\[(?:mood|react|tts)[^\\]\\n]*|\\{/?[A-Za-z_]{0,12}(?::[^}\\n]*)?|</?(?:bubble|plan)?|`{1,2}|\\*{1,3}|\\[)$")
+    // 1.0.60 — `<tts_script>`·`【tts_script】`·`(tts_script)`·`[tts-script]`·`[tts script]`·`tts_script:` 등
+    // 쓰는 중인 TTS 대본 태그 꼬리가 화면에 한 글자도 보이지 않게 막는다.
+    private val tail = Regex(
+        "(?:" +
+            "\\[(?:mood|react|tts)[^\\]\\n]*" +
+            "|\\[(?:tts[-_ ]?script|voice[-_ ]?script)[^\\]\\n]*" +
+            "|<\\/?\\s*(?:tts|voice)[^>\\n]*" +
+            "|【\\s*/?\\s*(?:tts|voice)[^】\\n]*" +
+            "|[（(]\\s*/?\\s*(?:tts|voice)[^)）\\n]*" +
+            "|(?:^|\\n)[ \\t]*(?:tts[-_ ]?script|voice[-_ ]?script|음성[ \\t]*대본)[^\\n]*$" +
+            "|\\{/?[A-Za-z_]{0,12}(?::[^}\\n]*)?" +
+            "|</?(?:bubble|plan)?" +
+            "|`{1,2}|\\*{1,3}|\\[)$",
+    )
 
     fun view(raw: String): View {
         var t = Prompt.stripMoodTags(com.nexus.agent.voice.VoiceTuning.splitDisplayAndScript(raw).displayText)
