@@ -21,6 +21,7 @@ import com.nexus.agent.data.ChatTitle
 import com.nexus.agent.data.DeviceInfo
 import com.nexus.agent.data.GemContext
 import com.nexus.agent.data.GemPolicy
+import com.nexus.agent.data.MemoryScope
 import com.nexus.agent.data.PluginConnection
 import com.nexus.agent.data.PluginDef
 import com.nexus.agent.data.PluginRegistry
@@ -760,6 +761,12 @@ class AgentEngine(private val app: NexusApp) {
         return if (block.isBlank()) "" else "\n\n$block"
     }
 
+    /** 1.0.57 — 기억 범위(memoryScope)에 따라 사용자 기억을 프롬프트 블록으로 만든다. OFF 면 빈 문자열 */
+    private fun memoryBlock(): String = Prompt.memoryBlock(app.settings.memoryScope, app.memory.items.value)
+
+    /** 1.0.57 — 모든 주요 AI 시스템 프롬프트 뒤에 공통으로 붙이는 기억 블록 (비어 있으면 "") */
+    private fun memorySuffix(): String = memoryBlock().let { if (it.isBlank()) "" else "\n\n$it" }
+
     private fun enabledPlugins(): List<com.nexus.agent.data.PluginDef> {
         val states = app.plugins.states.value
         return PluginRegistry.all.filter { it.id != "screen_agent" && PluginRegistry.isUsable(it, states) { n -> app.secure.has(n) } }
@@ -1023,37 +1030,25 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
-        // 1.0.55 — ✨ 프롬프트 자동수정: 켜져 있고 0초 즉시 명령·단순 인사·첨부가 아니면
-        //          초고속 경량 AI 로 원문을 다듬은 뒤(최대 2초, 실패 시 원문 폴백) 본 작업을 실행한다
-        val autoRewrite = echoUser && attachments.isEmpty() && app.settings.autoRewritePrompt &&
-            Prompt.shouldAutoRewrite(goal) &&
-            !runCatching { app.router.isOffline() }.getOrDefault(false) &&
-            !(currentSession()?.isLocalOnly == true || currentLocalOnly) &&
-            !app.voiceCallActive
-        if (!autoRewrite) {
-            startInternal(goal, attachments, echoUser, replyToId, replyToSender, replyToText)
-            return
-        }
-        val sid = _activeSessionId.value ?: -1L
-        addChat(
-            userBubble(
-                ChatItem(
-                    Role.USER, goal, replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText,
-                )
-            )
-        )
-        _state.value = AgentState(
-            running = true, goal = goal, status = "✨ 프롬프트를 다듬는 중…", startedAt = System.currentTimeMillis(),
-            chatting = true, requestSummary = goal.trim().lineSequence().firstOrNull().orEmpty().take(120), stageMood = Mood.THINKING,
-        )
-        job = launchSessionWork(sid, "프롬프트 다듬는 중…") {
-            val refined = refinePrompt(goal)
-            markRefinedPrompt(goal, refined)
-            startInternal(refined, attachments, echoUser = false, replyToId = replyToId, replyToSender = replyToSender, replyToText = replyToText)
+        // 1.0.57 — 전송 시 자동 치환(✨ 프롬프트 자동수정 토글) 제거.
+        //          입력창의 자동수정 버튼을 누를 때만 rewritePromptNow() 로 다듬어 입력창에 채워 준다.
+        startInternal(goal, attachments, echoUser, replyToId, replyToSender, replyToText)
+    }
+
+    /**
+     * 1.0.57 — 입력창 ✨ 자동수정 버튼: 현재 입력 텍스트를 초고속 경량 AI 로 다듬어 돌려준다.
+     * 오프라인·빈 입력·타임아웃·실패면 원문을 그대로 돌려준다 (전송하지 않는다).
+     */
+    suspend fun rewritePromptNow(input: String): String {
+        val t = input.trim()
+        if (t.isEmpty()) return input
+        if (runCatching { app.router.isOffline() }.getOrDefault(false)) return t
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching { refinePrompt(t) }.getOrElse { if (it is CancellationException) throw it; t }
         }
     }
 
-    /** 1.0.55 — ✨ 프롬프트 자동수정: FAST 모델로 원문을 다듬는다. 2초 넘거나 실패하면 원문 그대로 */
+    /** 1.0.55 — ✨ 프롬프트 다듬기: FAST 모델로 원문을 다듬는다. 2초 넘거나 실패하면 원문 그대로 */
     private suspend fun refinePrompt(goal: String): String {
         val t = goal.trim()
         val out = kotlinx.coroutines.withTimeoutOrNull(Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS) {
@@ -1071,26 +1066,6 @@ class AgentEngine(private val app: NexusApp) {
             }.getOrElse { if (it is CancellationException) throw it; null }
         }
         return Prompt.cleanAutoRewrite(t, out)
-    }
-
-    /** 1.0.55 — 방금 보낸 사용자 말풍선에 "✨ 다듬은 프롬프트" 캡션을 붙인다 (원문과 같으면 붙이지 않는다) */
-    private fun markRefinedPrompt(original: String, refined: String) {
-        val orig = original.trim()
-        if (refined == orig) return
-        if (isStaleBackgroundCall()) {
-            val room = currentSession() ?: return
-            val at = room.messages.indexOfLast { it.role == Role.USER && it.text.trim() == orig && it.refinedPrompt.isBlank() }
-            if (at < 0) return
-            app.sessionStore.upsertBackground(
-                room.copy(messages = room.messages.toMutableList().also { it[at] = it[at].copy(refinedPrompt = refined) })
-            )
-            return
-        }
-        val cur = _chat.value
-        val idx = cur.indexOfLast { it.role == Role.USER && it.text.trim() == orig && it.refinedPrompt.isBlank() }
-        if (idx < 0) return
-        _chat.value = cur.toMutableList().also { it[idx] = it[idx].copy(refinedPrompt = refined) }
-        persistCurrentSession(touch = false)
     }
 
     private fun startInternal(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
@@ -1590,8 +1565,10 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.37 — 암호화 금고 자리표시자 안내(실제 비밀번호는 넣지 않는다)
         val vaultSec = app.vault.promptSection()
         val withVault = if (vaultSec.isBlank()) withGem else withGem + "\n\n" + vaultSec
+        // 1.0.57 — 기억 범위(memoryScope)에 따른 사용자 기억 주입 (OFF 면 빈 문자열)
+        val withMemory = withVault + memorySuffix()
         val proj = projectSuffix()
-        val withProject = if (proj.isBlank()) withVault else withVault + proj
+        val withProject = if (proj.isBlank()) withMemory else withMemory + proj
         val personality = app.settings.personalityInstruction().trim()
         if (personality.isEmpty()) return withProject
         return withProject + "\n\n# 말투·성격\n" + personality +
@@ -1615,8 +1592,9 @@ class AgentEngine(private val app: NexusApp) {
     private fun localChatSystem(): String {
         val gem = activeGem()?.let { "\n" + gemBlock().trim().take(600) }.orEmpty()
         val personality = app.settings.personalityInstruction().trim().take(300).let { if (it.isEmpty()) "" else "\n말투: $it" }
+        val mem = memoryBlock().take(1200).let { if (it.isEmpty()) "" else "\n" + it }
         return "너의 이름은 ${app.settings.agentNameOr()}이다. 한국어로 자연스럽고 간결하게 답한다. 답 앞에 이름을 붙이지 않는다. " +
-            "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + gem
+            "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem
     }
 
     private fun quickChatSystem(): String {
@@ -1624,7 +1602,7 @@ class AgentEngine(private val app: NexusApp) {
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
             Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE
         val personality = app.settings.personalityInstruction().trim()
-        return if (personality.isEmpty()) base else base + "\n\n# 말투·성격\n" + personality
+        return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
     }
 
     private fun buildChatUser(goal: String, conversationContext: String, attachments: List<ChatAttachment> = emptyList(), pluginData: String = ""): String {
@@ -1909,7 +1887,7 @@ class AgentEngine(private val app: NexusApp) {
                 // 1.0.36 — 활성 에이전트(Gem) 지침은 시스템 프롬프트 최우선 상단에 배치
                 val withGem = if (gem == null) core else GemContext.promptBlock(gem) + "\n\n" + core
                 val personality = app.settings.personalityInstruction().trim()
-                val sys = withGem + (if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality) + projectSuffix()
+                val sys = withGem + memorySuffix() + (if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality) + projectSuffix()
                 set { it.copy(status = "학습 코치가 준비하는 중…", stageMood = Mood.THINKING) }
                 val learnReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
@@ -2042,7 +2020,7 @@ class AgentEngine(private val app: NexusApp) {
                     append("\n\n").append(Prompt.WRITING_STYLE_GUIDE)
                     append(comboExtra)
                     if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
-                }.trim() + gemBlock() + projectSuffix()
+                }.trim() + gemBlock() + memorySuffix() + projectSuffix()
                 val params = Prompt.ModeTuning.forMode("writing")
                 val writeReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
@@ -2236,7 +2214,7 @@ class AgentEngine(private val app: NexusApp) {
                 // 1.0.42 — 검색과 함께 켜진 학습·글쓰기·코딩·깊게 생각하기 지침을 함께 적용한다
                 val plan = CapabilityPlan.from(app.settings)
                 val comboExtra = CapabilityCombo.extraSystem(plan, "search")
-                val sys = ((baseSys + comboExtra + (if (voice) "\n\n" + Prompt.voiceCallInstruction() else "")) + "\n\n" + ttsScript()).trim() + gemBlock() + projectSuffix()
+                val sys = ((baseSys + comboExtra + (if (voice) "\n\n" + Prompt.voiceCallInstruction() else "")) + "\n\n" + ttsScript()).trim() + gemBlock() + memorySuffix() + projectSuffix()
                 // 1.0.32 — 검색·심층리서치 경로 모두에 롤링 요약 + 최근 대화 맥락을 반드시 넘긴다
                 val user = when {
                     sources.isEmpty() -> buildChatUser(aiGoal(goal), conversationContext)
@@ -2364,7 +2342,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + projectSuffix(),
+                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + memorySuffix() + projectSuffix(),
                         user = Prompt.codingPlanUser(goal, conversationContext, prevCode, prevName),
                         temperature = Prompt.ModeTuning.ARCHITECT.temperature,
                         maxTokens = Prompt.ModeTuning.ARCHITECT.maxTokens,
@@ -2395,8 +2373,8 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = if (editing) Prompt.codingPatchSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + projectSuffix()
-                            else Prompt.codingCodeSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + projectSuffix(),
+                        system = if (editing) Prompt.codingPatchSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + memorySuffix() + projectSuffix()
+                            else Prompt.codingCodeSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + memorySuffix() + projectSuffix(),
                         user = if (editing) Prompt.codingPatchUser(goal, prevCode, conversationContext = conversationContext)
                             else Prompt.codingCodeUser(goal, plan.analysis + "\n" + plan.design, conversationContext, prevCode, prevName),
                         temperature = codeParams.temperature,
@@ -2414,7 +2392,7 @@ class AgentEngine(private val app: NexusApp) {
                     val whole = app.router.streamLong(prefer = codeReply.item.key, domain = TaskDomain.CODING, intent = IntentKind.CODING, timing = CODING_TIMING, onText = ::wrote) { item ->
                         set { it.copy(activeModel = item.modelId) }
                         LlmRequest(
-                            system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + projectSuffix(),
+                            system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + comboExtra + gemBlock() + memorySuffix() + projectSuffix(),
                             user = Prompt.codingCodeUser(goal, "", conversationContext, prevCode, prevName),
                             temperature = codeParams.temperature, maxTokens = codeParams.maxTokens, json = false, fast = false,
                         )
@@ -2455,7 +2433,7 @@ class AgentEngine(private val app: NexusApp) {
                         ) { item ->
                             set { it.copy(activeModel = item.modelId, stageMood = Mood.SCRUTINIZING) }
                             LlmRequest(
-                                system = Prompt.codingCriticSystem(app.settings.agentNameOr()),
+                                system = Prompt.codingCriticSystem(app.settings.agentNameOr()) + memorySuffix(),
                                 user = Prompt.codingCriticUser(goal, best.code, report.toPromptText(), prevName.ifBlank { "artifact.${best.lang}" }, round + 1),
                                 temperature = criticParams.temperature,
                                 maxTokens = criticParams.maxTokens,
@@ -2481,7 +2459,7 @@ class AgentEngine(private val app: NexusApp) {
                         ) { item ->
                             set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                             LlmRequest(
-                                system = Prompt.codingPatchSystem(app.settings.agentNameOr()),
+                                system = Prompt.codingPatchSystem(app.settings.agentNameOr()) + memorySuffix(),
                                 user = Prompt.codingPatchUser(goal, best.code, defects.joinToString("\n")),
                                 temperature = codeParams.temperature,
                                 maxTokens = codeParams.maxTokens,
@@ -2707,7 +2685,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 1) 여러 AI에 서로 다른 관점으로 병렬 요청 → 실패·타임아웃 모델은 제외
                             val res = app.router.attemptParallel(job.item, 55_000L) {
                                 LlmRequest(
-                                    system = DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + projectSuffix(),
+                                    system = DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + memorySuffix() + projectSuffix(),
                                     user = DeepThink.userPrompt(goal, context),
                                     temperature = 0.6,
                                     maxTokens = 1000,
@@ -2749,7 +2727,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = DeepThink.synthSystem(agentName) + "\n\n" + ttsScript() + gemBlock() + projectSuffix(),
+                        system = DeepThink.synthSystem(agentName) + "\n\n" + ttsScript() + gemBlock() + memorySuffix() + projectSuffix(),
                         user = DeepThink.synthUser(goal, opinions, context),
                         temperature = 0.45,
                         maxTokens = 8192,
@@ -2795,6 +2773,8 @@ class AgentEngine(private val app: NexusApp) {
         val now = System.currentTimeMillis()
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, deepOpinions = opinions))
         if (status == "done") scheduleAiTitle(display)
+        // 1.0.57 — 깊게 생각하기가 끝나면 새 사용자 정보를 기억에 자동 저장
+        if (status == "done") scheduleMemoryExtract(display)
         completeRemote(RemoteOutcome(status == "done", display))
         set {
             it.copy(
@@ -2853,6 +2833,48 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 val title = ChatTitle.sanitize(reply.text)
                 if (title.isNotBlank()) app.sessionStore.applyAutoTitle(sid, title)
+            }
+        }
+    }
+
+    /**
+     * 1.0.57 — 대화가 끝나면 백그라운드 경량 AI 로 이번 대화에서 새로 확인된 사용자 정보만 1~2줄 추출해 기억에 저장한다.
+     *  - 기억 범위가 BASIC || FULL 일 때만 동작한다 (OFF · MANUAL_ONLY 는 자동 저장 안 함).
+     *  - 이미 기억 목록에 있는 내용은 제외하고, BASIC 은 기본 신상·선호·말투 위주 / FULL 은 맥락까지 추출한다.
+     *  - 오프라인·실패·빈 응답이면 조용히 넘어간다 (답변 속도에 영향 없음).
+     */
+    private fun scheduleMemoryExtract(answer: String) {
+        val scope = app.settings.memoryScope
+        if (!MemoryScope.autoExtracts(scope)) return
+        val sid = callSessionId.get() ?: _activeSessionId.value ?: -1L
+        val msgs = if (isStaleBackgroundCall()) app.sessionStore.sessions.value.firstOrNull { it.id == sid }?.messages.orEmpty() else _chat.value
+        val userText = msgs.lastOrNull { it.role == Role.USER }?.text?.trim().orEmpty()
+        val ans = answer.trim()
+        if (userText.length < 2 || ans.length < 2) return
+        val existing = app.memory.items.value.map { it.text }
+        app.appScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (app.router.isOffline()) return@runCatching
+                if (!MemoryScope.autoExtracts(app.settings.memoryScope)) return@runCatching
+                val reply = app.router.complete(
+                    hedgeAfterMs = 400L,
+                    attemptTimeoutMs = 6_000L,
+                    domain = TaskDomain.FAST,
+                    intent = IntentKind.SMALL_TALK,
+                ) {
+                    LlmRequest(
+                        system = Prompt.MEMORY_EXTRACT_SYSTEM,
+                        user = Prompt.memoryExtractUser(scope, userText, ans, existing),
+                        temperature = 0.1,
+                        maxTokens = 160,
+                        json = false,
+                        fast = true,
+                    )
+                }
+                val found = Prompt.parseMemoryExtract(reply.text, scope)
+                if (found.isNotEmpty() && MemoryScope.autoExtracts(app.settings.memoryScope)) {
+                    found.forEach { (text, category) -> app.memory.add(text, category) }
+                }
             }
         }
     }
@@ -2929,6 +2951,8 @@ class AgentEngine(private val app: NexusApp) {
         }
         // 1.0.53 — 첫 답변이 끝나면 대화 요지로 AI 제목을 비동기 생성 (응답 속도에 영향 없음)
         if (status == "done" && !onlyReaction) scheduleAiTitle(display)
+        // 1.0.57 — 일반·학습·글쓰기·검색 대화가 끝나면 백그라운드 경량 AI 로 새 사용자 정보를 기억에 자동 저장
+        if (status == "done" && !onlyReaction) scheduleMemoryExtract(display)
         // 1.0.36 — 답하는 중에 연달아 보낸 메시지가 있으면 하나로 합쳐 이어서 응답한다 (방별 큐)
         if (status == "done") {
             val q = pendingFor()
@@ -3562,7 +3586,11 @@ class AgentEngine(private val app: NexusApp) {
                         )
 
                     val userPrompt = Prompt.buildUser(
-                        goal, app.memory.items.value.map { it.text }, emptyList(),
+                        goal,
+                        // 1.0.57 — 기억 범위 OFF 면 화면 조작 프롬프트에도 기억을 넣지 않는다 (최신 30개)
+                        if (app.settings.memoryScope == MemoryScope.OFF) emptyList()
+                        else app.memory.items.value.sortedBy { it.time }.takeLast(30).map { it.text },
+                        emptyList(),
                         steps.map { Prompt.StepView(it.n, it.thought, it.action, it.args, it.observation) },
                         screenText, n, maxSteps, nowText(), warnings, hasImage = false, progress = progress,
                         recentActions = recentActions,
@@ -3619,7 +3647,7 @@ class AgentEngine(private val app: NexusApp) {
                         } else null
                         LlmRequest(
                             // 1.0.54 — 화면 조작 프롬프트 경량화: 코딩·글쓰기 프로젝트 지시(projectSuffix)는 붙이지 않는다
-                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + vaultPromptSuffix(),
+                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + vaultPromptSuffix() + memorySuffix(),
                             user = if (img != null) userPrompt.replace(
                                 "\n다음 행동을 JSON 으로 출력하라.",
                                 "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."

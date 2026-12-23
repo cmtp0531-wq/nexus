@@ -11,6 +11,32 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * 1.0.57 — AI 사용자 기억 범위 4단계.
+ *  - OFF: 기억 안 함 — 새 기억 자동 저장 안 함, 답변 프롬프트에도 기억을 넣지 않음
+ *  - MANUAL_ONLY: 직접 추가만 — 대화 중 자동 기억은 끄고, 기억 화면에서 직접 추가한 항목만 답변에 활용
+ *  - BASIC(기본값): 기본 정보·취향 — 이름·말투·관심사·자주 쓰는 환경 같은 기본 정보만 대화에서 자동 기억
+ *  - FULL: 전체 맥락 — 기본 정보 + 진행 중인 프로젝트·작업·습관·세부 맥락까지 폭넓게 자동 기억
+ */
+enum class MemoryScope(val label: String, val description: String, val autoSave: Boolean, val inject: Boolean) {
+    OFF("기억 안 함", "새 기억을 저장하지 않고, 답변에도 기억을 쓰지 않아요", false, false),
+    MANUAL_ONLY("직접 추가만", "대화에서 자동으로 기억하지 않고, 기억 화면에서 직접 추가한 항목만 답변에 활용해요", false, true),
+    BASIC("기본 정보·취향", "이름·말투·관심사·자주 쓰는 환경 같은 기본적인 사용자 정보만 대화에서 자동 기억해요", true, true),
+    FULL("전체 맥락", "기본 정보에 더해 진행 중인 프로젝트·작업·습관·세부 맥락까지 폭넓게 기억하고 답변에 활용해요", true, true);
+
+    companion object {
+        val DEFAULT: MemoryScope = BASIC
+        val ORDER: List<MemoryScope> = listOf(OFF, MANUAL_ONLY, BASIC, FULL)
+
+        /** 저장된 이름(대소문자 무관)을 4단계 중 하나로 정리한다. 모르는 값이면 기본값(BASIC) */
+        fun fromName(raw: String?): MemoryScope =
+            entries.firstOrNull { it.name == raw?.trim()?.uppercase() } ?: DEFAULT
+
+        /** 자동 추출이 허용된 범위인가 */
+        fun autoExtracts(scope: MemoryScope): Boolean = scope == BASIC || scope == FULL
+    }
+}
+
+/**
  * 일반 설정 (API 키 제외).
  * 값이 바뀔 때마다 [version] 이 1씩 올라가서 Compose 화면이 다시 그려진다.
  */
@@ -340,13 +366,19 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("prompt_assist", v).apply(); bump() }
 
     /**
-     * 1.0.55 — ✨ 프롬프트 자동수정 토글 (기본 꺼짐).
-     * 켜 두면 전송한 원문(오타·구어체·모호한 짧은 요청)을 초고속 경량 AI 가 의도를 유지한 깔끔한 프롬프트로 다듬어 실행하고,
-     * 채팅 말풍선에 "✨ 다듬은 프롬프트: ..." 캡션으로 무엇이 바뀌었는지 보여 준다. 인사·초단문 즉시 명령은 건너뛴다.
+     * 1.0.57 — AI 사용자 기억 범위 (기본 BASIC).
+     * 1.0.55 의 ✨ 프롬프트 자동수정 토글은 1.0.57 에서 입력창 전용 버튼으로 옮기며 제거했다.
      */
-    var autoRewritePrompt: Boolean
-        get() = p.getBoolean("auto_rewrite_prompt", AUTO_REWRITE_PROMPT_DEFAULT)
-        set(v) { p.edit().putBoolean("auto_rewrite_prompt", v).apply(); bump() }
+    var memoryScope: MemoryScope
+        get() = MemoryScope.fromName(p.getString("memory_scope", MemoryScope.DEFAULT.name))
+        set(v) {
+            p.edit().putString("memory_scope", v.name).apply()
+            bump()
+            onMemoryScopeChange?.invoke()
+        }
+
+    /** 1.0.57 — 기억 범위가 바뀔 때 CloudExtras 동기화에 알린다 */
+    var onMemoryScopeChange: (() -> Unit)? = null
 
     /**
      * 1.0.36 — 피클식 친구 채팅 UX: 앱이 켜져 있고 45~90초 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다(혼잣말).
@@ -661,8 +693,6 @@ class Settings(context: Context) {
         const val SMART_ROUTING_DEFAULT = true
         /** 1.0.49 — ✨ 프롬프트 보조 (목적별 프롬프트 구조화·보강) 기본 켜짐 */
         const val PROMPT_ASSIST_DEFAULT = true
-        /** 1.0.55 — ✨ 프롬프트 자동수정 (원문을 깔끔한 프롬프트로 자동 다듬기) 기본 꺼짐 */
-        const val AUTO_REWRITE_PROMPT_DEFAULT = false
         /** 1.0.36 — 먼저 말 걸기(혼잣말) 기본 켜짐 */
         const val PROACTIVE_CHAT_DEFAULT = true
 

@@ -160,17 +160,13 @@ class Version155Test {
     // ─────────── ④ ✨ 프롬프트 자동수정 ───────────
 
     @Test fun autoRewriteSettingAndUiToggles() {
+        // 1.0.57 — 토글은 제거되고 입력창 전용 ✨ 버튼으로 이동했다 (Version157Test 에서 상세 검증)
         val s = settingsSrc()
-        assertTrue(s.contains("var autoRewritePrompt: Boolean"))
-        assertTrue(s.contains("p.getBoolean(\"auto_rewrite_prompt\", AUTO_REWRITE_PROMPT_DEFAULT)"))
-        assertTrue(s.contains("const val AUTO_REWRITE_PROMPT_DEFAULT = false"))
-        // 설정 화면 ToggleRow 와 `+` 시트 AbilityToggleRow
-        assertTrue(otherSrc().contains("ToggleRow(\"✨ 프롬프트 자동수정\""))
-        assertTrue(otherSrc().contains("s.autoRewritePrompt"))
-        assertTrue(homeSrc().contains("app.settings.autoRewritePrompt"))
-        assertTrue(homeSrc().contains("AbilityToggleRow(Glyph.PENCIL, \"✨ 프롬프트 자동수정\""))
-        assertTrue(homeSrc().contains("val autoRewritePrompt = remember(settingsVer) { app.settings.autoRewritePrompt }"))
-        // 말풍선 캡션
+        assertFalse(s.contains("var autoRewritePrompt"))
+        assertFalse(otherSrc().contains("ToggleRow(\"✨ 프롬프트 자동수정\""))
+        assertFalse(homeSrc().contains("app.settings.autoRewritePrompt"))
+        assertFalse(homeSrc().contains("AbilityToggleRow(Glyph.PENCIL, \"✨ 프롬프트 자동수정\""))
+        // 말풍선 캡션(옛 저장 대화 호환)은 그대로 있다
         assertTrue(homeSrc().contains("Prompt.refinedPromptCaption(item.refinedPrompt)"))
         assertTrue(engineSrc().contains("val refinedPrompt: String = \"\""))
         assertTrue(historySrc().contains("o.put(\"refinedPrompt\", m.refinedPrompt)"))
@@ -216,20 +212,17 @@ class Version155Test {
 
     @Test fun autoRewriteWiredIntoEngineWithFastModelAndFallback() {
         val e = engineSrc()
-        // start() 래퍼: 토글·자격 조건 확인 후 FAST 모델로 다듬고 원문 말풍선에 캡션을 붙여 본 작업 실행
+        // 1.0.57 — 전송 시 자동 치환은 사라지고, 입력창 버튼이 부르는 rewritePromptNow() 만 남았다
         assertTrue(e.contains("private fun start(goal: String"))
         assertTrue(e.contains("private fun startInternal(goal: String"))
-        assertTrue(e.contains("app.settings.autoRewritePrompt"))
-        assertTrue(e.contains("Prompt.shouldAutoRewrite(goal)"))
+        assertFalse(e.contains("app.settings.autoRewritePrompt"))
+        assertTrue(e.contains("suspend fun rewritePromptNow(input: String): String"))
         assertTrue(e.contains("private suspend fun refinePrompt(goal: String): String"))
         assertTrue(e.contains("Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS"))
         assertTrue(e.contains("domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK"))
         assertTrue(e.contains("Prompt.PROMPT_AUTO_REWRITE_SYSTEM"))
         assertTrue(e.contains("Prompt.autoRewriteUser(t)"))
         assertTrue(e.contains("Prompt.cleanAutoRewrite(t, out)"))
-        assertTrue(e.contains("private fun markRefinedPrompt(original: String, refined: String)"))
-        assertTrue(e.contains("markRefinedPrompt(goal, refined)"))
-        assertTrue(e.contains("startInternal(refined, attachments, echoUser = false"))
         // 실패/타임아웃 시 원문 폴백 (withTimeoutOrNull + cleanAutoRewrite 가 원문 반환)
         assertTrue(e.contains("kotlinx.coroutines.withTimeoutOrNull(Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS)"))
         assertTrue(promptSrc().contains("if (c.isEmpty()) return raw"))
@@ -240,8 +233,8 @@ class Version155Test {
     @Test fun versionIs155() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=56"))
-        assertTrue(props.contains("versionName=1.0.56"))
+        assertTrue(props.contains("versionCode=57"))
+        assertTrue(props.contains("versionName=1.0.57"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.55"))
         assertTrue(readme.contains("Version155Test.kt"))

@@ -9,8 +9,11 @@ import android.os.Environment
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -54,6 +57,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -62,6 +66,8 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.data.MemoryScope
+import com.nexus.agent.data.MemoryStore
 import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.data.Settings as AgentSettings
 import com.nexus.agent.data.StepLog
@@ -234,20 +240,77 @@ fun DeviceScreen(activity: MainActivity) {
 fun MemoryScreen(activity: MainActivity) {
     val app = activity.app
     val items by app.memory.items.collectAsState()
+    val ver by app.settings.version.collectAsState()
+    @Suppress("UNUSED_VARIABLE") val v = ver
+    val scope = app.settings.memoryScope
     var input by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("기억", "NOX 가 매번 참고하는 사용자 정보입니다. \"○○을 기억해\" 라고 말해도 추가됩니다.")
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // 1.0.57 — 기억 범위 4단계: 한 번의 탭으로 어디까지 기억하고 답변에 쓸지 조절
+        Card(
+            colors = CardDefaults.cardColors(containerColor = NexusColors.Panel),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text("기억 범위", color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "어디까지 기억하고 답변에 활용할지 고르세요. 지금: ${scope.label}",
+                    color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                )
+                MemoryScope.ORDER.forEach { s ->
+                    val selected = scope == s
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) NexusColors.Mist.copy(alpha = 0.14f) else NexusColors.Panel2)
+                            .border(0.8.dp, if (selected) NexusColors.Mist else NexusColors.Hairline, RoundedCornerShape(12.dp))
+                            .clickable { app.settings.memoryScope = s }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                s.label,
+                                color = if (selected) NexusColors.Text else NexusColors.Text.copy(alpha = 0.85f),
+                                fontSize = 13.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            Text(s.description, color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp)
+                        }
+                        if (selected) {
+                            Spacer(Modifier.width(6.dp))
+                            Text("선택됨", color = NexusColors.Mist, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f), singleLine = true,
                 placeholder = { Text("기억할 내용을 입력하세요") })
             Spacer(Modifier.width(8.dp))
-            Button(enabled = input.isNotBlank(), onClick = { app.memory.add(input); input = "" }) { Text("추가") }
+            Button(enabled = input.isNotBlank(), onClick = { app.memory.add(input, MemoryStore.CATEGORY_DIRECT); input = "" }) { Text("추가") }
         }
         Spacer(Modifier.height(8.dp))
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp)) {
             items(items, key = { it.id }) { m ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("• " + m.text, Modifier.weight(1f), fontSize = 15.sp)
+                    // 1.0.57 — 기억 항목 카테고리 배지 (기본 · 취향 · 맥락 · 직접)
+                    val badgeColor = when (m.category) {
+                        MemoryStore.CATEGORY_TASTE -> NexusColors.Violet
+                        MemoryStore.CATEGORY_CONTEXT -> NexusColors.Cyan
+                        MemoryStore.CATEGORY_DIRECT -> NexusColors.Amber
+                        else -> NexusColors.Mist
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50)).background(badgeColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(m.category, color = badgeColor, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(m.text, Modifier.weight(1f), fontSize = 15.sp)
                     TextButton(onClick = { app.memory.delete(m.id) }) { Text("삭제", color = NexusColors.Red) }
                 }
                 HorizontalDivider(color = NexusColors.Line)
@@ -426,8 +489,7 @@ fun SettingsScreen(activity: MainActivity) {
             ToggleRow("먼저 말 걸기 (혼잣말)", "앱이 켜져 있고 45~90초 조용하면 대화 맥락을 이어 가볍게 먼저 한마디 걸어요", s.proactiveChat) { s.proactiveChat = it }
             // 1.0.49 — ✨ 프롬프트 보조: 목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강
             ToggleRow("✨ 프롬프트 보조", "목적에 맞게 요청을 구조화·보강해 AI 에 전달합니다. 화면 말풍선에는 원문 그대로 남아요", s.promptAssistEnabled) { s.promptAssistEnabled = it }
-            // 1.0.55 — ✨ 프롬프트 자동수정: 전송 전 원문을 깔끔한 프롬프트로 다듬어 실행
-            ToggleRow("✨ 프롬프트 자동수정", "전송 시 대충 쓴 문장·오타·짧은 요청을 AI가 의도에 맞게 깔끔한 프롬프트로 자동 다듬어 실행해요", s.autoRewritePrompt) { s.autoRewritePrompt = it }
+            // 1.0.57 — ✨ 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = { app.agent.clearChat() }) { Text("새 대화 시작") }
         }

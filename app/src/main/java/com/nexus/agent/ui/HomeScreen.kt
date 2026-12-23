@@ -76,6 +76,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ModalBottomSheet
@@ -345,8 +346,6 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val videoAspect = remember(settingsVer) { app.settings.videoAspect }
     // 1.0.49 — ✨ 프롬프트 보조 토글 (목적별 프롬프트 구조화·보강)
     val promptAssist = remember(settingsVer) { app.settings.promptAssistEnabled }
-    // 1.0.55 — ✨ 프롬프트 자동수정 토글 (원문을 깔끔한 프롬프트로 자동 다듬기)
-    val autoRewritePrompt = remember(settingsVer) { app.settings.autoRewritePrompt }
     val videoEngine = remember(settingsVer) { app.settings.videoEngine }
     var input by rememberSaveable { mutableStateOf("") }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
@@ -557,8 +556,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                     AbilityToggleRow(Glyph.BOOK, "학습", "답을 바로 주지 않고 2~3단계 로드맵·힌트로 스스로 풀게 이끄는 학습 코치", learningMode) { app.settings.learningMode = !learningMode }
                     // 1.0.49 — ✨ 프롬프트 보조: 목적에 맞게 요청을 구조화·보강해 AI 에 넘긴다 (화면엔 원문 그대로)
                     AbilityToggleRow(Glyph.DEEP, "✨ 프롬프트 보조", "목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 넘겨요 · 화면 말풍선엔 원문 그대로", promptAssist) { app.settings.promptAssistEnabled = !promptAssist }
-                    // 1.0.55 — ✨ 프롬프트 자동수정: 전송 전에 원문을 깔끔한 프롬프트로 다듬어 실행
-                    AbilityToggleRow(Glyph.PENCIL, "✨ 프롬프트 자동수정", "전송 시 대충 쓴 문장·오타·짧은 요청을 AI가 의도에 맞게 깔끔한 프롬프트로 자동 다듬어 실행해요", autoRewritePrompt) { app.settings.autoRewritePrompt = !autoRewritePrompt }
+                    // 1.0.57 — ✨ 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
                 }
@@ -661,6 +659,24 @@ private fun ChatColumn(
     // 1.0.41 — 대화방 전환·새 대화 때 이전 방의 스크롤 상태가 남지 않도록 세션별로 완전히 격리한다
     val listState = androidx.compose.runtime.key(sessionId) {
         rememberLazyListState(initialFirstVisibleItemIndex = chat.lastIndex.coerceAtLeast(0))
+    }
+    // 1.0.57 — 입력창 ✨ 자동수정 버튼: 누르면 다듬는 동안 스피너를 보여 주고, 결과를 입력창에 바로 채운다
+    var rewriting by remember { mutableStateOf(false) }
+    val rewriteScope = androidx.compose.runtime.rememberCoroutineScope()
+    val latestInput by androidx.compose.runtime.rememberUpdatedState(input)
+    fun rewriteInput() {
+        if (rewriting || input.isBlank() || state.running) return
+        val source = input
+        rewriting = true
+        rewriteScope.launch {
+            try {
+                val refined = withContext(Dispatchers.IO) { app.agent.rewritePromptNow(source) }
+                // 다듬는 동안 사용자가 입력창을 그대로 두었을 때만 결과를 채워 넣는다
+                if (refined.isNotBlank() && latestInput == source) onInput(refined)
+            } finally {
+                rewriting = false
+            }
+        }
     }
     LaunchedEffect(sessionId) {
         // 세션 전환·재진입: 애니메이션 없이 즉시 현재 대화 위치(맨 아래)로 점프
@@ -981,6 +997,8 @@ private fun ChatColumn(
             onStopListening = { activity.stopListening() },
             onCall = onCall,
             onTools = onTools,
+            onRewrite = { rewriteInput() },
+            rewriting = rewriting,
         )
     }
 }
@@ -2002,6 +2020,10 @@ fun InputBar(
     onCall: () -> Unit,
     onTools: () -> Unit,
     showCallButton: Boolean = true,
+    /** 1.0.57 — 보내기 버튼 옆 ✨ 자동수정 버튼을 눌렀을 때 (null 이면 버튼을 그리지 않는다) */
+    onRewrite: (() -> Unit)? = null,
+    /** 1.0.57 — 자동수정 요청이 진행 중이면 버튼을 스피너로 바꾼다 */
+    rewriting: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
     val borderAlpha by animateFloatAsState(if (focused) 0.30f else 0.0f, NexusMotion.easeOut(260), label = "border")
@@ -2046,6 +2068,24 @@ fun InputBar(
             },
         )
         Spacer(Modifier.width(2.dp))
+        // 1.0.57 — ✨ 프롬프트 자동수정: 보내기 버튼 바로 옆 전용 컴팩트 원형 버튼 (입력 있고 실행 중 아닐 때 활성)
+        if (onRewrite != null) {
+            val canRewrite = input.isNotBlank() && !running && !rewriting
+            if (rewriting) {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(NexusColors.Panel2),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), color = NexusColors.Mist, strokeWidth = 2.dp)
+                }
+            } else {
+                CircleButton(
+                    Glyph.PENCIL, onRewrite, size = 34.dp, bg = Color.Transparent,
+                    fg = if (canRewrite) NexusColors.Mist else NexusColors.Faint, iconSize = 15.dp, enabled = canRewrite,
+                )
+            }
+            Spacer(Modifier.width(2.dp))
+        }
         // 상황별 단일 버튼: 대화형 응답 중 추가 전송 허용 · 생성 중 중지 · 글자 있음 전송 · 비어 있음 음성 통화
         when {
             running && allowSendWhileRunning && input.isNotBlank() ->

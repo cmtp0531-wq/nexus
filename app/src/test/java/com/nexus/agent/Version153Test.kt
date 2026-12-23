@@ -337,8 +337,8 @@ class Version153Test {
     @Test fun versionIs153() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=56"))
-        assertTrue(props.contains("versionName=1.0.56"))
+        assertTrue(props.contains("versionCode=57"))
+        assertTrue(props.contains("versionName=1.0.57"))
         assertTrue(File(root, "README.md").readText().contains("## NOX 1.0.53"))
     }
 }

@@ -127,7 +127,8 @@ class Version154Test {
         assertFalse(e.contains("quietMs = 110, maxMs = 900"))
         assertFalse(e.contains("quietMs = 70, maxMs = 350)"))
         // 화면 조작 프롬프트 경량화: projectSuffix 제거(프로젝트 지시는 코딩·글쓰기 등 다른 경로에만)
-        assertTrue(e.contains("system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + vaultPromptSuffix(),"))
+        // 1.0.57 — 사용자 기억 주입(memorySuffix)은 화면 조작 프롬프트에도 붙는다
+        assertTrue(e.contains("system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + vaultPromptSuffix() + memorySuffix(),"))
         assertFalse(e.contains("agentNameOr(), gem) + projectSuffix() + vaultPromptSuffix()"))
         assertTrue(e.contains("projectSuffix()")) // 다른 경로에서는 그대로 사용한다
 
@@ -298,8 +299,8 @@ class Version154Test {
     @Test fun versionIs154() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=56"))
-        assertTrue(props.contains("versionName=1.0.56"))
+        assertTrue(props.contains("versionCode=57"))
+        assertTrue(props.contains("versionName=1.0.57"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.54"))
         assertTrue(readme.contains("Version154Test.kt"))

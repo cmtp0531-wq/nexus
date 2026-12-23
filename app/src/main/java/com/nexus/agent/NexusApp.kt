@@ -261,6 +261,9 @@ class NexusApp : Application() {
         plugins.onChange = { sync.onPluginsChanged() }
         vault.onChange = { sync.onVaultChanged() }
         sessionStore.onChange = { sync.onHistoryChanged() }
+        // 1.0.57 — 사용자 기억·기억 범위도 같은 계정에 E2E 암호화로 동기화
+        memory.onChange = { sync.onMemoryChanged() }
+        settings.onMemoryScopeChange = { sync.onMemoryScopeChanged() }
         sync.start()
         // 예약 알림 채널 + 켜진 예약 알람 다시 걸기 (앱 업데이트·강제 종료 후 알람이 사라지는 것 대비)
         runCatching { ScheduleAlarm.ensureChannel(this) }

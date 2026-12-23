@@ -100,52 +100,134 @@ class HistoryStore(context: Context) {
     }
 }
 
-/** 사용자 기억 (AI 가 매번 참고하는 짧은 메모) */
-data class MemoryItem(val id: Long, val text: String, val time: Long)
+/** 사용자 기억 (AI 가 매번 참고하는 짧은 메모). 1.0.57 — category 로 기본·취향·맥락·직접 구분 */
+data class MemoryItem(
+    val id: Long,
+    val text: String,
+    val time: Long,
+    val category: String = MemoryStore.CATEGORY_DIRECT,
+)
 
 class MemoryStore(context: Context) {
     private val file = File(context.filesDir, "memory.json")
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<MemoryItem>> = _items
 
+    /** 1.0.57 — 기억이 바뀔 때마다 같은 계정 동기화에 알린다 */
+    var onChange: (() -> Unit)? = null
+    private var suppressOnChange = false
+
     private fun load(): List<MemoryItem> = try {
-        if (!file.exists()) emptyList() else {
-            val arr = JSONArray(file.readText())
-            (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                MemoryItem(o.optLong("id"), o.optString("text"), o.optLong("time"))
-            }
-        }
+        if (!file.exists()) emptyList() else parseJson(file.readText())
     } catch (e: Exception) {
         emptyList()
     }
 
     @Synchronized
-    fun add(text: String) {
+    fun add(text: String, category: String = CATEGORY_DIRECT) {
         val t = text.trim()
         if (t.isEmpty() || _items.value.any { it.text == t }) return
         val id = maxOf(System.currentTimeMillis(), (_items.value.maxOfOrNull { it.id } ?: 0L) + 1)
-        val list = _items.value + MemoryItem(id, t.take(300), System.currentTimeMillis())
+        val list = _items.value + MemoryItem(id, t.take(300), System.currentTimeMillis(), cleanCategory(category))
         _items.value = list.takeLast(60)
         save()
+        notifyChange()
     }
 
     @Synchronized
     fun delete(id: Long) {
         _items.value = _items.value.filterNot { it.id == id }
         save()
+        notifyChange()
     }
 
     @Synchronized
     fun clear() {
         _items.value = emptyList()
         save()
+        notifyChange()
+    }
+
+    /** 1.0.57 — 같은 계정 동기화용 기억 JSON (MemoryItem 배열) */
+    fun exportJson(): String = encode(_items.value)
+
+    /**
+     * 1.0.57 — 클라우드의 기억 JSON 을 현재 목록과 병합한다 (글자 기준 중복 제거, 더 최근 time·category 우선).
+     * 바뀐 것이 있으면 true. onChange 로 다시 업로드하지 않는다.
+     */
+    @Synchronized
+    fun mergeFromCloud(cloudJson: String): Boolean {
+        val merged = mergeJson(encode(_items.value), cloudJson)
+        val list = parseJson(merged)
+        if (list == _items.value) return false
+        suppressOnChange = true
+        try {
+            _items.value = list
+            save()
+        } finally {
+            suppressOnChange = false
+        }
+        return true
+    }
+
+    private fun notifyChange() {
+        if (!suppressOnChange) onChange?.invoke()
     }
 
     private fun save() {
-        val arr = JSONArray()
-        _items.value.forEach { arr.put(JSONObject().put("id", it.id).put("text", it.text).put("time", it.time)) }
-        file.writeText(arr.toString())
+        file.writeText(encode(_items.value))
+    }
+
+    companion object {
+        const val CATEGORY_BASIC = "기본"
+        const val CATEGORY_TASTE = "취향"
+        const val CATEGORY_CONTEXT = "맥락"
+        const val CATEGORY_DIRECT = "직접"
+        val CATEGORIES: List<String> = listOf(CATEGORY_BASIC, CATEGORY_TASTE, CATEGORY_CONTEXT, CATEGORY_DIRECT)
+
+        /** 알려진 카테고리만 허용하고, 모르는 값(옜 JSON 의 빈 값 포함)은 "직접" 으로 둔다 */
+        fun cleanCategory(raw: String?): String = raw?.trim()?.takeIf { it in CATEGORIES } ?: CATEGORY_DIRECT
+
+        /** 기억 목록을 JSON 문자열로 만든다 (화면·파일·클라우드 공용) */
+        fun encode(items: List<MemoryItem>): String {
+            val arr = JSONArray()
+            items.forEach { arr.put(JSONObject().put("id", it.id).put("text", it.text).put("time", it.time).put("category", it.category)) }
+            return arr.toString()
+        }
+
+        /** JSON 문자열을 기억 목록으로 읽는다. category 가 없는 1.0.56 이전 JSON 은 "직접" 으로 호환한다 */
+        fun parseJson(raw: String?): List<MemoryItem> = try {
+            if (raw.isNullOrBlank()) emptyList() else {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val text = o.optString("text").trim()
+                    if (text.isEmpty()) return@mapNotNull null
+                    MemoryItem(
+                        o.optLong("id"),
+                        text,
+                        o.optLong("time"),
+                        cleanCategory(o.optString("category", CATEGORY_DIRECT)),
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+        /**
+         * 두 기억 JSON 을 글자 기준으로 합친다.
+         * 같은 글자는 더 최근 time 이긴 쪽을 남기고, 새 글자는 더한 뒤 time 오름차순으로 최대 60개만 유지한다.
+         */
+        fun mergeJson(localJson: String?, cloudJson: String?): String {
+            val byText = LinkedHashMap<String, MemoryItem>()
+            (parseJson(localJson) + parseJson(cloudJson)).forEach { m ->
+                val prev = byText[m.text]
+                if (prev == null || m.time > prev.time) byText[m.text] = m
+            }
+            val list = byText.values.sortedWith(compareBy<MemoryItem> { it.time }.thenBy { it.id }).takeLast(60)
+            return encode(list)
+        }
     }
 }
 

@@ -3,6 +3,9 @@ package com.nexus.agent.agent
 import com.nexus.agent.ai.FastIntentRouter
 import com.nexus.agent.ai.IntentKind
 import com.nexus.agent.ai.PromptPurpose
+import com.nexus.agent.data.MemoryItem
+import com.nexus.agent.data.MemoryScope
+import com.nexus.agent.data.MemoryStore
 import com.nexus.agent.ui.Mood
 import org.json.JSONArray
 import org.json.JSONObject
@@ -831,6 +834,97 @@ $RICH_FORMAT_GUIDE
     /** 1.0.55 — 채팅 말풍선에 붙는 "✨ 다듬은 프롬프트: ..." 캡션 (한 줄 미리보기) */
     fun refinedPromptCaption(refined: String): String =
         "✨ 다듬은 프롬프트: " + refined.trim().replace(Regex("\\s+"), " ").take(300)
+
+    // ─────────── 1.0.57 — AI 사용자 기억 주입(기억 범위 4단계) · 대화에서 자동 추출 ───────────
+
+    /** 기억 범위에 따라 답변 프롬프트에 넣는 기억 개수(최신순 최대 30개) */
+    const val MEMORY_PROMPT_MAX_ITEMS = 30
+
+    /**
+     * 1.0.57 — 모든 주요 AI 프롬프트에 공통으로 붙는 사용자 기억 블록 (순수 함수).
+     *  - [MemoryScope.OFF]: 빈 문자열 (기억을 프롬프트에 넣지 않는다)
+     *  - MANUAL_ONLY / BASIC / FULL: [items] 를 최신순 최대 30개로 골라 카테고리 배지와 함께 정리한다
+     *  - 내용이 없으면 빈 문자열. 억지로 언급하지 말고 질문과 관련 있을 때만 자연스럽게 반영하라는 지시를 포함한다.
+     */
+    fun memoryBlock(scope: MemoryScope, items: List<MemoryItem>, maxItems: Int = MEMORY_PROMPT_MAX_ITEMS): String {
+        if (scope == MemoryScope.OFF) return ""
+        val recent = items.sortedWith(compareByDescending<MemoryItem> { it.time }.thenByDescending { it.id })
+            .take(maxItems.coerceAtLeast(1))
+        if (recent.isEmpty()) return ""
+        val sb = StringBuilder()
+        sb.append("# 저장된 사용자 정보 (기억)\n")
+        sb.append("- 아래 기억은 사용자가 이전에 알려 줬거나 대화에서 기억한 사용자 정보다. 질문과 관련 있을 때만 자연스럽게 맞춤 답변에 반영하고, 저장된 정보를 억지로 언급하거나 나열하지 마라.\n")
+        sb.append("- 최신 정보가 원래 기억과 다르면 최신 정보를 따른다.\n")
+        recent.forEach { m ->
+            val cat = MemoryStore.cleanCategory(m.category)
+            sb.append("- [").append(cat).append("] ").append(m.text.trim().take(300)).append('\n')
+        }
+        return sb.toString().trim()
+    }
+
+    /** 1.0.57 — 대화에서 사용자 정보를 자동 추출하는 경량 AI 용 시스템 지침 */
+    val MEMORY_EXTRACT_SYSTEM = """
+너는 대화에서 '사용자 본인에 대해 새로 확인된 정보'만 짧게 뽑아내는 기억 정리기다.
+규칙:
+1. 이번 대화(사용자 발화 + AI 답변)에서 사용자가 스스로에 대해 알려 준 사실만 뽑는다. (이름·나이·학교·직업·가족·말투·선호·취향·습관·관심사·환경·진행 중인 프로젝트·일정·목표·작업 맥락 등)
+2. AI가 추측했거나 일반 상식·임시 질문 내용은 절대 기억하지 않는다.
+3. 이미 기억 목록에 있는 내용과 겹치면 다시 적지 않는다. 정말 새로운 것만 적는다.
+4. 한 줄에 하나씩 `카테고리: 내용` 형식으로, 최대 2줄만 출력한다. 카테고리는 기본(신상·말투·일반 정보) / 취향(좋아하는 것·선호) / 맥락(프로젝트·작업·일정·세부 상황) 중 하나다.
+5. 새로 확인된 정보가 없으면 `NONE` 하나만 출력한다. 인사·설명·번호·따옴표를 붙이지 마라.
+    """.trimIndent()
+
+    /** 1.0.57 — 자동 기억 추출 프롬프트. [scope] 에 따라 뽑을 범위를 달리한다 */
+    fun memoryExtractUser(scope: MemoryScope, userText: String, answer: String, existing: List<String>): String {
+        val focus = if (scope == MemoryScope.FULL) {
+            "이번에는 전체 맥락까지 폭넓게: 기본 신상·선호·말투에 더해 진행 중인 프로젝트·작업·일정·습관·세부 상황도 기억한다."
+        } else {
+            "이번에는 기본적인 정보만: 이름·나이·학교·말투·관심사·취향·자주 쓰는 환경 같은 기본 사용자 정보만 기억한다. 프로젝트·일정·세부 맥락은 적지 않는다."
+        }
+        val sb = StringBuilder()
+        sb.append(focus).append("\n\n")
+        sb.append("# 이미 기억하는 것 (겹치지 않게)\n")
+        if (existing.isEmpty()) sb.append("(없음)\n") else existing.takeLast(60).forEach { sb.append("- ").append(it).append('\n') }
+        sb.append("\n# 이번 대화\n사용자: ").append(userText.trim().take(1200)).append("\nAI: ").append(answer.trim().take(1200)).append("\n\n")
+        sb.append("위 대화에서 새로 확인된 사용자 정보만 규칙대로 뽑아라. 없으면 NONE.")
+        return sb.toString()
+    }
+
+    /**
+     * 1.0.57 — 자동 추출 결과 정제 (순수 함수).
+     * `카테고리: 내용` 줄을 (내용, 카테고리) 로 뽑고, 최대 2줄·120자로 제한한다.
+     *  - BASIC: 기본·취향만 허용하고 맥락은 버린다.
+     *  - FULL: 기본·취향·맥락 모두 허용한다.
+     *  - NONE/없음/규칙 밖 문장은 버린다.
+     */
+    fun parseMemoryExtract(raw: String?, scope: MemoryScope): List<Pair<String, String>> {
+        if (scope != MemoryScope.BASIC && scope != MemoryScope.FULL) return emptyList()
+        val lines = raw.orEmpty().replace("```", "").lines()
+        val out = mutableListOf<Pair<String, String>>()
+        val seen = mutableSetOf<String>()
+        val prefix = Regex("^(?:[-*•]|\\d+[.)])?\\s*\\[?(기본|취향|맥락)\\]?\\s*[:|\\-]\\s*(.+)$")
+        for (line in lines) {
+            val l = line.trim()
+            if (l.isEmpty()) continue
+            if (l.uppercase() == "NONE" || l == "없음" || l.startsWith("없음")) continue
+            val m = prefix.find(l)
+            val catRaw = m?.groupValues?.getOrNull(1)
+            val text = (m?.groupValues?.getOrNull(2) ?: l).trim().trim('"', '\'', '\'', '\'').trim()
+            if (text.length < 2 || text.length > 120) continue
+            if (text.uppercase() == "NONE" || text == "없음") continue
+            val cat = when (catRaw) {
+                "취향" -> MemoryStore.CATEGORY_TASTE
+                "맥락" -> MemoryStore.CATEGORY_CONTEXT
+                "기본" -> MemoryStore.CATEGORY_BASIC
+                else -> if (scope == MemoryScope.FULL) MemoryStore.CATEGORY_CONTEXT else MemoryStore.CATEGORY_BASIC
+            }
+            // BASIC 범위에서는 맥락(프로젝트·일정·세부)을 기억하지 않는다
+            if (scope == MemoryScope.BASIC && cat == MemoryStore.CATEGORY_CONTEXT) continue
+            if (!seen.add(text)) continue
+            out += text to cat
+            if (out.size >= 2) break
+        }
+        return out
+    }
 
     // ── 1.0.43 — AI 이모지 리액션 [react:😂] — 짧은 반응에는 긴 답장 대신 이모지 반응만 붙인다 ──
 

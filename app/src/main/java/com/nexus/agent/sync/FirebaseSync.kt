@@ -19,6 +19,7 @@ import com.nexus.agent.data.CloudCrypto
 import com.nexus.agent.data.CloudExtras
 import com.nexus.agent.data.DeviceInfo
 import com.nexus.agent.data.ExtrasSync
+import com.nexus.agent.data.MemoryScope
 import com.nexus.agent.data.PluginRegistry
 import com.nexus.agent.data.RemoteCommandInfo
 import com.nexus.agent.data.RemoteRoute
@@ -314,6 +315,20 @@ class FirebaseSync(private val app: NexusApp) {
         scheduleUpload()
     }
 
+    /** 1.0.57 — 사용자 기억이 바뀌면 (기본·취향·맥락·직접 추가·삭제) 같은 계정으로 E2E 암호화 동기화 */
+    fun onMemoryChanged() {
+        if (applyingRemote || _account.value == null) return
+        prefs.edit().putLong("memory_at", System.currentTimeMillis()).apply()
+        scheduleUpload()
+    }
+
+    /** 1.0.57 — 기억 범위 4단계가 바뀌면 클라우드에 올린다 */
+    fun onMemoryScopeChanged() {
+        if (applyingRemote || _account.value == null) return
+        prefs.edit().putLong("memory_scope_at", System.currentTimeMillis()).apply()
+        scheduleUpload()
+    }
+
     private fun localExtras(): CloudExtras = CloudExtras(
         plugins = app.plugins.states.value,
         pluginsAt = prefs.getLong("plugins_at", 0L),
@@ -321,6 +336,10 @@ class FirebaseSync(private val app: NexusApp) {
         vaultAt = prefs.getLong("vault_at", 0L),
         historyJson = app.sessionStore.exportJson(),
         historyAt = prefs.getLong("history_at", 0L),
+        memoryJson = app.memory.exportJson(),
+        memoryAt = prefs.getLong("memory_at", 0L),
+        memoryScope = app.settings.memoryScope.name,
+        memoryScopeAt = prefs.getLong("memory_scope_at", 0L),
     )
 
     /** 클라우드의 enc_extras(복호화됨)를 현재 기기 상태와 병합해 적용한다 */
@@ -333,6 +352,13 @@ class FirebaseSync(private val app: NexusApp) {
             if (merged.plugins != local.plugins) app.plugins.applyStates(merged.plugins)
             if (cloud.vaultAt > local.vaultAt && merged.vaultJson != local.vaultJson) app.vault.applyJson(merged.vaultJson)
             if (merged.historyJson != local.historyJson) app.sessionStore.mergeFromCloud(merged.historyJson)
+            // 1.0.57 — 기억은 글자 기준으로 합쳐 두 기기에서 추가한 항목이 서로 사라지지 않게 한다
+            if (cloud.memoryJson.isNotBlank() && cloud.memoryJson != "[]") app.memory.mergeFromCloud(cloud.memoryJson)
+            // 1.0.57 — 기억 범위는 더 최근에 바꾼 기기 설정을 따른다
+            if (cloud.memoryScopeAt > local.memoryScopeAt) {
+                val scope = MemoryScope.fromName(merged.memoryScope)
+                if (app.settings.memoryScope != scope) app.settings.memoryScope = scope
+            }
         } finally {
             applyingRemote = false
         }
@@ -340,6 +366,8 @@ class FirebaseSync(private val app: NexusApp) {
             .putLong("plugins_at", merged.pluginsAt)
             .putLong("vault_at", maxOf(merged.vaultAt, local.vaultAt))
             .putLong("history_at", merged.historyAt)
+            .putLong("memory_at", maxOf(merged.memoryAt, local.memoryAt))
+            .putLong("memory_scope_at", maxOf(merged.memoryScopeAt, local.memoryScopeAt))
             .apply()
     }
 
