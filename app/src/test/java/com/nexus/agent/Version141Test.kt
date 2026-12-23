@@ -60,17 +60,17 @@ class Version141Test {
     // ─────────── 1. 혼잣말(ProactiveChat) 폭주 차단 ───────────
 
     @Test fun proactiveChatBlocksEmptyChatAndCapsConsecutiveToOne() {
-        // 빈 채팅(사용자 메시지 0개)에서는 절대 혼잣말 금지
+        // 빈 채팅(사용자 메시지 0개)에서는 절대 혼잣말 금지 (1.0.59: 최소 3분 이상 지나야 응답)
         assertFalse(
             ProactiveChat.shouldNudge(
-                enabled = true, running = false, idleMs = 100_000L, thresholdMs = 60_000L,
+                enabled = true, running = false, idleMs = 400_000L, thresholdMs = 60_000L,
                 lastWasUser = false, cooldownActive = false, userMessageCount = 0, consecutiveProactive = 0,
             )
         )
         // 정상 조건이면 1회 허용
         assertTrue(
             ProactiveChat.shouldNudge(
-                enabled = true, running = false, idleMs = 100_000L, thresholdMs = 60_000L,
+                enabled = true, running = false, idleMs = 400_000L, thresholdMs = 60_000L,
                 lastWasUser = false, cooldownActive = false, userMessageCount = 2, consecutiveProactive = 0,
             )
         )
@@ -78,14 +78,14 @@ class Version141Test {
         assertEquals(1, ProactiveChat.MAX_CONSECUTIVE)
         assertFalse(
             ProactiveChat.shouldNudge(
-                enabled = true, running = false, idleMs = 100_000L, thresholdMs = 60_000L,
+                enabled = true, running = false, idleMs = 400_000L, thresholdMs = 60_000L,
                 lastWasUser = false, cooldownActive = false, userMessageCount = 2, consecutiveProactive = 1,
             )
         )
         // 기존 6인자 호출(테스트 호환)은 사용자 메시지 1개로 본다
         assertTrue(
             ProactiveChat.shouldNudge(
-                enabled = true, running = false, idleMs = 100_000L, thresholdMs = 60_000L,
+                enabled = true, running = false, idleMs = 400_000L, thresholdMs = 60_000L,
                 lastWasUser = false, cooldownActive = false,
             )
         )

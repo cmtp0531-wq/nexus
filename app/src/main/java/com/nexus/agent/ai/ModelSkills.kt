@@ -77,7 +77,8 @@ object ModelSkills {
 
         // ── 제공업체 기본 성향 ──
         when (p) {
-            "groq" -> { add(TaskDomain.FAST, 34); add(TaskDomain.CODING, -6); add(TaskDomain.CRITIC, -4); add(TaskDomain.RESEARCH, -16) }
+            // 1.0.59 — 한국어 일반 대화에서 groq 오픈소스 모델이 과도하게 1순위가 되지 않도록 FAST 가산점을 34 → 18 로 낮춘다
+            "groq" -> { add(TaskDomain.FAST, 18); add(TaskDomain.CODING, -6); add(TaskDomain.CRITIC, -4); add(TaskDomain.RESEARCH, -16) }
             "gemini" -> { add(TaskDomain.LEARNING, 16); add(TaskDomain.WRITING, 12); add(TaskDomain.CODING, 8); add(TaskDomain.RESEARCH, 12) }
             "anthropic" -> { add(TaskDomain.CODING, 20); add(TaskDomain.WRITING, 26); add(TaskDomain.LEARNING, 18); add(TaskDomain.CRITIC, 24); add(TaskDomain.RESEARCH, 14) }
             "openai" -> { add(TaskDomain.WRITING, 16); add(TaskDomain.CODING, 14); add(TaskDomain.LEARNING, 12); add(TaskDomain.CRITIC, 12); add(TaskDomain.RESEARCH, 12) }
@@ -107,6 +108,8 @@ object ModelSkills {
         if (m.contains("haiku")) { add(TaskDomain.FAST, 26); add(TaskDomain.CODING, -4) }
         if (m.contains("instant") || m.contains("8b-instant")) { add(TaskDomain.FAST, 28) }
         if (m.contains("gpt-oss-20b") || m.contains("oss-20b")) { add(TaskDomain.FAST, 12) }
+        // 1.0.59 — groq 의 gpt-oss·qwen 오픈소스 모델은 한국어 일반 대화 이해력이 약해 1순위로 과도하게 잡히지 않게 감점
+        if (p == "groq" && (m.contains("gpt-oss") || m.contains("qwen"))) { add(TaskDomain.FAST, -6); add(TaskDomain.WRITING, -6) }
         if (oldMiniPattern.containsMatchIn(m) && !m.contains("flash-lite")) { add(TaskDomain.FAST, 12); add(TaskDomain.WRITING, -6) }
         if (m.endsWith(":free") || m == "openrouter/free") { add(TaskDomain.GENERAL, 4) }
         if (m.contains("pro") && (p == "openai" || p == "anthropic" || p == "gemini")) { add(TaskDomain.CRITIC, 6) }

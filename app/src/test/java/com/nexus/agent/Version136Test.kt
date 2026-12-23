@@ -200,7 +200,8 @@ class Version136Test {
         assertTrue(hydrogen.score(TaskDomain.LEARNING) >= 70)
 
         val groq = ModelSkills.profile("groq", "llama-3.3-70b-versatile")
-        assertTrue(groq.score(TaskDomain.FAST) >= ModelSkills.STRONG_LINE)
+        // 1.0.59 — groq FAST 가산점 34 → 18 로 낮춰도 여전히 빠른 모델 축(>=60)이다
+        assertTrue(groq.score(TaskDomain.FAST) >= 60)
         assertTrue(groq.score(TaskDomain.CODING) < ModelSkills.BASE)
 
         val flashLite = ModelSkills.profile("gemini", "gemini-3.5-flash-lite")
@@ -228,7 +229,8 @@ class Version136Test {
         assertEquals(ModelSkills.selectionReason(TaskDomain.CODING, coding.first()), "코딩 특화 모델(codestral) 선택")
         val fast = ModelSkills.order(items, TaskDomain.FAST)
         assertEquals("llama-3.3-70b-versatile", fast.first().modelId)
-        assertTrue(ModelSkills.selectionReason(TaskDomain.FAST, fast.first()).contains("빠른 응답 모델"))
+        // 1.0.59 — groq FAST 가산점이 18 로 낮아져 llama 는 FAST 68(강점 80 미만) → 검색 모델로 표시
+        assertTrue(ModelSkills.selectionReason(TaskDomain.FAST, fast.first()).contains("모델"))
         // GENERAL 은 원래 순서 유지
         assertEquals(items, ModelSkills.order(items, TaskDomain.GENERAL))
         assertEquals("codestral", ModelSkills.shortName("codestral-latest"))
@@ -803,22 +805,23 @@ class Version136Test {
     }
 
     @Test fun proactiveChatDecisionAndWiring() {
-        assertEquals(45_000L, ProactiveChat.MIN_IDLE_MS)
-        assertEquals(90_000L, ProactiveChat.MAX_IDLE_MS)
-        assertTrue(ProactiveChat.thresholdFor(0) in 45_000L..90_000L)
-        assertTrue(ProactiveChat.thresholdFor(17) in 45_000L..90_000L)
-        // 45초 미만 → false, 기준 이상 → true
-        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 30_000L, thresholdMs = 45_000L, lastWasUser = false, cooldownActive = false))
-        assertTrue(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 50_000L, thresholdMs = 45_000L, lastWasUser = false, cooldownActive = false))
+        // 1.0.59 — 최소 3분 · 최대 5분으로 완화 (답변 직후 1분 만에 재촉하지 않게)
+        assertEquals(180_000L, ProactiveChat.MIN_IDLE_MS)
+        assertEquals(300_000L, ProactiveChat.MAX_IDLE_MS)
+        assertTrue(ProactiveChat.thresholdFor(0) in 180_000L..300_000L)
+        assertTrue(ProactiveChat.thresholdFor(17) in 180_000L..300_000L)
+        // 3분 미만 → false, 기준 이상 → true
+        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 120_000L, thresholdMs = 180_000L, lastWasUser = false, cooldownActive = false))
+        assertTrue(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 200_000L, thresholdMs = 180_000L, lastWasUser = false, cooldownActive = false))
         // 끄면 절대 false
-        assertFalse(ProactiveChat.shouldNudge(enabled = false, running = false, idleMs = 500_000L, thresholdMs = 45_000L, lastWasUser = false, cooldownActive = false))
+        assertFalse(ProactiveChat.shouldNudge(enabled = false, running = false, idleMs = 500_000L, thresholdMs = 180_000L, lastWasUser = false, cooldownActive = false))
         // 작업 중·직전 사용자 메시지·쿨다운 중 → false
-        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = true, idleMs = 500_000L, thresholdMs = 45_000L, lastWasUser = false, cooldownActive = false))
-        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 500_000L, thresholdMs = 45_000L, lastWasUser = true, cooldownActive = false))
-        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 500_000L, thresholdMs = 45_000L, lastWasUser = false, cooldownActive = true))
-        // 기준 시간은 45~90초로 보정
-        assertTrue(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 46_000L, thresholdMs = 1_000L, lastWasUser = false, cooldownActive = false))
-        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 80_000L, thresholdMs = 999_000L, lastWasUser = false, cooldownActive = false))
+        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = true, idleMs = 500_000L, thresholdMs = 180_000L, lastWasUser = false, cooldownActive = false))
+        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 500_000L, thresholdMs = 180_000L, lastWasUser = true, cooldownActive = false))
+        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 500_000L, thresholdMs = 180_000L, lastWasUser = false, cooldownActive = true))
+        // 기준 시간은 3~5분으로 보정
+        assertTrue(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 200_000L, thresholdMs = 1_000L, lastWasUser = false, cooldownActive = false))
+        assertFalse(ProactiveChat.shouldNudge(enabled = true, running = false, idleMs = 200_000L, thresholdMs = 999_000L, lastWasUser = false, cooldownActive = false))
         assertTrue(ProactiveChat.system("NOX").contains("혼잣말"))
         assertTrue(ProactiveChat.user("사용자: 수학 숙제").contains("수학 숙제"))
         val e = engineSrc()

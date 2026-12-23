@@ -196,24 +196,39 @@ object ConversationMemory {
         return (head + header + chosen.joinToString("\n")).take(limit).trimEnd()
     }
 
-    // ─────────── 1.0.48 — 롤링 요약 LLM 제거 · 최근 8턴 원문 + 로컬 키워드 검색(RAG) 원문 복원 ───────────
+    // ─────────── 1.0.48 — 롤링 요약 LLM 제거 · 최근 원문 + 로컬 키워드 검색(RAG) 원문 복원 ───────────
 
-    /** 원문 그대로 유지하는 최근 대화 턴 수 (1.0.48: 5 → 8) */
-    const val RECENT_RAW_TURNS = 8
+    /** 원문 그대로 유지하는 최근 대화 턴 수 (1.0.48: 5 → 8, 1.0.59: 8 → 24 — 12왕복) */
+    const val RECENT_RAW_TURNS = 24
     /** 현재 질문의 키워드로 찾아 원문 그대로 복원하는 옛날 턴 최대 개수 */
     const val RELATED_OLD_MAX_TURNS = 4
-    /** 원문 그대로 유지하는 턴 하나의 최대 길이 (1.0.58: 600 → 1,500 — 직전 답변의 뒷부분까지 보존) */
-    const val RAW_TURN_MAX_CHARS = 1500
+    /** 1.0.59 — 시간·순서 회상 질문(그전에·아까·앞의 등)에서 앞·뒤 구간 주요 발화를 자동 복원하는 최대 턴 수 */
+    const val RECALL_OLD_MAX_TURNS = 8
+    /** 원문 그대로 유지하는 턴 하나의 최대 길이 (1.0.58: 600 → 1,500, 1.0.59: 최신 4턴 외 20턴은 1,000자) */
+    const val RAW_TURN_MAX_CHARS = 1000
     /** 1.0.58 — 가장 최근 [LATEST_FULL_TURNS]턴은 이 길이까지 온전히 보존한다 */
     const val LATEST_TURN_MAX_CHARS = 2500
-    /** 1.0.58 — 최대 [LATEST_TURN_MAX_CHARS]까지 온전히 보존하는 최신 턴 수 (2~3턴) */
-    const val LATEST_FULL_TURNS = 3
-    /** 원문 컨텍스트 블록(관련 옛날 원문 + 최근 8턴) 전체 최대 길이 (1.0.58: 7,000 → 12,000) */
-    const val RAW_CONTEXT_MAX_CHARS = 12000
+    /** 1.0.59 — 최대 [LATEST_TURN_MAX_CHARS]까지 온전히 보존하는 최신 턴 수 (1.0.58: 3 → 4) */
+    const val LATEST_FULL_TURNS = 4
+    /** 원문 컨텍스트 블록(더 이전 흐름 + 관련 옛날 원문 + 최근 24턴) 전체 최대 길이 (1.0.58: 12,000 → 30,000) */
+    const val RAW_CONTEXT_MAX_CHARS = 30000
     /** 질문에서 뽑는 핵심 키워드 최대 개수 */
     const val MAX_KEYWORDS = 12
     /** 키워드로 복원한 옛날 대화 원문 섹션 머리글 */
     const val RELATED_HEADER = "[관련 이전 대화 원문]"
+    /** 1.0.59 — 최근 24턴보다 더 오래된 옛날 대화 흐름을 시간순 1줄씩 압축한 섹션 머리글 */
+    const val OLDER_OVERVIEW_HEADER = "[더 이전 대화 흐름]"
+    /** 1.0.59 — 더 이전 대화 흐름 압축 최대 길이 */
+    const val OLDER_OVERVIEW_MAX_CHARS = 1500
+    /** 1.0.59 — 더 이전 대화 흐름 한 줄의 최대 길이 */
+    const val OLDER_OVERVIEW_LINE_MAX_CHARS = 90
+
+    /** 1.0.59 — 시간·순서를 되짚는 회상 질문 지시어 (키워드 매칭이 0건이어도 앞 대화를 복원한다) */
+    private val RECALL_CUES = listOf(
+        "그전", "그 전", "아까", "앞의", "앞에", "앞에서", "이전", "처음",
+        "무슨 대화", "무슨 얘기", "무슨 이야기", "어떤 대화", "어떤 얘기", "어떤 이야기",
+        "방금 전", "뭐 했", "뭘 했", "뭐 얘기", "뭘 얘기", "기억나", "기억 나",
+    )
 
     private val KEYWORD_SPLIT = Regex("[^\\p{L}\\p{N}]+")
     private val KO_SUFFIXES = listOf(
@@ -255,6 +270,13 @@ object ConversationMemory {
         return out.toList()
     }
 
+    /** 1.0.59 — "그전에", "아까", "앞의", "무슨 대화" 같은 시간·순서 회상 질문인지 판별 (순수 함수 · 0ms) */
+    fun isRecallQuestion(question: String): Boolean {
+        val q = question.trim().lowercase()
+        if (q.isEmpty()) return false
+        return RECALL_CUES.any { q.contains(it) }
+    }
+
     /** 최근 [RECENT_RAW_TURNS]턴을 원문 그대로, 그 이전은 옛날 턴으로 나눈다. */
     fun splitRecent(
         turns: List<Pair<String, String>>,
@@ -292,8 +314,74 @@ object ConversationMemory {
     }
 
     /**
+     * 1.0.59 — 최근 24턴([RECENT_RAW_TURNS])보다 더 오래된 옛날 턴 [older] 의 핵심 주제를
+     * 시간순 1줄씩 모아 `[더 이전 대화 흐름]` 으로 압축한다 (최대 [maxChars] ≈ 1,500자).
+     *  - 대화가 길어 recent 24턴 밖으로 밀려난 앞 대화를 "그전엔 대화가 없었다"며 잃지 않게 한다.
+     *  - 줄이 너무 많으면 앞·뒤를 고르게 샘플링해 세션 앞부분과 최근 흐름을 함께 남긴다.
+     */
+    fun olderOverviewBlock(
+        older: List<Pair<String, String>>,
+        maxChars: Int = OLDER_OVERVIEW_MAX_CHARS,
+    ): String {
+        if (older.isEmpty()) return ""
+        val limit = maxChars.coerceAtLeast(64)
+        val rawLines = ArrayList<String>()
+        for ((whoRaw, text) in older) {
+            val clean = text.replace(WS, " ").trim()
+            if (isOverviewNoise(clean)) continue
+            val who = whoRaw.trim().ifEmpty { "사용자" }
+            val line = "- $who: " + clip(clean, OLDER_OVERVIEW_LINE_MAX_CHARS)
+            if (rawLines.lastOrNull() == line) continue
+            rawLines += line
+        }
+        if (rawLines.isEmpty()) return ""
+        val budget = limit - OLDER_OVERVIEW_HEADER.length - 1
+        val avg = (rawLines.sumOf { it.length + 1 } / rawLines.size).coerceAtLeast(24)
+        val maxLines = (budget / avg).coerceAtLeast(2)
+        val picked: List<String> = if (rawLines.size <= maxLines) rawLines else {
+            (0 until maxLines).map { i ->
+                val idx = if (maxLines <= 1) rawLines.lastIndex
+                else (i.toLong() * (rawLines.size - 1) / (maxLines - 1)).toInt().coerceIn(0, rawLines.lastIndex)
+                rawLines[idx]
+            }.distinct()
+        }
+        return (OLDER_OVERVIEW_HEADER + "\n" + picked.joinToString("\n")).take(limit).trimEnd()
+    }
+
+    private fun isOverviewNoise(clean: String): Boolean {
+        if (clean.length < 2) return true
+        val t = clean.trimEnd('.', '!', '?', '~', '…')
+        if (t.lowercase() in TRIVIAL_EXACT) return true
+        if ((t.startsWith("안녕하세요") || t.startsWith("안녕,")) && t.length < 45) return true
+        if (t.contains("무엇을 할까요") || t.contains("도와드릴까요") || t.contains("도와줄까")) return true
+        if (t.contains("말하거나 입력해 주세요")) return true
+        return false
+    }
+
+    /**
+     * 1.0.59 — 회상 질문에서 [older] 의 앞 구간과 뒤 구간 주요 발화를 자동 복원한다.
+     * 키워드 매칭이 0건이어도 "그전에·아까·앞의" 질문에 앞 대화가 사라지지 않게 한다.
+     */
+    fun recallOldTurns(
+        older: List<Pair<String, String>>,
+        maxTurns: Int = RECALL_OLD_MAX_TURNS,
+    ): List<Pair<String, String>> {
+        if (older.isEmpty()) return emptyList()
+        val limit = maxTurns.coerceAtLeast(2)
+        val meaningful = older.withIndex().filter { !isTrivial(it.value.second) }
+        if (meaningful.isEmpty()) return emptyList()
+        val headCount = (limit / 2).coerceAtLeast(1)
+        val tailCount = (limit - headCount).coerceAtLeast(1)
+        val picked = LinkedHashMap<Int, Pair<String, String>>()
+        meaningful.take(headCount).forEach { picked[it.index] = it.value }
+        meaningful.takeLast(tailCount).forEach { picked[it.index] = it.value }
+        return picked.entries.sortedBy { it.key }.map { it.value }
+    }
+
+    /**
      * 1.0.58 — LlmRequest.historyTurns 로 넘길 최근 턴 목록 (first = "user"/"assistant", second = 원문).
-     *  - 최신 [LATEST_FULL_TURNS]턴은 [LATEST_TURN_MAX_CHARS]=2,500자까지, 그 앞은 [RAW_TURN_MAX_CHARS]=1,500자까지 보존한다.
+     * 1.0.59 — 기본 [RECENT_RAW_TURNS]=24턴(12왕복): 최신 4턴은 [LATEST_TURN_MAX_CHARS]=2,500자까지,
+     *          나머지 20턴은 [RAW_TURN_MAX_CHARS]=1,000자까지 보존한다.
      *  - 코드·설명·번호 목록의 줄바꿈을 살리기 위해 공백을 접지 않고 그대로 둔다(앞뒤 공백만 정리).
      */
     fun toHistoryTurns(
@@ -313,6 +401,7 @@ object ConversationMemory {
     /**
      * 1.0.58 — 전체 원문 컨텍스트에서 [최근 대화] 구역을 빼고, 키워드로 찾은 [관련 이전 대화 원문]과
      * 앞쪽의 답장 인용 같은 머리말만 남긴다. (멀티턴 messages 로 최근 턴을 따로 보낼 때 중복 덤프 방지)
+     * 1.0.59 — `[더 이전 대화 흐름]` 압축 블록은 `[최근 대화]` 앞에 있으므로 함께 항상 보존된다.
      */
     fun relatedOnlyContext(context: String, maxChars: Int = RAW_CONTEXT_MAX_CHARS): String {
         val c = context.trim()
@@ -325,45 +414,77 @@ object ConversationMemory {
     /**
      * 1.0.48 — `[관련 이전 대화 원문]` + `[최근 대화]` 원문 컨텍스트 블록.
      * 1.0.58 — 최근 턴은 최신 3턴까지 2,500자, 나머지는 1,500자까지 보존하고 전체는 12,000자 이내.
+     * 1.0.59 — `[더 이전 대화 흐름]`(있으면 맨 앞) + 관련 옛날 원문 + 최근 24턴(최신 4턴 2,500자·나머지 20턴 1,000자),
+     *          전체 최대 30,000자.
      */
     fun rawContextBlock(
         relatedOld: List<Pair<String, String>>,
         recentTurns: List<Pair<String, String>>,
         maxChars: Int = RAW_CONTEXT_MAX_CHARS,
+        overview: String = "",
     ): String {
         val limit = maxChars.coerceAtLeast(128)
         val recent = recentTurns.takeLast(RECENT_RAW_TURNS)
-        val recentBlock = if (recent.isEmpty()) "" else
-            RECENT_HEADER + "\n" + recent.mapIndexed { idx, turn ->
-                val fromEnd = recent.size - idx
-                val cap = if (fromEnd <= LATEST_FULL_TURNS) LATEST_TURN_MAX_CHARS else RAW_TURN_MAX_CHARS
-                formatTurn(turn, cap)
-            }.joinToString("\n")
-        val relatedLines = relatedOld.take(RELATED_OLD_MAX_TURNS).map { formatTurn(it, RAW_TURN_MAX_CHARS) }
-        if (recentBlock.isEmpty() && relatedLines.isEmpty()) return ""
-        if (recentBlock.isEmpty()) return (RELATED_HEADER + "\n" + relatedLines.joinToString("\n")).take(limit).trimEnd()
-        val budgetForRelated = limit - recentBlock.length - 2 - RELATED_HEADER.length - 1
-        if (budgetForRelated <= 24 || relatedLines.isEmpty()) return recentBlock.take(limit).trimEnd()
-        val chosen = ArrayList<String>()
-        var used = 0
-        for (line in relatedLines) {
-            val sep = if (chosen.isEmpty()) 0 else 1
-            if (used + sep + line.length <= budgetForRelated) {
-                chosen += line
-                used += sep + line.length
-            } else {
-                val left = budgetForRelated - used - sep
-                if (left >= 24) chosen += clip(line, left)
-                break
-            }
+        val recentLines = recent.mapIndexed { idx, turn ->
+            val fromEnd = recent.size - idx
+            val cap = if (fromEnd <= LATEST_FULL_TURNS) LATEST_TURN_MAX_CHARS else RAW_TURN_MAX_CHARS
+            formatTurn(turn, cap)
         }
-        if (chosen.isEmpty()) return recentBlock.take(limit).trimEnd()
-        return (RELATED_HEADER + "\n" + chosen.joinToString("\n") + "\n\n" + recentBlock).take(limit).trimEnd()
+        val relatedLines = relatedOld.take(RELATED_OLD_MAX_TURNS + RECALL_OLD_MAX_TURNS)
+            .map { formatTurn(it, RAW_TURN_MAX_CHARS) }
+        val overviewText = overview.trim().take(OLDER_OVERVIEW_MAX_CHARS)
+        if (recentLines.isEmpty() && relatedLines.isEmpty() && overviewText.isEmpty()) return ""
+        val sb = StringBuilder()
+        if (overviewText.isNotEmpty()) sb.append(overviewText).append("\n\n")
+        if (relatedLines.isNotEmpty() && limit - sb.length > RELATED_HEADER.length + 24) {
+            val head = RELATED_HEADER + "\n"
+            val budget = limit - sb.length
+            // 최근 대화 몫을 절반 정도 남겨 둔 뒤 관련 옛날 원문을 채운다
+            val recentNeed = minOf(recentLines.sumOf { it.length + 1 }, budget / 2)
+            val relatedCap = (budget - recentNeed).coerceAtLeast(head.length + 24)
+            val chosen = ArrayList<String>()
+            var used = head.length
+            for (line in relatedLines) {
+                val sep = if (chosen.isEmpty()) 0 else 1
+                if (used + sep + line.length <= relatedCap) {
+                    chosen += line
+                    used += sep + line.length
+                } else {
+                    val left = relatedCap - used - sep
+                    if (left >= 24) chosen += clip(line, left)
+                    break
+                }
+            }
+            if (chosen.isNotEmpty()) sb.append(head).append(chosen.joinToString("\n")).append("\n\n")
+        }
+        val remaining = limit - sb.length
+        if (recentLines.isNotEmpty() && remaining > RECENT_HEADER.length + 8) {
+            val head = RECENT_HEADER + "\n"
+            val budget = remaining - head.length
+            val chosen = ArrayDeque<String>()
+            var used = 0
+            for (line in recentLines.asReversed()) {
+                val sep = if (chosen.isEmpty()) 0 else 1
+                if (used + sep + line.length <= budget) {
+                    chosen.addFirst(line)
+                    used += sep + line.length
+                } else {
+                    val left = budget - used - sep
+                    if (left >= 24) chosen.addFirst(clip(line, left))
+                    break
+                }
+            }
+            if (chosen.isNotEmpty()) sb.append(head).append(chosen.joinToString("\n"))
+        }
+        return sb.toString().take(limit).trimEnd()
     }
 
     /**
      * 1.0.48 — 대화 기억 컨텍스트 한 번에 만들기 (순수 · 0ms · LLM 호출 없음).
-     *  - 최근 8턴 원문 그대로 + 현재 질문 키워드로 찾은 관련 옛날 원문 최대 4개.
+     *  - 최근 24턴 원문 그대로 + 현재 질문 키워드로 찾은 관련 옛날 원문 최대 4개.
+     * 1.0.59 — 최근 24턴보다 오래된 턴이 있으면 `[더 이전 대화 흐름]` 압축을 항상 넣고,
+     *          시간·순서 회상 질문(그전에·아까·앞의·무슨 대화 등)이면 키워드 매칭이 0건이어도
+     *          옛날 턴 앞·뒤 구간 주요 발화를 자동 복원한다.
      */
     fun buildRawContext(
         question: String,
@@ -371,7 +492,13 @@ object ConversationMemory {
         maxChars: Int = RAW_CONTEXT_MAX_CHARS,
     ): String {
         val (older, recent) = splitRecent(turns)
-        val related = relatedOldTurns(older, question)
-        return rawContextBlock(related, recent, maxChars)
+        val keywordRelated = relatedOldTurns(older, question)
+        val related = if (older.isNotEmpty() && isRecallQuestion(question)) {
+            val recall = recallOldTurns(older)
+            (keywordRelated + recall).distinct()
+                .sortedBy { t -> older.indexOfFirst { it == t } }
+        } else keywordRelated
+        val overview = olderOverviewBlock(older)
+        return rawContextBlock(related, recent, maxChars, overview)
     }
 }

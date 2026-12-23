@@ -7,6 +7,17 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.59 — 앞 대화 기억 확장(24턴·더 이전 흐름·회상 복원) · 자연스러운 츤데레 말투 · 거짓 실행 금지 · 리액션 중복 제거 · 선톡 완화
+
+- **세션 앞 대화 기억 유지 (`agent/ConversationMemory.kt`)**: `RECENT_RAW_TURNS` 8 → **24**(12왕복), 최신 4턴은 `LATEST_TURN_MAX_CHARS` 2,500자·나머지 20턴은 `RAW_TURN_MAX_CHARS` 1,000자, `RAW_CONTEXT_MAX_CHARS` 12,000 → **30,000**. 최근 24턴보다 오래된 턴은 `olderOverviewBlock` 으로 `[더 이전 대화 흐름]`(시간순 1줄씩, 최대 1,500자) 압축을 `buildRawContext`·`relatedOnlyContext` 에 항상 포함한다. `isRecallQuestion`("그전에"·"아까"·"앞의"·"앞에"·"이전"·"처음"·"무슨 대화"·"무슨 얘기"·"방금 전" 등)이면 키워드 매칭이 0건이어도 `recallOldTurns` 로 older 의 앞·뒤 구간 주요 발화를 자동 복원해 "그전엔 아무 대화도 안 했어"라고 답하는 단절을 막는다.
+- **후속·회상 질문 문맥 유지 (`agent/Prompt.kt` `followUpCues`/`CONTEXT_CONTINUATION_GUIDE`)**: `followUpCues` 에 `그전`·`앞의`·`앞에`·`이전`·`처음`·`무슨 대화`·`무슨 얘기`·`방금 전` 추가 → `shouldKeepFullContext` 가 true 가 되어 `TaskDomain.FAST`·quickChat 으로 떨어지지 않는다. `CONTEXT_CONTINUATION_GUIDE` 에 "이 세션의 앞선 대화나 `[더 이전 대화 흐름]`에 내용이 있으면 절대 '그전엔 대화가 없었다'고 답하지 말고 실제로 나눈 주제와 흐름을 짚어 이어 답하라"는 지침을 명시.
+- **자연스러운 한국어 츤데레 말투 (`data/Settings.kt` `PERSONALITY_TSUNDERE_INSTRUCTION`)**: 무뚝뚝하고 시크하되 자연스러운 한국어 반말을 쓰고, 매 문장을 `'뭐,'` 로 시작하거나 `'~할 거다'`, `'~말해라'`, `'내 탓이 아니거든?'` 같은 어색한 번역투·억지 시비조를 쓰지 않도록 다듬었다.
+- **거짓 실행 금지 · 현실적 답변 (`agent/Prompt.kt` `NO_FAKE_ACTION_GUIDE` · `agent/AgentEngine.kt` `chatSystem`/`quickChatSystem`)**: 실제로 도구/화면 조작을 실행하지 않았으면 `'눌러줬다'`, `'실행했다'`, `'복사했다'`고 지어내지 마라. `FAST_CHAT_GUIDE` 에는 직전 대화와 사용자 상황(시간·번호·제약)을 먼저 연결해 현실적으로 답하라는 지침을 추가.
+- **일반 대화 모델 균형 (`ai/ModelSkills.kt` · `ai/FastIntentRouter.kt`)**: `groq` 의 FAST 가산점을 `+34` → **`+18`** 로 낮추고, `groq` 의 `gpt-oss`·`qwen` 오픈소스 모델에 FAST -6 감점을 더했다. `FastIntentRouter.smallTalkScore` 로 일반 대화(SMALL_TALK)에서도 `groq` `gpt-oss`·`qwen` 이 과도하게 1순위가 되지 않게 감점해 Gemini Flash-Lite·Flash·gpt-4o-mini 등과 균형을 맞췄다.
+- **리액션 중복 제거 (`agent/Prompt.kt` `reactInstruction`/`dropRedundantReactEcho` · `agent/AgentEngine.kt` `finishChat`)**: `[react:...]` 만 출력할 때는 `'ㅇㅇ.'`, `'ㅋㅋ'`, `'응.'` 같은 1글자 텍스트를 같이 쓰지 말라고 지시하고, 응답 후처리에서도 무의미한 메아리에 `[react:...]` 가 붙으면 텍스트를 비우고 리액션만 남긴다.
+- **선톡 템포 완화 (`agent/ProactiveChat.kt` · `agent/AgentEngine.kt`)**: `MIN_IDLE_MS` 45초 → **3분**, `MAX_IDLE_MS` 90초 → **5분**, `COOLDOWN_MS` 4분 → **8분**으로 늘리고, 마지막 AI 답변이 끝난 시점부터 무응답 시간을 잰다. 프롬프트에서도 재촉·다그치는 말을 금지하고 말할 내용이 없으면 `SKIP` 하도록 바꿨다.
+- **테스트**: `Version159Test.kt` 추가 — 24턴 확장·`olderOverviewBlock`·`isRecallQuestion`·`recallOldTurns`·`"그전에"` 후속 판별·`TSUNDERE` 번역투 금지·거짓 실행 금지 지침·리액션 단독 출력·선톡 3분 완화·모델 가산점 균형·버전 59 검증.
+
 ## NOX 1.0.58 — 진짜 멀티턴 messages(user/assistant) · 후속 질문 문맥 유지 · 긴 답변 보존 확대
 
 - **실제 멀티턴 messages (`ai/LlmClients.kt` `LlmRequest.historyTurns` · `normalizeHistoryTurns`/`openAiMessages`/`geminiContents`/`anthropicMessages`/`anthropicRequestBody` · `GeminiClient.bodyFor` · `OpenAiClient.bodyFor`)**: 이전에는 `user` 문자열 하나에 `# 이전 대화` 텍스트로만 넣던 것을, `historyTurns: List<Pair<String,String>>`(user/assistant)로 받아 OpenAI 호환 `/chat/completions` `messages[]` · Gemini `generateContent` `contents[]`(role user/model) · Anthropic `/v1/messages` `messages[]` 에 system 다음의 실제 멀티턴 메시지로 순서대로 넣고 마지막에 현재 `user` 질문을 붙인다. 연속 같은 role 은 한 메시지로 합쳐 API 400 을 막는다.

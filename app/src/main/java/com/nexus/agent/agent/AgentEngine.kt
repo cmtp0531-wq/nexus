@@ -870,7 +870,7 @@ class AgentEngine(private val app: NexusApp) {
 
     /**
      * 1.0.48 — 대화 기억 컨텍스트 (0ms 로컬 · LLM 요약 호출 없음).
-     *  - 최근 [ConversationMemory.RECENT_RAW_TURNS]=8턴은 원문 그대로 유지한다.
+     * 1.0.59 — 최근 [ConversationMemory.RECENT_RAW_TURNS]=24턴 원문 그대로 + `[더 이전 대화 흐름]` 압축 +
      *  - 그 이전 옛날 대화는 현재 질문([question])의 핵심 키워드와 매칭되는 원문 최대 4개를
      *    로컬 메모리에서 즉시 찾아 `[관련 이전 대화 원문]` 으로 그대로 붙인다.
      *  - 예전처럼 요약 LLM 을 백그라운드/동기로 부르지 않아 지연·토큰 낭비가 0 이고 디테일이 그대로 보존된다.
@@ -1569,7 +1569,7 @@ class AgentEngine(private val app: NexusApp) {
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
             Prompt.chatMoodInstruction() + voice + "\n\n" + ttsScript() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE +
-            "\n\n" + Prompt.purposeGuide(turnPurpose) + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE
+            "\n\n" + Prompt.purposeGuide(turnPurpose) + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
         // 1.0.36 — 에이전트 역할·지침·참고 자료는 시스템 프롬프트 최우선 상단에 배치한다
@@ -1617,7 +1617,7 @@ class AgentEngine(private val app: NexusApp) {
     private fun quickChatSystem(): String {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
-            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE
         val personality = app.settings.personalityInstruction().trim()
         return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
     }
@@ -2930,8 +2930,10 @@ class AgentEngine(private val app: NexusApp) {
         val cleanRaw = Prompt.stripMoodTags(Prompt.extractMoodTag(noReact).first)
         // 1.0.29 — 채팅에는 화면용 본문만 저장·표시하고, 음성은 [tts_script] 대본을 읽는다
         val parts = VoiceTuning.splitDisplayAndScript(cleanRaw)
-        val onlyReaction = status == "done" && reacts.isNotEmpty() && parts.displayText.isBlank()
-        val display = Prompt.stripMoodTags(parts.displayText).ifBlank {
+        // 1.0.59 — [react:...] 와 함께 'ㅇㅇ.', '응.', '네.' 같은 무의미한 메아리가 붙으면 텍스트를 비우고 리액션만 남긴다
+        val displayText = Prompt.dropRedundantReactEcho(Prompt.stripMoodTags(parts.displayText), reacts)
+        val onlyReaction = status == "done" && reacts.isNotEmpty() && displayText.isBlank()
+        val display = displayText.ifBlank {
             if (onlyReaction) "" else if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요."
         }
         val speech = if (onlyReaction) "" else parts.ttsScript.ifBlank { display }
@@ -2963,6 +2965,8 @@ class AgentEngine(private val app: NexusApp) {
             }
             completeRemote(RemoteOutcome(status == "done", display))
         }
+        // 1.0.59 — 선톡(혼잣말) 대기 시간은 마지막 AI 답변이 끝난 시점부터 센다 (답변 직후 1분 만에 재촉하지 않게)
+        if (status == "done") lastUserActivityAt = System.currentTimeMillis()
         set {
             // 1.0.53 — 단순 대화에서는 사고과정(요청 정리·추론·단계)을 남기지 않는다 (복잡한 작업만 표시·보존)
             val complex = ThoughtPolicy.fromState(it)
@@ -3081,6 +3085,8 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.41 — 빈 채팅에는 절대 올리지 않는다 · 연속 혼잣말은 1회까지만
         if (_chat.value.count { it.role == Role.USER } == 0) { resetProactiveClaim(); return }
         if (consecutiveProactiveCount >= ProactiveChat.MAX_CONSECUTIVE) return
+        // 1.0.59 — 굳이 말을 걸 내용이 없으면 모델이 SKIP 이라고 답한다 · 그때는 아무 메시지도 올리지 않는다
+        if (text.trim().trimEnd('.', '!').equals("SKIP", ignoreCase = true)) return
         if (text.isNotBlank()) {
             lastUserActivityAt = System.currentTimeMillis()
             consecutiveProactiveCount++

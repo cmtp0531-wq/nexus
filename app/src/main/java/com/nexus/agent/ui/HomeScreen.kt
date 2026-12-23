@@ -407,7 +407,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     }
     // 첫 요청 직전에 AI 서버 연결을 미리 맺어 딜레이를 줄인다
     LaunchedEffect(input.isNotEmpty()) { if (input.isNotEmpty()) app.router.prewarm() }
-    // 1.0.36 — 피클식 친구 채팅: 앱이 켜져 있고 45~90초 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다
+    // 1.0.36 — 피클식 친구 채팅: 앱이 켜져 있고 한동안 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다 (1.0.59: 최소 3분)
     LaunchedEffect(settingsVer) {
         while (true) {
             kotlinx.coroutines.delay(5_000L)

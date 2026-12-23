@@ -244,13 +244,14 @@ class Version158Test {
     // ─────────── ③ ConversationMemory 확장 ───────────
 
     @Test fun conversationMemoryKeepsLongReplies() {
-        assertTrue(ConversationMemory.RAW_TURN_MAX_CHARS >= 1500)
-        assertEquals(1500, ConversationMemory.RAW_TURN_MAX_CHARS)
-        assertTrue(ConversationMemory.RAW_CONTEXT_MAX_CHARS >= 12000)
-        assertEquals(12000, ConversationMemory.RAW_CONTEXT_MAX_CHARS)
+        // 1.0.59 — 최신 4턴 2,500자 · 나머지 20턴 1,000자 · 최근 24턴 · RAW_CONTEXT 30,000
+        assertTrue(ConversationMemory.RAW_TURN_MAX_CHARS >= 1000)
+        assertEquals(1000, ConversationMemory.RAW_TURN_MAX_CHARS)
+        assertTrue(ConversationMemory.RAW_CONTEXT_MAX_CHARS >= 30000)
+        assertEquals(30000, ConversationMemory.RAW_CONTEXT_MAX_CHARS)
         assertEquals(2500, ConversationMemory.LATEST_TURN_MAX_CHARS)
-        assertEquals(3, ConversationMemory.LATEST_FULL_TURNS)
-        assertEquals(8, ConversationMemory.RECENT_RAW_TURNS)
+        assertEquals(4, ConversationMemory.LATEST_FULL_TURNS)
+        assertEquals(24, ConversationMemory.RECENT_RAW_TURNS)
 
         // toHistoryTurns: role 정규화 + 줄바꿈 보존 + 최신 3턴은 2,500자까지 보존
         val codeReply = "설명 시작\n" + (1..40).joinToString("\n") { "  $it. line" } + "\n끝줄"
@@ -302,8 +303,8 @@ class Version158Test {
 
         // 소스 불변식: 확장 상수 · toHistoryTurns · relatedOnlyContext
         val m = memorySrc()
-        assertTrue(m.contains("const val RAW_TURN_MAX_CHARS = 1500"))
-        assertTrue(m.contains("const val RAW_CONTEXT_MAX_CHARS = 12000"))
+        assertTrue(m.contains("const val RAW_TURN_MAX_CHARS = 1000"))
+        assertTrue(m.contains("const val RAW_CONTEXT_MAX_CHARS = 30000"))
         assertTrue(m.contains("const val LATEST_TURN_MAX_CHARS = 2500"))
         assertTrue(m.contains("fun toHistoryTurns("))
         assertTrue(m.contains("fun relatedOnlyContext("))
@@ -371,8 +372,8 @@ class Version158Test {
     @Test fun versionIs158() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=58"))
-        assertTrue(props.contains("versionName=1.0.58"))
+        assertTrue(props.contains("versionCode=59"))
+        assertTrue(props.contains("versionName=1.0.59"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.58"))
         assertTrue(readme.contains("Version158Test.kt"))

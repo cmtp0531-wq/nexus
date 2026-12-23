@@ -522,8 +522,8 @@ class Version148Test {
     // ─────────── 8. 대화 기억: 롤링 요약 LLM 제거 · 최근 8턴 원문 + 0ms 로컬 키워드 원문 복원 ───────────
 
     @Test fun conversationMemoryUsesRawRecent8AndLocalKeywordSearchWithoutSummaryLlm() {
-        // 상수
-        assertEquals(8, com.nexus.agent.agent.ConversationMemory.RECENT_RAW_TURNS)
+        // 상수 (1.0.59: 최근 24턴 · 최신 4턴 2,500자 · 나머지 20턴 1,000자)
+        assertEquals(24, com.nexus.agent.agent.ConversationMemory.RECENT_RAW_TURNS)
         assertEquals(4, com.nexus.agent.agent.ConversationMemory.RELATED_OLD_MAX_TURNS)
         assertEquals("[관련 이전 대화 원문]", com.nexus.agent.agent.ConversationMemory.RELATED_HEADER)
 
@@ -536,18 +536,18 @@ class Version148Test {
         assertFalse(kws.contains("뭐였지"))
         assertEquals(emptyList<String>(), com.nexus.agent.agent.ConversationMemory.extractKeywords("어떻게 해줘"))
 
-        // 최근 8턴은 원문 그대로, 그 이전은 옛날 턴으로 나뉜다
+        // 최근 24턴은 원문 그대로, 그 이전은 옛날 턴으로 나뉜다
         val older = listOf(
             "사용자" to "개츠비 초록빛 등불 장면을 분석해 줘",
             "NOX" to "초록빛 등불은 개츠비의 꿈과 미국의 꿈을 상징합니다.",
             "사용자" to "수학 시험 대비 함수 문제 만들어줘",
             "NOX" to "함수 문제 10개를 만들었어요.",
         )
-        val recent = (1..8).map { i -> (if (i % 2 == 0) "NOX" else "사용자") to "최근 대화 $i 원문 그대로" }
+        val recent = (1..24).map { i -> (if (i % 2 == 0) "NOX" else "사용자") to "최근 대화 $i 원문 그대로" }
         val turns = older + recent
         val (oldPart, recentPart) = com.nexus.agent.agent.ConversationMemory.splitRecent(turns)
         assertEquals(4, oldPart.size)
-        assertEquals(8, recentPart.size)
+        assertEquals(24, recentPart.size)
         assertEquals(recent, recentPart)
 
         // 현재 질문의 키워드로 옛날 턴 원문 최대 4개를 0ms 로컬 검색 — 관련 없는 수학 턴은 빠진다
@@ -562,13 +562,16 @@ class Version148Test {
         // 질문 키워드가 없으면 관련 옛날 턴은 없다
         assertTrue(com.nexus.agent.agent.ConversationMemory.relatedOldTurns(oldPart, "").isEmpty())
 
-        // 컨텍스트 블록: [관련 이전 대화 원문] + [최근 대화] (최근 8턴 원문 모두 + 관련 옛날 원문)
-        val block = com.nexus.agent.agent.ConversationMemory.buildRawContext(question, turns)
+        // 컨텍스트 블록: [더 이전 대화 흐름] + [관련 이전 대화 원문] + [최근 대화] (최근 24턴 원문 모두 + 관련 옛날 원문)
+        // 1.0.59 — 더 이전 대화 흐름 압축이 항상 들어가므로 키워드 관련 섹션만 따로 확인한다
+        val block = com.nexus.agent.agent.ConversationMemory.buildRawContext("개츠비 초록빛 등불 설명해줘", turns)
+        assertTrue(block.contains(com.nexus.agent.agent.ConversationMemory.OLDER_OVERVIEW_HEADER))
         assertTrue(block.contains("[관련 이전 대화 원문]"))
         assertTrue(block.contains("초록빛 등불은 개츠비의 꿈"))
         assertTrue(block.contains("[최근 대화]"))
-        for (i in 1..8) assertTrue("최근 ${i}턴 원문 유지", block.contains("최근 대화 $i 원문 그대로"))
-        assertFalse("관련 없는 옛날 턴은 넣지 않는다", block.contains("함수 문제 10개"))
+        for (i in 1..24) assertTrue("최근 ${i}턴 원문 유지", block.contains("최근 대화 $i 원문 그대로"))
+        val relatedSection = block.substringAfter("[관련 이전 대화 원문]").substringBefore("[최근 대화]")
+        assertFalse("키워드 관련 섹션에는 관련 없는 옛날 턴을 넣지 않는다", relatedSection.contains("함수 문제 10개"))
         assertTrue(block.length <= com.nexus.agent.agent.ConversationMemory.RAW_CONTEXT_MAX_CHARS)
         // 최근 8턴이 0이면 관련 옛날 원문만으로도 블록을 만든다
         val onlyOld = com.nexus.agent.agent.ConversationMemory.buildRawContext(question, older)
@@ -608,8 +611,8 @@ class Version148Test {
     @Test fun versionBumpedTo148() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(58, code)
-        assertTrue(props.contains("versionName=1.0.58"))
+        assertEquals(59, code)
+        assertTrue(props.contains("versionName=1.0.59"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.48"))
         assertTrue(readme.contains("## NOX 1.0.49"))

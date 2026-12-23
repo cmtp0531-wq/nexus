@@ -197,6 +197,18 @@ object FastIntentRouter {
         return s
     }
 
+    /**
+     * 1.0.59 — 일반 대화(SMALL_TALK) 모델 점수: 속도 중심이되, 한국어 일반 대화 이해력이 약한
+     * groq 오픈소스 모델(gpt-oss·qwen)이 매번 1순위로 잡히지 않도록 감점해 Gemini Flash-Lite·Flash·gpt-4o-mini 등과 균형을 맞춘다.
+     */
+    fun smallTalkScore(item: ChainItem): Int {
+        val p = item.providerId.trim().lowercase()
+        val m = item.modelId.trim().lowercase()
+        var s = speedScore(p, m)
+        if (p == "groq" && (m.contains("gpt-oss") || m.contains("qwen"))) s -= 50
+        return s
+    }
+
     /** 가장 빠른 모델을 고른다 (등록된 후보 중) */
     fun fastest(items: List<ChainItem>): ChainItem? =
         items.maxByOrNull { speedScore(it.providerId, it.modelId) }
@@ -239,7 +251,7 @@ object FastIntentRouter {
     fun order(items: List<ChainItem>, intent: IntentKind): List<ChainItem> {
         if (items.size <= 1 || intent == IntentKind.UNKNOWN) return items
         fun tier(item: ChainItem): Int = when (intent) {
-            IntentKind.SMALL_TALK -> -speedScore(item.providerId, item.modelId)
+            IntentKind.SMALL_TALK -> -smallTalkScore(item)
             IntentKind.WORK -> when {
                 isGemini(item) && !hasPart(item.modelId, "pro") -> 0
                 isGemini(item) -> 1
