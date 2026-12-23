@@ -13,9 +13,15 @@ import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.nexus.agent.NexusApp
@@ -31,6 +37,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 import kotlin.math.log10
 import kotlin.math.sqrt
 
@@ -48,8 +58,19 @@ object WakeGate {
     const val CAPTURE_MS = 1200L
     const val MIN_SIMILARITY = 0.62f
     const val COOLDOWN_MS = 6_000L
+    /** 1.0.56 — 호출어 확인용 1회 음성인식 최대 대기 (초과하면 깨우지 않고 정리) */
+    const val WAKE_WORD_LISTEN_TIMEOUT_MS = 2_800L
+    /** 1.0.56 — 호출어가 아니었을 때 잠깐 쉬었다가 절전 감시로 돌아가는 간격 */
+    const val NON_WAKE_COOLDOWN_MS = 900L
     /** 16-bit PCM 조각의 음압 dB (0~96 스케일 · 조용한 방 ~35, 보통 말소리 ~65~75) */
     const val DB_SCALE_MAX = 96.0
+
+    /** 1.0.56 — 상시 대기 알림 문구 (호출어 설정 반영) */
+    fun notificationText(thresholdDb: Int, wakeWordEnabled: Boolean, wakeWord: String): String {
+        val word = WakeWordMatcher.effectiveWakeWord(wakeWord)
+        return if (wakeWordEnabled) "호출어 '$word' 부르면 바로 듣고 답해요 · ${thresholdDb}dB 이상 반응"
+        else "조용할 땐 절전 대기 · ${thresholdDb}dB 이상 말하면 바로 듣고 답해요"
+    }
 
     fun dbOf(samples: ShortArray, from: Int = 0, to: Int = samples.size): Double {
         val end = to.coerceAtMost(samples.size)
@@ -102,6 +123,8 @@ class AlwaysOnVoiceService : Service() {
     private var lastStartId = 0
     private var loopJob: Job? = null
     @Volatile private var recorder: AudioRecord? = null
+    /** 1.0.56 — 화면이 꺼져도 호출어 감시 루프가 멈추지 않게 하는 부분 wake lock */
+    private var partialWakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -124,16 +147,63 @@ class AlwaysOnVoiceService : Service() {
             shutDown()
             return START_NOT_STICKY
         }
+        acquirePartialWakeLock()
         if (loopJob?.isActive != true) loopJob = scope.launch { runLoop() }
-        return START_NOT_STICKY
+        // 1.0.56 — 앱을 꺼도(최근 앱 목록에서 스와이프) 상시 대기가 살아 있게 START_STICKY
+        return START_STICKY
+    }
+
+    /** 1.0.56 — 앱을 최근 앱 목록에서 꺼내도 상시 대기 설정이 켜져 있고 마이크 권한이 있으면 서비스를 유지·재연결한다 */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val keep = runCatching {
+            (application as NexusApp).settings.alwaysOnVoice && micGranted(this)
+        }.getOrDefault(false)
+        if (keep) {
+            mainHandler.post {
+                runCatching { startService(Intent(this, AlwaysOnVoiceService::class.java)) }
+            }
+        }
     }
 
     /** 스스로 내려간다. 그 사이 새 시작 요청이 들어왔으면 stopSelfResult 가 거절돼 계속 실행된다 */
     private fun shutDown() {
         loopJob?.cancel()
         loopJob = null
+        releasePartialWakeLock()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelfResult(lastStartId)
+    }
+
+    /** 1.0.56 — 화면 꺼짐 상태에서도 200ms 절전 감시·음성인식이 잠들지 않게 한다 */
+    private fun acquirePartialWakeLock() {
+        if (partialWakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NOX:alwaysOnVoice")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            partialWakeLock = lock
+        }
+    }
+
+    private fun releasePartialWakeLock() {
+        runCatching { partialWakeLock?.let { if (it.isHeld) it.release() } }
+        partialWakeLock = null
+    }
+
+    /** 1.0.56 — 잠금화면·화면 꺼짐 상태에서 호출어가 감지되면 잠깐(5초) 화면을 밝힌다 */
+    @Suppress("DEPRECATION")
+    private fun wakeScreenUpTo(ms: Long = SCREEN_WAKE_MS) {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            val lock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "NOX:alwaysOnScreen",
+            )
+            lock.setReferenceCounted(false)
+            lock.acquire(ms)
+        }
     }
 
     private fun requestStopIfOff() {
@@ -156,6 +226,7 @@ class AlwaysOnVoiceService : Service() {
         loopJob?.cancel()
         scope.cancel()
         releaseRecorder()
+        releasePartialWakeLock()
         super.onDestroy()
     }
 
@@ -209,9 +280,94 @@ class AlwaysOnVoiceService : Service() {
                 VoiceProfileCalc.similarity(sample, profile)
             } else null
             if (WakeGate.speakerMatches(similarity, hasProfile = profile != null)) {
-                if (app.settings.alwaysOnVoice) wakeApp()
-                delay(WakeGate.COOLDOWN_MS)
+                // 1.0.56 — 화자 확인을 통과했으면 호출어("헤이 녹스" · "녹스야" · "녹스")로 불렀는지 한 번 더 확인한다
+                val settings = app.settings
+                var woke = false
+                if (settings.wakeWordEnabled) {
+                    // 마이크 충돌을 막기 위해 AudioRecord 를 먼저 놓은 뒤 메인 스레드에서 짧게 1회 인식한다
+                    releaseRecorder()
+                    val check = listenForWakeWord(settings.wakeWord)
+                    if (check != null) {
+                        if (app.settings.alwaysOnVoice) wakeApp(check.query)
+                        woke = true
+                    }
+                } else {
+                    // 호출어 확인을 끄면 예전처럼 바로 깨운다
+                    if (app.settings.alwaysOnVoice) wakeApp("")
+                    woke = true
+                }
+                delay(if (woke) WakeGate.COOLDOWN_MS else WakeGate.NON_WAKE_COOLDOWN_MS)
             }
+        }
+    }
+
+    /** 호출어 확인 결과 (들은 문장 · 호출어 뒤에 이어진 명령) */
+    private data class WakeWordCheck(val heard: String, val query: String)
+
+    /**
+     * 1.0.56 — 메인 스레드에서 짧은 1회 [SpeechRecognizer] 인식으로 호출어 포함 여부를 확인한다.
+     *  - 부분 결과([RecognizerIntent.EXTRA_PARTIAL_RESULTS])에 호출어가 잡히는 즉시 마치고,
+     *    호출어 뒤에 말이 이어졌으면 그 문장을 [WakeWordCheck.query] 로 돌려준다.
+     *  - 타임아웃·오류·미지원 기기면 무한 대기하지 않고 인식기를 정리(destroy)한 뒤 null 을 돌려준다.
+     */
+    private suspend fun listenForWakeWord(wakeWord: String): WakeWordCheck? = withContext(Dispatchers.Main) {
+        val word = WakeWordMatcher.effectiveWakeWord(wakeWord)
+        if (!runCatching { SpeechRecognizer.isRecognitionAvailable(this@AlwaysOnVoiceService) }.getOrDefault(false)) {
+            return@withContext null
+        }
+        suspendCancellableCoroutine { cont ->
+            val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(this@AlwaysOnVoiceService) }.getOrNull()
+            if (recognizer == null) {
+                if (cont.isActive) cont.resume(null)
+                return@suspendCancellableCoroutine
+            }
+            val finished = AtomicBoolean(false)
+            lateinit var timeout: Runnable
+            fun finish(result: WakeWordCheck?) {
+                if (!finished.compareAndSet(false, true)) return
+                mainHandler.removeCallbacks(timeout)
+                runCatching { recognizer.cancel() }
+                runCatching { recognizer.destroy() }
+                if (cont.isActive) cont.resume(result)
+            }
+            timeout = Runnable { finish(null) }
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onError(error: Int) { finish(null) }
+                override fun onResults(results: Bundle?) {
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    finish(
+                        if (WakeWordMatcher.matches(text, word)) WakeWordCheck(text, WakeWordMatcher.stripWakeWord(text, word))
+                        else null,
+                    )
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (WakeWordMatcher.matches(text, word)) {
+                        finish(WakeWordCheck(text, WakeWordMatcher.stripWakeWord(text, word)))
+                    }
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
+            }
+            val started = runCatching { recognizer.startListening(intent) }.isSuccess
+            if (!started) {
+                finish(null)
+                return@suspendCancellableCoroutine
+            }
+            mainHandler.postDelayed(timeout, WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS)
+            cont.invokeOnCancellation { mainHandler.post { finish(null) } }
         }
     }
 
@@ -238,12 +394,76 @@ class AlwaysOnVoiceService : Service() {
         return r
     }
 
-    private fun wakeApp() {
+    private fun wakeApp(initialQuery: String = "") {
+        mainHandler.post { wakeAppOnMain(initialQuery) }
+    }
+
+    /**
+     * 1.0.56 — 화면 밖(홈·다른 앱·화면 꺼짐·잠금 화면)에서 호출어로 깨울 때:
+     *  - 먼저 잠깐 화면을 밝히고(SCREEN_BRIGHT_WAKE_LOCK + ACQUIRE_CAUSES_WAKEUP) ACTION_WAKE 인텐트로 MainActivity 를 올린다.
+     *  - 앱이 앞에 있거나 '다른 앱 위에 표시' 권한이 있으면 그대로 끝낸다.
+     *  - 권한 없이 백그라운드인데 액티비티가 뜨지 않으면, 명령이 함께 들어온 경우 백그라운드에서 바로 agent 에 질문을 보내
+     *    목소리(TTS)로 답하고, 잠금 화면·꺼진 화면에서도 열 수 있게 고우선순위 전체 화면 인텐트 알림을 띄운다.
+     */
+    private fun wakeAppOnMain(initialQuery: String = "") {
         val intent = Intent(this, MainActivity::class.java).apply {
             action = ACTION_WAKE
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (initialQuery.isNotBlank()) putExtra(EXTRA_INITIAL_QUERY, initialQuery)
         }
-        runCatching { startActivity(intent) }
+        val app = application as? NexusApp
+        val canOverlay = runCatching { android.provider.Settings.canDrawOverlays(this) }.getOrDefault(false)
+        val inForeground = NexusApp.isAppInForeground
+        wakeScreenUpTo()
+        val launchedAt = SystemClock.elapsedRealtime()
+        val launched = runCatching { startActivity(intent) }.isSuccess
+        if ((inForeground || canOverlay) && launched) return
+        // 화면 밖 + 오버레이 권한 없음: 액티비티가 실제로 떴는지 잠시 뒤 확인한다
+        mainHandler.postDelayed({
+            val handled = MainActivity.lastWakeHandledAt >= launchedAt || NexusApp.isAppInForeground
+            if (handled) return@postDelayed
+            if (initialQuery.isNotBlank() && app != null) {
+                // 앱을 못 띄워도 호출어 뒤 명령은 백그라운드에서 바로 처리해 TTS 로 대답한다
+                runCatching { app.agent.submit(initialQuery) }
+            }
+            showWakeNotification(initialQuery)
+        }, WAKE_FALLBACK_DELAY_MS)
+    }
+
+    private fun ensureWakeChannel() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(WAKE_CHANNEL_ID) != null) return
+            val ch = NotificationChannel(WAKE_CHANNEL_ID, "호출어 깨우기", NotificationManager.IMPORTANCE_HIGH)
+            ch.description = "화면 밖·잠금 화면에서 호출어를 부르면 바로 열 수 있는 전체 화면 알림"
+            ch.setShowBadge(false)
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    /** 1.0.56 — USE_FULL_SCREEN_INTENT 고우선순위 알림 (잠금 화면·꺼진 화면에서도 배너로 바로 열기) */
+    private fun showWakeNotification(initialQuery: String) {
+        ensureWakeChannel()
+        val open = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            this, 2, open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val word = runCatching { (application as NexusApp).settings.wakeWord }.getOrDefault(WakeWordMatcher.DEFAULT_WAKE_WORD)
+        val text = if (initialQuery.isNotBlank()) initialQuery else "호출어 '$word' 를 들었어요 · 눌러서 바로 말하기"
+        val n = NotificationCompat.Builder(this, WAKE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("NOX 호출됨")
+            .setContentText(text)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setFullScreenIntent(pi, true)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { getSystemService(NotificationManager::class.java)?.notify(WAKE_NOTIF_ID, n) }
     }
 
     private fun ensureChannel() {
@@ -266,11 +486,17 @@ class AlwaysOnVoiceService : Service() {
             this, 1, Intent(this, AlwaysOnVoiceService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val threshold = runCatching { (application as NexusApp).settings.wakeDbThreshold }.getOrDefault(52)
+        val s = runCatching { (application as NexusApp).settings }.getOrNull()
+        val threshold = s?.wakeDbThreshold ?: 52
+        val text = WakeGate.notificationText(
+            thresholdDb = threshold,
+            wakeWordEnabled = s?.wakeWordEnabled ?: true,
+            wakeWord = s?.wakeWord ?: WakeWordMatcher.DEFAULT_WAKE_WORD,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("NOX 상시 대기 중")
-            .setContentText("조용할 땐 절전 대기 · ${threshold}dB 이상 말하면 바로 듣고 답해요")
+            .setContentText(text)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(pi)
@@ -278,16 +504,33 @@ class AlwaysOnVoiceService : Service() {
             .build()
     }
 
+    /** 1.0.56 — 설정에서 호출어·감도를 바꾸면 실행 중인 알림 문구를 바로 갱신한다 */
+    private fun refreshNotification() {
+        mainHandler.post {
+            if (loopJob?.isActive != true) return@post
+            runCatching { getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification()) }
+        }
+    }
+
     companion object {
         const val ACTION_WAKE = "com.nexus.agent.action.VOICE_WAKE"
+        const val EXTRA_INITIAL_QUERY = "com.nexus.agent.extra.INITIAL_QUERY"
         const val ACTION_STOP = "com.nexus.agent.action.ALWAYS_ON_STOP"
         const val CHANNEL_ID = "nox_always_on"
         const val NOTIF_ID = 41041
+        /** 1.0.56 — 화면 밖 호출 깨우기 알림 채널·ID·폴백 지연·화면 밝힘 시간 */
+        const val WAKE_CHANNEL_ID = "nox_wake_call"
+        const val WAKE_NOTIF_ID = 41056
+        const val WAKE_FALLBACK_DELAY_MS = 1_500L
+        const val SCREEN_WAKE_MS = 5_000L
 
-        /** 설정과 마이크 권한을 보고 서비스를 켜거나 끈다 (이미 켜져 있으면 그대로) */
+        /** 설정과 마이크 권한을 보고 서비스를 켜거나 끈다 (이미 켜져 있으면 유지하고 알림만 갱신) */
         fun sync(context: Context) {
             val app = context.applicationContext as? NexusApp ?: return
-            if (app.settings.alwaysOnVoice && micGranted(context)) start(context) else stop()
+            if (app.settings.alwaysOnVoice && micGranted(context)) {
+                start(context)
+                runningInstance?.refreshNotification()
+            } else stop()
         }
 
         fun micGranted(context: Context): Boolean =

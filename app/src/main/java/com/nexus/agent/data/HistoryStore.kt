@@ -478,6 +478,39 @@ class ChatSessionStore(context: Context) {
 
     var activeId: Long? = readActive()
 
+    /** 1.0.56 — 대화가 저장될 때마다 같은 계정 동기화에 알린다 */
+    var onChange: (() -> Unit)? = null
+    private var suppressOnChange = false
+
+    /** 1.0.56 — 클라우드 대화방을 방 id 별 최신 updatedAt 기준으로 병합한다. 바뀐 것이 있으면 true */
+    @Synchronized
+    fun mergeFromCloud(cloudJson: String): Boolean {
+        val cloud = runCatching { SessionCodec.decode(cloudJson) }.getOrDefault(emptyList())
+        if (cloud.isEmpty()) return false
+        val byId = LinkedHashMap<Long, ChatSession>()
+        _sessions.value.forEach { byId[it.id] = it }
+        var changed = false
+        cloud.forEach { c ->
+            val cur = byId[c.id]
+            if (cur == null || c.updatedAt > cur.updatedAt) {
+                byId[c.id] = c
+                changed = true
+            }
+        }
+        if (!changed) return false
+        suppressOnChange = true
+        try {
+            _sessions.value = SessionCodec.sort(byId.values.toList()).take(100)
+            UniqueIds.ensureAbove(_sessions.value.maxOfOrNull { it.id } ?: 0L)
+            save()
+        } finally {
+            suppressOnChange = false
+        }
+        return true
+    }
+
+    fun exportJson(): String = SessionCodec.encode(_sessions.value)
+
     private fun load(): List<ChatSession> = try {
         if (!file.exists()) emptyList() else SessionCodec.decode(file.readText())
     } catch (e: Exception) {
@@ -585,6 +618,7 @@ class ChatSessionStore(context: Context) {
 
     private fun save() {
         runCatching { file.writeText(SessionCodec.encode(_sessions.value)) }
+        if (!suppressOnChange) onChange?.invoke()
     }
 
     private fun saveActive() {

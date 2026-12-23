@@ -25,6 +25,35 @@ object CrashLog {
     const val MAX_CHARS = 20_000
     const val EXIT_HISTORY_MAX = 5
 
+    /**
+     * 1.0.56 — 보안: 크래시 로그·리포트에 API 키·토큰·인증 헤더가 평문으로 남지 않게 가린다.
+     *  - sk-… (OpenAI 계열) · AIza… (Google) · ghp_/gho_/ghu_/ghs_/github_pat_… (GitHub) · xoxb-/xoxp-… (Slack)
+     *  - ya29.… (Google OAuth) · ntn_/secret_… (Notion) · Bearer … 헤더
+     */
+    fun maskSecrets(text: String): String {
+        if (text.isEmpty()) return text
+        var out = text
+        SECRET_PATTERNS.forEach { (regex, keep) ->
+            out = regex.replace(out) { m ->
+                val v = m.value
+                if (keep > 0 && v.length > keep + 2) v.take(keep) + "••••[MASKED]" else "••••[MASKED]"
+            }
+        }
+        return out
+    }
+
+    private val SECRET_PATTERNS: List<Pair<Regex, Int>> = listOf(
+        Regex("Bearer\\s+[A-Za-z0-9._~+/=-]{8,}") to 0,
+        Regex("sk-[A-Za-z0-9_-]{12,}") to 3,
+        Regex("AIza[0-9A-Za-z_-]{20,}") to 4,
+        Regex("(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{16,}") to 4,
+        Regex("github_pat_[A-Za-z0-9_]{16,}") to 0,
+        Regex("xox[baprs]-[A-Za-z0-9-]{10,}") to 0,
+        Regex("ya29\\.[A-Za-z0-9._-]{12,}") to 5,
+        Regex("ntn_[A-Za-z0-9_]{12,}") to 4,
+        Regex("secret_[A-Za-z0-9]{16,}") to 0,
+    )
+
     /** 사람이 읽기 좋은 한 덩어리 텍스트로 포맷한다 (순수 함수 · 단위 테스트 대상) */
     fun format(kind: String, t: Throwable, now: Long = System.currentTimeMillis(), threadName: String = Thread.currentThread().name): String {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.KOREA).format(Date(now))
@@ -36,7 +65,8 @@ object CrashLog {
             append("error: ").append(t.javaClass.name).append(": ").append(t.message.orEmpty()).append('\n')
             append(t.stackTraceToString())
         }
-        return if (body.length > MAX_CHARS) body.take(MAX_CHARS) else body
+        val masked = maskSecrets(body)
+        return if (masked.length > MAX_CHARS) masked.take(MAX_CHARS) else masked
     }
 
     /** filesDir/last_crash.txt 에 덮어쓴다 (실패해도 절대 앱을 죽이지 않는다) */

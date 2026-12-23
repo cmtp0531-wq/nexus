@@ -389,3 +389,102 @@ object RemoteRouter {
         return RemoteRoute.Local
     }
 }
+
+// ─────────────────────────── 4. 1.0.56 — 같은 계정 전체 동기화용 추가 데이터 (E2E 암호화 대상) ───────────────────────────
+
+/**
+ * 1.0.56 — 설정·API 키 외에 같은 Google 계정끼리 동기화하는 데이터 묶음.
+ *  - plugins: 플러그인 켜짐/꺼짐 상태
+ *  - vaultJson: 암호화 금고 로그인 항목 (VaultStore.toJson)
+ *  - historyJson: 최근 대화방·메시지 (SessionCodec.encode)
+ * FirebaseSync 가 이 객체를 JSON 으로 만들어 CloudCrypto(AES-256-GCM)로 암호화해 `enc_extras` 에 올린다.
+ */
+data class CloudExtras(
+    val plugins: Map<String, Boolean> = emptyMap(),
+    val pluginsAt: Long = 0L,
+    val vaultJson: String = "[]",
+    val vaultAt: Long = 0L,
+    val historyJson: String = "[]",
+    val historyAt: Long = 0L,
+) {
+    fun toJson(): String {
+        val p = JSONObject()
+        plugins.forEach { (k, v) -> p.put(k, v) }
+        return JSONObject()
+            .put("plugins", p)
+            .put("pluginsAt", pluginsAt)
+            .put("vault", vaultJson)
+            .put("vaultAt", vaultAt)
+            .put("history", historyJson)
+            .put("historyAt", historyAt)
+            .toString()
+    }
+
+    companion object {
+        fun fromJson(raw: String?): CloudExtras? {
+            if (raw.isNullOrBlank()) return null
+            val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+            val plugins = mutableMapOf<String, Boolean>()
+            o.optJSONObject("plugins")?.let { p -> p.keys().forEach { k -> plugins[k] = p.optBoolean(k) } }
+            return CloudExtras(
+                plugins = plugins,
+                pluginsAt = o.optLong("pluginsAt", 0L),
+                vaultJson = o.optString("vault", "[]").ifBlank { "[]" },
+                vaultAt = o.optLong("vaultAt", 0L),
+                historyJson = o.optString("history", "[]").ifBlank { "[]" },
+                historyAt = o.optLong("historyAt", 0L),
+            )
+        }
+    }
+}
+
+object ExtrasSync {
+    /** 같은 계정의 기기 두 곳의 플러그인 상태를 시간 기준으로 합친다 (더 최근에 바꾼 쪽이 이긴다) */
+    fun mergePlugins(local: Map<String, Boolean>, localAt: Long, cloud: Map<String, Boolean>, cloudAt: Long): Map<String, Boolean> {
+        if (cloud.isEmpty()) return local
+        return if (cloudAt > localAt) cloud else local
+    }
+
+    /** 금고는 한 덩어리 LWW (더 최근에 바뀐 쪽이 이긴다). 결과: (JSON, 적용 시각) */
+    fun mergeVault(localJson: String, localAt: Long, cloudJson: String, cloudAt: Long): Pair<String, Long> =
+        if (cloudJson.isNotBlank() && cloudAt > localAt) cloudJson to cloudAt else localJson to localAt
+
+    /**
+     * 대화방은 방 id 별로 updatedAt 이 더 최신인 쪽을 남기고 합친다 (두 기기에서 대화해도 서로 사라지지 않음).
+     * 최신순 정렬 후 최대 [maxSessions] 개만 유지한다.
+     */
+    fun mergeHistory(localJson: String, cloudJson: String, maxSessions: Int = 50): String {
+        val byId = LinkedHashMap<Long, JSONObject>()
+        fun addAll(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optLong("id", 0L)
+                if (id == 0L) continue
+                val prev = byId[id]
+                if (prev == null || o.optLong("updatedAt", 0L) > prev.optLong("updatedAt", 0L)) byId[id] = o
+            }
+        }
+        addAll(localJson)
+        addAll(cloudJson)
+        val list = byId.values.sortedWith(
+            compareByDescending<JSONObject> { it.optLong("updatedAt", 0L) }
+                .thenByDescending { it.optLong("createdAt", 0L) }
+                .thenByDescending { it.optLong("id", 0L) }
+        ).take(maxSessions)
+        val out = JSONArray()
+        list.forEach { out.put(it) }
+        return out.toString()
+    }
+
+    fun merge(local: CloudExtras, cloud: CloudExtras?): CloudExtras {
+        if (cloud == null) return local
+        val plugins = mergePlugins(local.plugins, local.pluginsAt, cloud.plugins, cloud.pluginsAt)
+        val pluginsAt = maxOf(local.pluginsAt, cloud.pluginsAt)
+        val (vaultJson, vaultAt) = mergeVault(local.vaultJson, local.vaultAt, cloud.vaultJson, cloud.vaultAt)
+        val historyJson = mergeHistory(local.historyJson, cloud.historyJson)
+        val historyAt = maxOf(local.historyAt, cloud.historyAt)
+        return CloudExtras(plugins, pluginsAt, vaultJson, vaultAt, historyJson, historyAt)
+    }
+}

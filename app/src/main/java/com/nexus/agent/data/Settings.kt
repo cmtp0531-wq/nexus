@@ -439,6 +439,20 @@ class Settings(context: Context) {
         get() = clampWakeDb(p.getInt("wake_db_threshold", WAKE_DB_DEFAULT))
         set(v) { p.edit().putInt("wake_db_threshold", clampWakeDb(v)).apply(); bump() }
 
+    /**
+     * 1.0.56 — 호출어로 깨우기 (기본 켜짐).
+     * 켜 두면 화자 확인을 통과한 소리가 호출어("헤이 녹스" · "녹스야" · "녹스")를 부를 때만 앱을 깨운다.
+     * 끄면 예전처럼 내 목소리로 큰 소리가 나면 바로 깨운다.
+     */
+    var wakeWordEnabled: Boolean
+        get() = p.getBoolean("wake_word_enabled", WAKE_WORD_ENABLED_DEFAULT)
+        set(v) { p.edit().putBoolean("wake_word_enabled", v).apply(); bump() }
+
+    /** 1.0.56 — 호출어 (기본 "녹스", 비어 있으면 "녹스"로 돌아간다) */
+    var wakeWord: String
+        get() = cleanWakeWord(p.getString("wake_word", WAKE_WORD_DEFAULT))
+        set(v) { p.edit().putString("wake_word", cleanWakeWord(v)).apply(); bump() }
+
     // ───────── 화면 글씨 크기 ─────────
 
     /**
@@ -634,6 +648,13 @@ class Settings(context: Context) {
         const val WAKE_DB_MIN = 30
         const val WAKE_DB_MAX = 85
         fun clampWakeDb(v: Int): Int = v.coerceIn(WAKE_DB_MIN, WAKE_DB_MAX)
+
+        /** 1.0.56 — 호출어 기본값·사용 여부 (기본 켜짐 · 호출어 "녹스") */
+        const val WAKE_WORD_DEFAULT = "녹스"
+        const val WAKE_WORD_ENABLED_DEFAULT = true
+        const val WAKE_WORD_MAX_LEN = 20
+        fun cleanWakeWord(v: String?): String =
+            v?.trim()?.take(WAKE_WORD_MAX_LEN)?.takeIf { it.isNotEmpty() } ?: WAKE_WORD_DEFAULT
 
 
         /** 1.0.36 — 분야별 스마트 모델 자동 배정 (기본 켜짐) */

@@ -363,6 +363,16 @@ class PluginStore(context: Context) {
     )
     val states: kotlinx.coroutines.flow.StateFlow<Map<String, Boolean>> = _states
 
+    /** 1.0.56 — 인앱 WebView 로그인으로 연동된 서비스 id 목록 */
+    private val _linked = kotlinx.coroutines.flow.MutableStateFlow(loadLinked())
+    val linked: kotlinx.coroutines.flow.StateFlow<Set<String>> = _linked
+
+    /** 1.0.56 — 플러그인 상태가 바뀔 때 동기화(FirebaseSync)에 알린다 */
+    var onChange: (() -> Unit)? = null
+
+    private fun loadLinked(): Set<String> =
+        prefs.getStringSet("web_linked", emptySet()).orEmpty().toSet()
+
     fun isEnabled(id: String): Boolean = _states.value[id] ?: (PluginRegistry.byId(id)?.defaultOn ?: false)
 
     fun setEnabled(id: String, on: Boolean) {
@@ -370,12 +380,32 @@ class PluginStore(context: Context) {
         next[id] = on
         _states.value = next
         prefs.edit().putString("states", PluginRegistry.encodeStates(next)).apply()
+        onChange?.invoke()
+    }
+
+    /** 1.0.56 — 클라우드에서 받은 플러그인 상태를 반영한다 (업로드 역호출 없음) */
+    fun applyStates(map: Map<String, Boolean>) {
+        if (map.isEmpty()) return
+        val next = _states.value.toMutableMap()
+        map.forEach { (k, v) -> if (PluginRegistry.byId(k) != null) next[k] = v }
+        _states.value = next
+        prefs.edit().putString("states", PluginRegistry.encodeStates(next)).apply()
+    }
+
+    fun isWebLinked(id: String): Boolean = id in _linked.value
+
+    fun setWebLinked(id: String, on: Boolean) {
+        val next = _linked.value.toMutableSet()
+        if (on) next.add(id) else next.remove(id)
+        _linked.value = next
+        prefs.edit().putStringSet("web_linked", next).apply()
     }
 
     fun reset() {
         val d = PluginRegistry.defaultStates()
         _states.value = d
         prefs.edit().putString("states", PluginRegistry.encodeStates(d)).apply()
+        onChange?.invoke()
     }
 }
 

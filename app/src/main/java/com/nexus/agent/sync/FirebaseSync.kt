@@ -15,7 +15,10 @@ import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
 import com.nexus.agent.data.AuthCodeUtil
+import com.nexus.agent.data.CloudCrypto
+import com.nexus.agent.data.CloudExtras
 import com.nexus.agent.data.DeviceInfo
+import com.nexus.agent.data.ExtrasSync
 import com.nexus.agent.data.PluginRegistry
 import com.nexus.agent.data.RemoteCommandInfo
 import com.nexus.agent.data.RemoteRoute
@@ -183,7 +186,10 @@ class FirebaseSync(private val app: NexusApp) {
         runCatching { app.secure.put("google_oauth_token", null) }
         // 1.0.37 — 플러그인 공용 Google 토큰도 함께 해제
         runCatching { app.secure.put(PluginRegistry.KEY_GOOGLE, null) }
-        prefs.edit().remove("oauth_expiry").remove("google_plugins_linked").remove("google_plugins_email").apply()
+        prefs.edit()
+            .remove("oauth_expiry").remove("google_plugins_linked").remove("google_plugins_email")
+            .remove("plugins_at").remove("vault_at").remove("history_at")
+            .apply()
     }
 
     // ─────────────────────────── 구글 로그인 ───────────────────────────
@@ -288,6 +294,62 @@ class FirebaseSync(private val app: NexusApp) {
 
     private fun localSnapshot(): SettingsSnapshot = app.settings.snapshot(app.secure.keyEntries())
 
+    // ─────────── 1.0.56 — 같은 계정 전체 동기화 (플러그인 · 금고 · 대화 기록, E2E 암호화) ───────────
+
+    fun onPluginsChanged() {
+        if (applyingRemote || _account.value == null) return
+        prefs.edit().putLong("plugins_at", System.currentTimeMillis()).apply()
+        scheduleUpload()
+    }
+
+    fun onVaultChanged() {
+        if (applyingRemote || _account.value == null) return
+        prefs.edit().putLong("vault_at", System.currentTimeMillis()).apply()
+        scheduleUpload()
+    }
+
+    fun onHistoryChanged() {
+        if (applyingRemote || _account.value == null) return
+        prefs.edit().putLong("history_at", System.currentTimeMillis()).apply()
+        scheduleUpload()
+    }
+
+    private fun localExtras(): CloudExtras = CloudExtras(
+        plugins = app.plugins.states.value,
+        pluginsAt = prefs.getLong("plugins_at", 0L),
+        vaultJson = app.vault.exportJson(),
+        vaultAt = prefs.getLong("vault_at", 0L),
+        historyJson = app.sessionStore.exportJson(),
+        historyAt = prefs.getLong("history_at", 0L),
+    )
+
+    /** 클라우드의 enc_extras(복호화됨)를 현재 기기 상태와 병합해 적용한다 */
+    private fun applyExtrasFromCloud(cloud: CloudExtras?) {
+        if (cloud == null) return
+        val local = localExtras()
+        val merged = ExtrasSync.merge(local, cloud)
+        applyingRemote = true
+        try {
+            if (merged.plugins != local.plugins) app.plugins.applyStates(merged.plugins)
+            if (cloud.vaultAt > local.vaultAt && merged.vaultJson != local.vaultJson) app.vault.applyJson(merged.vaultJson)
+            if (merged.historyJson != local.historyJson) app.sessionStore.mergeFromCloud(merged.historyJson)
+        } finally {
+            applyingRemote = false
+        }
+        prefs.edit()
+            .putLong("plugins_at", merged.pluginsAt)
+            .putLong("vault_at", maxOf(merged.vaultAt, local.vaultAt))
+            .putLong("history_at", merged.historyAt)
+            .apply()
+    }
+
+    private fun cloudExtrasOf(doc: DocumentSnapshot): CloudExtras? {
+        val enc = doc.getString("enc_extras") ?: return null
+        val uid = _account.value?.uid ?: doc.getString("uid") ?: return null
+        val raw = CloudCrypto.decryptForUid(enc, uid) ?: return null
+        return CloudExtras.fromJson(raw)
+    }
+
     /** 설정 화면에서 값이 바뀔 때마다 호출된다 (Settings/SecureStore 의 onChange). 잠깐 모아서 한 번 올린다. */
     fun scheduleUpload() {
         if (applyingRemote) return
@@ -307,15 +369,22 @@ class FirebaseSync(private val app: NexusApp) {
     private suspend fun pushSettings(snap: SettingsSnapshot) {
         val acc = _account.value ?: return
         val now = System.currentTimeMillis()
+        // 1.0.56 — 설정·API 키·금고·대화 기록·플러그인 상태를 모두 AES-256-GCM 으로 암호화해 올린다
+        val keyMap = JSONObject()
+        snap.keys.forEach { (k, v) -> keyMap.put(k, v) }
+        val packed = JSONObject().put("settings", snap.settingsJson()).put("keys", keyMap).toString()
+        val encPayload = CloudCrypto.encryptForUid(packed, acc.uid)
+        val encExtras = CloudCrypto.encryptForUid(localExtras().toJson(), acc.uid)
         db.collection("nexus_settings").document(acc.uid).set(
             mapOf(
                 "uid" to acc.uid,
-                "settings" to snap.settingsJson(),
-                "keys" to snap.keys,
+                "enc_payload" to encPayload,
+                "enc_extras" to encExtras,
+                "encVersion" to 1,
                 "updatedAt" to now,
                 "updatedByDevice" to deviceId,
                 "updatedByDeviceName" to app.settings.deviceName,
-                "schema" to 1,
+                "schema" to 2,
             )
         ).await()
         app.settings.localUpdatedAt = now
@@ -331,6 +400,17 @@ class FirebaseSync(private val app: NexusApp) {
 
     private fun cloudSnapshotOf(doc: DocumentSnapshot): SettingsSnapshot? {
         if (!doc.exists()) return null
+        // 1.0.56 — 새 형식: enc_payload(AES-256-GCM) 복호화. 같은 계정(uid)이면 어느 기기에서나 자동 복호화
+        val enc = doc.getString("enc_payload")
+        if (enc != null) {
+            val uid = _account.value?.uid ?: doc.getString("uid") ?: return null
+            val raw = CloudCrypto.decryptForUid(enc, uid) ?: return null
+            val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+            val keys = mutableMapOf<String, String>()
+            o.optJSONObject("keys")?.let { km -> km.keys().forEach { k -> keys[k] = km.optString(k) } }
+            return SettingsSync.parseCloud(o.optString("settings", null), keys)
+        }
+        // 예전 평문 형식도 읽어 온 뒤(다음 저장 시 암호문으로 자동 전환)
         val raw = doc.getString("settings") ?: return null
         @Suppress("UNCHECKED_CAST")
         val rawKeys = doc.get("keys") as? Map<String, Any?> ?: emptyMap()
@@ -362,6 +442,9 @@ class FirebaseSync(private val app: NexusApp) {
             val cloudAt = cloudUpdatedAt(doc)
             val local = localSnapshot()
             val localAt = app.settings.localUpdatedAt
+            val extrasBefore = localExtras()
+            applyExtrasFromCloud(cloudExtrasOf(doc))
+            val extrasChanged = localExtras() != extrasBefore
             if (cloud == null) {
                 pushSettings(local)
                 return
@@ -369,7 +452,7 @@ class FirebaseSync(private val app: NexusApp) {
             val merged = SettingsSync.merge(local, localAt, cloud, cloudAt)
             if (cloudAt >= localAt) {
                 applyMerged(merged, cloudAt)
-                if (merged.keys != cloud.keys || merged.catalogs != cloud.catalogs) pushSettings(merged) else markSynced(cloudAt)
+                if (merged.keys != cloud.keys || merged.catalogs != cloud.catalogs || extrasChanged) pushSettings(merged) else markSynced(cloudAt)
             } else {
                 pushSettings(merged)
             }
@@ -388,6 +471,7 @@ class FirebaseSync(private val app: NexusApp) {
             val cloudAt = cloudUpdatedAt(doc)
             val local = localSnapshot()
             val localAt = app.settings.localUpdatedAt
+            applyExtrasFromCloud(cloudExtrasOf(doc))
             val merged = SettingsSync.merge(local, localAt, cloud, cloudAt)
             if (cloud != null && cloudAt >= localAt) applyMerged(merged, cloudAt)
             pushSettings(merged)
@@ -406,6 +490,7 @@ class FirebaseSync(private val app: NexusApp) {
             }
             runCatching {
                 val doc = db.collection("nexus_settings").document(uid).get().await()
+                applyExtrasFromCloud(cloudExtrasOf(doc))
                 val cloud = cloudSnapshotOf(doc) ?: return@runCatching
                 val cloudAt = cloudUpdatedAt(doc)
                 if (cloudAt > app.settings.localUpdatedAt) {
@@ -430,6 +515,7 @@ class FirebaseSync(private val app: NexusApp) {
                 if (cloudAt <= app.settings.localUpdatedAt) return@addSnapshotListener
                 ui.launch {
                     runCatching {
+                        applyExtrasFromCloud(cloudExtrasOf(doc))
                         val merged = SettingsSync.merge(localSnapshot(), app.settings.localUpdatedAt, cloud, cloudAt)
                         applyMerged(merged, cloudAt)
                         markSynced(cloudAt)

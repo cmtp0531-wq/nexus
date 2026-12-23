@@ -364,6 +364,17 @@ fun SettingsScreen(activity: MainActivity) {
     val enrollErr by app.voiceProfile.lastError.collectAsState()
     var alwaysOnDraft by remember { mutableStateOf(s.alwaysOnVoice) }
     var wakeDbDraft by remember { mutableFloatStateOf(s.wakeDbThreshold.toFloat()) }
+    // 1.0.56 — 호출어로 깨우기 · 호출어 입력
+    var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
+    var wakeWordDraft by remember { mutableStateOf(s.wakeWord) }
+    // 1.0.56 — 화면 밖·잠금 화면 호출 권한 상태 (설정 화면으로 다녀오면 resumeTick 으로 다시 읽는다)
+    val resumeTick by activity.resumeTick
+    val overlayAllowed = remember(resumeTick) { runCatching { Settings.canDrawOverlays(activity) }.getOrDefault(false) }
+    val batteryIgnored = remember(resumeTick) {
+        runCatching {
+            activity.getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(activity.packageName) ?: false
+        }.getOrDefault(false)
+    }
     var alwaysSaved by remember { mutableStateOf(false) }
     LaunchedEffect(ttsVoiceSaved) { if (ttsVoiceSaved) { delay(2400); ttsVoiceSaved = false } }
     LaunchedEffect(bioSaved) { if (bioSaved) { delay(2400); bioSaved = false } }
@@ -652,7 +663,7 @@ fun SettingsScreen(activity: MainActivity) {
         // 1.0.41 — 내 목소리 등록(3초) + 상시 마이크 대기(무음 절전모드)
         SectionCard(
             "상시 마이크 대기 (무음 절전모드)",
-            "조용할 땐 200ms 간격으로 음압(dB)만 확인해 배터리를 아끼고, 설정 데시벨 이상의 큰 소리가 나면 1.2초를 담아 내 목소리인지 비교한 뒤 바로 듣고 답해요. 켜져 있는 동안 알림 바에 'NOX 상시 대기 중'이 표시됩니다."
+            "조용할 땐 200ms 간격으로 음압(dB)만 확인해 배터리를 아끼고, 설정 데시벨 이상의 큰 소리가 나면 1.2초를 담아 내 목소리인지 비교한 뒤 호출어('헤이 녹스'·'녹스야'·'녹스')로 불렀을 때만 깨워 바로 듣고 답해요. 켜져 있는 동안 알림 바에 'NOX 상시 대기 중'이 표시됩니다."
         ) {
             if (voiceProfile != null) {
                 Badge("내 목소리 등록됨 · 평균 피치 ${String.format(Locale.US, "%.0f", voiceProfile!!.avgPitchHz)}Hz", NexusColors.Green)
@@ -679,7 +690,45 @@ fun SettingsScreen(activity: MainActivity) {
             if (enrollErr.isNotBlank()) Text(enrollErr, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(8.dp))
             ToggleRow("상시 마이크 대기 사용", "끄면 서비스가 바로 종료돼요", alwaysOnDraft) { alwaysOnDraft = it }
+            // 1.0.56 — 호출어("헤이 녹스" · "녹스야" · "녹스")로 깨우기
+            ToggleRow("호출어로 깨우기", "끄면 예전처럼 내 목소리로 큰 소리가 나면 바로 깨워요", wakeWordEnabledDraft) { wakeWordEnabledDraft = it }
+            OutlinedTextField(
+                value = wakeWordDraft,
+                onValueChange = { wakeWordDraft = it.take(AgentSettings.WAKE_WORD_MAX_LEN) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                label = { Text("호출어 (기본 ${AgentSettings.WAKE_WORD_DEFAULT})") },
+                supportingText = { Text("\"헤이 ${wakeWordDraft.trim().ifEmpty { AgentSettings.WAKE_WORD_DEFAULT }}\", \"${wakeWordDraft.trim().ifEmpty { AgentSettings.WAKE_WORD_DEFAULT }}야\", \"${wakeWordDraft.trim().ifEmpty { AgentSettings.WAKE_WORD_DEFAULT }}\"처럼 부르면 깨어나요. 뒤에 말을 이어서 불러도 돼요") },
+            )
             Text("감지 감도: ${wakeDbDraft.toInt()} dB (낮을수록 작은 소리에도 반응 · 기본 ${AgentSettings.WAKE_DB_DEFAULT})", fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            // 1.0.56 — 화면 밖(홈·다른 앱)·잠금 화면에서도 호출어로 깨우기 위한 권한 안내
+            if (overlayAllowed) {
+                Badge("화면 밖 호출 가능", NexusColors.Green)
+            } else {
+                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Badge("화면 밖 호출 권한 필요", NexusColors.Amber)
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}")))
+                        }.onFailure {
+                            runCatching { activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+                        }
+                    }) { Text("화면 밖 호출 허용 (다른 앱 위에 표시)") }
+                }
+            }
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (batteryIgnored) {
+                    Badge("배터리 최적화 예외됨 · 화면 꺼져도 유지", NexusColors.Green)
+                } else {
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            activity.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${activity.packageName}")))
+                        }.onFailure {
+                            runCatching { activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                        }
+                    }) { Text("배터리 최적화 끄기 (화면 꺼져도 유지)") }
+                }
+            }
             Slider(
                 value = wakeDbDraft,
                 onValueChange = { v -> wakeDbDraft = v.toInt().coerceIn(AgentSettings.WAKE_DB_MIN, AgentSettings.WAKE_DB_MAX).toFloat() },
@@ -695,6 +744,8 @@ fun SettingsScreen(activity: MainActivity) {
                     }
                     s.wakeDbThreshold = wakeDbDraft.toInt()
                     s.alwaysOnVoice = alwaysOnDraft
+                    s.wakeWordEnabled = wakeWordEnabledDraft
+                    s.wakeWord = wakeWordDraft
                     runCatching { AlwaysOnVoiceService.sync(activity) }
                     alwaysSaved = true
                     activity.toast("저장됐어요")
@@ -702,7 +753,7 @@ fun SettingsScreen(activity: MainActivity) {
                 if (alwaysSaved) Badge("저장됐어요", NexusColors.Green)
             }
             Text(
-                "지금 설정: ${if (s.alwaysOnVoice) "켜짐 · ${s.wakeDbThreshold}dB 이상에서 반응" else "꺼짐"}",
+                "지금 설정: ${if (s.alwaysOnVoice) "켜짐 · ${s.wakeDbThreshold}dB 이상" + if (s.wakeWordEnabled) " · 호출어 '${s.wakeWord}'로 깨우기" else " · 바로 깨우기" else "꺼짐"}",
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }

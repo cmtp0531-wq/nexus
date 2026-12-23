@@ -125,6 +125,8 @@ class MainActivity : FragmentActivity() {
     private var backgroundedAt = 0L
     /** 1.0.41 — 상시 마이크 대기가 깨운 경우 잠금 해제 뒤 바로 듣기 시작 */
     private var pendingVoiceWake = false
+    /** 1.0.56 — 호출어 뒤에 이어진 명령 ("헤이 녹스 오늘 날씨 어때" → "오늘 날씨 어때"). 비어 있으면 음성 듣기 시작 */
+    private var pendingVoiceQuery = ""
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private lateinit var speech: SpeechInput
@@ -149,6 +151,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 1.0.56 — 호출어로 깨어난 경우 잠금화면 위에서도 바로 보이고 화면이 켜지게
+        if (intent?.action == AlwaysOnVoiceService.ACTION_WAKE) showOnLockScreen()
         speech = SpeechInput(
             this,
             onPartial = { partial.value = it },
@@ -226,15 +230,40 @@ class MainActivity : FragmentActivity() {
 
     private fun handleWakeIntent(intent: Intent?) {
         if (intent?.action == AlwaysOnVoiceService.ACTION_WAKE) {
+            showOnLockScreen()
+            lastWakeHandledAt = android.os.SystemClock.elapsedRealtime()
             pendingVoiceWake = true
+            pendingVoiceQuery = intent.getStringExtra(AlwaysOnVoiceService.EXTRA_INITIAL_QUERY).orEmpty().trim()
             // 한 번 처리한 깨우기 액션이 다음 onResume 에서 다시 소비되지 않게 지운다
             intent.action = ""
+            intent.removeExtra(AlwaysOnVoiceService.EXTRA_INITIAL_QUERY)
+        }
+    }
+
+    /** 1.0.56 — 잠금화면 위 표시 · 화면 켜짐 (API 27+ setShowWhenLocked/setTurnScreenOn, 하위 호환 window 플래그) */
+    private fun showOnLockScreen() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
         }
     }
 
     private fun tryConsumeVoiceWake() {
         if (!pendingVoiceWake || locked.value) return
         pendingVoiceWake = false
+        val query = pendingVoiceQuery
+        pendingVoiceQuery = ""
+        // 1.0.56 — 호출어 뒤에 명령이 붙어 있으면 바로 에이전트에 보내고, 호출어만 불렀으면 음성 듣기를 시작한다
+        if (query.isNotBlank()) {
+            if (!callActive.value && !app.agent.state.value.running) app.agent.submit(query)
+            return
+        }
         if (!callActive.value && !app.agent.state.value.running) startListening()
     }
 
@@ -371,6 +400,8 @@ class MainActivity : FragmentActivity() {
         /** 1.0.41 — 앱이 화면에 있는지 · 마이크로 듣는 중인지 (상시 대기 서비스가 자기 목소리에 반응하지 않게) */
         @Volatile var resumed: Boolean = false
         @Volatile var listeningActive: Boolean = false
+        /** 1.0.56 — 마지막으로 ACTION_WAKE 를 받은 시각 (화면 밖 폴백 판단용) */
+        @Volatile var lastWakeHandledAt: Long = 0L
     }
 }
 

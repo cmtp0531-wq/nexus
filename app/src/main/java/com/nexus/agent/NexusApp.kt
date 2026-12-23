@@ -257,6 +257,10 @@ class NexusApp : Application() {
         // 설정·API 키가 바뀔 때마다 같은 계정의 다른 기기로 자동 동기화 (로그인 전이면 로컬에만 반영)
         settings.onChange = { sync.scheduleUpload() }
         secure.onChange = { sync.scheduleUpload() }
+        // 1.0.56 — 같은 계정이면 플러그인 상태 · 암호화 금고 · 대화 기록도 E2E 암호화로 동기화
+        plugins.onChange = { sync.onPluginsChanged() }
+        vault.onChange = { sync.onVaultChanged() }
+        sessionStore.onChange = { sync.onHistoryChanged() }
         sync.start()
         // 예약 알림 채널 + 켜진 예약 알람 다시 걸기 (앱 업데이트·강제 종료 후 알람이 사라지는 것 대비)
         runCatching { ScheduleAlarm.ensureChannel(this) }

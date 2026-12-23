@@ -33,6 +33,9 @@ class VaultStore(private val secure: SecureStore) {
 
     private val storeKey = "vault_entries_v1"
 
+    /** 1.0.56 — 금고 저장·삭제 시 같은 계정 동기화에 알린다 */
+    var onChange: (() -> Unit)? = null
+
     fun entries(): List<VaultEntry> = parseEntries(secure.get(storeKey))
 
     fun find(site: String): VaultEntry? {
@@ -56,6 +59,7 @@ class VaultStore(private val secure: SecureStore) {
         )
         secure.put(storeKey, toJson(list))
         _version.value = _version.value + 1
+        onChange?.invoke()
         return true
     }
 
@@ -66,6 +70,7 @@ class VaultStore(private val secure: SecureStore) {
         if (after.size != before.size) {
             secure.put(storeKey, toJson(after))
             _version.value = _version.value + 1
+            onChange?.invoke()
         }
     }
 
@@ -73,8 +78,18 @@ class VaultStore(private val secure: SecureStore) {
         if (entries().isNotEmpty()) {
             secure.put(storeKey, null)
             _version.value = _version.value + 1
+            onChange?.invoke()
         }
     }
+
+    /** 1.0.56 — 클라우드에서 복호화해 내려온 금고 JSON 을 적용한다 (업로드 역호출 없음) */
+    fun applyJson(json: String?) {
+        val cleaned = toJson(parseEntries(json))
+        secure.put(storeKey, cleaned)
+        _version.value = _version.value + 1
+    }
+
+    fun exportJson(): String = toJson(entries())
 
     /** [text] 안의 `{{VAULT:사이트:PASSWORD}}` 자리표시자를 실제 값으로 바꾼다. 앱 내부(입력 직전)에서만 쓴다. */
     fun resolve(text: String): String = resolveText(text, entries())

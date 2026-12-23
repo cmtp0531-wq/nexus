@@ -3,6 +3,9 @@ package com.nexus.agent.ui
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,11 +45,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.nexus.agent.data.PluginCategory
 import com.nexus.agent.data.PluginConnection
 import com.nexus.agent.data.PluginDef
 import com.nexus.agent.data.PluginGroup
 import com.nexus.agent.data.PluginRegistry
+import com.nexus.agent.data.PluginVerifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -204,6 +210,12 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
     }
     val googleLinked = remember(keyVer, account, vaultVer) { app.sync.isGoogleLinked() }
     val hasVaultLogin = remember(vaultVer, def.id, defaultSite) { app.vault.find(defaultSite) != null }
+    // 1.0.56 — 인앱 WebView 로그인 연동 상태 · API 토큰 연결 테스트
+    val linkedSet by app.plugins.linked.collectAsState()
+    val webLinked = def.id in linkedSet
+    var webLoginOpen by remember(def.id) { mutableStateOf(false) }
+    var checking by remember(def.id) { mutableStateOf(false) }
+    var checkResult by remember(def.id) { mutableStateOf<PluginVerifier.Result?>(null) }
     LaunchedEffect(keySaved) { if (keySaved) { delay(2400); keySaved = false } }
     LaunchedEffect(vaultSaved) { if (vaultSaved) { delay(2400); vaultSaved = false } }
 
@@ -304,6 +316,24 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(def.keyUrl))) }
                         }, compact = true, glyph = Glyph.LINK, modifier = Modifier.padding(top = 6.dp))
                     }
+                    // 1.0.56 — 저장된 토큰 연결 확인 (GitHub 은 실제 /user 검증)
+                    if (hasKey && def.connection == PluginConnection.API_TOKEN) {
+                        ClaudeButton(if (checking) "확인 중…" else "연결 테스트", {
+                            scope.launch {
+                                checking = true
+                                checkResult = null
+                                val token = withContext(Dispatchers.IO) { app.secure.get(kn).orEmpty() }
+                                checkResult = PluginVerifier.verify(app.http, def.id, kn, token)
+                                checking = false
+                            }
+                        }, compact = true, glyph = Glyph.CHECK, modifier = Modifier.padding(top = 6.dp), enabled = !checking)
+                    }
+                    checkResult?.let { r ->
+                        Badge(if (r.ok) "연결 확인됨" else "연결 실패", if (r.ok) NexusColors.Green else NexusColors.Red)
+                    }
+                }
+                checkResult?.let { r ->
+                    Text(r.message, color = if (r.ok) NexusColors.Green else NexusColors.Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                 }
                 if (!def.keyRequired) {
                     Text(
@@ -337,18 +367,64 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
                                 .onFailure { e -> activity.toast("Google 연결 실패: ${e.message?.take(80)}") }
                         }
                     } else {
-                        vaultOpen = true
-                        activity.toast("앱·웹 로그인 정보를 금고에 저장해 두면 자동 입력돼요")
+                        // 1.0.56 — 말로만 금고 입력창을 여는 대신 실제 인앱 WebView 로그인 다이얼로그를 띄운다 (쿠키 세션 유지)
+                        webLoginOpen = true
                     }
                 }, compact = true, glyph = Glyph.LINK)
                 if (isGoogleService && googleLinked) Badge("Google 연결됨", NexusColors.Green)
+                if (isGoogleService && !googleLinked) Badge("Google 재연결 필요", NexusColors.Amber)
+                if (webLinked) Badge("웹 로그인 연동됨", NexusColors.Green)
                 if (hasVaultLogin) Badge("금고 저장됨", NexusColors.Green)
                 if (vaultSaved) Badge("저장됐어요", NexusColors.Green)
             }
             if (isGoogleService) {
                 Text(
-                    "한 번 Google 로그인해 두면 지메일·독스·드라이브·시트가 매번 재로그인을 요구하지 않고 같은 토큰을 자동 갱신하며 이어 써요.",
-                    color = NexusColors.Faint, fontSize = 11.sp, lineHeight = 15.5.sp, modifier = Modifier.padding(top = 4.dp),
+                    if (googleLinked) "한 번 Google 로그인해 두면 지메일·독스·드라이브·시트가 매번 재로그인을 요구하지 않고 같은 토큰을 자동 갱신하며 이어 써요."
+                    else "Google 토큰이 없거나 만료됐어요. [인앱 로그인 연결]을 눌러 다시 연결해 주세요.",
+                    color = if (googleLinked) NexusColors.Faint else NexusColors.Amber, fontSize = 11.sp, lineHeight = 15.5.sp, modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            // 1.0.56 — 인앱 WebView 로그인 (def.url 로드 · CookieManager 세션 유지 · 완료 시 연동 상태 저장)
+            if (webLoginOpen) {
+                AlertDialog(
+                    onDismissRequest = { webLoginOpen = false },
+                    title = { Text("${def.name} 로그인", color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium) },
+                    text = {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(
+                                "앱 안에서 로그인하면 세션 쿠키가 유지돼 다음부터 바로 연결돼요. 로그인을 마치고 [로그인 완료]를 눌러 주세요.",
+                                color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(bottom = 6.dp),
+                            )
+                            AndroidView(
+                                modifier = Modifier.fillMaxWidth().height(400.dp),
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.databaseEnabled = true
+                                        CookieManager.getInstance().setAcceptCookie(true)
+                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                        webViewClient = WebViewClient()
+                                        loadUrl(def.url.ifBlank { "https://www.google.com" })
+                                    }
+                                },
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        ClaudeButton("로그인 완료", {
+                            val cookies = runCatching { CookieManager.getInstance().getCookie(def.url.ifBlank { "https://www.google.com" }) }.getOrNull()
+                            if (!cookies.isNullOrBlank()) {
+                                app.plugins.setWebLinked(def.id, true)
+                                vaultSaved = true
+                                activity.toast("${def.name} 로그인 연동됨")
+                            } else {
+                                activity.toast("아직 로그인이 안 된 것 같아요. 로그인 후 다시 눌러 주세요")
+                            }
+                            webLoginOpen = false
+                        }, compact = true, primary = true, glyph = Glyph.CHECK)
+                    },
+                    dismissButton = { ClaudeButton("닫기", { webLoginOpen = false }, compact = true) },
                 )
             }
             if (vaultOpen) {
