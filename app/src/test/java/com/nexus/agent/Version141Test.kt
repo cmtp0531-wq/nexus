@@ -139,7 +139,8 @@ class Version141Test {
         // LazyColumn 전체를 세션 ID 로 key 처리
         assertTrue(h.contains("androidx.compose.runtime.key(\"chat-\$sessionId\")"))
         // 아이템 키도 세션별 분리 (1.0.46 — 중복 방어용 인덱스 + 고유 message id 포함)
-        assertTrue(h.contains("key = { i, it -> \"\${sessionId}_\${i}_\${it.id}_\${it.time}\" }"))
+        // 1.0.61 — key 는 세션ID_메시지ID 로 고정 (인덱스·time 제거)
+        assertTrue(h.contains("key = { _, it -> \"\${sessionId}_\${it.id}\" }"))
         // 스크롤 상태도 세션별로 새로 만든다
         assertTrue(h.contains("androidx.compose.runtime.key(sessionId)"))
         // 타이핑 말풍선 키도 세션별

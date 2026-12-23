@@ -206,6 +206,9 @@ object FastIntentRouter {
         val m = item.modelId.trim().lowercase()
         var s = speedScore(p, m)
         if (p == "groq" && (m.contains("gpt-oss") || m.contains("qwen"))) s -= 50
+        // 1.0.61 — groq 대형 llama(오픈소스)는 맥락·눈치 파악이 약해 선톡·일반 대화 1순위로 쏠리지 않게 감점한다.
+        //          llama-3.1-8b-instant 같은 초경량 instant 모델은 기존처럼 빠른 축으로 남긴다.
+        if (p == "groq" && m.contains("llama") && !m.contains("instant")) s -= 55
         return s
     }
 

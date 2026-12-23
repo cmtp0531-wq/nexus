@@ -721,7 +721,10 @@ private fun ChatColumn(
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    itemsIndexed(chat, key = { i, it -> "${sessionId}_${i}_${it.id}_${it.time}" }) { idx, item ->
+                    // 1.0.61 — key 에 인덱스(i)·time 을 넣지 않고 메시지 고유 ID 로만 고정한다.
+                    //          삭제·재전송으로 순서가 바뀌거나 time 이 갱신될 때 Compose 가 새 항목으로 오인해
+                    //          animateItem 배치가 꼬이고 말풍선이 플로팅 아이콘처럼 남던 문제를 없앤다.
+                    itemsIndexed(chat, key = { _, it -> "${sessionId}_${it.id}" }) { idx, item ->
                         Box(Modifier.animateItem(fadeInSpec = tween(260, easing = NexusMotion.EaseOut), placementSpec = NexusMotion.easeOut(260))) {
                             Bubble(
                                 item = item,
@@ -732,10 +735,11 @@ private fun ChatColumn(
                                 allowTyping = idx == chat.lastIndex,
                                 onReply = { onReplyChange(item) },
                                 onReact = { e -> app.agent.toggleReaction(idx, e) },
+                                // 1.0.61 — 인덱스 밀림에 취약한 app.agent.resendFailed(idx) / app.agent.deleteFailed(idx) 대신 ID 기준 호출
                                 onResend = if (item.role == Role.USER && item.sendFailed) ({
-                                    if (!app.agent.resendFailed(idx) && app.router.isOffline()) android.widget.Toast.makeText(app, OfflineChatPolicy.STILL_OFFLINE, android.widget.Toast.LENGTH_SHORT).show()
+                                    if (!app.agent.resendFailedById(item.id) && app.router.isOffline()) android.widget.Toast.makeText(app, OfflineChatPolicy.STILL_OFFLINE, android.widget.Toast.LENGTH_SHORT).show()
                                 }) else null,
-                                onDeleteFailed = if (item.role == Role.USER && item.sendFailed) ({ app.agent.deleteFailed(idx) }) else null,
+                                onDeleteFailed = if (item.role == Role.USER && item.sendFailed) ({ app.agent.deleteFailedById(item.id) }) else null,
                             )
                         }
                     }
@@ -947,7 +951,8 @@ private fun ChatColumn(
                 Text(OfflineChatPolicy.ONLINE_AGAIN, Modifier.weight(1f), color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 Row(
                     Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Mist)
-                        .bouncyClick { app.agent.resendFailed(chat.indexOfLast { it.sendFailed }) }.padding(horizontal = 11.dp, vertical = 7.dp),
+                        // 1.0.61 — 가장 최근 실패 말풍선을 ID 로 재전송
+                        .bouncyClick { chat.lastOrNull { it.sendFailed }?.let { app.agent.resendFailedById(it.id) } }.padding(horizontal = 11.dp, vertical = 7.dp),
                 ) { Text(OfflineChatPolicy.SEND_AGAIN, color = NexusColors.Bg, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
             }
         }

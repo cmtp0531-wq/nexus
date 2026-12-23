@@ -284,7 +284,10 @@ class Version148Test {
             assertTrue("$name: openSession 에서 markActive", s.contains("markActive(session.id)"))
             assertTrue("$name: clear() 는 활성 ID 비움", s.contains("_activeSessionId.value = null"))
             assertFalse("$name: openSession 의 생성 중 잠금 제거", s.contains("fun openSession(session: com.nexus.agent.data.ChatSession) {\n        if (_running.value) return"))
-            assertTrue("$name: 전환 뒤 늦은 생성 결과 차단", s.contains("if (sessionId != runSession) return@launch"))
+            // 1.0.61 — 다른 방으로 가도 job 을 취소하지 않고 백그라운드에서 완료해 그 방 저장 기록에 붙인다
+            assertFalse("$name: 방 전환 시 job 취소 금지", s.contains("다른 대화방으로 전환"))
+            assertTrue("$name: 백그라운드 완료 저장", s.contains("appendToStoredSession(runSession, result)"))
+            assertTrue("$name: 보고 있는 방일 때만 화면 상태 갱신", s.contains("MediaChatPolicy.shouldUpdateVisibleState(runSession, sessionId)"))
         }
 
         // MainActivity: activeId 를 화면별 활성 방에서 계산 + 화면 이동 시 저장 activeId·에이전트 동기화
@@ -611,8 +614,8 @@ class Version148Test {
     @Test fun versionBumpedTo148() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(60, code)
-        assertTrue(props.contains("versionName=1.0.60"))
+        assertEquals(61, code)
+        assertTrue(props.contains("versionName=1.0.61"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.48"))
         assertTrue(readme.contains("## NOX 1.0.49"))

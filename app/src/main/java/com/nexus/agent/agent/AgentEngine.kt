@@ -693,13 +693,29 @@ class AgentEngine(private val app: NexusApp) {
         if (_state.value.running) return false
         val cur = _chat.value
         val item = cur.getOrNull(index) ?: return false
+        return resendFailedItem(cur, item)
+    }
+
+    /**
+     * 1.0.61 — 메시지 고유 ID 기준 재전송. 삭제·재정렬로 인덱스가 밀려도 정확히 그 실패 말풍선만 다시 보낸다.
+     * 다시 보낼 때 id 는 그대로 두고 time 만 새로 찍어 리스트 key(sessionId_id)가 흔들리지 않게 한다.
+     */
+    fun resendFailedById(messageId: Long): Boolean {
+        if (_state.value.running) return false
+        val cur = _chat.value
+        val item = cur.firstOrNull { it.id == messageId } ?: return false
+        return resendFailedItem(cur, item)
+    }
+
+    private fun resendFailedItem(cur: List<ChatItem>, item: ChatItem): Boolean {
         if (item.role != Role.USER || !item.sendFailed) return false
         val localOnly = currentSession()?.isLocalOnly == true || currentLocalOnly
         val online = runCatching { !app.router.isOffline() }.getOrDefault(false)
         if (!OfflineChatPolicy.canResend(localOnly, online)) return false
         app.router.forgiveNetworkErrors()
         // 1.0.52 — 다시 보낸 메시지는 맨 아래로 옮겨 답이 바로 뒤에 붙게 한다
-        _chat.value = cur.filterIndexed { i, _ -> i != index } + ReadReceipts.markResent(item).copy(time = System.currentTimeMillis())
+        // 1.0.61 — 인덱스 대신 id 로 제거해, 그사이 목록이 바뀌어도 엉뚱한 말풍선을 지우지 않는다
+        _chat.value = cur.filter { it.id != item.id } + ReadReceipts.markResent(item).copy(time = System.currentTimeMillis())
         persistCurrentSession()
         start(item.text, failedAttachments.remove(item.id).orEmpty(), echoUser = false, replyToId = item.replyToId, replyToSender = item.replyToSender, replyToText = item.replyToText)
         return true
@@ -718,13 +734,22 @@ class AgentEngine(private val app: NexusApp) {
         status == "failed" && !(currentSession()?.isLocalOnly == true || currentLocalOnly) &&
             (text.startsWith(com.nexus.agent.ai.ModelRouter.NET_LOST_MESSAGE) || app.router.isOffline())
 
-    /** 1.0.45 — 전송 실패한 사용자 말풍선 삭제 */
+    /** 1.0.45 — 전송 실패한 사용자 말풍선 삭제 (인덱스 호환용). 1.0.61 — 작업 중이어도 실패 말풍선은 지울 수 있다. */
     fun deleteFailed(index: Int): Boolean {
-        if (_state.value.running) return false
+        val item = _chat.value.getOrNull(index) ?: return false
+        return deleteFailedById(item.id)
+    }
+
+    /**
+     * 1.0.61 — 메시지 고유 ID 기준으로 전송 실패(USER·sendFailed) 말풍선을 삭제한다.
+     * 재전송·다른 작업으로 running 인 중에도 실패 말풍선 자체는 즉시 지워지도록 running 검사를 두지 않는다.
+     */
+    fun deleteFailedById(messageId: Long): Boolean {
         val cur = _chat.value
-        val item = cur.getOrNull(index) ?: return false
+        val item = cur.firstOrNull { it.id == messageId } ?: return false
         if (item.role != Role.USER || !item.sendFailed) return false
-        _chat.value = cur.toMutableList().also { it.removeAt(index) }
+        _chat.value = cur.filter { it.id != messageId }
+        failedAttachments.remove(messageId)
         persistCurrentSession()
         return true
     }
@@ -868,6 +893,10 @@ class AgentEngine(private val app: NexusApp) {
         roomMessages().filter { it.role != Role.SYSTEM }
             .map { (if (it.role == Role.USER) "사용자" else app.settings.agentNameOr()) to it.text }
 
+    /** 1.0.61 — [conversationTurns] 와 같은 순서의 발화 시각(ChatItem.time). 대화 맥락 줄에 [18:35 · 4시간 전] 표기를 붙이는 데 쓴다. */
+    private fun conversationTurnTimes(): List<Long> =
+        roomMessages().filter { it.role != Role.SYSTEM }.map { it.time }
+
     /**
      * 1.0.48 — 대화 기억 컨텍스트 (0ms 로컬 · LLM 요약 호출 없음).
      * 1.0.59 — 최근 [ConversationMemory.RECENT_RAW_TURNS]=24턴 원문 그대로 + `[더 이전 대화 흐름]` 압축 +
@@ -877,7 +906,9 @@ class AgentEngine(private val app: NexusApp) {
      */
     private fun buildConversationContext(question: String = ""): String {
         val turns = conversationTurns()
-        return ConversationMemory.buildRawContext(question, turns)
+        // 1.0.61 — 기존 ConversationMemory.buildRawContext(question, turns) 에 발화 시각(times)을 함께 넘겨
+        //          "[18:35 · 4시간 전]" 표기로 사건의 시간 선후를 AI 가 정확히 구분하게 한다
+        return ConversationMemory.buildRawContext(question, turns, times = conversationTurnTimes())
     }
 
     /**
@@ -1572,6 +1603,7 @@ class AgentEngine(private val app: NexusApp) {
             " 접근성 서비스로 화면을 읽고 앱·기기를 직접 조작할 수 있다. 절대 'AI라서 화면을 조작할 수 없다'고 답하지 마라. " + Prompt.EXECUTION_AGENT_LINE
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
+            Prompt.currentTimeBlock() + "\n\n" +
             Prompt.chatMoodInstruction() + voice + "\n\n" + ttsScript() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE +
             "\n\n" + Prompt.purposeGuide(turnPurpose) + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
@@ -1615,12 +1647,15 @@ class AgentEngine(private val app: NexusApp) {
         val mem = memoryBlock().take(1200).let { if (it.isEmpty()) "" else "\n" + it }
         return "너의 이름은 ${app.settings.agentNameOr()}이다. 한국어로 자연스럽고 간결하게 답한다. 답 앞에 이름을 붙이지 않는다. " +
             "앞 대화의 맥락을 이어서 답한다. " +
+            Prompt.currentTimeLine() + " — 지금 시각을 기준으로 낮/밤·시간대를 판단해서 답한다. " +
+            "이미 끝났다·보고 왔다고 한 일은 완료된 과거로만 다루고 아직 하는 중처럼 되묻지 않는다. [이전 대화 흐름] 같은 내부 라벨은 말하지 않는다. " +
             "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem
     }
 
     private fun quickChatSystem(): String {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
+            Prompt.currentTimeBlock() + "\n\n" +
             Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE
         val personality = app.settings.personalityInstruction().trim()
         return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
@@ -1631,6 +1666,8 @@ class AgentEngine(private val app: NexusApp) {
         pluginData: String = "", historyTurns: List<Pair<String, String>> = emptyList(),
     ): String {
         val sb = StringBuilder()
+        // 1.0.61 — 일반·로컬·빠른 대화 모두 현재 날짜·요일·시각을 항상 받는다
+        sb.append(Prompt.currentTimeBlock()).append("\n\n")
         if (recentActions.isNotBlank()) {
             sb.append("# 직전 작업 기록\n").append(recentActions).append("\n\n")
         }
@@ -3058,14 +3095,17 @@ class AgentEngine(private val app: NexusApp) {
         var mood: Mood? = null
         try {
             withTimeout(25_000L) {
+                // 1.0.61 — 맥락 파악이 안정적인 일반 대화(FAST + SMALL_TALK 정렬) 모델을 타게 한다
+                //          (기존 TaskDomain.WRITING 은 llama·groq 오픈소스 모델로 쏠려 "아직도 팝콘 기다리는 중이야?" 같은 눈치 없는 선톡을 만들었다)
                 val reply = app.router.complete(
                     hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = 20_000L,
-                    domain = TaskDomain.WRITING,
+                    domain = TaskDomain.FAST,
+                    intent = IntentKind.SMALL_TALK,
                 ) { item ->
                     LlmRequest(
                         system = chatSystem(false) + "\n\n" + ProactiveChat.system(app.settings.agentNameOr()),
-                        user = ProactiveChat.user(buildConversationContext()),
+                        user = ProactiveChat.user(ConversationMemory.proactiveContext(conversationTurns(), conversationTurnTimes())),
                         temperature = 0.85,
                         maxTokens = 300,
                         json = false,

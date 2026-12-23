@@ -281,6 +281,10 @@ class ImageChatStore(private val app: NexusApp) {
     val status: StateFlow<String> = _status
 
     private var job: Job? = null
+    /** 1.0.61 — 방별로 진행 중인 생성 job. 다른 방으로 가도 죽이지 않고 백그라운드에서 완료한다 */
+    private val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+    /** 1.0.61 — 방별 진행 상태 문구 (지금 보고 있는 방일 때만 _status 로 노출) */
+    private val statusBySession = java.util.concurrent.ConcurrentHashMap<Long, String>()
     /** 1.0.36 — 지금 대화가 저장된 ChatSession id (대화 목록과 연결) */
     @Volatile private var sessionId: Long? = null
 
@@ -296,18 +300,37 @@ class ImageChatStore(private val app: NexusApp) {
         app.agent.syncActiveSessionId(id)
     }
 
-    /** 1.0.36 — 사이드바 대화 목록에서 저장된 이미지 대화를 다시 연다.
-     *  1.0.48 — 생성 중이어도 즉시 전환(이전 생성 작업은 안전하게 취소) + activeId·에이전트 activeSessionId 동기화 */
+    /**
+     * 1.0.36 — 사이드바 대화 목록에서 저장된 이미지 대화를 다시 연다.
+     * 1.0.48 — activeId·에이전트 activeSessionId 동기화.
+     * 1.0.61 — 같은 방으로 돌아왔을 때는 진행 중인 생성을 절대 취소하지 않고 `_running`·`_status`·`_messages` 를
+     *          그대로 유지한 채 활성 표시만 갱신한다. 다른 방을 열 때도 이전 방의 job 을 죽이지 않고
+     *          백그라운드에서 완료되어 그 방의 저장 기록(sessionStore)에 붙게 둔다.
+     */
     fun openSession(session: com.nexus.agent.data.ChatSession) {
-        if (_running.value) {
-            job?.cancel(CancellationException("다른 대화방으로 전환"))
-            job = null
-            _running.value = false
-            _status.value = ""
+        if (MediaChatPolicy.isSameSession(session.id, sessionId)) {
+            markActive(session.id)
+            return
         }
-        _messages.value = session.messages
-        _status.value = ""
+        val targetRunning = jobs[session.id]?.isActive == true
+        val stored = app.sessionStore.sessions.value.firstOrNull { it.id == session.id }?.messages ?: session.messages
+        _messages.value = stored
+        _running.value = targetRunning
+        _status.value = statusBySession[session.id].orEmpty()
         markActive(session.id)
+    }
+
+    /** 1.0.61 — 다른 방을 보는 동안 끝난 이 방(runSession)의 결과를 그 방 저장 기록에만 붙인다 */
+    private fun appendToStoredSession(sid: Long, item: ChatItem) {
+        val store = app.sessionStore
+        val cur = store.sessions.value.firstOrNull { it.id == sid } ?: return
+        store.upsertBackground(cur.copy(messages = (cur.messages + item).takeLast(200), updatedAt = System.currentTimeMillis()))
+    }
+
+    /** 1.0.61 — 보고 있는 방이 [sid] 일 때만 상태 문구를 화면에 반영한다 */
+    private fun updateStatus(sid: Long, msg: String) {
+        if (msg.isBlank()) statusBySession.remove(sid) else statusBySession[sid] = msg
+        if (MediaChatPolicy.shouldUpdateVisibleState(sid, sessionId)) _status.value = msg
     }
 
     /** 1.0.36 — 지금 대화를 같은 대화 목록에 `mode = "image"` 로 동기화 저장한다.
@@ -349,10 +372,12 @@ class ImageChatStore(private val app: NexusApp) {
         syncHistory(activate = true)
         // 1.0.46 — 새 요청을 보내는 순간 이 대화방의 updatedAt 을 지금 시각으로 찍어 `최근 대화` 맨 위로 올린다
         sessionId?.let { app.sessionStore.touch(it, System.currentTimeMillis()) }
-        val runSession = sessionId
+        val runSession = sessionId ?: return
         _running.value = true
-        _status.value = "이미지를 그리는 중…"
-        job = app.appScope.launch {
+        updateStatus(runSession, "이미지를 그리는 중…")
+        // 1.0.61 — 방별 job 을 따로 보관한다. 다른 방으로 가도 취소하지 않고 백그라운드에서 끝까지 만든 뒤
+        //          그 방의 저장 기록(sessionStore)에 결과를 붙인다. 지금 보고 있는 방일 때만 화면 상태를 갱신한다.
+        val newJob = app.appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val out = ImageChatRunner(app).run(
                 goal = t,
                 attachments = attachments,
@@ -360,27 +385,45 @@ class ImageChatStore(private val app: NexusApp) {
                 ratio = ratio,
                 priorPrompt = priorPrompt,
                 priorImage = priorImage,
-                onStatus = { msg -> _status.value = msg },
+                onStatus = { msg -> updateStatus(runSession, msg) },
             )
-            // 1.0.48 — 다른 이미지 방으로 전환된 뒤 늦게 끝난 이전 생성 결과는 새 방을 덮지 않는다
-            if (sessionId != runSession) return@launch
             val model = if (out.ok) listOf(out.engineLabel, out.modelUsed).filter { it.isNotBlank() }.joinToString(" · ") else ""
-            _messages.value = _messages.value + ChatItem(
+            val result = ChatItem(
                 role = if (out.ok) Role.NEXUS else Role.SYSTEM,
                 text = out.display,
                 model = model,
                 generatedFiles = listOfNotNull(out.file),
             )
-            syncHistory()
+            if (MediaChatPolicy.shouldUpdateVisibleState(runSession, sessionId)) {
+                _messages.value = _messages.value + ChatItem(
+                    role = if (out.ok) Role.NEXUS else Role.SYSTEM,
+                    text = out.display,
+                    model = model,
+                    generatedFiles = listOfNotNull(out.file),
+                )
+                syncHistory()
+            } else {
+                // 다른 방을 보는 중: 화면은 건드리지 않고 그 방의 저장 기록에만 결과를 붙인다
+                appendToStoredSession(runSession, result)
+            }
+            jobs.remove(runSession)
+            statusBySession.remove(runSession)
             // 1.0.46 — 생성이 끝나는 순간에도 이 대화방 updatedAt 을 지금 시각으로 갱신해 맨 위를 유지한다
-            sessionId?.let { app.sessionStore.touch(it, System.currentTimeMillis()) }
-            _running.value = false
-            _status.value = ""
+            app.sessionStore.touch(runSession, System.currentTimeMillis())
+            if (MediaChatPolicy.shouldUpdateVisibleState(runSession, sessionId)) {
+                _running.value = false
+                _status.value = ""
+            }
         }
+        jobs[runSession] = newJob
+        job = newJob
+        newJob.start()
     }
 
     fun stop() {
-        job?.cancel(CancellationException("사용자가 중지함"))
+        // 1.0.61 — 지금 보고 있는 방의 생성만 중지한다 (다른 방의 백그라운드 작업은 건드리지 않는다)
+        val sid = sessionId ?: return
+        jobs[sid]?.cancel(CancellationException("사용자가 중지함"))
     }
 
     fun clear() {

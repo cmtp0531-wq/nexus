@@ -1,5 +1,9 @@
 package com.nexus.agent.agent
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
 /**
  * 1.0.32 — 롤링 대화 요약(토큰 절약 + 모든 AI·모드 간 맥락 유지).
  *
@@ -49,12 +53,49 @@ object ConversationMemory {
         return turns.subList(0, cut).toList() to turns.subList(cut, turns.size).toList()
     }
 
-    /** 한 턴을 `화자: 내용` 한 줄로 정리한다(공백 정리 + 최대 길이 제한). */
-    fun formatTurn(turn: Pair<String, String>, maxChars: Int = RECENT_TURN_MAX_CHARS): String {
+    /**
+     * 1.0.61 — 발화 시각 표기: `[18:35 · 4시간 전]` / `[어제 22:10 · 1일 전]` / `[12-21 18:35 · 2일 전]`.
+     * 같은 날이면 시각만, 어제면 `어제 HH:mm`, 그 이전이면 `MM-dd HH:mm` 에 경과 시간을 붙인다.
+     * [timeMs] 가 0 이하(시각 정보 없음)면 빈 문자열을 돌려줘 기존 형식을 그대로 유지한다.
+     */
+    fun timeLabel(
+        timeMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        if (timeMs <= 0L) return ""
+        val t = Instant.ofEpochMilli(timeMs).atZone(zone)
+        val n = Instant.ofEpochMilli(nowMs).atZone(zone)
+        val hm = DateTimeFormatter.ofPattern("HH:mm").format(t)
+        val clock = when (t.toLocalDate()) {
+            n.toLocalDate() -> hm
+            n.toLocalDate().minusDays(1) -> "어제 $hm"
+            else -> DateTimeFormatter.ofPattern("MM-dd HH:mm").format(t)
+        }
+        val diff = (nowMs - timeMs).coerceAtLeast(0L)
+        val ago = when {
+            diff < 60_000L -> "방금"
+            diff < 3_600_000L -> "${(diff / 60_000L).coerceAtLeast(1)}분 전"
+            diff < 86_400_000L -> "${(diff / 3_600_000L).coerceAtLeast(1)}시간 전"
+            else -> "${(diff / 86_400_000L).coerceAtLeast(1)}일 전"
+        }
+        return "[$clock · $ago]"
+    }
+
+    /** 한 턴을 `화자: 내용` 한 줄로 정리한다(공백 정리 + 최대 길이 제한).
+     *  1.0.61 — [timeMs] 가 있으면 `화자 [18:35 · 4시간 전]: 내용` 처럼 발화 시각을 붙인다. */
+    fun formatTurn(
+        turn: Pair<String, String>,
+        maxChars: Int = RECENT_TURN_MAX_CHARS,
+        timeMs: Long = 0L,
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String {
         val who = turn.first.trim().ifEmpty { "사용자" }
         val clean = turn.second.replace(WS, " ").trim()
         val cut = clip(clean, maxChars.coerceAtLeast(8))
-        return "$who: $cut"
+        val stamp = timeLabel(timeMs, nowMs, zone)
+        return if (stamp.isEmpty()) "$who: $cut" else "$who $stamp: $cut"
     }
 
     private fun clip(s: String, max: Int): String {
@@ -297,7 +338,15 @@ object ConversationMemory {
         older: List<Pair<String, String>>,
         question: String,
         maxTurns: Int = RELATED_OLD_MAX_TURNS,
-    ): List<Pair<String, String>> {
+    ): List<Pair<String, String>> =
+        relatedOldIndices(older, question, maxTurns).map { older[it] }
+
+    /** 1.0.61 — relatedOldTurns 와 같은 기준으로 고른 턴의 [older] 인덱스 (시각을 함께 옮기기 위해 분리). */
+    private fun relatedOldIndices(
+        older: List<Pair<String, String>>,
+        question: String,
+        maxTurns: Int = RELATED_OLD_MAX_TURNS,
+    ): List<Int> {
         val keywords = extractKeywords(question)
         if (keywords.isEmpty() || older.isEmpty()) return emptyList()
         val hits = older.mapIndexedNotNull { idx, turn ->
@@ -310,7 +359,7 @@ object ConversationMemory {
             .sortedWith(compareByDescending<Triple<Int, Int, Pair<String, String>>> { it.second }.thenByDescending { it.first })
             .take(maxTurns.coerceIn(1, RELATED_OLD_MAX_TURNS))
             .sortedBy { it.first }
-            .map { it.third }
+            .map { it.first }
     }
 
     /**
@@ -322,15 +371,22 @@ object ConversationMemory {
     fun olderOverviewBlock(
         older: List<Pair<String, String>>,
         maxChars: Int = OLDER_OVERVIEW_MAX_CHARS,
+        times: List<Long> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
     ): String {
         if (older.isEmpty()) return ""
         val limit = maxChars.coerceAtLeast(64)
         val rawLines = ArrayList<String>()
-        for ((whoRaw, text) in older) {
+        for ((i, pair) in older.withIndex()) {
+            val (whoRaw, text) = pair
             val clean = text.replace(WS, " ").trim()
             if (isOverviewNoise(clean)) continue
             val who = whoRaw.trim().ifEmpty { "사용자" }
-            val line = "- $who: " + clip(clean, OLDER_OVERVIEW_LINE_MAX_CHARS)
+            // 1.0.61 — 오래된 발화 한 줄에도 실제 시각·경과를 붙여 시간 선후를 알 수 있게 한다
+            val stamp = timeLabel(times.getOrElse(i) { 0L }, nowMs, zone)
+            val head = if (stamp.isEmpty()) "$who: " else "$who $stamp: "
+            val line = "- $head" + clip(clean, OLDER_OVERVIEW_LINE_MAX_CHARS)
             if (rawLines.lastOrNull() == line) continue
             rawLines += line
         }
@@ -365,17 +421,24 @@ object ConversationMemory {
     fun recallOldTurns(
         older: List<Pair<String, String>>,
         maxTurns: Int = RECALL_OLD_MAX_TURNS,
-    ): List<Pair<String, String>> {
+    ): List<Pair<String, String>> =
+        recallOldIndices(older, maxTurns).map { older[it] }
+
+    /** 1.0.61 — recallOldTurns 와 같은 기준으로 고른 턴의 [older] 인덱스 (시각을 함께 옮기기 위해 분리). */
+    private fun recallOldIndices(
+        older: List<Pair<String, String>>,
+        maxTurns: Int = RECALL_OLD_MAX_TURNS,
+    ): List<Int> {
         if (older.isEmpty()) return emptyList()
         val limit = maxTurns.coerceAtLeast(2)
         val meaningful = older.withIndex().filter { !isTrivial(it.value.second) }
         if (meaningful.isEmpty()) return emptyList()
         val headCount = (limit / 2).coerceAtLeast(1)
         val tailCount = (limit - headCount).coerceAtLeast(1)
-        val picked = LinkedHashMap<Int, Pair<String, String>>()
-        meaningful.take(headCount).forEach { picked[it.index] = it.value }
-        meaningful.takeLast(tailCount).forEach { picked[it.index] = it.value }
-        return picked.entries.sortedBy { it.key }.map { it.value }
+        val picked = sortedSetOf<Int>()
+        meaningful.take(headCount).forEach { picked += it.index }
+        meaningful.takeLast(tailCount).forEach { picked += it.index }
+        return picked.toList()
     }
 
     /**
@@ -422,16 +485,22 @@ object ConversationMemory {
         recentTurns: List<Pair<String, String>>,
         maxChars: Int = RAW_CONTEXT_MAX_CHARS,
         overview: String = "",
+        relatedTimes: List<Long> = emptyList(),
+        recentTimes: List<Long> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
     ): String {
         val limit = maxChars.coerceAtLeast(128)
         val recent = recentTurns.takeLast(RECENT_RAW_TURNS)
+        val recentCut = recentTurns.size - recent.size
         val recentLines = recent.mapIndexed { idx, turn ->
             val fromEnd = recent.size - idx
             val cap = if (fromEnd <= LATEST_FULL_TURNS) LATEST_TURN_MAX_CHARS else RAW_TURN_MAX_CHARS
-            formatTurn(turn, cap)
+            // 1.0.61 — 각 줄에 발화 시각([18:35 · 4시간 전])을 붙여 AI 가 사건 선후를 구분하게 한다
+            formatTurn(turn, cap, recentTimes.getOrElse(recentCut + idx) { 0L }, nowMs, zone)
         }
         val relatedLines = relatedOld.take(RELATED_OLD_MAX_TURNS + RECALL_OLD_MAX_TURNS)
-            .map { formatTurn(it, RAW_TURN_MAX_CHARS) }
+            .mapIndexed { idx, turn -> formatTurn(turn, RAW_TURN_MAX_CHARS, relatedTimes.getOrElse(idx) { 0L }, nowMs, zone) }
         val overviewText = overview.trim().take(OLDER_OVERVIEW_MAX_CHARS)
         if (recentLines.isEmpty() && relatedLines.isEmpty() && overviewText.isEmpty()) return ""
         val sb = StringBuilder()
@@ -490,15 +559,43 @@ object ConversationMemory {
         question: String,
         turns: List<Pair<String, String>>,
         maxChars: Int = RAW_CONTEXT_MAX_CHARS,
+        times: List<Long> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
     ): String {
         val (older, recent) = splitRecent(turns)
-        val keywordRelated = relatedOldTurns(older, question)
-        val related = if (older.isNotEmpty() && isRecallQuestion(question)) {
-            val recall = recallOldTurns(older)
-            (keywordRelated + recall).distinct()
-                .sortedBy { t -> older.indexOfFirst { it == t } }
-        } else keywordRelated
-        val overview = olderOverviewBlock(older)
-        return rawContextBlock(related, recent, maxChars, overview)
+        val cut = turns.size - recent.size
+        val olderTimes = if (times.isNotEmpty()) times.take(cut) else emptyList()
+        val recentTimes = if (times.isNotEmpty()) times.drop(cut) else emptyList()
+        val keywordIdx = relatedOldIndices(older, question)
+        val relatedIdx = if (older.isNotEmpty() && isRecallQuestion(question)) {
+            (keywordIdx + recallOldIndices(older)).distinct().sorted()
+        } else keywordIdx
+        val related = relatedIdx.map { older[it] }
+        val relatedTimes = relatedIdx.map { olderTimes.getOrElse(it) { 0L } }
+        val overview = olderOverviewBlock(older, OLDER_OVERVIEW_MAX_CHARS, olderTimes, nowMs, zone)
+        return rawContextBlock(related, recent, maxChars, overview, relatedTimes, recentTimes, nowMs, zone)
+    }
+
+    // ─────────── 1.0.61 — 선톡(먼저 말 걸기)용 최근 대화 맥락 ───────────
+
+    /** 1.0.61 — 선톡 판단에 넘기는 최근 대화 턴 수 (마지막 2~3턴의 완료·전환 상태가 잘 보이도록 6~8턴) */
+    const val PROACTIVE_TURNS = 8
+
+    /**
+     * 1.0.61 — 선톡(ProactiveChat)에 넘길 최근 [PROACTIVE_TURNS]턴을 시간순으로, 각 줄에
+     * `[18:35 · 4시간 전]` 같은 발화 시각을 붙여 만든다. 마지막 줄이 지금의 최신 상태다.
+     */
+    fun proactiveContext(
+        turns: List<Pair<String, String>>,
+        times: List<Long> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val recent = turns.takeLast(PROACTIVE_TURNS)
+        val cut = turns.size - recent.size
+        return recent.mapIndexed { idx, turn ->
+            formatTurn(turn, RECENT_TURN_MAX_CHARS, times.getOrElse(cut + idx) { 0L }, nowMs, zone)
+        }.joinToString("\n")
     }
 }

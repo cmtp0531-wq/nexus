@@ -359,6 +359,9 @@ object VoiceTuning {
     // ─────────── 1.0.60 — TTS 대본 태그 모든 변형 차단 ───────────
     //  `[tts_script]`·`<tts_script>`·`(tts_script)`·`【tts_script】`·`[tts-script]`·`[tts script]`·`<tts-script>`·
     //  `[tts_script: ...]`·`tts_script:`·`[음성 대본]` 등 괄호·꺾쇠·전각괄호·밑줄/하이픈/공백 변형을 모두 인식한다.
+    //  1.0.61 — 여는 괄호와 닫는 괄호를 서로 섞어 쓴 혼종 괄호(`[tts_script>` · `<tts_script]` · `【tts_script>` · `(tts_script]` …)도
+    //  TTS_SCRIPT_OPEN / TTS_SCRIPT_CLOSE / TTS_SCRIPT_BLOCK 이 전부 같은 열기·닫기 괄호 묶음을 쓰므로
+    //  열기 괄호 종류와 닫기 괄호 종류가 달라도 100% 같은 태그로 인식해 화면에서 제거한다.
     private const val TTS_OPEN_BR = "[\\[<(<（【{［＜〔]"
     private const val TTS_CLOSE_BR = "[\\]>)）】}］＞〕]"
     private const val TTS_TAG_NAME = "(?:tts[ \\t._-]*script|voice[ \\t._-]*script|음성[ \\t]*대본)"
@@ -377,6 +380,8 @@ object VoiceTuning {
             TTS_OPEN_BR + "[ \\t]*/[ \\t]*" + TTS_TAG_NAME + "[ \\t]*" + TTS_CLOSE_BR,
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
+    // 1.0.61 — 혼종 괄호: 여는 쪽은 TTS_OPEN_BR(아무 괄호·꺾쇠), 닫는 쪽은 TTS_CLOSE_BR(아무 닫는 괄호·꺾쇠)
+    //  `[tts_script>` · `<tts_script]` · `【tts_script>` · `(tts_script]` · `{tts_script>` 모두 같은 태그로 잡는다.
     private val TTS_SCRIPT_OPEN = Regex(TTS_OPEN_BR + "[ \\t]*" + TTS_TAG_NAME + TTS_OPEN_SUFFIX, RegexOption.IGNORE_CASE)
     private val TTS_SCRIPT_CLOSE = Regex(TTS_OPEN_BR + "[ \\t]*/[ \\t]*" + TTS_TAG_NAME + "[ \\t]*" + TTS_CLOSE_BR, RegexOption.IGNORE_CASE)
 

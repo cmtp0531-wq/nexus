@@ -110,6 +110,8 @@ object ModelSkills {
         if (m.contains("gpt-oss-20b") || m.contains("oss-20b")) { add(TaskDomain.FAST, 12) }
         // 1.0.59 — groq 의 gpt-oss·qwen 오픈소스 모델은 한국어 일반 대화 이해력이 약해 1순위로 과도하게 잡히지 않게 감점
         if (p == "groq" && (m.contains("gpt-oss") || m.contains("qwen"))) { add(TaskDomain.FAST, -6); add(TaskDomain.WRITING, -6) }
+        // 1.0.61 — groq 의 대형 llama 오픈소스 모델은 긴 맥락·시간선 파악이 약해 선톡·일반 대화 1순위로 쏠리지 않게 감점 (8b-instant 같은 초경량 instant 는 예외)
+        if (p == "groq" && m.contains("llama") && !m.contains("instant")) { add(TaskDomain.FAST, -6); add(TaskDomain.WRITING, -4) }
         if (oldMiniPattern.containsMatchIn(m) && !m.contains("flash-lite")) { add(TaskDomain.FAST, 12); add(TaskDomain.WRITING, -6) }
         if (m.endsWith(":free") || m == "openrouter/free") { add(TaskDomain.GENERAL, 4) }
         if (m.contains("pro") && (p == "openai" || p == "anthropic" || p == "gemini")) { add(TaskDomain.CRITIC, 6) }

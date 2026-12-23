@@ -14,17 +14,19 @@ object StreamText {
     private val boxClose = Regex("\\s*\\{\\s*(?:boxend|/\\s*boxstart)\\s*\\}")
     // 1.0.60 — `<tts_script>`·`【tts_script】`·`(tts_script)`·`[tts-script]`·`[tts script]`·`tts_script:` 등
     // 쓰는 중인 TTS 대본 태그 꼬리가 화면에 한 글자도 보이지 않게 막는다.
+    // 1.0.61 — 앞뒤 괄호를 섞어 쓴 혼종 괄호(`[tts_script>` · `<tts_script]` · `【tts_script>` · `(tts_script]` …)까지
+    // 괄호 종류를 따지지 않고 인식해 한 글자도 남기지 않는다.
+    private const val BR_OPEN = "[\\[<(<（【{［＜〔]"
+    private const val BR_CLOSE = "[\\]>)）】}］＞〕]"
     private val tail = Regex(
         "(?:" +
-            "\\[(?:mood|react|tts)[^\\]\\n]*" +
-            "|\\[(?:tts[-_ ]?script|voice[-_ ]?script)[^\\]\\n]*" +
-            "|<\\/?\\s*(?:tts|voice)[^>\\n]*" +
-            "|【\\s*/?\\s*(?:tts|voice)[^】\\n]*" +
-            "|[（(]\\s*/?\\s*(?:tts|voice)[^)）\\n]*" +
+            "\\[(?:mood|react)[^\\]\\n]*" +
+            "|" + BR_OPEN + "[ \\t]*/?" + "[ \\t]*(?:tts|voice|음성[ \\t]*대본)[^\\n]*?(?:" + BR_CLOSE + "|$)" +
+            "|" + BR_OPEN + "[ \\t]*/?" + "[ \\t]*(?:tts|voice|음성[ \\t]*대본)[^\\n]*" +
             "|(?:^|\\n)[ \\t]*(?:tts[-_ ]?script|voice[-_ ]?script|음성[ \\t]*대본)[^\\n]*$" +
             "|\\{/?[A-Za-z_]{0,12}(?::[^}\\n]*)?" +
             "|</?(?:bubble|plan)?" +
-            "|`{1,2}|\\*{1,3}|\\[)$",
+            "|`{1,2}|\\*{1,3}|\\[$)",
     )
 
     fun view(raw: String): View {
