@@ -102,11 +102,31 @@ object IntentGate {
 
     const val CLASSIFY_LIMIT_MS = 1_200L
 
+    /** 1.0.58 — 의도 분류 AI 에 함께 넘기는 직전 대화 턴 수 */
+    const val CLASSIFIER_CONTEXT_TURNS = 2
+
     fun classifierSystem(): String =
         "You route requests for an Android tablet assistant. Reply with exactly ONE letter.\n" +
             "D = the user wants the tablet or an app operated (open, tap, play, send, change a setting, find a file, alarm, calendar).\n" +
             "S = needs fresh facts from the web.\nC = code, app, game or web page must be built or fixed.\nW = a piece of writing must be produced.\n" +
-            "T = everything else: talk, questions, explanations, advice, translation, calculation.\nNo other text."
+            "T = everything else: talk, questions, explanations, advice, translation, calculation.\n" +
+            "Previous conversation is given only as context for follow-up messages such as 'do that', 'continue', 'why', 'number 2'.\n" +
+            "No other text."
+
+    /**
+     * 1.0.58 — "그거 해줘"·"계속" 같은 후속 말이 엉뚱하게 분류되지 않도록 직전 2턴 요약을 함께 넘기는 분류용 입력.
+     * [recentTurns] 는 (화자, 내용) 목록 — 화자가 "사용자"/"user" 면 User, 아니면 Assistant 로 적는다.
+     */
+    fun classifierUser(goal: String, recentTurns: List<Pair<String, String>> = emptyList()): String {
+        val g = goal.trim().take(600)
+        if (recentTurns.isEmpty()) return g
+        val ctx = recentTurns.takeLast(CLASSIFIER_CONTEXT_TURNS).joinToString("\n") { (who, text) ->
+            val speaker = who.trim().let { if (it == "사용자" || it.equals("user", true)) "User" else "Assistant" }
+            speaker + ": " + text.replace(Regex("\\s+"), " ").trim().take(220)
+        }
+        return "Previous conversation (context only):\n$ctx\n\nCurrent user message: $g"
+    }
+
 
     /** 분류 AI 의 답 한 글자. 알 수 없으면 null */
     fun parseLetter(reply: String): Char? =

@@ -990,9 +990,15 @@ $RICH_FORMAT_GUIDE
     /**
      * 1.0.43 — 특수 능력이 꺼져 있고 60자 이내의 짧은 일상 대화·단답형 질문인지.
      * 코딩·리서치·장문·목록 요구가 보이면 false (일반 대화 경로).
+     * 1.0.58 — 이전 대화가 1왕복 이상 이어지는 후속 질문이거나 직전 AI 답변이 150자 이상이면
+     *          초고속 경량 경로(quickChat)로 내리지 않고 문맥을 유지한 일반 대화로 보낸다.
      */
-    fun isQuickChat(goal: String, extraAbilities: Boolean = false): Boolean {
+    fun isQuickChat(
+        goal: String, extraAbilities: Boolean = false,
+        priorTurnCount: Int = 0, lastAssistantReply: String = "",
+    ): Boolean {
         if (extraAbilities) return false
+        if (shouldKeepFullContext(goal, priorTurnCount, lastAssistantReply)) return false
         val g = goal.trim()
         if (g.isEmpty() || g.length > QUICK_MAX_CHARS) return false
         if (g.contains("```") || g.lines().size > 3) return false
@@ -1001,6 +1007,59 @@ $RICH_FORMAT_GUIDE
         if (listOf("자세히", "길게", "설명해", "정리해", "단계별", "비교").any { low.contains(it) }) return false
         return true
     }
+
+    // ── 1.0.58 — 후속 질문 판별 · 대화 맥락 이어가기 지침 ──
+
+    /** 1.0.58 — 직전 AI 답변이 이 길이 이상이면 짧은 후속 질문이어도 문맥을 끊지 않고 전체 모델로 답한다 */
+    const val FOLLOW_UP_LONG_REPLY_CHARS = 150
+
+    /** 앞 대화를 가리키는 지시어·이어가기 말 */
+    private val followUpCues = listOf(
+        "그거", "이거", "저거", "그걸", "이걸", "저걸", "그게", "이게", "저게", "그건", "이건", "저건",
+        "그것", "이것", "저것", "방금", "아까", "이어서", "계속", "다시", "바꿔", "고쳐", "그럼",
+        "아니", "말고", "자세히", "앞서", "위에서", "아까 말한",
+    )
+
+    /** 짧은 되묻기 (글자 수가 짧고 앞뒤가 정리된 말) */
+    private val followUpShortExact = setOf(
+        "왜", "왜요", "어떻게", "더", "더 보여줘", "더 해", "계속 해", "계속해", "다시 해",
+        "그래서", "설명", "설명해", "설명해줘", "이유", "왜 안돼", "왜 안 돼", "어떤", "어땠어",
+    )
+
+    /** "1번", "2번째" 같은 번호 지시 */
+    private val followUpNumber = Regex("(?:^|\\s)(?:[1-9]|10)\\s*(?:번|번째)")
+
+    /**
+     * 1.0.58 — 사용자가 방금 이어서 한 말(후속 질문)인지 판별한다 (순수 함수 · 0ms).
+     * "그거", "왜", "계속", "2번", "다시 고쳐줘"처럼 앞 대화가 있어야 뜻이 통하는 말을 잡아낸다.
+     */
+    fun isFollowUpMessage(goal: String): Boolean {
+        val t = goal.trim().lowercase()
+        if (t.isEmpty()) return false
+        if (followUpCues.any { t.contains(it) }) return true
+        if (followUpNumber.containsMatchIn(t)) return true
+        if (Regex("^[①-⑩]").containsMatchIn(t)) return true
+        if (Regex("(?:^|\\s)왜(?:\\s|$|[?!.,~])").containsMatchIn(t)) return true
+        if (Regex("(?:^|\\s)더(?:\\s|$|보여|알려|해|줘|자세)").containsMatchIn(t)) return true
+        if (Regex("(?:^|\\s)설명(?:\\s|$|[해줘서을]|하)").containsMatchIn(t)) return true
+        val bare = t.trimEnd('?', '!', '.', '~', ' ')
+        return bare in followUpShortExact
+    }
+
+    /**
+     * 1.0.58 — 이전 대화가 1왕복 이상(2턴) 이어졌고 후속 질문이거나 직전 AI 답변이 150자 이상이면
+     * 초고속 경량 경로(quickChat · TaskDomain.FAST)로 내리지 않고 문맥을 그대로 유지한다.
+     */
+    fun shouldKeepFullContext(goal: String, priorTurnCount: Int, lastAssistantReply: String): Boolean {
+        if (priorTurnCount < 2) return false
+        return isFollowUpMessage(goal) || lastAssistantReply.trim().length >= FOLLOW_UP_LONG_REPLY_CHARS
+    }
+
+    /** 1.0.58 — 직전 대화 맥락을 이어받아 답하게 하는 시스템 지침 (chatSystem · quickChatSystem 공통) */
+    val CONTEXT_CONTINUATION_GUIDE =
+        "# 대화 맥락 이어받기\n" +
+            "- 바로 앞 대화와 사용자가 방금 이어서 한 말('그거', '왜', '계속', '2번' 등)의 맥락을 정확히 이어받아 답하라.\n" +
+            "- 앞선 내용을 못 알아듣는 척하거나 처음부터 다시 묻지 말고, 방금 다룬 대상·코드·설명·번호 목록을 그대로 이어서 바로 설명·실행하라."
 
     /** 대화용 시스템 프롬프트에 넣는 표정 태그 안내 */
     fun chatMoodInstruction(): String =

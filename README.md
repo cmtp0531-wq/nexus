@@ -7,6 +7,15 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.58 — 진짜 멀티턴 messages(user/assistant) · 후속 질문 문맥 유지 · 긴 답변 보존 확대
+
+- **실제 멀티턴 messages (`ai/LlmClients.kt` `LlmRequest.historyTurns` · `normalizeHistoryTurns`/`openAiMessages`/`geminiContents`/`anthropicMessages`/`anthropicRequestBody` · `GeminiClient.bodyFor` · `OpenAiClient.bodyFor`)**: 이전에는 `user` 문자열 하나에 `# 이전 대화` 텍스트로만 넣던 것을, `historyTurns: List<Pair<String,String>>`(user/assistant)로 받아 OpenAI 호환 `/chat/completions` `messages[]` · Gemini `generateContent` `contents[]`(role user/model) · Anthropic `/v1/messages` `messages[]` 에 system 다음의 실제 멀티턴 메시지로 순서대로 넣고 마지막에 현재 `user` 질문을 붙인다. 연속 같은 role 은 한 메시지로 합쳐 API 400 을 막는다.
+- **긴 답변 보존 확대 (`agent/ConversationMemory.kt`)**: `RAW_TURN_MAX_CHARS` 600 → 1,500, 최신 3턴(`LATEST_FULL_TURNS`)은 `LATEST_TURN_MAX_CHARS` 2,500자까지 온전히 보존, `RAW_CONTEXT_MAX_CHARS` 7,000 → 12,000. `toHistoryTurns` 는 줄바꿈을 그대로 살려 코드·설명·번호 목록의 뒷부분이 잘리지 않게 한다. `relatedOnlyContext` 로 멀티턴 호출에서 `[최근 대화]` 중복 덤프를 없앤다.
+- **후속 질문 저성능 경로 차단 (`agent/Prompt.kt` `isFollowUpMessage`/`shouldKeepFullContext`/`isQuickChat` · `agent/AgentEngine.kt` `isQuickCandidate`/`runChat`/`priorConversationTurns`/`QUICK_MAX_TOKENS`)**: 이전 대화가 1왕복 이상(2턴) 이어지고 `isFollowUpMessage`("그거"·"왜"·"계속"·"2번"·"다시"·"고쳐" 등)이거나 직전 AI 답변이 150자 이상이면 `quickChatSystem()` · `TaskDomain.FAST` 로 내리지 않고 `chatSystem()` + `TaskDomain.GENERAL` + 충분한 `maxTokens` 로 답한다. `QUICK_MAX_TOKENS` 600 → 1,200.
+- **맥락 이어가기 지침 (`Prompt.CONTEXT_CONTINUATION_GUIDE`)**: `chatSystem` · `quickChatSystem` · 로컬 채팅 지침에 "직전 대화와 사용자가 방금 이어서 한 말의 맥락을 정확히 이어받아, 못 알아듣는 척하지 말고 바로 이어서 설명·실행하라"는 지침을 넣었다.
+- **의도 분류기 문맥 (`ai/IntentGate.kt` `CLASSIFIER_CONTEXT_TURNS`/`classifierUser`)**: 애매한 후속 말 분류 시 직전 2턴 요약을 함께 넘겨 "그거 해줘"·"계속" 이 엉뚱하게 분류되지 않게 한다.
+- **테스트**: `Version158Test.kt` 추가 — `Prompt.isFollowUpMessage` 판별, 후속 질문이 quickChat 으로 빠지지 않음, `LlmRequest.historyTurns` 의 OpenAI/Anthropic/Gemini 요청 JSON user/assistant 멀티턴 직렬화·연속 role 병합, `ConversationMemory` 확장 상수·`toHistoryTurns`·`relatedOnlyContext`, 버전 58 확인.
+
 ## NOX 1.0.57 — AI 사용자 기억 범위 4단계 · 모든 답변에 기억 주입 · 대화에서 자동 기억 추출 · ✨ 프롬프트 자동수정 버튼
 
 - **기억 범위 4단계 (`data/Settings.kt` `MemoryScope`/`Settings.memoryScope` · `ui/OtherScreens.kt` `MemoryScreen`)**: 기억 화면 상단에 `기억 안 함`(OFF) · `직접 추가만`(MANUAL_ONLY) · `기본 정보·취향`(BASIC, 기본값) · `전체 맥락`(FULL) 4단계 카드를 두고 한 번의 탭으로 바꾼다. OFF 는 새 기억을 자동 저장하지 않고 답변 프롬프트에도 기억을 넣지 않으며, MANUAL_ONLY 는 자동 추출만 끄고 직접 추가한 항목만 답변에 활용한다. BASIC 은 이름·말투·관심사·자주 쓰는 환경 같은 기본 정보만, FULL 은 진행 중인 프로젝트·작업·습관·세부 맥락까지 폭넓게 기억한다.

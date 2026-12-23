@@ -42,6 +42,11 @@ data class LlmRequest(
     val onFinish: ((String) -> Unit)? = null,
     /** 1.0.52 — 로컬 AI 가 만드는 중인 글 전체를 화면에 바로 보여 줄 때 쓴다 */
     val onPartial: ((String) -> Unit)? = null,
+    /**
+     * 1.0.58 — 실제 멀티턴 대화 기록. first = "user" / "assistant" 역할, second = 내용.
+     * OpenAI 호환 messages[] · Anthropic messages[] · Gemini contents[] 에 system 다음의 user/assistant 메시지로 순서대로 들어간다.
+     */
+    val historyTurns: List<Pair<String, String>> = emptyList(),
 )
 
 /** 1.0.52 — 종료 사유가 '출력 한도에 걸려 잘림' 인가 */
@@ -301,6 +306,126 @@ interface LlmClient {
     }
 }
 
+// ─────────────────────────── 1.0.58 — 멀티턴 historyTurns 를 실제 메시지 배열로 조립 (순수 함수 · 단위 테스트 대상) ───────────────────────────
+
+/**
+ * 1.0.58 — historyTurns 를 user/assistant 역할로 정규화한다.
+ *  - 앞의 값이 "user"/"사용자"/"human" 이면 user, 그 밖의 값(NOX·assistant·model·AI 등)은 assistant.
+ *  - 빈 내용은 버리고, 연속으로 같은 역할이 오면 한 메시지로 합친다(Anthropic·Gemini 의 role 교대 요구 · API 400 방지).
+ */
+fun normalizeHistoryTurns(turns: List<Pair<String, String>>): List<Pair<String, String>> {
+    val out = ArrayList<Pair<String, String>>()
+    for ((rawRole, rawText) in turns) {
+        val text = rawText.trim()
+        if (text.isEmpty()) continue
+        val r = rawRole.trim().lowercase()
+        val role = if (r == "user" || r == "사용자" || r == "human") "user" else "assistant"
+        val last = out.lastOrNull()
+        if (last != null && last.first == role) out[out.size - 1] = role to (last.second + "\n\n" + text)
+        else out += role to text
+    }
+    return out
+}
+
+/**
+ * 1.0.58 — OpenAI 호환 `/chat/completions` 의 messages 배열.
+ * system → (historyTurns 를 user/assistant 메시지로) → 현재 user 메시지 순서. history 의 마지막이 user 면 현재 질문과 합친다.
+ */
+fun openAiMessages(
+    system: String, userText: String, historyTurns: List<Pair<String, String>> = emptyList(),
+    mergedSystem: Boolean = false, images: List<String> = emptyList(),
+): JSONArray {
+    val messages = JSONArray()
+    val sys = system.trim()
+    if (!mergedSystem && sys.isNotEmpty()) messages.put(JSONObject().put("role", "system").put("content", sys))
+    val hist = normalizeHistoryTurns(historyTurns).toMutableList()
+    var current = userText
+    if (hist.isNotEmpty() && hist.last().first == "user") {
+        current = hist.removeAt(hist.size - 1).second + "\n\n" + current
+    }
+    hist.forEach { (role, text) -> messages.put(JSONObject().put("role", role).put("content", text)) }
+    if (images.isEmpty()) {
+        messages.put(JSONObject().put("role", "user").put("content", current))
+    } else {
+        val content = JSONArray().put(JSONObject().put("type", "text").put("text", current))
+        images.forEach {
+            content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$it")))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", content))
+    }
+    return messages
+}
+
+/**
+ * 1.0.58 — Gemini `generateContent` 의 contents[] 배열 (role 은 user / model).
+ * historyTurns(assistant) → role "model" 로 바꾸고, 연속 같은 role 이면 parts 를 한 content 로 합친다.
+ */
+fun geminiContents(
+    system: String, user: String, historyTurns: List<Pair<String, String>> = emptyList(),
+    mergeSystem: Boolean = false, images: List<String> = emptyList(),
+): JSONArray {
+    class Turn(val role: String) { val texts = ArrayList<String>(); val images = ArrayList<String>() }
+    val list = ArrayList<Turn>()
+    fun add(role: String, text: String, imgs: List<String> = emptyList()) {
+        val t = text.trim()
+        if (t.isEmpty() && imgs.isEmpty()) return
+        val last = list.lastOrNull()
+        if (last != null && last.role == role) {
+            if (t.isNotEmpty()) last.texts += t
+            last.images += imgs
+        } else {
+            val turn = Turn(role)
+            if (t.isNotEmpty()) turn.texts += t
+            turn.images += imgs
+            list += turn
+        }
+    }
+    for ((role, text) in normalizeHistoryTurns(historyTurns)) add(if (role == "user") "user" else "model", text)
+    val currentText = if (mergeSystem && system.isNotBlank()) system.trim() + "\n\n" + user else user
+    add("user", currentText, images)
+    val contents = JSONArray()
+    for (turn in list) {
+        val parts = JSONArray()
+        turn.texts.forEach { parts.put(JSONObject().put("text", it)) }
+        turn.images.forEach {
+            parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", it)))
+        }
+        contents.put(JSONObject().put("role", turn.role).put("parts", parts))
+    }
+    return contents
+}
+
+/**
+ * 1.0.58 — Anthropic `/v1/messages` 의 messages 배열 (system 은 최상위 필드, role 은 user/assistant 만).
+ * Anthropic 은 첫 메시지가 user 여야 하므로 앞쪽의 assistant 턴은 버리고, 연속 같은 역할은 합친다.
+ * (이 앱의 Anthropic 프리셋은 OpenAI 호환 주소로도 연결되지만, 네이티브 규격에도 같은 이력을 그대로 쓸 수 있게 둔다)
+ */
+fun anthropicMessages(historyTurns: List<Pair<String, String>>, user: String): JSONArray {
+    val norm = normalizeHistoryTurns(historyTurns).toMutableList()
+    val cur = user.trim()
+    if (norm.isNotEmpty() && norm.last().first == "user") {
+        norm[norm.size - 1] = "user" to (norm.last().second + "\n\n" + cur)
+    } else if (cur.isNotEmpty()) {
+        norm += "user" to cur
+    }
+    while (norm.isNotEmpty() && norm.first().first != "user") norm.removeAt(0)
+    val arr = JSONArray()
+    norm.forEach { (role, text) -> arr.put(JSONObject().put("role", role).put("content", text)) }
+    return arr
+}
+
+/** 1.0.58 — Anthropic `/v1/messages` 요청 본문 (순수 함수 · 단위 테스트 대상) */
+fun anthropicRequestBody(
+    model: String, system: String, user: String, historyTurns: List<Pair<String, String>> = emptyList(),
+    maxTokens: Int = 8192, temperature: Double = 0.2, stream: Boolean = false,
+): JSONObject {
+    val body = JSONObject().put("model", model).put("max_tokens", maxTokens).put("messages", anthropicMessages(historyTurns, user))
+    if (system.isNotBlank()) body.put("system", system.trim())
+    if (!stream) body.put("temperature", temperature)
+    if (stream) body.put("stream", true)
+    return body
+}
+
 /** 한 번에 보낼 수 있는 출력 토큰 상한 (거부하는 모델은 8192 → 2048 로 줄인다) */
 internal const val MAX_OUTPUT_TOKENS = 32_768
 private const val MAX_VARIANT_TRIES = 9
@@ -413,13 +538,11 @@ class GeminiClient(baseHttp: OkHttpClient) : LlmClient {
         throw last ?: LlmException(ErrType.BAD_REQUEST, "요청 형식 오류")
     }
 
-    private fun requestFor(p: Provider, key: String, model: String, req: LlmRequest, v: Variant, method: String): Request {
-        val parts = JSONArray()
-        parts.put(JSONObject().put("text", if (v.mergeSystem) req.system + "\n\n" + req.user else req.user))
+    /** 1.0.58 — Gemini 요청 본문 (contents[] 에 historyTurns 를 user/model 멀티턴 메시지로 넣는다 · 단위 테스트 대상) */
+    fun bodyFor(req: LlmRequest, v: Variant): JSONObject {
         // 이미지 거부(400) 폴백에서는 inlineData 를 아예 보내지 않는다
-        if (!v.dropImages) req.imagesJpegB64.forEach {
-            parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", it)))
-        }
+        val images = if (v.dropImages) emptyList() else req.imagesJpegB64
+        val contents = geminiContents(req.system, req.user, req.historyTurns, v.mergeSystem, images)
         val gen = JSONObject().put("temperature", req.temperature).put(
             // 생각을 줄이지 않는 요청은 생각 토큰도 이 한도에 들어가므로 여유를 준다
             "maxOutputTokens", if (v.thinking == "budget0") req.maxTokens else req.maxTokens + (if (req.fast) 1_000 else 12_000)
@@ -430,10 +553,13 @@ class GeminiClient(baseHttp: OkHttpClient) : LlmClient {
             null -> {}
             else -> gen.put("thinkingConfig", JSONObject().put("thinkingLevel", v.thinking))
         }
-        val body = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put("generationConfig", gen)
+        val body = JSONObject().put("contents", contents).put("generationConfig", gen)
         if (!v.mergeSystem) body.put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", req.system))))
+        return body
+    }
+
+    private fun requestFor(p: Provider, key: String, model: String, req: LlmRequest, v: Variant, method: String): Request {
+        val body = bodyFor(req, v)
         val modelPath = if (model.startsWith("models/")) model else "models/$model"
         return Request.Builder()
             .url("${p.baseUrl}/$modelPath:$method")
@@ -695,22 +821,13 @@ class OpenAiClient(baseHttp: OkHttpClient) : LlmClient {
         return attemptVariants(p, modelId, req, canRetry = { true }) { v -> call(p, key, modelId, req, v) }
     }
 
-    private fun requestFor(p: Provider, key: String?, model: String, req: LlmRequest, v: Variant, stream: Boolean): Request {
+    /** 1.0.58 — OpenAI 호환 요청 본문 (messages[] 에 historyTurns 를 user/assistant 멀티턴 메시지로 넣는다 · 단위 테스트 대상) */
+    fun bodyFor(p: Provider, model: String, req: LlmRequest, v: Variant, stream: Boolean): JSONObject {
         val sys = req.system.trim()
         val merged = v.mergeSystem || sys.isEmpty()
         val userText = if (merged && sys.isNotEmpty()) sys + "\n\n" + req.user else req.user
         val images = if (v.dropImages) emptyList() else req.imagesJpegB64
-        val messages = JSONArray()
-        if (!merged) messages.put(JSONObject().put("role", "system").put("content", sys))
-        if (images.isEmpty()) {
-            messages.put(JSONObject().put("role", "user").put("content", userText))
-        } else {
-            val content = JSONArray().put(JSONObject().put("type", "text").put("text", userText))
-            images.forEach {
-                content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$it")))
-            }
-            messages.put(JSONObject().put("role", "user").put("content", content))
-        }
+        val messages = openAiMessages(sys, userText, req.historyTurns, merged, images)
         val cap = if (v.smallTokens) minOf(v.tokenCap, 2048) else v.tokenCap
         val body = JSONObject().put("model", model).put("messages", messages)
             // 1.0.52 — OpenAI 직접 연결은 max_tokens 를 거부하는 모델(GPT-5 이후·o 시리즈)이 있어 새 이름으로 보낸다
@@ -719,6 +836,11 @@ class OpenAiClient(baseHttp: OkHttpClient) : LlmClient {
         if (!v.noTemperature) body.put("temperature", req.temperature.coerceIn(0.0, 1.0))
         if (v.json) body.put("response_format", JSONObject().put("type", "json_object"))
         if (v.reasoning) reasoningParams(p, model)?.forEach { (k, value) -> body.put(k, value) }
+        return body
+    }
+
+    private fun requestFor(p: Provider, key: String?, model: String, req: LlmRequest, v: Variant, stream: Boolean): Request {
+        val body = bodyFor(p, model, req, v, stream)
         val rb = Request.Builder()
             .url("${p.baseUrl.trim().trimEnd('/')}/chat/completions")
             .post(body.toString().toRequestBody(JSON_TYPE))

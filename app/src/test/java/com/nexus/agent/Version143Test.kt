@@ -292,12 +292,12 @@ class Version143Test {
         assertTrue(routerSrc().contains("FastChatRoute.hedgeFor(effDomain, hedgeAfterMs)"))
         assertTrue(routerSrc().contains("if (backup != null) race(item, backup, effHedge, attemptTimeoutMs, onSwitch, build)"))
 
-        // 엔진: FAST 분야 · 2.5초 hedge · 600 토큰 · 경량 시스템 프롬프트 · 요약 LLM 생략
+        // 엔진: FAST 분야 · 2.5초 hedge · 1,200 토큰(1.0.58) · 경량 시스템 프롬프트 · 요약 LLM 생략
         assertEquals(2_500L, AgentEngine.QUICK_HEDGE_MS)
-        assertEquals(600, AgentEngine.QUICK_MAX_TOKENS)
+        assertEquals(1200, AgentEngine.QUICK_MAX_TOKENS)
         val e = engineSrc()
         assertTrue(e.contains("private fun isQuickCandidate(goal: String, attachments: List<ChatAttachment>): Boolean"))
-        assertTrue(e.contains("Prompt.isQuickChat(goal, extraAbilities = extra)"))
+        assertTrue(e.contains("Prompt.isQuickChat(goal, extraAbilities = extra, priorTurnCount = prior.size, lastAssistantReply = lastReply)"))
         assertTrue(e.contains("private fun quickChatSystem(): String"))
         assertTrue(e.contains("val quick = isQuickCandidate(goal, attachments) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline && !voice"))
         assertTrue(e.contains("val chatDomain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL"))

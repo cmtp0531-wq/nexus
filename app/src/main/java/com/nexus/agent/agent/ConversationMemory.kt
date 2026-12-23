@@ -202,10 +202,14 @@ object ConversationMemory {
     const val RECENT_RAW_TURNS = 8
     /** 현재 질문의 키워드로 찾아 원문 그대로 복원하는 옛날 턴 최대 개수 */
     const val RELATED_OLD_MAX_TURNS = 4
-    /** 원문 그대로 유지하는 턴 하나의 최대 길이 (말풍선 한 개 분량) */
-    const val RAW_TURN_MAX_CHARS = 600
-    /** 원문 컨텍스트 블록(관련 옛날 원문 + 최근 8턴) 전체 최대 길이 */
-    const val RAW_CONTEXT_MAX_CHARS = 7000
+    /** 원문 그대로 유지하는 턴 하나의 최대 길이 (1.0.58: 600 → 1,500 — 직전 답변의 뒷부분까지 보존) */
+    const val RAW_TURN_MAX_CHARS = 1500
+    /** 1.0.58 — 가장 최근 [LATEST_FULL_TURNS]턴은 이 길이까지 온전히 보존한다 */
+    const val LATEST_TURN_MAX_CHARS = 2500
+    /** 1.0.58 — 최대 [LATEST_TURN_MAX_CHARS]까지 온전히 보존하는 최신 턴 수 (2~3턴) */
+    const val LATEST_FULL_TURNS = 3
+    /** 원문 컨텍스트 블록(관련 옛날 원문 + 최근 8턴) 전체 최대 길이 (1.0.58: 7,000 → 12,000) */
+    const val RAW_CONTEXT_MAX_CHARS = 12000
     /** 질문에서 뽑는 핵심 키워드 최대 개수 */
     const val MAX_KEYWORDS = 12
     /** 키워드로 복원한 옛날 대화 원문 섹션 머리글 */
@@ -251,7 +255,7 @@ object ConversationMemory {
         return out.toList()
     }
 
-    /** 최근 [keep]턴(기본 8)은 원문 그대로, 그 이전은 옛날 턴으로 나눈다. */
+    /** 최근 [RECENT_RAW_TURNS]턴을 원문 그대로, 그 이전은 옛날 턴으로 나눈다. */
     fun splitRecent(
         turns: List<Pair<String, String>>,
         keep: Int = RECENT_RAW_TURNS,
@@ -288,8 +292,39 @@ object ConversationMemory {
     }
 
     /**
+     * 1.0.58 — LlmRequest.historyTurns 로 넘길 최근 턴 목록 (first = "user"/"assistant", second = 원문).
+     *  - 최신 [LATEST_FULL_TURNS]턴은 [LATEST_TURN_MAX_CHARS]=2,500자까지, 그 앞은 [RAW_TURN_MAX_CHARS]=1,500자까지 보존한다.
+     *  - 코드·설명·번호 목록의 줄바꿈을 살리기 위해 공백을 접지 않고 그대로 둔다(앞뒤 공백만 정리).
+     */
+    fun toHistoryTurns(
+        turns: List<Pair<String, String>>,
+        limit: Int = RECENT_RAW_TURNS,
+    ): List<Pair<String, String>> {
+        val recent = turns.takeLast(limit.coerceAtLeast(1))
+        return recent.mapIndexed { idx, (who, text) ->
+            val fromEnd = recent.size - idx
+            val cap = if (fromEnd <= LATEST_FULL_TURNS) LATEST_TURN_MAX_CHARS else RAW_TURN_MAX_CHARS
+            val speaker = who.trim()
+            val role = if (speaker == "사용자" || speaker.equals("user", true)) "user" else "assistant"
+            role to clip(text.trim(), cap)
+        }
+    }
+
+    /**
+     * 1.0.58 — 전체 원문 컨텍스트에서 [최근 대화] 구역을 빼고, 키워드로 찾은 [관련 이전 대화 원문]과
+     * 앞쪽의 답장 인용 같은 머리말만 남긴다. (멀티턴 messages 로 최근 턴을 따로 보낼 때 중복 덤프 방지)
+     */
+    fun relatedOnlyContext(context: String, maxChars: Int = RAW_CONTEXT_MAX_CHARS): String {
+        val c = context.trim()
+        if (c.isEmpty()) return ""
+        val idx = c.indexOf(RECENT_HEADER)
+        val head = if (idx >= 0) c.substring(0, idx).trim() else c
+        return head.take(maxChars.coerceAtLeast(64)).trim()
+    }
+
+    /**
      * 1.0.48 — `[관련 이전 대화 원문]` + `[최근 대화]` 원문 컨텍스트 블록.
-     *  - 최근 8턴은 항상 원문 그대로 보존하고, 관련 옛날 원문은 예산 안에서 최대 4개 붙인다.
+     * 1.0.58 — 최근 턴은 최신 3턴까지 2,500자, 나머지는 1,500자까지 보존하고 전체는 12,000자 이내.
      */
     fun rawContextBlock(
         relatedOld: List<Pair<String, String>>,
@@ -299,7 +334,11 @@ object ConversationMemory {
         val limit = maxChars.coerceAtLeast(128)
         val recent = recentTurns.takeLast(RECENT_RAW_TURNS)
         val recentBlock = if (recent.isEmpty()) "" else
-            RECENT_HEADER + "\n" + recent.joinToString("\n") { formatTurn(it, RAW_TURN_MAX_CHARS) }
+            RECENT_HEADER + "\n" + recent.mapIndexed { idx, turn ->
+                val fromEnd = recent.size - idx
+                val cap = if (fromEnd <= LATEST_FULL_TURNS) LATEST_TURN_MAX_CHARS else RAW_TURN_MAX_CHARS
+                formatTurn(turn, cap)
+            }.joinToString("\n")
         val relatedLines = relatedOld.take(RELATED_OLD_MAX_TURNS).map { formatTurn(it, RAW_TURN_MAX_CHARS) }
         if (recentBlock.isEmpty() && relatedLines.isEmpty()) return ""
         if (recentBlock.isEmpty()) return (RELATED_HEADER + "\n" + relatedLines.joinToString("\n")).take(limit).trimEnd()

@@ -880,6 +880,16 @@ class AgentEngine(private val app: NexusApp) {
         return ConversationMemory.buildRawContext(question, turns)
     }
 
+    /**
+     * 1.0.58 — 방금 보낸 마지막 USER 말풍선을 뺀 '직전까지의 대화' 턴 목록.
+     * runChat 은 이번 사용자 말풍선이 이미 방에 붙은 뒤 불리므로, 마지막 USER 하나를 빼야 이전 턴만 남는다.
+     */
+    private fun priorConversationTurns(): List<Pair<String, String>> {
+        val msgs = roomMessages().let { if (it.isNotEmpty() && it.last().role == Role.USER) it.dropLast(1) else it }
+        return msgs.filter { it.role != Role.SYSTEM }
+            .map { (if (it.role == Role.USER) "사용자" else app.settings.agentNameOr()) to it.text }
+    }
+
     // ─────────── 외부에서 부르는 함수 ───────────
 
     /** 사용자 입력 처리: 질문을 기다리는 중이면 답으로, 아니면 새 작업으로 */
@@ -1407,10 +1417,12 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 1.0.52 — 애매한 요청: 가장 빠른 AI 에게 분류만 시키고(최대 1.2초) 전문 경로로 넘긴다. 못 받으면 규칙으로 정한다 */
     private suspend fun runUnsure(goal: String, conversation: String) {
+        // 1.0.58 — "그거 해줘"·"계속" 같은 후속 말이 엉뚱하게 분류되지 않도록 직전 2턴을 함께 넘긴다
+        val recent = priorConversationTurns().takeLast(IntentGate.CLASSIFIER_CONTEXT_TURNS)
         val letter = kotlinx.coroutines.withTimeoutOrNull(IntentGate.CLASSIFY_LIMIT_MS) {
             runCatching {
                 app.router.complete(hedgeAfterMs = 350L, attemptTimeoutMs = 1_500L, domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK) {
-                    LlmRequest(system = IntentGate.classifierSystem(), user = goal.take(600), temperature = 0.0, maxTokens = 16, json = false)
+                    LlmRequest(system = IntentGate.classifierSystem(), user = IntentGate.classifierUser(goal, recent), temperature = 0.0, maxTokens = 16, json = false)
                 }.text
             }.getOrElse { if (it is CancellationException) throw it; null }
         }?.let { IntentGate.parseLetter(it) }
@@ -1557,7 +1569,7 @@ class AgentEngine(private val app: NexusApp) {
         }
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
             Prompt.chatMoodInstruction() + voice + "\n\n" + ttsScript() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE +
-            "\n\n" + Prompt.purposeGuide(turnPurpose)
+            "\n\n" + Prompt.purposeGuide(turnPurpose) + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
         // 1.0.36 — 에이전트 역할·지침·참고 자료는 시스템 프롬프트 최우선 상단에 배치한다
@@ -1581,7 +1593,11 @@ class AgentEngine(private val app: NexusApp) {
         val s = app.settings
         val extra = s.codingMode || s.writingMode || s.learningMode || s.deepThink ||
             s.searchMode != Settings.SEARCH_OFF || s.imageMode || s.videoMode
-        return Prompt.isQuickChat(goal, extraAbilities = extra)
+        // 1.0.58 — 이전 대화가 1왕복 이상 이어진 후속 질문이거나 직전 AI 답변이 150자 이상이면
+        //          경량 프롬프트(quickChat)로 내리지 않고 문맥을 유지한 일반 대화로 답한다
+        val prior = priorConversationTurns()
+        val lastReply = prior.lastOrNull { it.first != "사용자" }?.second.orEmpty()
+        return Prompt.isQuickChat(goal, extraAbilities = extra, priorTurnCount = prior.size, lastAssistantReply = lastReply)
     }
 
     /**
@@ -1594,25 +1610,33 @@ class AgentEngine(private val app: NexusApp) {
         val personality = app.settings.personalityInstruction().trim().take(300).let { if (it.isEmpty()) "" else "\n말투: $it" }
         val mem = memoryBlock().take(1200).let { if (it.isEmpty()) "" else "\n" + it }
         return "너의 이름은 ${app.settings.agentNameOr()}이다. 한국어로 자연스럽고 간결하게 답한다. 답 앞에 이름을 붙이지 않는다. " +
+            "앞 대화의 맥락을 이어서 답한다. " +
             "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem
     }
 
     private fun quickChatSystem(): String {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
-            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE
         val personality = app.settings.personalityInstruction().trim()
         return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
     }
 
-    private fun buildChatUser(goal: String, conversationContext: String, attachments: List<ChatAttachment> = emptyList(), pluginData: String = ""): String {
+    private fun buildChatUser(
+        goal: String, conversationContext: String, attachments: List<ChatAttachment> = emptyList(),
+        pluginData: String = "", historyTurns: List<Pair<String, String>> = emptyList(),
+    ): String {
         val sb = StringBuilder()
         if (recentActions.isNotBlank()) {
             sb.append("# 직전 작업 기록\n").append(recentActions).append("\n\n")
         }
         if (conversationContext.isNotBlank()) {
-            // 1.0.32 — [이전 대화 요약] + [최근 대화] 컴팩트 블록(최대 2,500자)
-            sb.append("# 이전 대화\n").append(conversationContext.trim().take(ConversationMemory.CONTEXT_BLOCK_MAX_CHARS)).append("\n\n")
+            // 1.0.58 — historyTurns(실제 user/assistant 멀티턴 messages)로 최근 대화를 직접 넘기는 호출에서는
+            //          [최근 대화] 를 텍스트로 중복 덤프하지 않고, 키워드로 찾은 옛날 대화 원문(+답장 인용)만 넣는다.
+            //          텍스트 문맥만 넘기는 호출에서는 확장된 RAW_CONTEXT_MAX_CHARS(12,000자)까지 그대로 담는다.
+            val ctx = if (historyTurns.isNotEmpty()) ConversationMemory.relatedOnlyContext(conversationContext)
+                else conversationContext.trim().take(ConversationMemory.RAW_CONTEXT_MAX_CHARS)
+            if (ctx.isNotBlank()) sb.append("# 이전 대화\n").append(ctx).append("\n\n")
         }
         if (pluginData.isNotBlank()) {
             sb.append("# 플러그인 자료 (실시간으로 가져온 참고 자료 — 답에 반영하라)\n").append(pluginData.take(4000)).append("\n\n")
@@ -1652,6 +1676,11 @@ class AgentEngine(private val app: NexusApp) {
         var replyStreamed = false
         val voice = app.voiceCallActive
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
+        // 1.0.58 — 이전 대화(직전까지의 턴)를 실제 user/assistant 멀티턴 messages 로 보낸다
+        val prior = priorConversationTurns()
+        val lastAssistantReply = prior.lastOrNull { it.first != "사용자" }?.second.orEmpty()
+        val keepFullContext = Prompt.shouldKeepFullContext(goal, prior.size, lastAssistantReply)
+        val historyTurns = ConversationMemory.toHistoryTurns(prior)
         // 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: FAST 모델 + 경량 프롬프트 + 2.5초 헷지 병렬 경주
         val quick = isQuickCandidate(goal, attachments) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline && !voice
         // 1.0.49 — 프롬프트 보조: 화면엔 원문, AI 요청에는 목적별로 구조화·보강된 요청을 넘긴다
@@ -1671,14 +1700,20 @@ class AgentEngine(private val app: NexusApp) {
                 set { it.copy(typing = true) }
                 val chatDomain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL
                 // 1.0.49 — 일반 대화(CHAT) 목적이면 가장 빠른 FAST 모델로 즉시 답한다 (2단계 협업 라우팅)
-                val actualDomain = if (chatDomain == TaskDomain.GENERAL && turnPurpose == PromptPurpose.CHAT && images.isEmpty() && !voice) TaskDomain.FAST else chatDomain
+                // 1.0.58 — 이전 대화가 이어진 후속 질문·긴 답변 뒤에는 FAST 로 하향하지 않고 문맥 파악력이 좋은 GENERAL 을 유지한다
+                val actualDomain = if (chatDomain == TaskDomain.GENERAL && turnPurpose == PromptPurpose.CHAT && images.isEmpty() && !voice && !keepFullContext) TaskDomain.FAST else chatDomain
                 val chatPick: (String) -> Unit = { reason -> set { it.copy(status = reason) } }
                 val chatSwitch: (String) -> Unit = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } }
                 val chatReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
+                    val isLocal = item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID
+                    // 1.0.58 — 온라인 모델에는 최근 대화를 실제 user/assistant 멀티턴 messages(historyTurns)로 넘긴다.
+                    //          로컬 소형 모델은 입력 한도가 작아 기존처럼 텍스트 문맥(# 이전 대화)으로 넘긴다.
+                    val turns = if (isLocal) emptyList() else historyTurns
                     LlmRequest(
-                        system = if (item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID) localChatSystem() else if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote,
-                        user = buildChatUser(if (item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID) goal else aiUserGoal, conversation, attachments, pluginData),
+                        system = if (isLocal) localChatSystem() else if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote,
+                        user = buildChatUser(if (isLocal) goal else aiUserGoal, conversation, attachments, pluginData, turns),
+                        historyTurns = turns,
                         onPartial = if (offline) ({ t -> set { it.copy(streamText = t, streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = params.temperature,
@@ -3271,7 +3306,8 @@ class AgentEngine(private val app: NexusApp) {
         const val BUBBLE_DELAY_MS = 280L
         /** 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: 짧은 입력은 FAST 모델로 즉시 답한다 */
         const val QUICK_HEDGE_MS = 2_500L
-        const val QUICK_MAX_TOKENS = 600
+        /** 1.0.58 — 짧은 질문이라도 말이 중간에 잘리지 않게 600 → 1,200 */
+        const val QUICK_MAX_TOKENS = 1200
         /** 1.0.47 — 코딩 코드 작성·수정 호출의 헷지 지연: 6초 → 28초 (진짜 코딩 전문 AI 가 긴 완성본을 끝까지 쓰게 한다) */
         const val CODING_HEDGE_MS = 28_000L
         /** 1.0.52 — 코드 작성 스트리밍: 12초 안에 쓰기 시작하지 않으면 다음 코딩 AI 도 함께 부른다 */
