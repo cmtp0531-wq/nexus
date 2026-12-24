@@ -1063,7 +1063,7 @@ class AlwaysOnVoiceService : Service() {
         while (app.agent.state.value.running && callActive && SystemClock.elapsedRealtime() - startedAt < 20_000L) delay(120L)
         if (!callActive) return ""
         val beforeCount = app.agent.chat.value.size
-        runCatching { app.agent.submitVoice(command, null) }
+        withContext(Dispatchers.Main) { runCatching { app.agent.submitVoice(command, null) } }
         var sawRunning = false
         while (currentCoroutineContext().isActive && callActive) {
             val running = app.agent.state.value.running
@@ -1073,6 +1073,7 @@ class AlwaysOnVoiceService : Service() {
             if (SystemClock.elapsedRealtime() - startedAt > timeoutMs) break
             delay(100L)
         }
+        if (!sawRunning) return ""
         val items = app.agent.chat.value
         val fresh = items.drop(beforeCount.coerceAtMost(items.size))
         return fresh.lastOrNull { it.role == Role.NEXUS && it.text.isNotBlank() }?.text
