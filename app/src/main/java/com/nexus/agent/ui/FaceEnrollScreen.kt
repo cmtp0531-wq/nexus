@@ -114,8 +114,10 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             if (granted) {
+                // 1.0.64 — 학습·테스트 화면은 기존처럼 프리뷰를 보며 촬영한다(showPreview = true)
                 FaceCameraPreview(
                     modifier = Modifier.fillMaxSize(),
+                    showPreview = true,
                     onSample = { sample ->
                         latest = sample
                         if (sample == null) cameraError = ""

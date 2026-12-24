@@ -7,6 +7,13 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.64 — Face ID 스타일 아이콘 전용 잠금 화면 · 카메라 프리뷰 숨김(ImageAnalysis 전용) · 인식 성공 체크 250ms 후 잠금 해제
+
+- **카메라 프리뷰 숨김 모드 (`ui/FaceCamera.kt` `FaceCameraSession` · `FaceCameraPreview(showPreview = true)` · `face/FaceIdScan.kt` `faceCameraBinding`)**: 사용자 요청 **"얼굴 인식할때 face id처럼 걍 아이콘만 뜨게해"** 반영. `showPreview = false` 이면 `PreviewView`를 아예 만들지 않고(0.dp 상자) CameraX `bindToLifecycle`에서도 `Preview` 유스케이스 없이 **`ImageAnalysis`만** 바인딩해 전면 카메라 프레임을 화면에 비추지 않고 조용히 분석한다. 5컷 학습·실시간 테스트 화면(`FaceEnrollScreen`)은 기존처럼 `showPreview = true`로 프리뷰와 타원 가이드를 보며 촬영한다.
+- **Face ID 스타일 스캔 아이콘 (`ui/FaceLockScreen.kt` `FaceIdIcon` · `face/FaceIdScan.kt`)**: 자체 얼굴 잠금 화면(`CustomFaceLockOverlay`)에서 거대한 카메라 프리뷰 박스·얼굴 가이드 타원·실시간 점수/막대바를 걷어내고, 화면 중앙에 **둥근 사각 모서리 브래킷 4개 + 눈 2개·미소 얼굴 윤곽**의 깔끔한 스캔 아이콘만 표시한다. 스캔 중에는 아이콘 바깥으로 은은한 회전 호(1,400ms 주기)와 펄스(900ms)가 돌고, 인식 성공 시 **초록 체크로 부드럽게 전환**된 뒤 약 **250ms**(`FaceIdScan.SUCCESS_HOLD_MS`) 뒤 `onUnlocked()`를 호출한다. 하단 문구는 상태에 따라 `얼굴 확인 중` · `얼굴을 다시 비춰 주세요` · `잠금 해제` 등 최소한만 보여 준다.
+- **폴백·안전장치 유지**: 카메라 권한이 없으면 `카메라 권한 허용` 버튼을, 기기 생체인증이 가능하면 `기기 생체인증·화면 잠금으로 열기`, 둘 다 불가능할 때만 두 번 눌러 확인하는 `긴급 잠금 해제`를 그대로 둔다. 미등록 얼굴이면 잠금을 건너뛰고(`shouldBypassWithoutProfile`), 미등록·불일치 상태에서는 절대 해제하지 않는다(`shouldUnlock`).
+- **테스트**: `Version164Test.kt` 추가 — `faceCameraBinding` 프리뷰 미표시/ImageAnalysis 전용 분기와 `FaceCamera.kt` 바인딩 소스 검증, `FaceIdScan` 상태 전이(SCANNING→NO_FACE/MISMATCH→UNLOCKED)·문구·톤·스캔 애니메이션 조건·250ms 성공 유지 후 잠금 해제 시뮬레이션, 잠금 화면에서 프리뷰 박스·점수·막대바 제거와 아이콘·폴백 버튼 연결, 버전 64 검증. 기존 버전 단언 테스트는 64로 갱신.
+
 ## NOX 1.0.63 — 자체 얼굴 직접 학습·인식(5컷 온디바이스 엔진) · 전용 `자체 얼굴인식 · 내 얼굴 학습` 화면 · OS 생체인증과 분리된 자체 얼굴 잠금
 
 - **온디바이스 자체 얼굴 학습·인식 엔진 (`face/FaceProfile.kt` · `face/FaceProfileStore.kt` · `face/FaceFeatureExtractor.kt`)**: 사용자 요청 **"얼굴인식 직접 학습시켜서 따로하게해줘"** 반영. ML Kit `FaceDetection`을 **정확 모드(`PERFORMANCE_MODE_ACCURATE`) + 모든 랜드마크(`LANDMARK_MODE_ALL`) + 모든 윤곽선(`CONTOUR_MODE_ALL`)** 으로 돌려 얼굴 상자·눈 위치·기울기(roll)를 얻고, ① 얼굴 타원 안쪽을 기울기 보정해 20×20 그리드로 다시 샘플링한 **조명 정규화 패치**(순위 기반 히스토그램 평활화 + 평균 0·표준편차 1 정규화)와 ② 눈 사이 거리로 정규화한 **랜드마크 거리 비율 9종**(눈중심-코, 코-입중심, 입 너비, 눈중심-입중심, 양볼 너비, 왼눈-왼볼, 오른눈-오른볼, 양귀 너비, 입중심-턱)을 합친 숫자 특징 벡터(`FaceSample`)를 만든다. 두 샘플 유사도 = 0.70 × 패치 코사인 + 0.30 × 기하 비율 유사도. 카메라 영상·얼굴 사진 원본은 저장하거나 외부로 보내지 않고, `filesDir/face_profile.json` 에 숫자 패치·비율만 로컬 저장한다.
