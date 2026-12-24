@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 1.0.63 — 전면 카메라 미리보기 + 온디바이스 얼굴 특징 분석 세션.
  * 1.0.64 — showPreview=false(잠금 화면)면 PreviewView·Preview 유스케이스를 아예 만들지 않고
  *          ImageAnalysis만 조용히 바인딩해 화면에 카메라 영상이 전혀 보이지 않는다.
+ * 1.0.69 — YUV 프레임을 RGB 로 바꿔 양눈 정렬 112×112 크롭 → MobileFaceNet 임베딩까지 [FaceSample] 에 담는다.
  *  - 분석 결과는 숫자 특징([FaceSample])만 콜백으로 돌려주고 영상은 저장하지 않는다.
  */
 internal class FaceCameraSession(
@@ -115,6 +116,8 @@ internal class FaceCameraSession(
             emit(null)
             return
         }
+        // 1.0.69 — MobileFaceNet 임베딩용 RGB 프레임(회전 보정 · 메모리 전용). proxy 가 닫히기 전에 분석 스레드에서 만든다
+        val rgbFrame = runCatching { FaceFeatureExtractor.rgbFromProxy(proxy) }.getOrNull()
         val input = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
         busy.set(true)
         detector.process(input)
@@ -124,7 +127,7 @@ internal class FaceCameraSession(
                     val minSide = minOf(frame.width, frame.height) * FaceFeatureExtractor.MIN_FACE_SIZE_RATIO
                     faces.filter { it.boundingBox.width() >= minSide && it.boundingBox.height() >= minSide }
                         .maxByOrNull { it.boundingBox.width().toLong() * it.boundingBox.height().toLong() }
-                        ?.let { FaceFeatureExtractor.sampleFromFace(it, frame) }
+                        ?.let { FaceFeatureExtractor.sampleFromFace(it, frame, rgbFrame, appContext) }
                 }.getOrNull()
                 emit(sample)
             }

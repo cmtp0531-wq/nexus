@@ -369,21 +369,25 @@ class Version163Test {
         val normal = FaceSensitivity.NORMAL
         val loose = FaceSensitivity.LOOSE
         assertTrue(strict.threshold > normal.threshold && normal.threshold > loose.threshold)
-        assertEquals(87, strict.thresholdPercent)
-        assertEquals(77, normal.thresholdPercent)
-        assertEquals(67, loose.thresholdPercent)
+        // 1.0.69 — MobileFaceNet 임베딩 코사인 분포 기준으로 재설정된 감도 (구버전 87/77/67)
+        assertEquals(80, strict.thresholdPercent)
+        assertEquals(72, normal.thresholdPercent)
+        assertEquals(64, loose.thresholdPercent)
         assertEquals("strict", strict.id); assertEquals("normal", normal.id); assertEquals("loose", loose.id)
         assertEquals(FaceSensitivity.NORMAL, FaceSensitivity.fromId("알 수 없음"))
         assertEquals(FaceSensitivity.LOOSE, FaceSensitivity.fromId("loose"))
         assertEquals("strict", FaceSensitivity.validId("strict"))
         assertEquals("normal", FaceSensitivity.validId(null))
 
-        // 경계 판정: 점수 0.80 은 여유·보통은 통과, 엄격은 거절
+        // 경계 판정 (1.0.69 기준: 엄격 0.80 · 보통 0.72 · 여유 0.64)
         assertTrue(FaceProfileCalc.isMatch(0.80f, loose))
         assertTrue(FaceProfileCalc.isMatch(0.80f, normal))
-        assertFalse(FaceProfileCalc.isMatch(0.80f, strict))
-        assertTrue(FaceProfileCalc.isMatch(0.77f, normal))
-        assertFalse(FaceProfileCalc.isMatch(0.769f, normal))
+        assertTrue(FaceProfileCalc.isMatch(0.80f, strict))
+        assertFalse(FaceProfileCalc.isMatch(0.799f, strict))
+        assertTrue(FaceProfileCalc.isMatch(0.72f, normal))
+        assertFalse(FaceProfileCalc.isMatch(0.719f, normal))
+        assertTrue(FaceProfileCalc.isMatch(0.64f, loose))
+        assertFalse(FaceProfileCalc.isMatch(0.639f, loose))
 
         // 같은 프로필·샘플이라도 감도에 따라 결과가 달라진다: 완전히 같은 샘플은 모든 감도 통과,
         // 패치를 타인 패치와 섞어 경계 점수를 만든다
@@ -602,8 +606,8 @@ class Version163Test {
     @Test fun versionIs163() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=68"))
-        assertTrue(props.contains("versionName=1.0.68"))
+        assertTrue(props.contains("versionCode=69"))
+        assertTrue(props.contains("versionName=1.0.69"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.63"))
         assertTrue(readme.contains("Version163Test.kt"))

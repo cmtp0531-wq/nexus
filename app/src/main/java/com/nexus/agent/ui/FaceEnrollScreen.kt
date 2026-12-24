@@ -92,12 +92,25 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
             "자체 얼굴인식 · 내 얼굴 학습",
             "NOX 가 내 얼굴을 직접 학습해 타인과 구분합니다. OS 생체인증과 별개로 동작하고, 카메라 영상 원본은 저장·전송하지 않고 숫자 특징만 기기에 저장해요.",
             trailing = {
-                Badge(
-                    if (profile != null) "등록됨 ${profile!!.sampleCount}컷" else "미등록",
-                    if (profile != null) NexusColors.Green else NexusColors.Amber,
-                )
+                val p = profile
+                when {
+                    p == null -> Badge("미등록", NexusColors.Amber)
+                    !FaceProfileCalc.hasValidEmbeddingProfile(p) -> Badge("재등록 필요", NexusColors.Amber)
+                    else -> Badge("등록됨 ${p.sampleCount}컷", NexusColors.Green)
+                }
             },
         )
+
+        // 1.0.69 — 1.0.63~1.0.68 에서 등록한 임베딩 없는 구버전 프로필: 보안 강화를 위해 재등록 안내 (잠금에는 쓰지 않음)
+        val legacyProfile = profile != null && !FaceProfileCalc.hasValidEmbeddingProfile(profile)
+        if (legacyProfile) {
+            SectionCard(
+                "보안 강화를 위해 얼굴을 다시 등록해 주세요",
+                "1.0.68 이하에서 등록한 예전 방식(20×20 패치) 프로필은 다른 사람 얼굴과 구분이 약해 이제 잠금에 쓰지 않아요. MobileFaceNet 딥러닝 임베딩 방식으로 5컷을 다시 촬영해 주세요.",
+            ) {
+                ClaudeButton("지금 다시 학습하기", { mode = 0; notice = "" }, primary = true, glyph = Glyph.CAMERA, compact = true)
+            }
+        }
 
         // ── 모드 선택 ──
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
@@ -132,6 +145,7 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     Text(
                         when {
                             latest == null -> "얼굴을 타원 안에 맞춰 주세요"
+                            latest?.eyesOpen == false -> "눈을 뜨고 화면을 봐 주세요"
                             mode == 0 -> "얼굴 인식됨 · 촬영할 수 있어요"
                             match.matched -> "내 얼굴 · 일치 ${match.percent}%"
                             profile == null -> "먼저 내 얼굴을 학습해 주세요"
@@ -163,7 +177,7 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
         if (mode == 0) {
             SectionCard(
                 "학습 자세 안내 (${pending.size}/${FACE_ENROLL_POSES.size}컷)",
-                "안내에 따라 5컷을 촬영하면 자세별 얼굴 특징을 함께 저장해 조명·각도 변화에 강해져요.",
+                "안내에 따라 5컷을 촬영하면 자세별 얼굴 특징(MobileFaceNet 임베딩)을 함께 저장해 조명·각도 변화에 강해져요. 눈을 뜨고 화면을 바라본 컷만 등록됩니다.",
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     FACE_ENROLL_POSES.forEachIndexed { i, label ->
@@ -193,6 +207,10 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
                             val sample = latest
                             if (sample == null) {
                                 notice = "얼굴이 잘 보이지 않아요. 정면을 바라보고 조금 가까이 와 주세요."
+                            } else if (!sample.eyesOpen) {
+                                notice = "눈을 뜨고 화면을 봐 주세요. 눈을 감은 컷은 등록할 수 없어요."
+                            } else if (!FaceProfileCalc.isValidEmbedding(sample.embedding)) {
+                                notice = "얼굴 특징(임베딩)을 추출하지 못했어요. 얼굴을 정면으로 비추고 다시 촬영해 주세요."
                             } else if (pending.size < FACE_ENROLL_POSES.size) {
                                 val next = pending + sample.copy(pose = FACE_ENROLL_POSES[pending.size], createdAt = System.currentTimeMillis())
                                 pending = next
@@ -251,6 +269,7 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 } else {
                     val (label, color) = when {
                         latest == null -> "얼굴이 보이지 않아요" to NexusColors.Dim
+                        latest?.eyesOpen == false -> "눈을 뜨고 화면을 봐 주세요" to NexusColors.Amber
                         match.matched -> "내 얼굴 (일치 ${match.percent}%)" to NexusColors.Green
                         else -> "등록되지 않은 얼굴 (${match.percent}%)" to NexusColors.Amber
                     }
@@ -267,7 +286,8 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "점수 ${match.percent}% · 기준 ${sensitivity.label} ${match.thresholdPercent}% 이상이면 내 얼굴 · 최고 ${(match.best * 100).toInt()}% / 상위 평균 ${(match.topAverage * 100).toInt()}%",
+                        "점수 ${match.percent}% · 기준 ${sensitivity.label} ${match.thresholdPercent}% 이상이면 내 얼굴 · 최고 ${(match.best * 100).toInt()}% / 상위 평균 ${(match.topAverage * 100).toInt()}%" +
+                            if (match.embeddingUsed) " · MobileFaceNet 임베딩" else " · 구버전 패치(재등록 권장)",
                         color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp,
                     )
                 }
@@ -320,7 +340,7 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "개인정보: 카메라 영상·얼굴 사진 원본은 저장하거나 외부로 보내지 않아요. 기기 안 face_profile.json 에는 조명을 보정한 20×20 명암 패치 숫자와 얼굴 비율 숫자만 저장됩니다.",
+                "개인정보: 카메라 영상·얼굴 사진 원본은 저장하거나 외부로 보내지 않아요. 기기 안 face_profile.json 에는 MobileFaceNet 192차원 임베딩 숫자, 조명을 보정한 20×20 명암 패치 숫자, 얼굴 비율 숫자만 저장됩니다.",
                 color = NexusColors.Faint, fontSize = 11.sp, lineHeight = 15.5.sp,
             )
         }

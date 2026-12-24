@@ -7,6 +7,26 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.69 — MobileFaceNet 딥러닝 얼굴인식 · 주시(눈 뜸) 확인 · 양눈 정렬 · 연속 2프레임 일치 (다른 사람 얼굴로 열리던 문제 수리)
+
+- **증상**: 사용자 제보 **"지금 얼굴인식이 다른 사람도 됨;; 애플이랑 삼성의 얼굴인식 참고해봐"** — 다른 사람 얼굴로도 잠금이 풀렸다.
+- **원인**: ① `face/FaceProfile.kt` 가 20×20 흑백 패치(순위 기반 히스토그램 평활화 + 코사인)만 비교해 사람 얼굴의 보편적 명암 패턴(어두운 눈·밝은 코·어두운 입)만 남았고, 타인도 유사도가 0.70~0.85 이상 나왔다. ② 기하 비율 허용 오차 `GEOMETRY_REL_TOLERANCE = 0.40f`(40% 오차 허용)로 너무 관대했다. ③ ML Kit 이 `CLASSIFICATION_MODE_NONE` 이라 눈을 감았는지 확인하지 않았고, 1프레임만 스쳐도 즉시 잠금이 풀렸다.
+- **온디바이스 딥러닝 임베딩 (`face/MobileFaceNet.kt` · `assets/mobilefacenet.tflite`)**:
+  - 공개 오픈소스 모델(`MCarlomagno/FaceRecognitionAuth` · `Phla25/FaceRecognition`, 5,233,552 bytes · SHA-256 `be4bc7cf…54854`)을 `app/src/main/assets/mobilefacenet.tflite` 로 포함하고, `app/build.gradle.kts` 에 `org.tensorflow:tensorflow-lite:2.16.1` 의존성과 `androidResources { noCompress += "tflite" }` 를 추가했다.
+  - TFLite flatbuffer 를 python3 로 직접 파싱해 텐서를 확인했다: 입력 **`input` [1, 112, 112, 3] float32**, 출력 **`embeddings` [1, 192] float32**(이미 L2 정규화, norm ≈ 1.0 실측). 전처리는 원작 구현과 같은 **`(c - 128) / 128`**.
+  - 얼굴 사진·영상 원본은 저장·전송하지 않고, 메모리에서 192개 숫자 임베딩만 뽑아 즉시 버린다. `face_profile.json` 의 각 샘플에 `embedding`(192개 숫자)으로 저장된다(구버전 프로필에는 없음 → 하위 호환).
+- **양눈 정렬 112×112 RGB 크롭 (`FaceProfileCalc.alignFaceCrop` · `FaceFeatureExtractor.rgbFromProxy`)**:
+  - `ImageProxy` 의 Y/U/V 평면(YUV_420_888 · rowStride/pixelStride)을 RGB 로 변환하고 회전 보정(`rotateRgb`)한 뒤, ML Kit 양쪽 눈 좌표를 ArcFace 112×112 2점 템플릿((38.29, 51.70) · (73.53, 51.50))으로 옮기는 닮음 변환(회전+균일 스케일+이동, bilinear)으로 정렬 크롭을 만든다.
+  - `FaceCamera.kt` 가 분석 스레드에서 RGB 프레임을 만들어 `sampleFromFace(face, frame, rgbFrame, context)` 로 넘기고, 같은 샘플에 패치·기하 비율·임베딩을 함께 담는다.
+- **주시(눈 뜸) 확인 + 엄격한 기하 + 연속 프레임 검증**:
+  - ML Kit `setClassificationMode(CLASSIFICATION_MODE_ALL)` 로 눈 뜸 확률을 켜고, 양쪽 눈 확률이 모두 **`EYE_OPEN_THRESHOLD = 0.45f`** 이상일 때만 유효한 샘플로 인정한다(`FaceProfileCalc.eyesOpen` · `FaceFeatureExtractor.eyesOpen`). 눈을 감은 컷은 학습(등록)할 수 없고, 잠금 화면에서는 **"눈을 뜨고 화면을 봐 주세요"** 를 보여 주고 해제하지 않는다.
+  - `GEOMETRY_REL_TOLERANCE` 를 **0.40f → 0.18f** 로 강화.
+  - `FaceProfileCalc.match`: 양쪽 모두 임베딩이 있으면 **0.85 × 임베딩 코사인 유사도 + 0.15 × 정밀 기하 유사도**, 기하 유사도가 `EMBEDDING_GEOMETRY_FLOOR = 0.30f` 미만이면 감점이 아니라 차단(0점). 한쪽에만 임베딩이 있으면 비교 불가로 0점.
+  - 감도 기준을 MobileFaceNet 코사인 분포에 맞게 재설정(**엄격 0.80 / 보통 0.72 / 여유 0.64**). 공개 인물 사진 13장 실측에서 동일인 0.63~0.87, 타인 최고 0.20(평균 0.02)이라 모든 감도에서 타인이 통과하지 못한다.
+  - **구버전(1.0.63~1.0.68) 임베딩 없는 프로필**: 잠금 정책 `FaceProfileStore.hasProfile()` 이 유효 임베딩 프로필만 true 로 보고, 잠금 화면은 이 프로필을 `profile = null` 로 걸러 잠그지 않고 바로 통과(잠금 먹통 방지)한다. 학습 화면·설정에는 "보안 강화를 위해 얼굴을 다시 등록해 주세요" 안내와 "재등록 필요" 배지를 띄운다. `match()` 도 구버전 패치 프로필에는 기준을 +0.10 더 엄격하게 적용한다.
+  - **연속 2프레임 일치 게이트 (`FaceIdScan`)**: `REQUIRED_CONSECUTIVE_MATCHES = 2`(분석 주기 110ms × 2 ≈ 0.2초, `CONFIRM_WINDOW_MS = 200`). `nextStreak` 로 프레임마다 연속 일치 횟수를 갱신하고(불일치·눈 감음·얼굴 없음 → 0), `gateMatch` 로 2프레임 연속 일치 전에는 `matched=false` 로 막는다. 첫 일치 프레임은 `Phase.CONFIRMING`("얼굴 확인 중…"), 눈 감음은 `Phase.EYES_CLOSED`("눈을 뜨고 화면을 봐 주세요")로 안내한다. 1.0.68 의 `LaunchedEffect(unlockedSent)` 250ms 성공 체크 유지 구조는 그대로 보존.
+- **테스트**: `Version169Test.kt` 추가 — 임베딩 JSON 직렬화/역직렬화·하위 호환, MobileFaceNet 임베딩 매칭(동일인 통과 vs 타인/직교 임베딩 차단·기하 차단), 구버전 프로필 안전 처리(잠금 안 함·재등록 안내·패치 비교 차단), `GEOMETRY_REL_TOLERANCE = 0.18f`, 눈 뜸 확률 체크, 연속 2프레임 게이트, 양눈 정렬 크롭·RGB 회전·모델 입력 정규화, `assets/mobilefacenet.tflite` 존재·SHA-256·텐서 shape, 버전 69 검증. 기존 버전 단언 테스트(Version148~168)는 69 / 1.0.69 로 갱신.
+
 ## NOX 1.0.68 — 얼굴인식 성공 후 잠금이 안 풀리던 문제 수리(성공 체크 250ms 유지 중 프레임 변화로 해제 코루틴이 취소되던 버그)
 
 - **증상**: 사용자 제보 **"지금 얼굴인식 하고도 안열릴때가 이씅ㅁ"** — 얼굴이 일치해 초록 체크("잠금 해제")까지 떴는데도 잠금 화면이 그대로 남는 경우가 있었다.

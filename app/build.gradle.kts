@@ -72,6 +72,12 @@ android {
         buildConfig = true
     }
 
+    // 1.0.69 — MobileFaceNet TFLite 모델(assets/mobilefacenet.tflite, 5.2MB)을 압축 없이 APK 에 그대로 넣는다.
+    //  (압축되면 AssetManager.openFd 로 바로 mmap 할 수 없다 · Interpreter 가 파일을 직접 매핑)
+    androidResources {
+        noCompress += "tflite"
+    }
+
     lint {
         // 개인용 사이드로드 앱이라 MANAGE_EXTERNAL_STORAGE 등 스토어 정책 경고로 빌드를 멈추지 않는다.
         checkReleaseBuilds = false
@@ -150,6 +156,8 @@ dependencies {
     implementation("androidx.camera:camera-view:1.4.2")
     implementation("com.google.mlkit:image-labeling:17.0.9")
     implementation("com.google.mlkit:face-detection:16.1.7")
+    // 1.0.69 — 온디바이스 딥러닝 얼굴 임베딩(MobileFaceNet TFLite · 112×112 RGB → 192차원)
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
     // CameraX ProcessCameraProvider 가 돌려주는 ListenableFuture 를 Kotlin 컴파일 시점에 읽기 위해 필요
     // (런타임에는 이미 grpc-android 를 통해 같은 버전 32.1.3-android 가 들어온다)
     implementation("com.google.guava:guava:32.1.3-android")

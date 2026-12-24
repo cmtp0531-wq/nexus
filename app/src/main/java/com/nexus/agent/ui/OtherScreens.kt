@@ -736,8 +736,10 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             "자체 얼굴인식 · 내 얼굴 학습",
             "NOX 가 내 얼굴을 직접 5컷 학습해 타인과 구분합니다. OS 생체인증(BiometricPrompt)과 별개로 동작하고, 카메라 영상 원본은 저장·전송하지 않고 숫자 특징만 기기에 저장해요."
         ) {
-            if (faceProfile != null) {
+            if (faceProfile != null && com.nexus.agent.face.FaceProfileCalc.hasValidEmbeddingProfile(faceProfile)) {
                 Badge("등록됨 · ${faceProfile!!.sampleCount}컷", NexusColors.Green)
+            } else if (faceProfile != null) {
+                Badge("재등록 필요 — 보안 강화를 위해 얼굴을 다시 학습해 주세요", NexusColors.Amber)
             } else {
                 Badge("미등록 — 내 얼굴 학습 필요", NexusColors.Amber)
             }

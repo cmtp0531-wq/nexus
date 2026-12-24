@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -69,6 +70,10 @@ import kotlinx.coroutines.delay
  *          LaunchedEffect 가 취소되면 unlockedSent=true 인 채 onUnlocked() 가 영영 불리지 않던 문제를 고쳤다.
  *          이제 일치 시에는 unlockedSent 만 세우고, 별도 LaunchedEffect(unlockedSent) 가 250ms 뒤
  *          반드시 rememberUpdatedState(onUnlocked) 를 호출한다.
+ * 1.0.69 — MobileFaceNet 임베딩 + 눈 뜸(주시) + 엄격한 기하 + 연속 2프레임(약 0.2초) 일치 확정.
+ *          - 임베딩이 없는 구버전(1.0.63~1.0.68) 프로필은 잠금에 쓰지 않고 바로 통과시켜 재등록을 안내한다(잠금 먹통 방지).
+ *          - 1프레임만 일치한 결과(우연한 스침)는 FaceIdScan.gateMatch 로 matched=false 가 되어 해제되지 않는다.
+ *          - 눈을 감으면 EYES_CLOSED 상태로 "눈을 뜨고 화면을 봐 주세요" 를 보여 주고 해제하지 않는다.
  */
 @Composable
 fun CustomFaceLockOverlay(
@@ -79,7 +84,9 @@ fun CustomFaceLockOverlay(
 ) {
     val app = activity.app
     val context = LocalContext.current
-    val profile by app.faceProfile.profile.collectAsState()
+    val storedProfile by app.faceProfile.profile.collectAsState()
+    // 1.0.69 — MobileFaceNet 임베딩이 없는 구버전(1.0.63~1.0.68) 프로필은 잠금에 쓰지 않는다 (잠금에 가두지 않고 바로 통과 + 재등록 안내)
+    val profile = remember(storedProfile) { storedProfile?.takeIf { FaceProfileCalc.hasValidEmbeddingProfile(it) } }
     val ver by app.settings.version.collectAsState()
     val sensitivity = remember(ver) { FaceSensitivity.fromId(app.settings.faceSensitivity) }
     var granted by remember {
@@ -90,20 +97,25 @@ fun CustomFaceLockOverlay(
     var sampleSeen by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf("") }
     var unlockedSent by remember { mutableStateOf(false) }
+    // 1.0.69 — 연속 일치 프레임 수 (2프레임 ≈ 0.2초 연속 일치해야 잠금 해제 확정)
+    var matchStreak by remember { mutableIntStateOf(0) }
     val currentOnUnlocked by rememberUpdatedState(onUnlocked)
     var bioPrompting by remember { mutableStateOf(false) }
     var bioError by remember { mutableStateOf("") }
     var emergencyArmed by remember { mutableStateOf(false) }
     val biometricAvailable = remember { runCatching { BiometricLock.canAuthenticate(activity) }.getOrDefault(false) }
 
-    val match = remember(latest, profile, sensitivity) { FaceProfileCalc.match(profile, latest, sensitivity) }
+    val rawMatch = remember(latest, profile, sensitivity) { FaceProfileCalc.match(profile, latest, sensitivity) }
+    // 1.0.69 — 우연한 1프레임 스침 차단: 연속 2프레임(약 0.2초) 일치해야만 matched=true 로 확정한다
+    val match = remember(rawMatch, matchStreak) { FaceIdScan.gateMatch(rawMatch, matchStreak) }
 
     LaunchedEffect(Unit) {
         if (granted) return@LaunchedEffect
         runCatching { permissionLauncher.launch(Manifest.permission.CAMERA) }
     }
-    // 등록된 얼굴이 없으면 자체 얼굴 잠금이 성립하지 않으므로 절대 가두지 않는다
+    // 등록된 얼굴이 없으면(유효한 임베딩 프로필이 없으면) 자체 얼굴 잠금이 성립하지 않으므로 절대 가두지 않는다
     LaunchedEffect(profile) {
+        matchStreak = 0
         if (FaceIdScan.shouldBypassWithoutProfile(profile != null, unlockedSent)) {
             unlockedSent = true
             currentOnUnlocked()
@@ -131,6 +143,8 @@ fun CustomFaceLockOverlay(
         hasFace = latest != null,
         matched = match.matched,
         unlocked = unlockedSent,
+        eyesOpen = latest?.eyesOpen ?: true,
+        confirming = rawMatch.matched && !match.matched,
     )
     val statusColor = when (FaceIdScan.tone(phase)) {
         FaceIdScan.Tone.SUCCESS -> NexusColors.Green
@@ -152,6 +166,9 @@ fun CustomFaceLockOverlay(
                     sampleSeen = true
                     latest = s
                     if (s == null) cameraError = ""
+                    // 1.0.69 — 프레임이 들어올 때마다 연속 일치 횟수를 갱신한다 (눈 감음 · 불일치 · 얼굴 없음 → 0)
+                    val frameMatch = FaceProfileCalc.match(profile, s, sensitivity)
+                    matchStreak = FaceIdScan.nextStreak(matchStreak, frameMatch.matched, s?.eyesOpen == true)
                 },
                 onError = { cameraError = it },
             )
@@ -238,7 +255,7 @@ fun CustomFaceLockOverlay(
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                "감도: ${sensitivity.label} (${sensitivity.thresholdPercent}% 이상 일치 시 해제) · 설정에서 바꿀 수 있어요",
+                "감도: ${sensitivity.label} (${sensitivity.thresholdPercent}% 이상 · ${FaceIdScan.REQUIRED_CONSECUTIVE_MATCHES}프레임 연속 일치 시 해제) · 설정에서 바꿀 수 있어요",
                 color = NexusColors.Faint, fontSize = 10.5.sp, textAlign = TextAlign.Center,
             )
         }

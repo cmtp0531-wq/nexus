@@ -76,8 +76,9 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     // 1.0.63 — 자체 얼굴 학습·인식 상태
     val faceProfile by app.faceProfile.profile.collectAsState()
     val faceLockOn = remember(ver) { app.settings.customFaceLockEnabled }
-    val faceSummary = (if (faceProfile != null) "등록됨 ${faceProfile!!.sampleCount}컷" else "미등록") +
-        if (faceLockOn && faceProfile != null) " · 잠금 켜짐" else if (faceLockOn) " · 잠금 대기(학습 필요)" else " · 잠금 꺼짐"
+    val faceValid = com.nexus.agent.face.FaceProfileCalc.hasValidEmbeddingProfile(faceProfile)
+    val faceSummary = (if (faceProfile != null && faceValid) "등록됨 ${faceProfile!!.sampleCount}컷" else if (faceProfile != null) "재등록 필요" else "미등록") +
+        if (faceLockOn && faceProfile != null && faceValid) " · 잠금 켜짐" else if (faceLockOn && faceProfile != null) " · 재등록 전까지 잠금 안 함" else if (faceLockOn) " · 잠금 대기(학습 필요)" else " · 잠금 꺼짐"
     // 1.0.67 — 내 목소리 학습 상태 (목소리 학습 전용 화면 바로가기)
     val voiceProfile by app.voiceProfile.profile.collectAsState()
     val voiceEnrollSummary = if (voiceProfile != null) {
