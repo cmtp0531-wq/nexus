@@ -7,6 +7,24 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.70 — Cloudflare Workers AI 모델 목록 405 수리 (공식 `/ai/models/search` 카탈로그 연동)
+
+- **증상**: 사용자 제보 — `Cloudflare Workers AI 모델 (14/14)` 팝업에서 `새로 불러오기`를 누르면
+  `불러오기 실패: 알 수 없는 오류 (405): {"result":null,"success":false,"errors":[{"code":7001,"message":"GET not supported for requested URI."}],"messages":[]}` 가 떴다.
+- **원인**: `Providers.kt` 의 Cloudflare `baseUrl` 은 OpenAI 호환 주소 `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1` 인데, `OpenAiClient.listModels` 가 모든 제공업체에 공통으로 `$baseUrl/models`(`…/ai/v1/models`)로 GET 을 보냈다. Cloudflare Workers AI 의 OpenAI 호환 경로 `/ai/v1` 은 `POST /chat/completions` 만 지원하고 `GET /models` 는 지원하지 않아 405(code 7001)가 났다.
+- **수리 (`ai/CloudflareModelsApi.kt` 신규 · `ai/LlmClients.kt` `OpenAiClient.listModels` · `listCloudflareModels`)**:
+  - `OpenAiClient.listModels` 맨 앞에서 `CloudflareModelsApi.isCloudflare(p)`(제공업체 id `cloudflare` 또는 `api.cloudflare.com/client/v4/accounts/…/ai…` 주소 — 직접 추가한 Cloudflare 계정 주소도 포함)이면 `listCloudflareModels` 로 보낸다. 다른 제공업체의 `/models` 요청은 그대로다.
+  - **Cloudflare 공식 모델 검색 API**: `GET https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/models/search?task=Text%20Generation&per_page=100` (+ 다음 페이지 `&page=2,3…`, 페이지가 `PER_PAGE`=100 보다 짧거나 비면 종료, 최대 `MAX_PAGES`=10). `Authorization: Bearer <토큰>` 헤더를 쓰고, HTTP 오류는 기존 `classifyError` 로, HTTP 200 이어도 `success:false` 면 `errors[].message (code …)` 를 `Cloudflare 모델 목록 오류: …` 로 안내한다.
+  - **주소 변환 (`CloudflareModelsApi.accountRoot` · `searchUrl`)**: `…/accounts/{account_id}` 루트만 뽑아 `/ai/models/search` 로 바꾼다. `…/ai/v1` → `…/accounts/{account_id}/ai/models/search?task=Text%20Generation&per_page=100`, 2페이지부터 `&page=N`.
+  - **응답 파싱 (`CloudflareModelsApi.parseSearchResponse`)**: `{ "success": true, "result": [ { "name": "@cf/...", "description": "...", "task": {…}, "properties": [ { "property_id": "context_window", "value": "131072" }, … ] } ] }` 에서
+    - `id = name` (`@cf/...`, 빈 이름은 건너뜀 · 중복 id 는 한 번만 · Text Generation 이 아닌 task 와 임베딩·리랭크·가드(guard)·음성·이미지 생성 모델은 제외)
+    - `label`: `defaultModels` 에 같은 id 가 있으면 그 라벨을 우선 쓰고, 없으면 `prettyLabel` 로 자동 정리(예: `@cf/meta/llama-4-scout-17b-16e-instruct` → `Meta Llama 4 Scout 17b 16e Instruct`, `@cf/openai/gpt-oss-120b` → `GPT OSS 120b`)
+    - `vision`: `properties` 의 `vision` 값이 있으면 그대로, 없으면 이름·설명·속성에 `vision`·`image`·`multimodal`·`scout`·`llava`·`-vl` 등이 있으면 `true`
+    - `context`: `properties.context_window`(또는 `context_length`) 정수
+    - `free`: `true` (Workers AI 하루 무료 뉴런 한도), `note`: `description` 120자 요약 + `beta=true` 면 `베타` 표시
+  - 네트워크와 분리된 순수 Kotlin 함수(`isCloudflare` · `accountRoot` · `searchUrl` · `resultCount` · `isErrorResponse` · `errorMessage` · `parseSearchResponse` · `prettyLabel`)라 단위 테스트로 검증한다.
+- **테스트**: `Version170Test.kt` 추가 — `…/ai/v1` → `…/ai/models/search?task=Text%20Generation&per_page=100` 주소 변환·`&page=2`, Cloudflare 판별(id·URL·직접 추가 제공업체·타 제공업체 오회피), 샘플 응답 파싱(`@cf/...` id · 비전 판별 · context · 무료 · 기본 라벨 우선 · 자동 라벨 · 베타 표시 · 빈 이름/비-Task/임베딩 제외 · 중복 제거), 빈 목록·`success:false` 오류 응답·깨진 JSON 처리, `OpenAiClient.listModels` 가 `/models` 보다 먼저 Cloudflare 분기를 타는지 소스 검증, 버전 70 / 1.0.70 검증. 기존 버전 단언 테스트(Version148~169)는 70 / 1.0.70 으로 갱신.
+
 ## NOX 1.0.69 — MobileFaceNet 딥러닝 얼굴인식 · 주시(눈 뜸) 확인 · 양눈 정렬 · 연속 2프레임 일치 (다른 사람 얼굴로 열리던 문제 수리)
 
 - **증상**: 사용자 제보 **"지금 얼굴인식이 다른 사람도 됨;; 애플이랑 삼성의 얼굴인식 참고해봐"** — 다른 사람 얼굴로도 잠금이 풀렸다.

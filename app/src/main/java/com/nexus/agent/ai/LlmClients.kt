@@ -899,6 +899,9 @@ class OpenAiClient(baseHttp: OkHttpClient) : LlmClient {
     }
 
     override suspend fun listModels(p: Provider, key: String?): List<ModelInfo> {
+        // 1.0.70 — Cloudflare Workers AI 의 OpenAI 호환 경로 `/ai/v1` 은 GET /models 를 지원하지 않는다(405 · code 7001).
+        //          공식 모델 검색 API `/ai/models/search` 로 불러온다.
+        if (CloudflareModelsApi.isCloudflare(p)) return listCloudflareModels(p, key)
         val rb = Request.Builder().url("${p.baseUrl.trimEnd('/')}/models").get()
         if (!key.isNullOrBlank()) rb.header("Authorization", "Bearer $key")
         // Anthropic 의 /v1/models 는 x-api-key 헤더와 anthropic-version 이 필요하다
@@ -943,5 +946,46 @@ class OpenAiClient(baseHttp: OkHttpClient) : LlmClient {
             }
             return out.sortedWith(compareByDescending<ModelInfo> { it.free == true }.thenBy { it.id })
         }
+    }
+
+    /**
+     * 1.0.70 — Cloudflare Workers AI 모델 목록.
+     * `GET …/accounts/{account_id}/ai/models/search?task=Text%20Generation&per_page=100` 을 페이지 단위로 받아
+     * `@cf/...` 모델을 [ModelInfo] 로 돌려준다. 짧은 페이지(또는 빈 페이지)가 오면 멈춘다.
+     */
+    private suspend fun listCloudflareModels(p: Provider, key: String?): List<ModelInfo> {
+        if (key.isNullOrBlank()) throw LlmException(ErrType.NO_KEY, "Cloudflare API 토큰이 없습니다")
+        if (p.baseUrl.contains(Providers.CLOUDFLARE_ACCOUNT_PLACEHOLDER)) {
+            throw LlmException(ErrType.BAD_REQUEST, "Cloudflare 계정 ID를 먼저 입력해야 최신 목록을 불러올 수 있습니다")
+        }
+        val collected = LinkedHashMap<String, ModelInfo>()
+        var page = 1
+        while (page <= CloudflareModelsApi.MAX_PAGES) {
+            val url = CloudflareModelsApi.searchUrl(p.baseUrl, page)
+            val rb = Request.Builder().url(url)
+                .header("Authorization", "Bearer ${key.trim()}")
+                .get()
+            val resp = try {
+                http.newCall(rb.build()).await()
+            } catch (e: IOException) {
+                throw LlmException(ErrType.NETWORK, "네트워크 오류: ${e.message}")
+            }
+            var rawCount = 0
+            resp.use {
+                val text = it.body?.string().orEmpty()
+                if (!it.isSuccessful) throw classifyError(it.code, text, null)
+                if (CloudflareModelsApi.isErrorResponse(text)) {
+                    val detail = CloudflareModelsApi.errorMessage(text).orEmpty().ifBlank { text.take(200) }
+                    throw LlmException(ErrType.SERVER, "Cloudflare 모델 목록 오류: $detail")
+                }
+                rawCount = CloudflareModelsApi.resultCount(text)
+                CloudflareModelsApi.parseSearchResponse(text, p.defaultModels).forEach { m ->
+                    if (!collected.containsKey(m.id)) collected[m.id] = m
+                }
+            }
+            if (rawCount < CloudflareModelsApi.PER_PAGE) break
+            page++
+        }
+        return collected.values.sortedWith(compareByDescending<ModelInfo> { it.free == true }.thenBy { it.label })
     }
 }
