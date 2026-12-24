@@ -7,6 +7,23 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.67 — 목소리 학습·깨우기 전면 개편(5단계 가이드 학습 · 12밴드·호출어 템플릿 · 상시 링버퍼 즉시 깨우기) · 업데이트 시 로컬 API 키·설정 증발 버그 수리
+
+- **업데이트 시 로컬 API 키·설정 강제 삭제 방지 (`data/CloudLogic.kt` `GuestIsolation` · `sync/FirebaseSync.kt`)**: 1.0.66 은 1.0.65 이하에서 올라온 기기(`legacyUnmigrated`)면 앱 시작 시 무조건 `purgeLocalAccountData()` 를 돌려, 로그인한 적 없는 사용자의 로컬 API 키·모든 설정을 날렸다. 이제 `GuestIsolation.shouldPurgeOnStart(hasAuthUser, legacyUnmigrated, lastAccountUid)` 는 **`legacyUnmigrated` 만으로는 절대 지우지 않고**, 이전에 로그인했던 계정 흔적(`last_account_uid`)이 남아 있는데 현재 로그아웃된 상태일 때만 정리한다. 아직 로그인해 본 적 없는 사용자는 업데이트해도 기존 로컬 API 키·설정을 그대로 보존하고(UI만 로그인 전 화면 유지), `signOut()` · 세션 만료 · 계정 전환 시에만 정리한다.
+  - **로그인/가입 시 안전한 처리 (`GuestIsolation.signInAction` · `FirebaseSync.prepareLocalForSignIn`)**: `lastAccountUid` 가 다른 계정이었을 때만 이전 계정 데이터를 지우고(`PURGE_PREVIOUS`), 한 번도 로그인한 적 없는 기기가 새로 가입한 빈 계정(`cloud == null`)으로 로그인하면 기존 로컬 키·설정을 그대로 유지해 첫 동기화에서 클라우드로 올린다(`KEEP_AND_UPLOAD`). 기존 클라우드 계정은 최신 기준으로 병합한다(`KEEP_LOCAL`).
+- **목소리 학습 전용 화면 `Screen.VOICE_ENROLL` (`ui/VoiceEnrollScreen.kt` 신규 · `ui/MainActivity.kt` · `ui/SettingsHub.kt` · `ui/OtherScreens.kt`)**: `FaceEnrollScreen` 수준의 전용 화면을 열고 설정 허브의 **"내 목소리 학습 · 실시간 테스트"** 바로가기와 "상시 마이크 대기" 섹션의 **"목소리 학습 · 실시간 테스트 화면 열기"** 버튼으로 진입한다.
+  - **5단계 가이드 학습**: ① "안녕하세요, 오늘도 좋은 하루 보내세요"(평상시) ② "지금 몇 시야? 오늘 날씨 알려줘"(질문 톤) ③ "헤이 녹스"(호출어 1) ④ "녹스야"(호출어 2) ⑤ "헤이 녹스, 오늘 일정 확인해 줘"(호출어+명령 연결). 단계마다 실시간 마이크 음량 게이지(dB·RMS 바)를 보여 주고, 무음이거나 유효 발화 프레임이 5개 미만이면 저장하지 않고 다시 말하도록 안내한다. 한 단계씩 녹음·재녹음할 수 있고, 5단계를 마치면 다중 샘플을 병합해 `VoiceProfileStore.save()` 및 클라우드 동기화(`onChange`)까지 진행한다.
+  - **실시간 목소리 테스트**: `[내 목소리 테스트 시작/중지]` 버튼으로 마이크 입력을 실시간 분석해 현재 일치율(%)과 통과 여부를 표시하고, 감도 **엄격(72%) / 보통(60%) / 여유(50%)** 를 고를 수 있다.
+- **목소리 특징 고도화 (`voice/VoiceProfileStore.kt`)**: 기존 JSON 필드(`avgPitchHz` · `zcr` · `bands` · `rms` · `frames`) 하위 호환을 유지하며 확장했다.
+  - **12밴드 로그 스펙트럼**(80Hz~4000Hz) · **피치 표준편차(`pitchStdHz`)** · 영교차율 · **호출어 음향 시그니처(`wakeTemplates`: 호출어 발화 구간의 시간축 8구간 × 12밴드 정규화 프레임 시퀀스)** 저장.
+  - `VoiceProfileCalc.mergeProfiles(samples)` 로 여러 문장·컷의 발화 특징을 프레임 수 가중 평균으로 합치고 무음·너무 짧은 발화를 이상치로 걸러낸다.
+  - `VoiceProfileCalc.similarity(a, b)` 는 12밴드 코사인 45% · 평균 피치 30% · 피치 분포 15% · ZCR 10% 를 반영하고, 옛 6밴드 프로필도 12밴드로 리샘플해 비교한다.
+- **목소리 깨우기 수리 (`voice/AlwaysOnVoiceService.kt` `WakeGate` · `voice/RingBuffer.kt` 신규 · `voice/WakeDiagnostics.kt` 신규)**:
+  - **상시 링버퍼(최근 1.8초 PCM)**: `AudioRecord` 폴링 루프가 최근 1.8초 분량을 `RingBuffer` 에 계속 보관하고, `db >= thresholdDb` 가 감지되면 트리거 직전 0.5초 + 직후 1.0초를 합친 연속 오디오를 잘림 없이 확보한다.
+  - **오프라인·화면꺼짐 대응 2중 깨우기**: `wakeWordEnabled == true` 이고 등록된 호출어 템플릿이 있으면, 화자 유사도(≥ 0.50)와 호출어 템플릿 유사도(≥ 0.72)가 기준을 넘는 순간 `SpeechRecognizer` 응답을 기다리지 않고 바로 `wakeApp()` 한다(화면 꺼짐·백그라운드에서도 동작). 템플릿만으로 애매하거나 미등록이면 기존 `SpeechRecognizer` 확인으로 넘어간다. `wakeWordEnabled == false` 이면 링버퍼+후속 발화로 내 목소리 화자 일치 시 바로 깨운다.
+  - **`WakeDiagnostics`**: 마지막 감지 시각 · dB · 화자 일치율 · 호출어 템플릿 유사도 · 결과(즉시 깨움/호출어 아님/다른 목소리/인식 실패 등)와 사유를 저장하고, 설정의 "상시 마이크 대기" 카드에 `WakeDiag.summary()` 한 줄로 작게 표시한다.
+- **테스트**: `Version167Test.kt` 추가 — `GuestIsolation` 업데이트 보존·`signInAction`, 12밴드/피치 표준편차/JSON 왕복, `mergeProfiles` 가중 평균·이상치 필터, 호출어 템플릿 추출·매칭, `RingBuffer` 1.8초 링버퍼·직전 0.5초+직후 1.0초 무잘림, `WakeGate.fastWakeAllowed`/`shouldConfirmWithRecognizer`/`fastWakeReason`, `WakeDiagnostics` JSON·요약, `VOICE_ENROLL` 화면·5단계 문장·실시간 테스트 소스 검증, 버전 67 검증. 기존 버전 단언 테스트는 67로 갱신.
+
 ## NOX 1.0.66 — 미로그인(게스트) 완전 격리 · 로그아웃 시 설정·기기 정보 비노출 · 클라우드 저장 확인 UI · 이메일 로그인 오류 안내 수정
 
 - **게스트(로그아웃 · 초기) vs 로그인 계정 완전 분리 (`sync/FirebaseSync.kt` · `data/CloudLogic.kt` `GuestIsolation` · `data/Settings.kt`)**: 워크챗의 `applyAccountState(GUEST_SCOPE)` 처럼 게스트와 계정을 완전히 분리한다. 앱 시작 시 `auth.currentUser == null` 이면 ① 1.0.66 이전에서 업데이트해 남아 있던 잔여 데이터(1회 마이그레이션 `guest_purged_v66`) 또는 ② 이전에 로그인했던 계정 흔적(`last_account_uid`)이 있을 때 로컬 API 키(`SecureStore.clearAll()`) · 설정 · 기기 이름 · 금고 · 기억 · 대화방 · 얼굴/목소리 프로필 · 플러그인을 즉시 비운다. `Settings.resetToDefaults()` 는 **기기 이름(`device_name`)도 `Build.MODEL` 기본값으로 초기화**해 '승후의 폰' 같은 이전 이름이 남지 않게 했다. `signOut()` · 세션 만료 · 계정 전환 · 게스트 상태에서 로그인할 때도 게스트/이전 계정 데이터를 먼저 비우고, 로그인한 계정의 Firestore E2E 암호화 데이터만 복원한다.

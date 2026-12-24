@@ -724,9 +724,15 @@ data class SyncSummary(
 
 /**
  * 1.0.66 — 게스트(미로그인) 상태 격리 판단 (순수 로직).
- *  - 앱 시작 시 `auth.currentUser == null` 이면, ① 1.0.66 이전에서 올라온 기기(1회 마이그레이션 전) 또는
- *    ② 이전에 로그인했던 계정 흔적(`last_account_uid`)이 남아 있을 때 로컬 개인 데이터를 확실히 비운다.
  *  - 워크챗의 `applyAccountState(GUEST_SCOPE)` 처럼 계정과 게스트를 완전히 분리한다.
+ *
+ * 1.0.67 — 업데이트 직후 로컬 API 키·설정 증발 수리:
+ *  - 1.0.66 은 1.0.65 이하에서 올라온 기기(`legacyUnmigrated`)면 무조건 `purgeLocalAccountData()` 를 돌려
+ *    아직 한 번도 로그인한 적 없는 사용자의 로컬 API 키·모든 설정을 날렸다.
+ *  - 이제 `legacyUnmigrated` 만으로는 절대 지우지 않는다. **이전에 로그인했던 계정 흔적(`last_account_uid`)이
+ *    남아 있는데 현재 로그아웃된 상태**일 때만 정리하고, 로그인해 본 적 없는 사용자는 업데이트해도
+ *    기존 로컬 API 키·설정을 그대로 보존한다(UI 만 로그인 전 화면 유지).
+ *  - 명시적 `signOut()` · 세션 만료(`wasSignedIn`) · 계정 전환은 지금처럼 [FirebaseSync] 가 직접 정리한다.
  */
 object GuestIsolation {
     /** 1회 잔여 데이터 정리 마이그레이션 완료 표시 */
@@ -734,8 +740,43 @@ object GuestIsolation {
     /** 마지막으로 로그인했던 계정 uid (게스트로 돌아왔을 때 잔여 데이터 판별용) */
     const val KEY_LAST_ACCOUNT_UID = "last_account_uid"
 
+    /**
+     * 앱 시작 시(`auth.currentUser == null`) 로컬 데이터를 비워야 하는가.
+     *  - 로그인 계정이 있으면 절대 아니다.
+     *  - 이전에 로그인했던 다른/같은 계정 흔적(`lastAccountUid`)이 남아 있을 때만 비운다.
+     *  - `legacyUnmigrated` 는 1.0.66 의 1회 마이그레이션 표시일 뿐이며, 1.0.67 부터는 정리 사유가 아니다
+     *    (파라미터 호환용으로 남겨 둔다).
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun shouldPurgeOnStart(hasAuthUser: Boolean, legacyUnmigrated: Boolean, lastAccountUid: String?): Boolean =
-        !hasAuthUser && (legacyUnmigrated || !lastAccountUid.isNullOrBlank())
+        !hasAuthUser && !lastAccountUid.isNullOrBlank()
+
+    /** 1.0.67 — 로그인/가입 직후 로컬 데이터 처리 방식 */
+    enum class SignInLocalAction {
+        /** 새 빈 계정(cloud == null) — 기존 로컬 API 키·설정을 유지해 그대로 클라우드에 올린다 */
+        KEEP_AND_UPLOAD,
+        /** 기존 클라우드 계정 — 로컬을 유지한 채 최신 기준으로 병합한다 */
+        KEEP_LOCAL,
+        /** `lastAccountUid` 가 다른 계정이었을 때만: 이전 계정 데이터를 지운다 */
+        PURGE_PREVIOUS,
+    }
+
+    /**
+     * 1.0.67 — 로그인/회원가입 직후 로컬 데이터를 어떻게 할지 정하는 순수 정책.
+     *  - `lastAccountUid` 가 비어 있으면(한 번도 로그인한 적 없는 기기) 절대 지우지 않는다.
+     *    새로 가입한 빈 계정이면 로컬에 있던 키·설정을 그대로 올리고, 기존 계정이면 병합한다.
+     *  - `lastAccountUid` 가 **다른 계정**이면 그 계정의 잔여 데이터이므로 지운 뒤 새 계정 데이터를 복원한다.
+     *  - 같은 계정으로 다시 로그인하면 지우지 않는다.
+     */
+    fun signInAction(lastAccountUid: String?, newAccountUid: String, cloudEmpty: Boolean): SignInLocalAction = when {
+        !lastAccountUid.isNullOrBlank() && lastAccountUid != newAccountUid -> SignInLocalAction.PURGE_PREVIOUS
+        cloudEmpty -> SignInLocalAction.KEEP_AND_UPLOAD
+        else -> SignInLocalAction.KEEP_LOCAL
+    }
+
+    /** 이전에 로그인했던 계정이 지금 로그인하는 계정과 다를 때만 이전 계정 데이터를 지운다 */
+    fun signInShouldPurge(lastAccountUid: String?, newAccountUid: String): Boolean =
+        !lastAccountUid.isNullOrBlank() && lastAccountUid != newAccountUid
 }
 
 // ─────────────────────────── 5. 1.0.65 — 로그아웃 상태 제한 정책 · 이메일 회원가입/로그인 순수 로직 ───────────────────────────

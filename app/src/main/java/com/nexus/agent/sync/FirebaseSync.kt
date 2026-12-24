@@ -278,8 +278,9 @@ class FirebaseSync(private val app: NexusApp) {
         val token = (result.credential as? OAuthCredential)?.accessToken?.takeIf { it.isNotBlank() }
         val acc = AccountInfo(user.uid, user.email.orEmpty(), user.displayName.orEmpty())
         if (_account.value?.uid != acc.uid) {
-            // 1.0.66 — 게스트(로그아웃) 또는 다른 계정의 로컬 데이터를 비운 뒤 이 계정 데이터만 복원한다
-            purgeLocalAccountData()
+            // 1.0.67 — 다른 계정 흔적일 때만 이전 계정 데이터를 지우고, 한 번도 로그인한 적 없는 기기의
+            //          로컬 API 키·설정은 보존한다(새 빈 계정이면 그대로 클라우드에 올라간다)
+            prepareLocalForSignIn(acc)
             onSignedIn(acc)
         }
         // 1.0.66 — 정리(purgeLocalAccountData 의 SecureStore.clearAll) 뒤에 토큰을 저장해 방금 받은 토큰이 지워지지 않게 한다
@@ -313,7 +314,8 @@ class FirebaseSync(private val app: NexusApp) {
         }
         val acc = AccountInfo(user.uid, user.email.orEmpty(), name.ifBlank { user.displayName.orEmpty() })
         if (_account.value?.uid != acc.uid) {
-            purgeLocalAccountData()
+            // 1.0.67 — 새로 가입한 빈 계정이면 로컬 API 키·설정을 그대로 유지해 클라우드로 올린다
+            prepareLocalForSignIn(acc)
             onSignedIn(acc)
         } else _account.value = acc
         awaitInitialSync()
@@ -335,11 +337,30 @@ class FirebaseSync(private val app: NexusApp) {
         val user = result.user ?: throw IllegalStateException("로그인 결과에 사용자 정보가 없습니다")
         val acc = AccountInfo(user.uid, user.email.orEmpty(), user.displayName.orEmpty())
         if (_account.value?.uid != acc.uid) {
-            purgeLocalAccountData()
+            prepareLocalForSignIn(acc)
             onSignedIn(acc)
         }
         awaitInitialSync()
         return acc
+    }
+
+    /**
+     * 1.0.67 — 로그인/가입 직후 로컬 데이터 정리 정책 (`GuestIsolation.signInAction`).
+     *  - `lastAccountUid` 가 **다른 계정**이면 그 계정의 잔여 데이터만 지운다(누수 방지를 위해 계정 상태도 먼저 비운다).
+     *  - 한 번도 로그인한 적 없는 기기(`lastAccountUid == null`)의 로컬 API 키·설정은 절대 지우지 않는다.
+     *    로그인한 계정의 클라우드가 비어 있으면(cloud == null) 첫 동기화([pullAndMerge])가 로컬 스냅샷을 그대로 올린다.
+     */
+    private suspend fun prepareLocalForSignIn(acc: AccountInfo) {
+        val lastUid = prefs.getString(GuestIsolation.KEY_LAST_ACCOUNT_UID, null)
+        val cloudEmpty = runCatching {
+            val doc = db.collection("nexus_settings").document(acc.uid).get().await()
+            doc.getString("enc_payload").isNullOrBlank() && doc.getString("settings").isNullOrBlank()
+        }.getOrDefault(false)
+        val action = GuestIsolation.signInAction(lastUid, acc.uid, cloudEmpty)
+        if (action == GuestIsolation.SignInLocalAction.PURGE_PREVIOUS) {
+            if (_account.value != null) clearUserState()
+            purgeLocalAccountData()
+        }
     }
 
     suspend fun signOut() {

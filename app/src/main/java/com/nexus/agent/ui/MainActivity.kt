@@ -89,6 +89,8 @@ enum class Screen(val title: String, val depth: Int) {
     PREFS("음성·동작", 2),
     // 1.0.63 — 자체 얼굴 학습·인식 전용 화면 (OS 생체인증과 별개)
     FACE_ENROLL("내 얼굴 학습", 2),
+    // 1.0.67 — 내 목소리 5단계 학습·실시간 테스트 전용 화면
+    VOICE_ENROLL("내 목소리 학습", 2),
     MEMORY("기억", 2),
     HISTORY("기록", 2),
     TASKS("작업 단계", 2),
@@ -707,6 +709,8 @@ private fun ScreenBody(activity: MainActivity, s: Screen, go: (Screen) -> Unit) 
         Screen.PREFS -> LoginRequiredScreen(activity, AccountAccess.VOICE, go) { SettingsScreen(activity, go) }
         // 1.0.63 — 자체 얼굴 학습·인식 전용 화면
         Screen.FACE_ENROLL -> LoginRequiredScreen(activity, AccountAccess.FACE, go) { FaceEnrollScreen(activity, go) }
+        // 1.0.67 — 내 목소리 학습·실시간 테스트 전용 화면
+        Screen.VOICE_ENROLL -> LoginRequiredScreen(activity, AccountAccess.VOICE, go) { VoiceEnrollScreen(activity, go) }
         Screen.MEMORY -> LoginRequiredScreen(activity, AccountAccess.MEMORY, go) { MemoryScreen(activity) }
         Screen.HISTORY -> HistoryScreen(activity, go)
         Screen.TASKS -> TasksScreen(activity)

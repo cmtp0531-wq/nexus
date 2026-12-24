@@ -37,8 +37,10 @@ class Version166Test {
         // 로그인 계정이 있으면 절대 게스트 정리하지 않는다
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = true, legacyUnmigrated = true, lastAccountUid = null))
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = true, legacyUnmigrated = false, lastAccountUid = "uid-1"))
-        // 1.0.66 이전에서 업데이트한 기기(1회 마이그레이션 전) → 정리
-        assertTrue(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = null))
+        // 1.0.67 — 1.0.66 이전에서 업데이트한 기기(legacyUnmigrated)라도 로그인한 적이 없으면(lastAccountUid 없음)
+        //           로컬 API 키·설정을 절대 지우지 않는다 (업데이트 직후 설정 증발 버그 수리)
+        assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = null))
+        // 이전에 로그인했던 계정 흔적(lastAccountUid)이 있을 때만 정리한다
         assertTrue(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = "uid-1"))
         // 마이그레이션 후라도 이전에 로그인했던 계정 흔적이 남아 있으면 정리 (세션 만료 등)
         assertTrue(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = false, lastAccountUid = "uid-1"))
@@ -76,12 +78,12 @@ class Version166Test {
             assertTrue("게스트 격리 정리에서 $call 를 호출해야 한다", purgeBlock.contains(call))
         }
 
-        // 로그인/가입: 게스트·이전 계정 데이터를 비운 뒤 계정 데이터만 복원하고 첫 동기화를 기다린다
+        // 로그인/가입: 이전 계정 흔적이 있을 때만 정리하고, 로컬 키·설정은 안전하게 유지한다
         for (fn in listOf("suspend fun signIn(activity: Activity)", "suspend fun signUpWithEmail(", "suspend fun signInWithEmail(")) {
             val i = sync.indexOf(fn)
             assertTrue("$fn 존재", i > 0)
             val block = sync.substring(i, (i + 2600).coerceAtMost(sync.length))
-            assertTrue("$fn 는 purgeLocalAccountData() 를 호출", block.contains("purgeLocalAccountData()"))
+            assertTrue("$fn 는 prepareLocalForSignIn(acc) 로 로컬 데이터를 안전하게 정리", block.contains("prepareLocalForSignIn(acc)"))
             assertTrue("$fn 는 onSignedIn(acc) 를 호출", block.contains("onSignedIn(acc)"))
             assertTrue("$fn 는 awaitInitialSync() 를 호출", block.contains("awaitInitialSync()"))
             assertTrue("$fn 는 suppressAuthListener 로 중복 처리 방지", block.contains("suppressAuthListener = true"))
@@ -343,8 +345,8 @@ class Version166Test {
 
     @Test fun versionBumpedTo166() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=66"))
-        assertTrue(props.contains("versionName=1.0.66"))
+        assertTrue(props.contains("versionCode=67"))
+        assertTrue(props.contains("versionName=1.0.67"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.66"))
         assertTrue(readme.contains("## NOX 1.0.65"))

@@ -79,6 +79,7 @@ import com.nexus.agent.voice.SystemVoiceTuning
 import com.nexus.agent.voice.TypecastTuning
 import com.nexus.agent.voice.TypecastVoice
 import com.nexus.agent.voice.VoiceSpeakerGate
+import com.nexus.agent.voice.WakeDiag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -778,13 +779,25 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
         // 1.0.41 — 내 목소리 등록(3초) + 상시 마이크 대기(무음 절전모드)
         SectionCard(
             "상시 마이크 대기 (무음 절전모드)",
-            "조용할 땐 200ms 간격으로 음압(dB)만 확인해 배터리를 아끼고, 설정 데시벨 이상의 큰 소리가 나면 0.3초만 짧게 확인한 뒤 바로 호출어('헤이 녹스'·'녹스야'·'녹스')를 듣고 내 목소리일 때만 깨워 바로 답해요. 켜져 있는 동안 알림 바에 'NOX 상시 대기 중'이 표시됩니다."
+            "조용할 땐 200ms 간격으로 음압(dB)만 확인하며 최근 1.8초 PCM 을 링버퍼에 보관해요. 설정 데시벨 이상의 큰 소리가 나면 직전 0.5초 + 직후 1.0초의 연속 오디오에서 화자 유사도와 호출어 음향 시그니처(8구간×12밴드)를 대조해, 기준을 넘으면 음성인식 응답을 기다리지 않고 바로 깨워요(화면 꺼짐·백그라운드에서도 동작). 템플릿만으로 애매하거나 미등록이면 호출어('헤이 녹스'·'녹스야'·'녹스')를 듣고 내 목소리일 때만 깨워 바로 답해요. 켜져 있는 동안 알림 바에 'NOX 상시 대기 중'이 표시됩니다."
         ) {
             if (voiceProfile != null) {
                 Badge("내 목소리 등록됨 · 평균 피치 ${String.format(Locale.US, "%.0f", voiceProfile!!.avgPitchHz)}Hz", NexusColors.Green)
             } else {
                 Badge("내 목소리 미등록 — 누구 목소리든 큰 소리면 반응해요", NexusColors.Amber)
             }
+            // 1.0.67 — 전용 목소리 학습 화면(5단계 가이드 · 실시간 테스트) 진입 + 마지막 호출어 감지 진단
+            val lastWake by WakeDiag.last.collectAsState()
+            Spacer(Modifier.height(8.dp))
+            if (go != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { go(Screen.VOICE_ENROLL) }) { Text("목소리 학습 · 실시간 테스트 화면 열기") }
+                }
+            }
+            Text(
+                "호출어 감지 상태: " + WakeDiag.summary(lastWake),
+                fontSize = 11.5.sp, color = NexusColors.Dim, lineHeight = 16.sp, modifier = Modifier.padding(top = 6.dp),
+            )
             // 1.0.65 — 전화 통화·음성 메시지에 내 목소리만 전달
             Spacer(Modifier.height(6.dp))
             ToggleRow(
