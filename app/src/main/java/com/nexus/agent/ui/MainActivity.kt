@@ -66,6 +66,7 @@ import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.ChatItem
 import com.nexus.agent.agent.Role
 import com.nexus.agent.data.ChatSession
+import com.nexus.agent.face.FaceLockPolicy
 import com.nexus.agent.voice.AlwaysOnVoiceService
 import com.nexus.agent.voice.SpeechInput
 import com.nexus.agent.voice.SpeechTuning
@@ -77,6 +78,8 @@ enum class Screen(val title: String, val depth: Int) {
     MODELS("AI 엔진", 2),
     DEVICE("권한", 2),
     PREFS("음성·동작", 2),
+    // 1.0.63 — 자체 얼굴 학습·인식 전용 화면 (OS 생체인증과 별개)
+    FACE_ENROLL("내 얼굴 학습", 2),
     MEMORY("기억", 2),
     HISTORY("기록", 2),
     TASKS("작업 단계", 2),
@@ -121,6 +124,8 @@ class MainActivity : FragmentActivity() {
     /** 1.0.41 — 얼굴인식·생체인증 앱 잠금 상태와 안내 문구 */
     val locked = mutableStateOf(false)
     val lockNotice = mutableStateOf("")
+    /** 1.0.63 — 이번 잠금을 OS 생체인증 대신 자체 학습 얼굴 카메라로 풀지 여부 */
+    val customFaceLock = mutableStateOf(false)
     private var lockPrompting = false
     private var backgroundedAt = 0L
     /** 1.0.41 — 상시 마이크 대기가 깨운 경우 잠금 해제 뒤 바로 듣기 시작 */
@@ -205,9 +210,12 @@ class MainActivity : FragmentActivity() {
         app.router.prewarm()
         app.sync.onForeground()
         // 1.0.41 — 앱 시작·백그라운드 복귀 시 얼굴인식 잠금 오버레이 + 생체인증 프롬프트
+        // 1.0.63 — 자체 학습 얼굴인식 잠금이 켜져 있고 등록된 얼굴이 있으면 그 잠금을 우선 사용한다
         val bgMs = backgroundedAt.takeIf { it > 0L }?.let { System.currentTimeMillis() - it } ?: Long.MAX_VALUE
-        if (LockPolicy.shouldLockOnResume(app.settings.biometricLock, locked.value, bgMs)) lockApp()
-        else if (!app.settings.biometricLock && locked.value) locked.value = false
+        val customFaceActive = FaceLockPolicy.shouldUseCustomFace(app.settings.customFaceLockEnabled, app.faceProfile.hasProfile())
+        if (customFaceActive && LockPolicy.shouldLockOnResume(true, locked.value, bgMs)) lockApp()
+        else if (LockPolicy.shouldLockOnResume(app.settings.biometricLock, locked.value, bgMs)) lockApp()
+        else if (!customFaceActive && !app.settings.biometricLock && locked.value) { locked.value = false; customFaceLock.value = false }
         // 1.0.41 — 상시 마이크 대기 설정·마이크 권한에 맞춰 서비스를 유지/종료한다
         runCatching { AlwaysOnVoiceService.sync(this) }
         // 1.0.41 — 상시 대기가 깨운 앱이면(잠금이 풀린 상태) 바로 듣기 시작
@@ -269,14 +277,39 @@ class MainActivity : FragmentActivity() {
 
     /** 1.0.41 — 잠금 오버레이를 띄우고 생체인증 프롬프트를 요청한다 */
     fun lockApp() {
-        if (!app.settings.biometricLock) { locked.value = false; return }
+        val effective = FaceLockPolicy.lockOnResumeEnabled(
+            app.settings.biometricLock, app.settings.customFaceLockEnabled, app.faceProfile.hasProfile(),
+        )
+        if (!effective) { locked.value = false; customFaceLock.value = false; return }
         locked.value = true
+        // 1.0.63 — 자체 학습 얼굴인식 잠금이 활성(켜짐 + 등록된 얼굴 있음)이면 OS 생체인증 대신 카메라 잠금 화면을 띄운다
+        if (FaceLockPolicy.shouldUseCustomFace(app.settings.customFaceLockEnabled, app.faceProfile.hasProfile())) {
+            customFaceLock.value = true
+            lockNotice.value = ""
+            return
+        }
+        customFaceLock.value = false
         requestUnlock()
+    }
+
+    /** 1.0.63 — 자체 학습 얼굴인식으로 잠금이 풀렸을 때 */
+    fun onCustomFaceUnlocked() {
+        locked.value = false
+        customFaceLock.value = false
+        backgroundedAt = 0L
+        lockPrompting = false
+        lockNotice.value = ""
+        tryConsumeVoiceWake()
     }
 
     /** 1.0.41 — 얼굴인식·생체인증·기기 화면 잠금으로 잠금 해제 */
     fun requestUnlock() {
         if (lockPrompting) return
+        // 1.0.63 — 자체 학습 얼굴인식 잠금 중에는 카메라 잠금 화면이 직접 해제한다
+        if (FaceLockPolicy.shouldUseCustomFace(app.settings.customFaceLockEnabled, app.faceProfile.hasProfile()) && locked.value) {
+            customFaceLock.value = true
+            return
+        }
         if (!BiometricLock.canAuthenticate(this)) {
             // 기기에 화면 잠금이 전혀 없으면 해제할 수 없으므로 앱이 먹통이 되지 않게 안내만 하고 통과시킨다
             locked.value = false
@@ -575,13 +608,23 @@ fun NexusRoot(activity: MainActivity) {
             if (ArtifactSheet.goHomeSignal > 0) screen = Screen.HOME
         }
         // 1.0.41 — 얼굴인식·생체인증 잠금: 잠긴 동안 어떤 화면·뷰어 위에도 잠금 오버레이를 덮는다
+        // 1.0.63 — 자체 학습 얼굴 잠금이면 OS 생체인증 대신 카메라 얼굴인식 잠금 화면을 덮는다
         val locked by activity.locked
         if (locked) {
-            AppLockOverlay(
-                agentName = agentName,
-                notice = activity.lockNotice.value,
-                onUnlock = { activity.requestUnlock() },
-            )
+            if (activity.customFaceLock.value) {
+                CustomFaceLockOverlay(
+                    activity = activity,
+                    agentName = agentName,
+                    notice = activity.lockNotice.value,
+                    onUnlocked = { activity.onCustomFaceUnlocked() },
+                )
+            } else {
+                AppLockOverlay(
+                    agentName = agentName,
+                    notice = activity.lockNotice.value,
+                    onUnlock = { activity.requestUnlock() },
+                )
+            }
         }
     }
 }
@@ -593,7 +636,9 @@ private fun ScreenBody(activity: MainActivity, s: Screen, go: (Screen) -> Unit) 
         Screen.SETTINGS -> SettingsHub(activity, go)
         Screen.MODELS -> ModelsScreen(activity)
         Screen.DEVICE -> DeviceScreen(activity)
-        Screen.PREFS -> SettingsScreen(activity)
+        Screen.PREFS -> SettingsScreen(activity, go)
+        // 1.0.63 — 자체 얼굴 학습·인식 전용 화면
+        Screen.FACE_ENROLL -> FaceEnrollScreen(activity, go)
         Screen.MEMORY -> MemoryScreen(activity)
         Screen.HISTORY -> HistoryScreen(activity, go)
         Screen.TASKS -> TasksScreen(activity)

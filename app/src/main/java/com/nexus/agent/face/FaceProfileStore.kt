@@ -1,0 +1,61 @@
+package com.nexus.agent.face
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * 1.0.63 — 내 얼굴 프로필 저장소 (온디바이스 전용).
+ *  - `filesDir/face_profile.json` 에 숫자 특징 벡터만 저장한다. 얼굴 사진·카메라 영상 원본은 저장하지 않는다.
+ *  - 외부 서버로 보내는 코드가 없다.
+ */
+class FaceProfileStore(context: Context) {
+    private val ctx: Context = context.applicationContext
+    private val file: File get() = File(ctx.filesDir, "face_profile.json")
+
+    private val _profile = MutableStateFlow<FaceProfile?>(null)
+    val profile: StateFlow<FaceProfile?> = _profile
+
+    private val _lastError = MutableStateFlow("")
+    val lastError: StateFlow<String> = _lastError
+
+    init {
+        _profile.value = load()
+    }
+
+    fun hasProfile(): Boolean = _profile.value?.samples?.isNotEmpty() == true
+
+    fun sampleCount(): Int = _profile.value?.samples?.size ?: 0
+
+    fun load(): FaceProfile? = runCatching {
+        if (file.exists()) FaceProfile.fromJson(JSONObject(file.readText())) else null
+    }.getOrNull()
+
+    fun save(p: FaceProfile) {
+        runCatching { file.writeText(p.toJson().toString()) }
+        _profile.value = p
+    }
+
+    /** 5컷 등 여러 샘플을 한 번에 학습·저장한다 (최대 MAX_SAMPLES 컷) */
+    fun enroll(samples: List<FaceSample>, now: Long = System.currentTimeMillis()): Boolean {
+        val valid = samples.filter { it.patch.size == FaceProfileCalc.PATCH_SIZE }
+        if (valid.isEmpty()) {
+            _lastError.value = "학습할 얼굴 샘플이 없어요. 얼굴이 잘 보이게 다시 촬영해 주세요."
+            return false
+        }
+        save(FaceProfile(samples = valid.take(FaceProfileCalc.MAX_SAMPLES), enrolledAt = now))
+        _lastError.value = ""
+        return true
+    }
+
+    fun clear() {
+        runCatching { if (file.exists()) file.delete() }
+        _profile.value = null
+        _lastError.value = ""
+    }
+
+    fun match(sample: FaceSample?, sensitivity: FaceSensitivity): FaceMatch =
+        FaceProfileCalc.match(_profile.value, sample, sensitivity)
+}

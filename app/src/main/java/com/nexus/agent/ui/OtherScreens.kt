@@ -71,6 +71,7 @@ import com.nexus.agent.data.MemoryStore
 import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.data.Settings as AgentSettings
 import com.nexus.agent.data.StepLog
+import com.nexus.agent.face.FaceSensitivity
 import com.nexus.agent.voice.AlwaysOnVoiceService
 import com.nexus.agent.voice.FishTuning
 import com.nexus.agent.voice.FishVoice
@@ -374,7 +375,7 @@ fun HistoryScreen(activity: MainActivity, go: (Screen) -> Unit) {
  *  - 키 보유·가린 값(Keystore 복호화)은 keyVer 가 바뀔 때만 다시 읽는다.
  */
 @Composable
-fun SettingsScreen(activity: MainActivity) {
+fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     val app = activity.app
     val ver by app.settings.version.collectAsState()
     val keyVer by app.secure.version.collectAsState()
@@ -421,6 +422,11 @@ fun SettingsScreen(activity: MainActivity) {
     var ttsVoiceSaved by remember { mutableStateOf(false) }
     var bioDraft by remember { mutableStateOf(s.biometricLock) }
     var bioSaved by remember { mutableStateOf(false) }
+    // 1.0.63 — 자체 얼굴 학습·인식(OS 생체인증과 별개) 상태
+    val faceProfile by app.faceProfile.profile.collectAsState()
+    var faceLockDraft by remember { mutableStateOf(s.customFaceLockEnabled) }
+    var faceSensDraft by remember { mutableStateOf(s.faceSensitivity) }
+    var faceSaved by remember { mutableStateOf(false) }
     val voiceProfile by app.voiceProfile.profile.collectAsState()
     val enrolling by app.voiceProfile.enrolling.collectAsState()
     val enrollProgress by app.voiceProfile.progress.collectAsState()
@@ -441,6 +447,7 @@ fun SettingsScreen(activity: MainActivity) {
     var alwaysSaved by remember { mutableStateOf(false) }
     LaunchedEffect(ttsVoiceSaved) { if (ttsVoiceSaved) { delay(2400); ttsVoiceSaved = false } }
     LaunchedEffect(bioSaved) { if (bioSaved) { delay(2400); bioSaved = false } }
+    LaunchedEffect(faceSaved) { if (faceSaved) { delay(2400); faceSaved = false } }
     LaunchedEffect(alwaysSaved) { if (alwaysSaved) { delay(2400); alwaysSaved = false } }
     // 기기 TTS 를 미리 깨워 설치된 한국어 음성 목록을 불러온다
     LaunchedEffect(Unit) { runCatching { app.speaker.primeSystemTts() } }
@@ -718,6 +725,51 @@ fun SettingsScreen(activity: MainActivity) {
             }
             Text(
                 "지금 설정: ${if (s.biometricLock) "켜짐 — 앱을 다시 열 때 얼굴인식으로 잠금 해제" else "꺼짐"}",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        // 1.0.63 — 자체 얼굴 학습·인식 (OS 생체인증 잠금과 완전히 별개)
+        SectionCard(
+            "자체 얼굴인식 · 내 얼굴 학습",
+            "NOX 가 내 얼굴을 직접 5컷 학습해 타인과 구분합니다. OS 생체인증(BiometricPrompt)과 별개로 동작하고, 카메라 영상 원본은 저장·전송하지 않고 숫자 특징만 기기에 저장해요."
+        ) {
+            if (faceProfile != null) {
+                Badge("등록됨 · ${faceProfile!!.sampleCount}컷", NexusColors.Green)
+            } else {
+                Badge("미등록 — 내 얼굴 학습 필요", NexusColors.Amber)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FaceSensitivity.entries.forEach { opt ->
+                    FilterChip(
+                        selected = FaceSensitivity.fromId(faceSensDraft) == opt,
+                        onClick = { faceSensDraft = opt.id },
+                        label = { Text("${opt.label} ${opt.thresholdPercent}%") },
+                    )
+                }
+            }
+            ToggleRow(
+                "자체 얼굴인식 잠금 사용",
+                "켜져 있고 학습된 얼굴이 있을 때만 앱을 다시 열 때 자체 얼굴 카메라로 잠금을 풀어요. 등록된 얼굴이 없으면 잠기지 않습니다",
+                faceLockDraft,
+            ) { faceLockDraft = it }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    s.faceSensitivity = faceSensDraft
+                    s.customFaceLockEnabled = faceLockDraft
+                    faceSaved = true
+                    activity.toast("저장됐어요")
+                }) { Text("저장") }
+                if (go != null) {
+                    OutlinedButton(onClick = { go(Screen.FACE_ENROLL) }) { Text("내 얼굴 학습 화면 열기") }
+                }
+                if (faceSaved) Badge("저장됐어요", NexusColors.Green)
+            }
+            Text(
+                "지금 설정: " + (if (s.customFaceLockEnabled) {
+                    if (faceProfile != null) "켜짐 — 자체 학습 얼굴로 잠금 해제" else "켜짐이지만 미등록이라 잠기지 않음"
+                } else "꺼짐") + " · 감도 ${FaceSensitivity.fromId(s.faceSensitivity).label}(${FaceSensitivity.fromId(s.faceSensitivity).thresholdPercent}%)",
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }

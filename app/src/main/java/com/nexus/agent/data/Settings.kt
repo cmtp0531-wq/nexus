@@ -449,6 +449,19 @@ class Settings(context: Context) {
         get() = p.getBoolean("biometric_lock", false)
         set(v) { p.edit().putBoolean("biometric_lock", v).apply(); bump() }
 
+    /**
+     * 1.0.63 — 자체 학습 얼굴인식 앱 잠금 (OS BiometricPrompt 와 별개).
+     * 켜져 있고 학습된 얼굴 프로필(face_profile.json)이 있을 때만 잠근다.
+     */
+    var customFaceLockEnabled: Boolean
+        get() = p.getBoolean("custom_face_lock", false)
+        set(v) { p.edit().putBoolean("custom_face_lock", v).apply(); bump() }
+
+    /** 1.0.63 — 자체 얼굴인식 감도: strict(엄격) | normal(보통) | loose(여유) */
+    var faceSensitivity: String
+        get() = com.nexus.agent.face.FaceSensitivity.validId(p.getString("face_sensitivity", "normal"))
+        set(v) { p.edit().putString("face_sensitivity", com.nexus.agent.face.FaceSensitivity.validId(v)).apply(); bump() }
+
     // ───────── 1.0.42: 다운로드형 오프라인 한국어 신경망 TTS (Supertonic-3 · 남/여 10인) ─────────
 
     /** 1.0.42 — 오프라인 한국어 신경망 TTS(Supertonic-3) 사용. 모델 다운로드가 끝나면 자동으로 켜진다 */

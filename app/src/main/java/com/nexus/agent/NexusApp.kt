@@ -31,6 +31,7 @@ import com.nexus.agent.data.VaultStore
 import com.nexus.agent.device.NoxNotificationListener
 import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.sync.FirebaseSync
+import com.nexus.agent.face.FaceProfileStore
 import com.nexus.agent.voice.Speaker
 import com.nexus.agent.voice.VoiceProfileStore
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -160,6 +161,8 @@ class NexusApp : Application() {
     lateinit var speaker: Speaker; private set
     /** 1.0.41 — 내 목소리 특징 프로필 (3초 녹음 등록 · 상시 대기 화자 분석) */
     lateinit var voiceProfile: VoiceProfileStore; private set
+    /** 1.0.63 — 내 얼굴 학습 프로필 (5컷 온디바이스 학습 · 자체 얼굴인식 잠금) */
+    lateinit var faceProfile: FaceProfileStore; private set
     lateinit var agent: AgentEngine; private set
     lateinit var sync: FirebaseSync; private set
 
@@ -238,6 +241,7 @@ class NexusApp : Application() {
             runCatching { speaker.warmUpNeuralTts() }
         }
         voiceProfile = VoiceProfileStore(this)
+        faceProfile = FaceProfileStore(this)
         library = LibraryStore(this)
         projects = ProjectStore(this)
         schedules = ScheduleStore(this)

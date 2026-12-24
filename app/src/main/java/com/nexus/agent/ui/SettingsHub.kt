@@ -73,6 +73,11 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     val ver by app.settings.version.collectAsState()
     val keyVer by app.secure.version.collectAsState()
     val vaultVer by app.vault.version.collectAsState()
+    // 1.0.63 — 자체 얼굴 학습·인식 상태
+    val faceProfile by app.faceProfile.profile.collectAsState()
+    val faceLockOn = remember(ver) { app.settings.customFaceLockEnabled }
+    val faceSummary = (if (faceProfile != null) "등록됨 ${faceProfile!!.sampleCount}컷" else "미등록") +
+        if (faceLockOn && faceProfile != null) " · 잠금 켜짐" else if (faceLockOn) " · 잠금 대기(학습 필요)" else " · 잠금 꺼짐"
     val memory by app.memory.items.collectAsState()
     val history by app.history.items.collectAsState()
     val account by app.sync.account.collectAsState()
@@ -743,6 +748,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             // ── 나머지 설정 바로가기 ──
             Spacer(Modifier.height(4.dp))
             GroupBox {
+                GroupRow(Glyph.PIN, if (faceLockOn && faceProfile != null) NexusColors.Green else NexusColors.Amber, "자체 얼굴인식 · 내 얼굴 학습", faceSummary) { go(Screen.FACE_ENROLL) }
                 GroupRow(Glyph.WAVE, NexusColors.Amber, "에이전트 이름·성격·음성", "${app.settings.agentNameOr()} · ${app.settings.personalityLabel()}") { go(Screen.PREFS) }
                 GroupRow(Glyph.SPARKLE, NexusColors.Accent, "AI 엔진", engine) { go(Screen.MODELS) }
                 GroupRow(Glyph.DOWNLOAD, NexusColors.Cyan, "로컬 AI (온디바이스 · PC)", localSummary) { go(Screen.MODELS) }
