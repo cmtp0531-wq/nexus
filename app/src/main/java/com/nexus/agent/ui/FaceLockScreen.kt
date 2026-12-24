@@ -33,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +65,10 @@ import kotlinx.coroutines.delay
  *  - 학습된 프로필이 없으면 잠그지 않고 바로 통과(안전 방어).
  *  - 카메라 권한이 없거나 카메라를 못 열면 기기 생체인증·화면 잠금으로 대신 열 수 있고,
  *    둘 다 불가능할 때만 두 번 눌러 확인하는 긴급 잠금 해제를 제공해 잠금 먹통을 막는다.
+ * 1.0.68 — 일치 판정 뒤 250ms 성공 체크 유지 중 카메라 프레임이 바뀌어(match.matched=false · profile 갱신)
+ *          LaunchedEffect 가 취소되면 unlockedSent=true 인 채 onUnlocked() 가 영영 불리지 않던 문제를 고쳤다.
+ *          이제 일치 시에는 unlockedSent 만 세우고, 별도 LaunchedEffect(unlockedSent) 가 250ms 뒤
+ *          반드시 rememberUpdatedState(onUnlocked) 를 호출한다.
  */
 @Composable
 fun CustomFaceLockOverlay(
@@ -85,6 +90,7 @@ fun CustomFaceLockOverlay(
     var sampleSeen by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf("") }
     var unlockedSent by remember { mutableStateOf(false) }
+    val currentOnUnlocked by rememberUpdatedState(onUnlocked)
     var bioPrompting by remember { mutableStateOf(false) }
     var bioError by remember { mutableStateOf("") }
     var emergencyArmed by remember { mutableStateOf(false) }
@@ -100,15 +106,21 @@ fun CustomFaceLockOverlay(
     LaunchedEffect(profile) {
         if (FaceIdScan.shouldBypassWithoutProfile(profile != null, unlockedSent)) {
             unlockedSent = true
-            onUnlocked()
+            currentOnUnlocked()
         }
     }
-    // 일치 → 초록 체크(Face ID 성공 표시)를 약 250ms 보여 준 뒤 잠금 해제
+    // 1.0.68 — 일치 판정만 기록한다. 이 효과는 match.matched·profile 이 바뀔 때마다 재시작되지만
+    // 아래 LaunchedEffect(unlockedSent) 는 unlockedSent 가 true 로 유지되는 한 취소되지 않는다.
     LaunchedEffect(match.matched, profile) {
         if (FaceIdScan.shouldUnlock(profile != null, match.matched, unlockedSent)) {
             unlockedSent = true
+        }
+    }
+    // 일치 → 초록 체크(Face ID 성공 표시)를 약 250ms 보여 준 뒤 반드시 잠금 해제
+    LaunchedEffect(unlockedSent) {
+        if (unlockedSent) {
             delay(FaceIdScan.SUCCESS_HOLD_MS)
-            onUnlocked()
+            currentOnUnlocked()
         }
     }
 
@@ -132,7 +144,8 @@ fun CustomFaceLockOverlay(
         contentAlignment = Alignment.Center,
     ) {
         // 1.0.64 — 카메라 프리뷰 숨김 모드: 화면에 영상 없이 ImageAnalysis만 조용히 돌린다
-        if (granted && profile != null) {
+        // 1.0.68 — 잠금 해제 확정(unlockedSent) 뒤에는 카메라 분석을 바로 멈춘다
+        if (granted && profile != null && !unlockedSent) {
             FaceCameraPreview(
                 showPreview = false,
                 onSample = { s ->

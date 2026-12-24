@@ -7,6 +7,18 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.68 — 얼굴인식 성공 후 잠금이 안 풀리던 문제 수리(성공 체크 250ms 유지 중 프레임 변화로 해제 코루틴이 취소되던 버그)
+
+- **증상**: 사용자 제보 **"지금 얼굴인식 하고도 안열릴때가 이씅ㅁ"** — 얼굴이 일치해 초록 체크("잠금 해제")까지 떴는데도 잠금 화면이 그대로 남는 경우가 있었다.
+- **원인 (`ui/FaceLockScreen.kt` `CustomFaceLockOverlay`)**: 일치 판정 효과 `LaunchedEffect(match.matched, profile)` 안에서 `unlockedSent = true` 를 세운 뒤 `delay(FaceIdScan.SUCCESS_HOLD_MS)`(250ms)로 들어갔는데, 이 250ms 사이 `FaceCameraSession` 이 약 110ms 마다 새 프레임을 분석해 `match.matched` 가 고개 흔들림 등으로 `false` 가 되거나 `profile` 이 갱신되면 Compose 가 그 `LaunchedEffect` 를 취소해 `onUnlocked()` 가 영영 불리지 않았다. 게다가 `unlockedSent` 는 이미 `true` 라 이후 다시 일치해도 `FaceIdScan.shouldUnlock(...)` 이 `false` 를 반환해 초록 체크 상태로 멈춰 버렸다.
+- **수리**:
+  - `val currentOnUnlocked by rememberUpdatedState(onUnlocked)` 를 두어 항상 최신 콜백을 부른다.
+  - `LaunchedEffect(match.matched, profile)` 는 이제 `FaceIdScan.shouldUnlock(profile != null, match.matched, unlockedSent)` 일 때 **`unlockedSent = true` 만** 세운다. `delay` · `onUnlocked()` 는 이 효과에서 완전히 빠졌다.
+  - 별도 **`LaunchedEffect(unlockedSent)`** 를 추가해 `unlockedSent` 가 `true` 가 되면 `delay(FaceIdScan.SUCCESS_HOLD_MS)` 뒤 `currentOnUnlocked()` 를 호출한다. 키가 `unlockedSent` 하나뿐이라 이후 카메라 프레임이나 `profile` 이 바뀌어도 이 코루틴은 취소되지 않고 250ms 뒤 반드시 잠금이 해제된다.
+  - 등록된 얼굴이 없는 우회 분기(`shouldBypassWithoutProfile`)도 `currentOnUnlocked()` 를 호출하도록 맞췄다.
+  - 잠금 해제가 확정(`unlockedSent == true`)되면 카메라 바인딩 조건 **`if (granted && profile != null && !unlockedSent)`** 으로 분석을 바로 멈춰 성공 체크 중 불필요한 카메라·ML Kit 사용을 줄인다.
+- **테스트**: `Version168Test.kt` 추가 — `LaunchedEffect(unlockedSent)` 분리, `rememberUpdatedState(onUnlocked)` 사용, 일치 효과 안에 `delay`·`onUnlocked` 직접 호출이 없음, 우회 분기의 `currentOnUnlocked()` 호출, 카메라 중단 조건(`!unlockedSent`), 일치→프레임 흔들림 시나리오에서 1.0.67 방식은 해제 0회·1.0.68 방식은 1회 호출됨을 검증, 버전 68 검증. 기존 버전 단언 테스트는 68로 갱신.
+
 ## NOX 1.0.67 — 목소리 학습·깨우기 전면 개편(5단계 가이드 학습 · 12밴드·호출어 템플릿 · 상시 링버퍼 즉시 깨우기) · 업데이트 시 로컬 API 키·설정 증발 버그 수리
 
 - **업데이트 시 로컬 API 키·설정 강제 삭제 방지 (`data/CloudLogic.kt` `GuestIsolation` · `sync/FirebaseSync.kt`)**: 1.0.66 은 1.0.65 이하에서 올라온 기기(`legacyUnmigrated`)면 앱 시작 시 무조건 `purgeLocalAccountData()` 를 돌려, 로그인한 적 없는 사용자의 로컬 API 키·모든 설정을 날렸다. 이제 `GuestIsolation.shouldPurgeOnStart(hasAuthUser, legacyUnmigrated, lastAccountUid)` 는 **`legacyUnmigrated` 만으로는 절대 지우지 않고**, 이전에 로그인했던 계정 흔적(`last_account_uid`)이 남아 있는데 현재 로그아웃된 상태일 때만 정리한다. 아직 로그인해 본 적 없는 사용자는 업데이트해도 기존 로컬 API 키·설정을 그대로 보존하고(UI만 로그인 전 화면 유지), `signOut()` · 세션 만료 · 계정 전환 시에만 정리한다.
