@@ -3328,10 +3328,10 @@ class AgentEngine(private val app: NexusApp) {
         const val SCREEN_STICKY_FAST_MS = 1_800L
         /** 1.0.54 — 계획의 라벨 타겟이 화면에 나타날 때까지 짧게 기다리는 최대 시간 */
         const val PLAN_LABEL_WAIT_MS = 2_000L
-        /** 1.0.54 — 화면 조작 묶음 중간 idle 대기 상한 (350ms → 220ms) */
-        const val SCREEN_MID_IDLE_MAX_MS = 220L
-        /** 1.0.54 — 화면 조작 스텝 뒤 idle 대기 상한 (900ms → 450ms) */
-        const val SCREEN_STEP_IDLE_MAX_MS = 450L
+        /** 1.0.62 — 화면 조작 묶음 중간 idle 대기 상한 (220ms → 120ms, Freefall 스타일) */
+        const val SCREEN_MID_IDLE_MAX_MS = 120L
+        /** 1.0.62 — 화면 조작 스텝 뒤 idle 대기 상한 (450ms → 250ms, Freefall 스타일) */
+        const val SCREEN_STEP_IDLE_MAX_MS = 250L
         /** 경량 Set-of-Mark 캡처 최대 변 (1280 → 960) */
         const val FAST_SHOT_MAX_DIM = 960
         /** 경량 캡처 JPEG 품질 (70 → 55) */
@@ -3342,8 +3342,8 @@ class AgentEngine(private val app: NexusApp) {
         const val SCREEN_SWITCH_WAIT_MAX_MS = 350L
         /** 화면 전환 폴링 간격 (120ms → 60ms) */
         const val SCREEN_SWITCH_WAIT_STEP_MS = 60L
-        /** 배치 실행 뒤 idle 대기 (120ms → 50ms) */
-        const val SCREEN_IDLE_WAIT_MS = 50L
+        /** 1.0.62 — 배치 실행 뒤 idle 대기 (50ms → 30ms) */
+        const val SCREEN_IDLE_WAIT_MS = 30L
         /** 연속 동작(MAX_BATCH) 사이 대기 상한 (settleMs 200ms → 80ms) */
         const val FAST_BATCH_SETTLE_MAX_MS = 80L
         /** 1.0.52 — "10번 눌러" 처럼 같은 곳을 이어 누를 때의 간격 */
@@ -3685,6 +3685,8 @@ class AgentEngine(private val app: NexusApp) {
                     val shotLock = Mutex()
                     var shot: String? = null
                     var shotTried = false
+                    // 1.0.62 — 이번 스텝에서 직전 화면 캡처가 실제로 있었는지 (픽셀 변화 보조 비교용)
+                    var shotTaken = false
                     // 1.0.36 — 반복 흐름 로컬 액션 캐시: 같은 화면(목표 핵심어 + 패키지명 + signature)이면 모델 호출 0회로 즉시 재실행
                     val cacheKey = if (snap != null && !snap.ownAppInFront) ActionRouteCache.key(goal, snap.packageName, snap.signature.toString()) else null
                     val cachedRoute = cacheKey?.let { app.actionCache.get(it) }
@@ -3728,6 +3730,7 @@ class AgentEngine(private val app: NexusApp) {
                                 shotTried = true
                                 // 1.0.36 — Set-of-Mark 경량 캡처 (960px · 품질 55) — 인코딩·업로드·비전 추론 시간 단축
                                 shot = svc?.screenshotJpegB64(FAST_SHOT_MAX_DIM, FAST_SHOT_QUALITY, snap?.elements.orEmpty())
+                                if (shot != null) shotTaken = true
                             }
                             shot
                         } else null
@@ -3750,6 +3753,8 @@ class AgentEngine(private val app: NexusApp) {
                     replyMs = reply.ms
                     set { it.copy(activeModel = reply.item.modelId) }
                     }
+                    // 1.0.62 — 이번 스텝에서 캡처한 직전 화면의 16×16 픽셀 그리드 (트리 무변화 때 보조 비교용)
+                    val beforePixelGrid = if (shotTaken) svc?.lastShotGridCopy() else null
 
                     // 3) 응답 해석 — 1.0.54 선계획(plan) 우선, 기존 단일 {"action":...} · 묶음 {"actions":[...]} 도 호환
                     if (!fromPlan) {
@@ -3909,8 +3914,9 @@ class AgentEngine(private val app: NexusApp) {
                             val minWait = if (fastSwitch) minOf(app.settings.settleMs.toLong(), 120L) else minOf(app.settings.settleMs.toLong(), FAST_BATCH_SETTLE_MAX_MS)
                             // 1.0.52 — 묶음 중간에는 짧게만 기다린다 (영상·광고처럼 계속 바뀌는 화면에서 1.5초씩 묶이지 않게)
                             // 1.0.54 — 스텝당 고정 대기 절반 수준으로 단축 (묶음 중간 350ms→220ms · 스텝 뒤 900ms→450ms)
-                            if (!fastSwitch && i < actions.lastIndex) svc.awaitIdle(minWait, quietMs = 70, maxMs = SCREEN_MID_IDLE_MAX_MS)
-                            else svc.awaitIdle(minWait, quietMs = 110, maxMs = SCREEN_STEP_IDLE_MAX_MS)
+                            // 1.0.62 — quietMs 도 40/60ms 로 단축해 반응이 끝난 화면에서 바로 다음 동작으로 넘어간다
+                            if (!fastSwitch && i < actions.lastIndex) svc.awaitIdle(minWait, quietMs = 40, maxMs = SCREEN_MID_IDLE_MAX_MS)
+                            else svc.awaitIdle(minWait, quietMs = 60, maxMs = SCREEN_STEP_IDLE_MAX_MS)
                             after = runCatching { svc.snapshot() }.getOrNull()
                             if (fastSwitch && after != null && curSnap != null &&
                                 after.packageName == curSnap.packageName && after.signature == curSnap.signature) {
@@ -3998,10 +4004,20 @@ class AgentEngine(private val app: NexusApp) {
 
                         // 1.0.54 — 선계획 실행 판정: 성공하면 다음 계획 단계를 AI 재호출 없이 이어서, 실패·미발견·반복 무변화면 AI 재계획
                         if (fromPlan) {
-                            val noChange = result.uiAction && after != null && curSnap != null && after.signature == curSnap.signature
+                            var noChange = result.uiAction && after != null && curSnap != null && after.signature == curSnap.signature
+                            // 1.0.62 — UI 트리 signature 는 그대로여도 직전 캡처와 지금 화면의 픽셀이 유의미하게 다르면
+                            //          (웹뷰·캔버스·영상·애니메이션) 화면이 바뀐 것으로 인정해 다음 단계로 진행한다
+                            if (noChange && result.ok && beforePixelGrid != null && svc != null) {
+                                val afterGrid = runCatching { svc.thumbnailGrid() }.getOrNull()
+                                if (afterGrid != null && PixelChange.changed(beforePixelGrid, afterGrid)) {
+                                    noChange = false
+                                    obs += " (트리 동일 · 픽셀 변화 감지)"
+                                }
+                            }
                             if (noChange) planNoChange++ else if (result.uiAction) planNoChange = 0
                             val outcome = PlanFirst.StepOutcome(result.ok, result.targetMissing, noChange, result.uiAction)
-                            val verdict = PlanFirst.verdict(outcome, planNoChange, pendingPlan.size > 1)
+                            val nextPlanAction = pendingPlan.elementAtOrNull(1)
+                            val verdict = PlanFirst.verdict(outcome, planNoChange, pendingPlan.size > 1, action, nextPlanAction)
                             when (verdict) {
                                 PlanFirst.Verdict.CONTINUE -> {
                                     pendingPlan.removeFirst()
@@ -4028,7 +4044,8 @@ class AgentEngine(private val app: NexusApp) {
                                 PlanFirst.Verdict.REPLAN -> {
                                     val why = if (!result.ok) obs.take(120) else "화면 변화 없음이 ${planNoChange}번 이어짐"
                                     warnings.clear()
-                                    warnings += PlanFirst.replanNote(planDone + 1, planTotal, action, why, pendingPlan.drop(1))
+                                    // 1.0.62 — 실행은 성공했는데 트리가 그대로일 수 있음을 알려 같은 버튼 무한 재클릭을 막는다
+                                    warnings += PlanFirst.replanNote(planDone + 1, planTotal, action, why, pendingPlan.drop(1), actionSucceeded = result.ok)
                                     pendingPlan.clear()
                                     planNoChange = 0
                                     replanning = true
@@ -4629,6 +4646,13 @@ class AgentEngine(private val app: NexusApp) {
                             targetMissing = label.isNotBlank(),
                         )
                     gate(el.text)?.let { return it }
+                    // 1.0.62 — Freefall 스타일 클릭 통과 오버레이: 누르는 위치를 원/박스 + 짧은 라벨로 잠깐 표시
+                    svc!!.showTapIndicator(
+                        el.bounds.exactCenterX(), el.bounds.exactCenterY(),
+                        el.text.ifBlank { el.role }.take(15),
+                        if (a.name == "click") "click" else "long_click",
+                        el.bounds,
+                    )
                     val ok = if (a.name == "click") clickNode(svc!!, el) else {
                         el.node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) ||
                             svc!!.longPress(el.bounds.exactCenterX(), el.bounds.exactCenterY())
@@ -4677,6 +4701,11 @@ class AgentEngine(private val app: NexusApp) {
                     needSvc()?.let { return it }
                     val dir = strArg("direction", "dir").ifBlank { "down" }.lowercase()
                     val el = elementAt(snap, intArg("id", "index"))
+                    // 1.0.62 — 스크롤 위치도 클릭 통과 오버레이로 잠깐 표시
+                    val scrollBounds = el?.bounds ?: snap?.elements?.filter { it.scrollable }?.maxByOrNull { it.bounds.width() * it.bounds.height() }?.bounds
+                    val (sw, sh) = svc!!.screenSize()
+                    val arrow = when (dir) { "up" -> "↑"; "left" -> "←"; "right" -> "→"; else -> "↓" }
+                    svc.showTapIndicator(scrollBounds?.exactCenterX() ?: (sw / 2f), scrollBounds?.exactCenterY() ?: (sh / 2f), "스크롤 $arrow", "scroll", scrollBounds)
                     val ok = scroll(svc!!, el, snap, dir)
                     ExecResult(ok, if (ok) "$dir 방향으로 스크롤" else "스크롤 실패", uiAction = true)
                 }

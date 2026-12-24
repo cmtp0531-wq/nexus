@@ -7,6 +7,15 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.62 — Freefall 스타일 빠른 클릭(50ms) · 클릭 통과 투명 오버레이 · 화면 무변화 시 다른 동작 계속 진행 · 16×16 픽셀 변화 보조 감지
+
+- **빠른 클릭 · 스텝 간 대기 단축 (`agent/NexusAccessibilityService.kt` `TAP_DURATION_MS`/`LONG_PRESS_DURATION_MS` · `agent/AgentEngine.kt`)**: 일반 탭 제스처 기본 길이를 `TAP_DURATION_MS = 50L` 로 두고(`GestureDescription.StrokeDescription` 50ms), 길게 누르기는 `LONG_PRESS_DURATION_MS = 800L` 로 명시했다. `smartType` 포커스 정착 대기 180/120ms → 100/80ms, 화면 조작 스텝 대기 `SCREEN_MID_IDLE_MAX_MS` 220 → **120ms**, `SCREEN_STEP_IDLE_MAX_MS` 450 → **250ms**, `SCREEN_IDLE_WAIT_MS` 50 → **30ms**, `awaitIdle` quietMs 70/110 → **40/60ms** 로 줄여 반응이 끝난 화면에서 바로 다음 동작으로 넘어간다.
+- **클릭 통과 투명 오버레이 (`agent/TapIndicatorOverlay.kt` 신규 · `NexusAccessibilityService.showTapIndicator` · `AgentEngine` click/long_click/scroll · `smartType` type)**: `Settings.canDrawOverlays(context)` 가 허용된 경우에만 `TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN` 창을 띄워 실제로 누르는 위치를 원(가운데 점)과 입력창·스크롤 영역 박스, 짧은 라벨(예: 버튼 글자·`스크롤 ↓`·`입력`)로 **500ms** 보여 주고 스스로 제거한다. `FLAG_NOT_TOUCHABLE` 이라 접근성 터치나 사용자 터치를 절대 가로채지 않으며, 화면 캡처 직전과 서비스 종료 시 즉시 detach 해 접근성 노드·캡처를 방해하지 않는다.
+- **화면 무변화 시 다른 동작이면 계속 진행 (`agent/PlanFirst.kt` `verdict`/`stepIdentity`/`isDifferentStep` · `AgentEngine` 계획 실행부)**: UI 트리 `signature` 가 그대로여도 `result.ok == true` 이고 다음 계획 단계가 직전 단계와 **다른 타겟(라벨·id) 또는 다른 동작**(click → type, scroll 방향, key, wait, open_app 등)이면 `NO_CHANGE_REPLAN(2)` 으로 끊지 않고 `CONTINUE` 로 이어서 실행한다. 같은 타겟·같은 동작을 제자리에서 반복하면서 무변화가 이어질 때만 `REPLAN` 한다.
+- **16×16 픽셀 변화 보조 감지 (`agent/PixelChange.kt` 신규 · `NexusAccessibilityService.lastShotGrid`/`thumbnailGrid`/`gridOf`)**: 이번 스텝에서 직전 화면 캡처(`screenshotJpegB64`, Set-of-Mark 그리기 전 원본)가 있었으면 그 이미지를 16×16 셀 평균 RGB 그리드로 요약해 두고, `after.signature == curSnap.signature` 로 무변화가 의심될 때만 현재 화면을 `thumbnailGrid()` 로 가볍게 찍어 비교한다. 바뀐 셀 비율(`CELL_DELTA=18`, `CHANGED_CELL_RATIO=0.04`) 또는 전체 평균 차이(`MEAN_DELTA=6.0`)가 임계값 이상이면 웹뷰·캔버스·영상처럼 트리가 그대로인 화면도 `noChange = false` 로 인정해 `(트리 동일 · 픽셀 변화 감지)` 를 남긴다.
+- **재계획 문맥 보강 (`PlanFirst.replanNote(..., actionSucceeded = true)`)**: 불가피하게 `REPLAN` 으로 넘어갈 때 "직전 동작 실행은 성공했으나 화면 트리가 그대로일 수 있음 — 같은 버튼·같은 좌표를 다시 누르지 말고 화면을 다시 확인하라"를 경고에 넣어 AI 가 같은 버튼을 무한 재클릭하지 않게 했다.
+- **테스트**: `Version162Test.kt` 추가 — `PlanFirst.verdict` 의 다른 단계 CONTINUE·같은 단계 반복 REPLAN·단계 동일성 판정·재계획 문구 보강, `PixelChange` 그리드 평균·노이즈 무시·부분/전체 변화 감지, 50ms 탭·대기 상수와 소스 연결, `TapIndicatorOverlay` 의 `TYPE_APPLICATION_OVERLAY`·`FLAG_NOT_TOUCHABLE`·500ms 자동 제거·`canDrawOverlays` 가드, 버전 62 검증.
+
 ## NOX 1.0.61 — 혼종 괄호 TTS 태그 차단 · 인간 대화 심리학(시간선·상태 전이·내부 라벨 금지) · 현재 시각 주입 · 선톡 모델 안정화 · 실패 메시지 ID 기반 삭제·재전송
 
 - **혼종 괄호 TTS 태그 완전 차단 (`voice/Speaker.kt` `VoiceTuning` · `agent/StreamText.kt` `tail`)**: 여는 괄호와 닫는 괄호를 섞어 쓴 `[tts_script>아니 방금 전엔 … </tts_script>` 같은 변형까지 `TTS_OPEN_BR`/`TTS_CLOSE_BR` 공유 괄호 묶음으로 `TTS_SCRIPT_BLOCK`·`TTS_SCRIPT_OPEN`·`TTS_SCRIPT_CLOSE` 가 모두 인식해 화면에서 100% 제거한다. `StreamText.tail` 도 `BR_OPEN`/`BR_CLOSE` 로 `[tts_script>`·`<tts_script]`·`【tts_script>`·`(tts_script]`·`{tts_script>` 같은 스트리밍 중 혼종 꼬리를 한 글자도 남기지 않는다.

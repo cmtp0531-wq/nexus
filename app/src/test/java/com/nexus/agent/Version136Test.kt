@@ -622,7 +622,7 @@ class Version136Test {
         assertEquals(1024, AgentEngine.FAST_ACTION_MAX_TOKENS)
         assertEquals(350L, AgentEngine.SCREEN_SWITCH_WAIT_MAX_MS)
         assertEquals(60L, AgentEngine.SCREEN_SWITCH_WAIT_STEP_MS)
-        assertEquals(50L, AgentEngine.SCREEN_IDLE_WAIT_MS)
+        assertEquals(30L, AgentEngine.SCREEN_IDLE_WAIT_MS)
         assertEquals(80L, AgentEngine.FAST_BATCH_SETTLE_MAX_MS)
         assertTrue(AgentEngine.FAST_STEP_HEDGE_MS <= 4000L)
         val e = engineSrc()

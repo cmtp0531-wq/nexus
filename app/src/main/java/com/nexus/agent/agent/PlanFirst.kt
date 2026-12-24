@@ -30,12 +30,49 @@ object PlanFirst {
         val uiAction: Boolean = true,
     )
 
-    /** 다음에 무엇을 할지: 계속 실행 / AI 재계획 / 계획 끝 확인 */
-    fun verdict(outcome: StepOutcome, noChangeStreak: Int, hasNext: Boolean): Verdict = when {
+    /**
+     * 다음에 무엇을 할지: 계속 실행 / AI 재계획 / 계획 끝 확인.
+     *
+     * 1.0.62 — 화면 트리 signature 가 그대로여도(예: 웹뷰·캔버스·느린 로딩) 다음 계획 단계가 직전 단계와
+     * 다른 타겟·동작이면 멈추지 않고 이어서 실행한다. 같은 타겟·같은 동작을 제자리에서 반복하면서
+     * 변화가 없을 때만 AI 재계획으로 넘긴다.
+     */
+    fun verdict(
+        outcome: StepOutcome,
+        noChangeStreak: Int,
+        hasNext: Boolean,
+        current: AgentAction? = null,
+        next: AgentAction? = null,
+    ): Verdict = when {
         !outcome.ok || outcome.targetMissing -> Verdict.REPLAN
-        outcome.uiAction && outcome.noChange && noChangeStreak >= NO_CHANGE_REPLAN -> Verdict.REPLAN
+        outcome.uiAction && outcome.noChange && noChangeStreak >= NO_CHANGE_REPLAN ->
+            if (hasNext && isDifferentStep(current, next)) Verdict.CONTINUE else Verdict.REPLAN
         hasNext -> Verdict.CONTINUE
         else -> Verdict.CONFIRM
+    }
+
+    /** 단계의 동작 이름 + 타겟(라벨·id) + 핵심 인자를 한 문자열로 요약한다. 무변화 반복 판정용 */
+    fun stepIdentity(a: AgentAction): String {
+        fun idPart() = a.args.optString("id").trim().takeIf { it.isNotEmpty() && it != "null" }?.let { "id:$it" } ?: ""
+        val target = when (a.name) {
+            "click", "long_click", "scroll" -> targetLabel(a)?.let { "label:$it" } ?: idPart()
+            "type" -> (targetLabel(a)?.let { "label:$it" } ?: idPart()) + "|text:" + a.args.optString("text").take(80) + "|append:" + a.args.optBoolean("append", false)
+            "wait" -> ""
+            "key" -> a.args.optString("key", a.args.optString("name")).lowercase()
+            "open_app" -> a.args.optString("name", a.args.optString("app"))
+            "open_url" -> a.args.optString("url")
+            else -> idPart()
+        }
+        val extra = if (a.name == "scroll") {
+            "|" + a.args.optString("direction", a.args.optString("dir")).ifBlank { "down" }.lowercase()
+        } else ""
+        return a.name + ":" + target + extra
+    }
+
+    /** 직전 단계와 다음 단계가 다른 타겟이거나 다른 동작인가 (로딩 중에도 계속 진행해도 되는가) */
+    fun isDifferentStep(current: AgentAction?, next: AgentAction?): Boolean {
+        if (current == null || next == null) return false
+        return stepIdentity(current) != stepIdentity(next)
     }
 
     /** args 에서 화면 요소를 찾을 라벨을 꺼낸다. type 의 text 는 입력 내용이므로 제외한다 */
@@ -115,9 +152,20 @@ object PlanFirst {
     }
 
     /** 계획이 예상과 달라 AI 재계획을 요청할 때의 경고 문구 (남은 계획 포함) */
-    fun replanNote(step: Int, total: Int, failed: AgentAction, why: String, remaining: List<AgentAction>): String {
+    fun replanNote(
+        step: Int,
+        total: Int,
+        failed: AgentAction,
+        why: String,
+        remaining: List<AgentAction>,
+        actionSucceeded: Boolean = false,
+    ): String {
         val rem = if (remaining.isEmpty()) "(없음)" else describePlan(remaining)
-        return "계획 $step/$total 단계(${describe(failed)})가 예상과 달랐다: ${why.take(120)}. " +
+        // 1.0.62 — 실행은 성공했는데 트리가 그대로일 수 있으니 같은 버튼·좌표를 무한 재클릭하지 않게 명시한다
+        val succeededHint = if (actionSucceeded) {
+            " 직전 동작 실행은 성공했으나 화면 트리가 그대로일 수 있음 — 같은 버튼·같은 좌표를 다시 누르지 말고 화면을 다시 확인하라."
+        } else ""
+        return "계획 $step/$total 단계(${describe(failed)})가 예상과 달랐다: ${why.take(120)}.$succeededHint " +
             "지금 화면을 보고 남은 계획을 고쳐 새 plan 을 내라. 남은 계획: $rem"
     }
 

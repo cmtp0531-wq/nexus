@@ -111,8 +111,8 @@ class Version154Test {
         assertEquals(1_200L, AgentEngine.FAST_STEP_HEDGE_MS)
         assertEquals(1_800L, AgentEngine.SCREEN_STICKY_FAST_MS)
         assertEquals(2_000L, AgentEngine.PLAN_LABEL_WAIT_MS)
-        assertEquals(220L, AgentEngine.SCREEN_MID_IDLE_MAX_MS)
-        assertEquals(450L, AgentEngine.SCREEN_STEP_IDLE_MAX_MS)
+        assertEquals(120L, AgentEngine.SCREEN_MID_IDLE_MAX_MS)
+        assertEquals(250L, AgentEngine.SCREEN_STEP_IDLE_MAX_MS)
         assertEquals(180L, NexusAccessibilityService.MIN_SHOT_GAP_MS)
 
         val e = engineSrc()
@@ -122,8 +122,8 @@ class Version154Test {
         assertTrue(e.contains("if (wantShot && !stickyVision) sticky = null"))
         assertTrue(e.contains("visionFirst = wantShot"))
         // 스텝당 고정 대기 절반 수준으로 단축
-        assertTrue(e.contains("svc.awaitIdle(minWait, quietMs = 70, maxMs = SCREEN_MID_IDLE_MAX_MS)"))
-        assertTrue(e.contains("svc.awaitIdle(minWait, quietMs = 110, maxMs = SCREEN_STEP_IDLE_MAX_MS)"))
+        assertTrue(e.contains("svc.awaitIdle(minWait, quietMs = 40, maxMs = SCREEN_MID_IDLE_MAX_MS)"))
+        assertTrue(e.contains("svc.awaitIdle(minWait, quietMs = 60, maxMs = SCREEN_STEP_IDLE_MAX_MS)"))
         assertFalse(e.contains("quietMs = 110, maxMs = 900"))
         assertFalse(e.contains("quietMs = 70, maxMs = 350)"))
         // 화면 조작 프롬프트 경량화: projectSuffix 제거(프로젝트 지시는 코딩·글쓰기 등 다른 경로에만)
@@ -269,7 +269,7 @@ class Version154Test {
         assertTrue(e.contains("\"계획 수립\""))
         assertTrue(e.contains("\"계획 수정\""))
         assertTrue(e.contains("PlanFirst.stepThought(planDone + 1, planTotal, action)"))
-        assertTrue(e.contains("PlanFirst.verdict(outcome, planNoChange, pendingPlan.size > 1)"))
+        assertTrue(e.contains("PlanFirst.verdict(outcome, planNoChange, pendingPlan.size > 1, action, nextPlanAction)"))
         assertTrue(e.contains("PlanFirst.Verdict.CONTINUE"))
         assertTrue(e.contains("PlanFirst.Verdict.REPLAN"))
         assertTrue(e.contains("PlanFirst.Verdict.CONFIRM"))
@@ -299,8 +299,8 @@ class Version154Test {
     @Test fun versionIs154() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=61"))
-        assertTrue(props.contains("versionName=1.0.61"))
+        assertTrue(props.contains("versionCode=62"))
+        assertTrue(props.contains("versionName=1.0.62"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.54"))
         assertTrue(readme.contains("Version154Test.kt"))

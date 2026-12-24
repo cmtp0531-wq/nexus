@@ -46,6 +46,12 @@ class NexusAccessibilityService : AccessibilityService() {
         /** 1.0.54 — 연속 캡처 최소 간격 (400ms → 180ms) */
         const val MIN_SHOT_GAP_MS = 180L
 
+        /** 1.0.62 — Freefall 스타일 빠른 탭: 일반 탭 제스처 길이 50ms */
+        const val TAP_DURATION_MS = 50L
+
+        /** 1.0.62 — 길게 누르기 제스처 길이 (롱프레스 타임아웃보다 길게) */
+        const val LONG_PRESS_DURATION_MS = 800L
+
         @Volatile
         var instance: NexusAccessibilityService? = null
             private set
@@ -63,6 +69,29 @@ class NexusAccessibilityService : AccessibilityService() {
 
     private var scope: CoroutineScope? = null
     private var lastShotAt = 0L
+
+    /** 1.0.62 — 클릭 통과 투명 표시 오버레이 (click/long_click/type/scroll 위치를 잠깐 보여 준다) */
+    private var tapIndicator: TapIndicatorOverlay? = null
+
+    /** 1.0.62 — 직전 캡처 이미지의 16×16 픽셀 그리드 (접근성 트리 무변화 때 픽셀 변화 보조 비교용) */
+    @Volatile
+    var lastShotGrid: IntArray? = null
+        private set
+
+    fun lastShotGridCopy(): IntArray? = lastShotGrid?.copyOf()
+
+    /** 화면 조작 위치 표시. 다른 앱 위에 표시 권한(Settings.canDrawOverlays)이 있을 때만 띄운다 */
+    fun showTapIndicator(x: Float, y: Float, label: String, kind: String, bounds: Rect? = null) {
+        if (!runCatching { android.provider.Settings.canDrawOverlays(this) }.getOrDefault(false)) return
+        runCatching {
+            val ind = tapIndicator ?: TapIndicatorOverlay(this).also { tapIndicator = it }
+            ind.show(x, y, label, kind, bounds)
+        }
+    }
+
+    private suspend fun hideTapIndicatorForCapture() {
+        withContext(Dispatchers.Main) { runCatching { tapIndicator?.detach() } }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -105,6 +134,7 @@ class NexusAccessibilityService : AccessibilityService() {
         _connected.value = false
         scope?.cancel(); scope = null
         if (::overlay.isInitialized) overlay.detach()
+        tapIndicator?.detach(); tapIndicator = null
     }
 
     // ─────────── 화면 정보 ───────────
@@ -196,6 +226,11 @@ class NexusAccessibilityService : AccessibilityService() {
         var target: AccessibilityNodeInfo = el?.node
             ?: runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
             ?: return false to "글을 넣을 입력창을 찾지 못함. 먼저 입력창을 눌러라."
+        el?.let { showTapIndicator(it.bounds.exactCenterX(), it.bounds.exactCenterY(), it.text.ifBlank { "입력" }.take(15), "type", it.bounds) }
+            ?: runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()?.let { f ->
+                val r = Rect(); f.getBoundsInScreen(r)
+                if (r.width() > 2 && r.height() > 2) showTapIndicator(r.exactCenterX(), r.exactCenterY(), "입력", "type", r)
+            }
         // 1.0.37 — 비밀번호 입력창에는 금고(VaultStore)에서 내부 복호화한 값(vaultSecret=true)만 넣는다.
         // 평문으로 비밀번호를 넣으려는 호출은 그대로 차단한다.
         if (el?.password == true || runCatching { target.isPassword }.getOrDefault(false)) {
@@ -210,7 +245,8 @@ class NexusAccessibilityService : AccessibilityService() {
             if (!already) {
                 val tapped = runCatching { tap(el.bounds.exactCenterX(), el.bounds.exactCenterY()) }.getOrDefault(false)
                 if (!tapped) runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
-                delay(if (tapped) 180 else 120)
+                // 1.0.62 — 포커스 정착 대기 단축 (180/120ms → 100/80ms)
+                delay(if (tapped) 100 else 80)
                 val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
                 if (focused != null) target = focused
                 else if (runCatching { el.node.isEditable }.getOrDefault(false)) target = el.node
@@ -317,12 +353,12 @@ class NexusAccessibilityService : AccessibilityService() {
         }
     }
 
-    suspend fun tap(x: Float, y: Float, durationMs: Long = 30): Boolean {
+    suspend fun tap(x: Float, y: Float, durationMs: Long = TAP_DURATION_MS): Boolean {
         val p = Path().apply { moveTo(x, y) }
         return dispatch(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, durationMs)).build())
     }
 
-    suspend fun longPress(x: Float, y: Float): Boolean = tap(x, y, 800)
+    suspend fun longPress(x: Float, y: Float): Boolean = tap(x, y, LONG_PRESS_DURATION_MS)
 
     suspend fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 350): Boolean {
         val p = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
@@ -351,6 +387,7 @@ class NexusAccessibilityService : AccessibilityService() {
         elements: List<UiElement> = emptyList(),
     ): String? {
         // 1.0.54 — 시스템 캡처 간격 제한은 유지하되 스텝 지연을 줄이기 위해 최소 간격을 400ms → 180ms 로 단축
+        hideTapIndicatorForCapture()
         val gap = SystemClock.uptimeMillis() - lastShotAt
         if (gap < MIN_SHOT_GAP_MS) delay(MIN_SHOT_GAP_MS - gap)
         val bmp: Bitmap? = overlay.hiddenWhile {
@@ -397,10 +434,69 @@ class NexusAccessibilityService : AccessibilityService() {
             } else scaled
             val bos = ByteArrayOutputStream()
             out.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+            // 1.0.62 — Set-of-Mark 를 그리기 전 원본 화면을 16×16 그리드로 요약해 둔다 (픽셀 변화 보조 감지용)
+            gridOf(bmp)?.let { lastShotGrid = it }
             if (out !== bmp) out.recycle()
             if (scaled !== bmp && scaled !== out) scaled.recycle()
             bmp.recycle()
             Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+        }
+    }
+
+    /** 원본 화면을 16×16 셀 평균 RGB 그리드로 요약한다 (실패하면 null) */
+    private fun gridOf(bmp: Bitmap): IntArray? = runCatching {
+        val g = PixelChange.GRID
+        val tiny = Bitmap.createScaledBitmap(bmp, g, g, true) ?: return null
+        val px = IntArray(g * g)
+        tiny.getPixels(px, 0, g, 0, 0, g, g)
+        if (tiny !== bmp) tiny.recycle()
+        PixelChange.gridFromArgb(px, g, g, g)
+    }.getOrNull()
+
+    /**
+     * 1.0.62 — 지금 화면을 찍어 아주 작은 16×16 픽셀 그리드만 돌려준다 (JPEG 인코딩 없음).
+     * 접근성 트리 signature 가 그대로일 때 픽셀 변화를 보조로 확인하는 용도라 가볍게 동작한다.
+     */
+    suspend fun thumbnailGrid(): IntArray? {
+        hideTapIndicatorForCapture()
+        val gap = SystemClock.uptimeMillis() - lastShotAt
+        if (gap < MIN_SHOT_GAP_MS) delay(MIN_SHOT_GAP_MS - gap)
+        val bmp: Bitmap? = overlay.hiddenWhile {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
+                    try {
+                        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                            override fun onSuccess(result: ScreenshotResult) {
+                                val out = try {
+                                    val hb = result.hardwareBuffer
+                                    val wrapped = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
+                                    val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                    wrapped?.recycle()
+                                    hb.close()
+                                    soft
+                                } catch (e: Exception) {
+                                    null
+                                }
+                                if (cont.isActive) cont.resume(out)
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        })
+                    } catch (e: Exception) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            }
+        }
+        lastShotAt = SystemClock.uptimeMillis()
+        bmp ?: return null
+        return withContext(Dispatchers.Default) {
+            val grid = gridOf(bmp)
+            bmp.recycle()
+            if (grid != null) lastShotGrid = grid
+            grid
         }
     }
 
