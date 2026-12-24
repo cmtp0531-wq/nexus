@@ -7,6 +7,32 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.71 — 화면 밖·잠금화면 플로팅 연속 음성통화(Gemini Live 식) · 자동 dB 감도 · 플로팅 호출 버튼 · 소리만으로 깨우던 오작동 수리
+
+- **요구 (사용자)**: **"아 그리고 헤이 녹스 부르면 그 화면 밖에서 하는거임. 플로팅 아이콘만 뜨고 명령어 말하면 왜? 부터 하고 사용자 말 계속 듣고 답하는 음성통화를 걍 다른곳에서 그리고 탭이나 핸드폰이 잠겨있어도 가능하게해줘"**, **"그리고 음성을 인식하면 뭘말했는지 밑에 자막표시하고"**, **"제미나이 화면 끄고(잠기고) 대화 할수있는 모드랑 비슷하게 만들면될듯"**, **"작은 목소리에도 반응하게 자동 dB 감도 + 원할 땐 마이크 끄고 플로팅 버튼 한 번 눌러 바로 부르는 모드"**.
+- **제보된 오작동 수리 (같은 판에 반영)**: **"지금 근데 큰일 난게 목소리 인식이 걍 소리만 나면 바로 켜지는데 ;;"** — `WakeGate.fastWakeAllowed` 가 `SpeechRecognizer` 로 실제 호출어를 확인하지 않고 소리만으로(템플릿 0.72 · 화자 0.50) `wakeApp("")` 을 불러 기침·잡음·주변 말소리에도 깨어났다.
+  - **기본 경로는 반드시 호출어 텍스트 확인**: 호출어 경로에서 `SpeechRecognizer` 가 실제로 `WakeWordMatcher.matches` 로 호출어를 들었을 때(`check != null && !check.unavailable`)만 `wakeApp(check.query)` 로 깨운다. 템플릿 분석은 이제 후보(`templateOk`)만 계산하고 바로 깨우지 않는다.
+  - **제한적 폴백**: `fastWakeAllowed` 는 `SpeechRecognizer` 를 쓸 수 없거나 실패했을 때(`check.unavailable`, 네트워크·바인딩 오류 등 `NO_MATCH`/`SPEECH_TIMEOUT` 은 제외)만 쓰고, 기준을 대폭 엄격화했다 — `TEMPLATE_MATCH_THRESHOLD 0.72 → 0.88`, 화자 `FAST_SPEAKER_THRESHOLD = 0.68` (일반 `MIN_SIMILARITY` 보다 엄격), 유효 유성음 프레임 `FAST_WAKE_MIN_FRAMES = 6` 이상 (`sample.frames >= 6` — 단발성 충격음·잡음 차단).
+  - **호출어 OFF + 내 목소리 미등록 안전장치**: `wakeWordEnabled == false` 이고 `VoiceProfile` 이 없으면(`profile == null`) 단순 dB 초과만으로 깨우지 않고 `listenForWakeWord` 호출어 확인을 거쳐 `wakeApp(check.query)` 로만 깨운다. 내 목소리 프로필이 있을 때만 화자 일치(`speakerMatches && profile != null`)로 바로 깨운다.
+- **서비스 내부 연속 음성통화 (`voice/ContinuousVoiceFlow.kt` 신규 · `voice/AlwaysOnVoiceService.kt`)**:
+  - `wakeAppOnMain()` 은 이제 **`MainActivity` 전체 화면을 절대 띄우지 않는다**. `AlwaysOnVoiceService` 포그라운드 서비스(`foregroundServiceType="microphone"` · `PARTIAL_WAKE_LOCK`) 안에서 `runVoiceCall(initialQuery)` 코루틴이 직접 Gemini Live 식 세션을 돈다.
+  - **호출 시 동작**: 호출어만 불렀으면(`initialQuery.isBlank()` → `ASK_WHY`) `app.speaker.say("왜?", flush = true, onDone = …)` 로 짧게 묻고 TTS 가 끝나는 즉시 `SpeechRecognizer` 로 듣는다. 호출어 뒤에 명령이 붙었으면(`ANSWER_QUERY`) "왜?" 없이 바로 `app.agent.submitVoice(command, null)` 로 답한다.
+  - **연속 대화 루프**: 사용자 말 인식(부분 결과는 자막에 실시간) → `app.agent.submitVoice(command, null)` → `app.voiceCallActive = true` 로 AI 답변 생성 + TTS(`app.speaker.saying` 완료 대기 `awaitSpeechDone`) → TTS 완료 후 자동으로 다시 듣기. 종료어(`"그만"`·`"종료"`·`"끊어"`·`"잘자"` 등 `ContinuousVoiceFlow.isStopCommand`)에는 `"응, 끊을게"` 하고 끝내고, 플로팅 닫기 버튼으로도 종료한다. 무음·실패가 이어지면 `MAX_SILENT_RETRIES = 2` 번까지 조용히 다시 듣고 `"필요하면 다시 불러"` 후 자연스럽게 대기로 돌아간다.
+  - **화자 필터 존중**: `voiceOnlyFilterEnabled` 가 켜져 있고 프로필이 있으면 듣기 전에 기존 `SpeakerGate`(`VoiceSpeakerGate`) 로 내 목소리인지 확인한다(`awaitSpeakerGateIfNeeded`).
+  - **MainActivity 가드**: 서비스 통화 중(`AlwaysOnVoiceService.isContinuousCallActive()`)에는 `speaker.listenRequests` 로 앱이 마이크를 겹쳐 잡지 않는다.
+- **플로팅 아이콘 + 아래 자막 (`voice/FloatingVoiceOverlay.kt` 신규 · `ui/FloatingVoiceActivity.kt` 신규)**:
+  - `FloatingVoicePanel` = 작은 NOX 원형 아이콘(`NoxOrbView` — 블래키풍 청록 눈 두 개 + 상태 링: 듣는 중 초록 · 생각/말하는 중 청록 · 생각 중 주황) + 바로 아래 반투명 자막 박스(`"나: …"` 실시간/확정 · `"NOX: …"` 응답 요약, 80자 `responseSummary` 로 코드 펜스·마크다운 제거) + `[⏸ 일시정지/▶ 계속] [닫기]` 버튼. 아이콘을 끌어 이동(드래그) 가능.
+  - **화면이 켜져 있을 때(다른 앱·홈 위)**: `TYPE_APPLICATION_OVERLAY`(`FloatingVoiceOverlay` · '다른 앱 위에 표시' 권한)로 작은 플로팅 아이콘과 자막만 띄운다.
+  - **잠금화면·화면 꺼짐**: `KeyguardManager.isKeyguardLocked` / `!PowerManager.isInteractive` 면 `wakeScreenUpTo()` 로 화면을 깨우고, **투명 테마(`Theme.Nexus.Translucent`)의 경량 `FloatingVoiceActivity`**(`setShowWhenLocked(true)` + `setTurnScreenOn(true)` + `FLAG_KEEP_SCREEN_ON`)를 띄워 잠금화면 위에서도 작은 플로팅 아이콘 + 자막만 보이게 한다. 전체 NOX 메인 화면은 절대 띄우지 않는다. 마이크·TTS·통화는 서비스가 `PARTIAL_WAKE_LOCK` 으로 계속 처리하므로 화면을 다시 꺼도 대화가 이어진다. 오버레이 권한이 없어 백그라운드 액티비티 시작이 막히면 기존 고우선순위 전체 화면 인텐트 알림도 같은 투명 패널(`FloatingVoiceActivity`)을 연다.
+- **자동 dB 감도 (`WakeGate.updateNoiseFloor` · `WakeGate.effectiveThresholdDb` · `Settings.autoWakeDb`)**:
+  - 조용한 200ms 샘플들의 주변 소음 지수이동평균(`NOISE_FLOOR_ALPHA = 0.2`, `noiseFloorDb`)을 유지하고, 자동 감도가 켜져 있으면 `effectiveThresholdDb(noiseFloorDb, fixedDb, auto)` = 주변 소음 **+8dB** (`AUTO_DB_OFFSET`), **38~62dB 클램프** (`AUTO_DB_MIN`/`AUTO_DB_MAX`)를 기준으로 삼는다. 첫 샘플 전 기본 주변 소음 32dB → 40dB. 꺼져 있으면 고정 설정값을 그대로 쓴다.
+  - 고정 `Settings.WAKE_DB_DEFAULT` 도 **52 → 44dB** 로 낮춰 큰 소리를 먼저 내지 않아도 보통 말소리에 반응한다. 설정 `autoWakeDb` 기본 켜짐(true).
+- **상시 플로팅 호출 버튼 모드 (`Settings.floatingCallButton` · 기본 false)**:
+  - 켜 두면 `AlwaysOnVoiceService` 가 평소엔 **마이크(`AudioRecord`)를 전혀 열지 않고**(삼성 상단바 초록 마이크 점 없음 · `shouldOpenMicAtRest == false`) 화면 구석에 작은 반투명 NOX 플로팅 버튼만 띄워 둔다. 상시 마이크(`alwaysOnVoice`)가 꺼져 있어도 `ContinuousVoiceFlow.shouldKeepService` 로 서비스를 유지한다(알림 문구도 "플로팅 호출 버튼 대기 중").
+  - 버튼을 한 번 탭하면 즉시 `"왜?"` + 연속 음성통화가 시작된다(`AlwaysOnVoiceService.startCallFromUi("")`). 상시 마이크가 켜져 있을 때는 기존처럼 말로 부르면 플로팅 아이콘 + 자막이 뜬다.
+  - 설정의 음성/호출 섹션(`ui/OtherScreens.kt`)에 **"자동 dB 감도 (주변 소음 적응)"** 와 **"플로팅 호출 버튼 (마이크 상시 OFF)"** 토글을 추가하고 `SettingsSnapshot`(클라우드 동기화 `autoWakeDb` · `floatingCallButton`)에도 반영했다.
+- **테스트**: `Version171Test.kt` 추가 — `WakeGate.effectiveThresholdDb`(주변 소음 적응 · 38~62dB 클램프 · 자동 OFF 고정값) · `updateNoiseFloor` EMA, `fastWakeAllowed` 엄격화(낮은 템플릿 유사도 **0.75f** · 화자 0.68 미만 · 유성 프레임 6 미만 · 프로필/유사도 없음 → 전부 차단), 서비스가 소리만으로 깨우지 않고 인식기 호출어 텍스트를 기본 경로로 쓰는지 · 호출어 OFF + 프로필 없음 안전장치, 호출 시 `"왜?"` 우선 응답 vs `initialQuery` 즉시 처리, 종료어(`그만`·`종료`·`끊어`·`잘자` 등) · 무응답 재청취 정책, `floatingCallButton` 서비스 유지·마이크 OFF 정책, 자막 상태 전이(`나: …` 실시간 → `NOX: …` 요약 → 다시 듣기 · 일시정지/종료), 플로팅 오버레이·투명 잠금화면 액티비티·매니페스트·테마·설정 UI 소스 검증, 버전 71 / 1.0.71 검증. 기존 버전 단언 테스트(Version148~170)는 71 / 1.0.71 로 갱신하고, 바뀐 동작을 고정하던 Version141(`WAKE_DB_DEFAULT = 44` · `thresholdDb`) · Version156(MainActivity 대신 `startVoiceCallOnMain` · `FloatingVoiceActivity`) · Version167(`TEMPLATE_MATCH_THRESHOLD 0.88` · `FAST_SPEAKER_THRESHOLD 0.68` · `validFrames`) 단언을 1.0.71 동작에 맞게 갱신했다.
+
 ## NOX 1.0.70 — Cloudflare Workers AI 모델 목록 405 수리 (공식 `/ai/models/search` 카탈로그 연동)
 
 - **증상**: 사용자 제보 — `Cloudflare Workers AI 모델 (14/14)` 팝업에서 `새로 불러오기`를 누르면

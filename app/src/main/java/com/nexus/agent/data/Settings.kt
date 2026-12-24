@@ -479,10 +479,24 @@ class Settings(context: Context) {
         get() = p.getBoolean("always_on_voice", false)
         set(v) { p.edit().putBoolean("always_on_voice", v).apply(); bump() }
 
-    /** 1.0.41 — 상시 대기 감지 감도 (dB · 기본 52, 30~85) */
+    /** 1.0.41 — 상시 대기 감지 감도 (dB · 기본 44, 30~85). 1.0.71 — 자동 감도가 꺼져 있을 때의 고정 기준 */
     var wakeDbThreshold: Int
         get() = clampWakeDb(p.getInt("wake_db_threshold", WAKE_DB_DEFAULT))
         set(v) { p.edit().putInt("wake_db_threshold", clampWakeDb(v)).apply(); bump() }
+
+    /** 1.0.71 — 자동 dB 감도: 주변 소음(조용한 200ms 샘플 EMA)보다 8dB만 커도 반응 (38~62dB 클램프) · 기본 켜짐 */
+    var autoWakeDb: Boolean
+        get() = p.getBoolean("auto_wake_db", AUTO_WAKE_DB_DEFAULT)
+        set(v) { p.edit().putBoolean("auto_wake_db", v).apply(); bump() }
+
+    /**
+     * 1.0.71 — 상시 플로팅 호출 버튼 (기본 꺼짐).
+     * 켜 두면 평소엔 마이크를 전혀 열지 않고(초록 점 없음) 화면 구석에 작은 NOX 버튼만 띄워 둔다.
+     * 버튼을 한 번 누르면 "왜?" 하고 바로 연속 음성통화가 시작된다.
+     */
+    var floatingCallButton: Boolean
+        get() = p.getBoolean("floating_call_button", FLOATING_CALL_BUTTON_DEFAULT)
+        set(v) { p.edit().putBoolean("floating_call_button", v).apply(); bump() }
 
     /**
      * 1.0.56 — 호출어로 깨우기 (기본 켜짐).
@@ -616,6 +630,8 @@ class Settings(context: Context) {
             offlineSpeakerId = offlineSpeakerId,
             alwaysOnVoice = alwaysOnVoice,
             wakeDbThreshold = wakeDbThreshold,
+            autoWakeDb = autoWakeDb,
+            floatingCallButton = floatingCallButton,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
             voiceOnlyFilterEnabled = voiceOnlyFilterEnabled,
@@ -680,6 +696,8 @@ class Settings(context: Context) {
         e.putInt("offline_speaker_id", clampOfflineSpeaker(c.offlineSpeakerId))
         e.putBoolean("always_on_voice", c.alwaysOnVoice)
         e.putInt("wake_db_threshold", clampWakeDb(c.wakeDbThreshold))
+        e.putBoolean("auto_wake_db", c.autoWakeDb)
+        e.putBoolean("floating_call_button", c.floatingCallButton)
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
         e.putBoolean("voice_only_filter_enabled", c.voiceOnlyFilterEnabled)
@@ -780,11 +798,16 @@ class Settings(context: Context) {
         const val OFFLINE_SPEAKER_MAX = 9
         fun clampOfflineSpeaker(v: Int): Int = v.coerceIn(OFFLINE_SPEAKER_MIN, OFFLINE_SPEAKER_MAX)
 
-        /** 1.0.41 — 상시 마이크 대기 감지 dB (기본 52 · 30~85) */
-        const val WAKE_DB_DEFAULT = 52
+        /** 1.0.41 — 상시 마이크 대기 감지 dB (1.0.71 — 기본 52 → 44 로 낮춰 큰 소리 없이도 보통 말소리에 반응 · 자동 감도가 기본) */
+        const val WAKE_DB_DEFAULT = 44
         const val WAKE_DB_MIN = 30
         const val WAKE_DB_MAX = 85
         fun clampWakeDb(v: Int): Int = v.coerceIn(WAKE_DB_MIN, WAKE_DB_MAX)
+
+        /** 1.0.71 — 자동 dB 감도 기본 켜짐 */
+        const val AUTO_WAKE_DB_DEFAULT = true
+        /** 1.0.71 — 상시 플로팅 호출 버튼 기본 꺼짐 */
+        const val FLOATING_CALL_BUTTON_DEFAULT = false
 
         /** 1.0.56 — 호출어 기본값·사용 여부 (기본 켜짐 · 호출어 "녹스") */
         const val WAKE_WORD_DEFAULT = "녹스"

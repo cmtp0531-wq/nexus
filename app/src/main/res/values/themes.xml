@@ -5,4 +5,14 @@
         <item name="android:statusBarColor">@color/nexus_bg</item>
         <item name="android:navigationBarColor">@color/nexus_bg</item>
     </style>
+
+    <!-- 1.0.71 — 잠금화면·화면 꺼짐 위에 작은 플로팅 아이콘 + 자막만 띄우는 투명 액티비티 테마 -->
+    <style name="Theme.Nexus.Translucent" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
 </resources>

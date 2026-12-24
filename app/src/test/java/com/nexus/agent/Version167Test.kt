@@ -312,15 +312,18 @@ class Version167Test {
     }
 
     @Test fun fastWakeAndDiagnosticsPolicy() {
-        // 화자 유사도 ≥ 0.50 + 호출어 템플릿 유사도 ≥ 0.72 일 때만 SpeechRecognizer 없이 즉시 깨운다
-        assertEquals(0.72f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
-        assertTrue(WakeGate.fastWakeAllowed(0.60f, 0.80f, hasProfile = true))
-        assertTrue(WakeGate.fastWakeAllowed(0.50f, 0.72f, hasProfile = true))
-        assertFalse(WakeGate.fastWakeAllowed(0.49f, 0.90f, hasProfile = true))
-        assertFalse(WakeGate.fastWakeAllowed(0.80f, 0.71f, hasProfile = true))
-        assertFalse(WakeGate.fastWakeAllowed(0.80f, 0.90f, hasProfile = false))
-        assertFalse(WakeGate.fastWakeAllowed(null, 0.90f, hasProfile = true))
-        assertFalse(WakeGate.fastWakeAllowed(0.80f, null, hasProfile = true))
+        // 1.0.71 — 소리만으로 깨우던 오작동 수리: 템플릿 0.88 · 화자 0.68 · 유성 프레임 6+ 로 대폭 엄격화 (인식기 실패 시 폴백 전용)
+        assertEquals(0.88f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
+        assertEquals(0.68f, WakeGate.FAST_SPEAKER_THRESHOLD, 0.0001f)
+        assertTrue(WakeGate.fastWakeAllowed(0.75f, 0.92f, hasProfile = true))
+        assertTrue(WakeGate.fastWakeAllowed(0.68f, 0.88f, hasProfile = true, validFrames = 6))
+        assertFalse(WakeGate.fastWakeAllowed(0.60f, 0.95f, hasProfile = true))
+        assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.85f, hasProfile = true))
+        assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.75f, hasProfile = true))
+        assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.95f, hasProfile = true, validFrames = 5))
+        assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.95f, hasProfile = false))
+        assertFalse(WakeGate.fastWakeAllowed(null, 0.95f, hasProfile = true))
+        assertFalse(WakeGate.fastWakeAllowed(0.90f, null, hasProfile = true))
 
         // 템플릿이 없거나 미등록이면 기존 SpeechRecognizer 확인으로 넘어간다
         assertTrue(WakeGate.shouldConfirmWithRecognizer(0.10f, hasProfile = true, hasWakeTemplate = false))
@@ -335,7 +338,7 @@ class Version167Test {
         assertTrue(WakeGate.fastWakeReason(0.70f, 0.50f, true).contains("호출어 유사도 부족"))
         assertTrue(WakeGate.fastWakeReason(0.70f, null, true).contains("호출어 구간"))
         assertTrue(WakeGate.fastWakeReason(null, null, false).contains("미등록"))
-        assertTrue(WakeGate.fastWakeReason(0.70f, 0.80f, true).contains("일치"))
+        assertTrue(WakeGate.fastWakeReason(0.70f, 0.90f, true).contains("일치"))
 
         // WakeDiagnostics 저장 · 요약 · JSON 왕복
         WakeDiag.reset()
@@ -373,7 +376,7 @@ class Version167Test {
         assertTrue(svc.contains("ring.snapshotLast(pre + post)"))
         assertTrue(svc.contains("WakeGate.preTriggerSamples()"))
         assertTrue(svc.contains("WakeGate.postTriggerSamples()"))
-        assertTrue(svc.contains("WakeGate.fastWakeAllowed(speaker, template, hasProfile = true)"))
+        assertTrue(svc.contains("WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)"))
         assertTrue(svc.contains("VoiceProfileCalc.templateSimilarity(window, profile)"))
         assertTrue(svc.contains("WakeDiag.RESULT_WOKE_TEMPLATE"))
         assertTrue(svc.contains("WakeDiag.record("))
@@ -505,8 +508,8 @@ class Version167Test {
 
     @Test fun versionBumpedTo167() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=70"))
-        assertTrue(props.contains("versionName=1.0.70"))
+        assertTrue(props.contains("versionCode=71"))
+        assertTrue(props.contains("versionName=1.0.71"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.67"))
         assertTrue(readme.contains("## NOX 1.0.66"))

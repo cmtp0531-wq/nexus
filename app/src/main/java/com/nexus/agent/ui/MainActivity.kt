@@ -212,7 +212,11 @@ class MainActivity : FragmentActivity() {
         setContent {
             NexusTheme {
                 LaunchedEffect(Unit) {
-                    app.speaker.listenRequests.collect { if (!callMuted.value) startListening() }
+                    app.speaker.listenRequests.collect {
+                        // 1.0.71 — 서비스 내부 연속 음성통화가 듣고 있을 때는 앱이 마이크를 겹쳐 잡지 않는다
+                        if (AlwaysOnVoiceService.isContinuousCallActive()) return@collect
+                        if (!callMuted.value) startListening()
+                    }
                 }
                 NexusRoot(this)
             }

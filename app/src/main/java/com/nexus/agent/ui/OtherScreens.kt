@@ -435,6 +435,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     val enrollErr by app.voiceProfile.lastError.collectAsState()
     var alwaysOnDraft by remember { mutableStateOf(s.alwaysOnVoice) }
     var wakeDbDraft by remember { mutableFloatStateOf(s.wakeDbThreshold.toFloat()) }
+    // 1.0.71 — 자동 dB 감도 · 상시 플로팅 호출 버튼(마이크 OFF)
+    var autoWakeDbDraft by remember { mutableStateOf(s.autoWakeDb) }
+    var floatingCallButtonDraft by remember { mutableStateOf(s.floatingCallButton) }
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
     var wakeWordDraft by remember { mutableStateOf(s.wakeWord) }
@@ -830,9 +833,11 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             if (enrolling) LinearProgressIndicator(progress = { enrollProgress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
             if (enrollErr.isNotBlank()) Text(enrollErr, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(8.dp))
-            ToggleRow("상시 마이크 대기 사용", "끄면 서비스가 바로 종료돼요", alwaysOnDraft) { alwaysOnDraft = it }
+            ToggleRow("상시 마이크 대기 사용", "끄면 마이크 감시를 멈춰요 (플로팅 호출 버튼을 켜면 버튼만 유지)", alwaysOnDraft) { alwaysOnDraft = it }
             // 1.0.56 — 호출어("헤이 녹스" · "녹스야" · "녹스")로 깨우기
             ToggleRow("호출어로 깨우기", "끄면 예전처럼 내 목소리로 큰 소리가 나면 바로 깨워요", wakeWordEnabledDraft) { wakeWordEnabledDraft = it }
+            // 1.0.71 — 자동 dB 감도: 주변 소음 + 8dB (38~62dB)
+            ToggleRow("자동 dB 감도 (주변 소음 적응)", "조용한 200ms 샘플의 주변 소음 평균보다 8dB만 커도 반응해 작은 목소리에도 깨워요. 38~62dB 범위로 자동 조절해요", autoWakeDbDraft) { autoWakeDbDraft = it }
             OutlinedTextField(
                 value = wakeWordDraft,
                 onValueChange = { wakeWordDraft = it.take(AgentSettings.WAKE_WORD_MAX_LEN) },
@@ -875,15 +880,23 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 onValueChange = { v -> wakeDbDraft = v.toInt().coerceIn(AgentSettings.WAKE_DB_MIN, AgentSettings.WAKE_DB_MAX).toFloat() },
                 valueRange = AgentSettings.WAKE_DB_MIN.toFloat()..AgentSettings.WAKE_DB_MAX.toFloat(),
             )
+            // 1.0.71 — 상시 플로팅 호출 버튼: 평소엔 마이크를 열지 않아 초록 점 없음 · 버튼 한 번 누르면 "왜?" + 연속 음성통화
+            ToggleRow(
+                "플로팅 호출 버튼 (마이크 상시 OFF)",
+                "평소엔 마이크를 전혀 열지 않고(초록 점 없음) 화면 구석에 작은 NOX 버튼만 띄워 둬요. 버튼을 한 번 누르면 '왜?' 하고 바로 연속 음성통화가 시작돼요",
+                floatingCallButtonDraft,
+            ) { floatingCallButtonDraft = it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     val micGranted = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    if (alwaysOnDraft && !micGranted) {
+                    if ((alwaysOnDraft || floatingCallButtonDraft) && !micGranted) {
                         activity.permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
                         activity.toast("마이크 권한을 허용한 뒤 다시 [저장]을 눌러 주세요")
                         return@Button
                     }
                     s.wakeDbThreshold = wakeDbDraft.toInt()
+                    s.autoWakeDb = autoWakeDbDraft
+                    s.floatingCallButton = floatingCallButtonDraft
                     s.alwaysOnVoice = alwaysOnDraft
                     s.wakeWordEnabled = wakeWordEnabledDraft
                     s.wakeWord = wakeWordDraft
@@ -894,7 +907,10 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 if (alwaysSaved) Badge("저장됐어요", NexusColors.Green)
             }
             Text(
-                "지금 설정: ${if (s.alwaysOnVoice) "켜짐 · ${s.wakeDbThreshold}dB 이상" + if (s.wakeWordEnabled) " · 호출어 '${s.wakeWord}'로 깨우기" else " · 바로 깨우기" else "꺼짐"}",
+                "지금 설정: " + (if (s.alwaysOnVoice) "상시 마이크 켜짐" else "상시 마이크 꺼짐") +
+                    " · " + (if (s.autoWakeDb) "자동 dB 감도" else "고정 ${s.wakeDbThreshold}dB 이상") +
+                    (if (s.alwaysOnVoice && s.wakeWordEnabled) " · 호출어 '${s.wakeWord}'로 깨우기" else if (s.alwaysOnVoice) " · 바로 깨우기" else "") +
+                    (if (s.floatingCallButton) " · 플로팅 호출 버튼 켜짐" else ""),
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }

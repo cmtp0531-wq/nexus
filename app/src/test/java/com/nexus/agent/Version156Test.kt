@@ -151,7 +151,7 @@ class Version156Test {
         assertTrue(svc.contains("WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS"))
         assertTrue(svc.contains("mainHandler.postDelayed(timeout, WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS)"))
         assertTrue(svc.contains("recognizer.destroy()"))
-        assertTrue(svc.contains("override fun onError(error: Int) { finish(null) }"))
+        assertTrue(svc.contains("override fun onError(error: Int)"))
         assertTrue(svc.contains("cont.invokeOnCancellation"))
         // 호출어가 아니면 깨우지 않고 조용히 복귀
         assertTrue(svc.contains("WakeGate.NON_WAKE_COOLDOWN_MS"))
@@ -195,8 +195,10 @@ class Version156Test {
         assertTrue(svc.contains("runCatching { startActivity(intent) }.isSuccess"))
         // 권한 없이 백그라운드면: 명령이 있을 때 백그라운드에서 agent 로 바로 답하거나
         // 고우선순위 전체 화면 인텐트 알림으로 연다
-        assertTrue(svc.contains("app.agent.submit(initialQuery)"))
-        assertTrue(svc.contains("MainActivity.lastWakeHandledAt >= launchedAt"))
+        // 1.0.71 — MainActivity 전체 화면 대신 서비스 내부 연속 음성통화 + 플로팅 패널
+        assertTrue(svc.contains("startVoiceCallOnMain(initialQuery)"))
+        assertTrue(svc.contains("floatingPanelIntent(initialQuery)"))
+        assertTrue(svc.contains("Intent(this, FloatingVoiceActivity::class.java)"))
         assertTrue(svc.contains("showWakeNotification(initialQuery)"))
         assertTrue(svc.contains("NotificationManager.IMPORTANCE_HIGH"))
         assertTrue(svc.contains(".setFullScreenIntent(pi, true)"))
@@ -420,8 +422,8 @@ class Version156Test {
     @Test fun versionIs156() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=70"))
-        assertTrue(props.contains("versionName=1.0.70"))
+        assertTrue(props.contains("versionCode=71"))
+        assertTrue(props.contains("versionName=1.0.71"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.56"))
         assertTrue(readme.contains("Version156Test.kt"))

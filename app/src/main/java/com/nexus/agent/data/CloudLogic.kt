@@ -83,6 +83,8 @@ data class SettingsSnapshot(
     val offlineSpeakerId: Int = Settings.OFFLINE_SPEAKER_DEFAULT,
     val alwaysOnVoice: Boolean = false,
     val wakeDbThreshold: Int = Settings.WAKE_DB_DEFAULT,
+    val autoWakeDb: Boolean = Settings.AUTO_WAKE_DB_DEFAULT,
+    val floatingCallButton: Boolean = Settings.FLOATING_CALL_BUTTON_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
     val wakeWord: String = Settings.WAKE_WORD_DEFAULT,
     val voiceOnlyFilterEnabled: Boolean = Settings.VOICE_ONLY_FILTER_DEFAULT,
@@ -146,6 +148,8 @@ data class SettingsSnapshot(
             .put("offlineSpeakerId", offlineSpeakerId)
             .put("alwaysOnVoice", alwaysOnVoice)
             .put("wakeDbThreshold", wakeDbThreshold)
+            .put("autoWakeDb", autoWakeDb)
+            .put("floatingCallButton", floatingCallButton)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
             .put("voiceOnlyFilterEnabled", voiceOnlyFilterEnabled)
@@ -250,6 +254,8 @@ data class SettingsSnapshot(
                 offlineSpeakerId = Settings.clampOfflineSpeaker(o.optInt("offlineSpeakerId", Settings.OFFLINE_SPEAKER_DEFAULT)),
                 alwaysOnVoice = o.optBoolean("alwaysOnVoice", false),
                 wakeDbThreshold = Settings.clampWakeDb(o.optInt("wakeDbThreshold", Settings.WAKE_DB_DEFAULT)),
+                autoWakeDb = o.optBoolean("autoWakeDb", Settings.AUTO_WAKE_DB_DEFAULT),
+                floatingCallButton = o.optBoolean("floatingCallButton", Settings.FLOATING_CALL_BUTTON_DEFAULT),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),
                 voiceOnlyFilterEnabled = o.optBoolean("voiceOnlyFilterEnabled", Settings.VOICE_ONLY_FILTER_DEFAULT),
