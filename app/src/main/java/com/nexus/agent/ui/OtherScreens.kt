@@ -78,6 +78,7 @@ import com.nexus.agent.voice.FishVoice
 import com.nexus.agent.voice.SystemVoiceTuning
 import com.nexus.agent.voice.TypecastTuning
 import com.nexus.agent.voice.TypecastVoice
+import com.nexus.agent.voice.VoiceSpeakerGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -777,13 +778,24 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
         // 1.0.41 — 내 목소리 등록(3초) + 상시 마이크 대기(무음 절전모드)
         SectionCard(
             "상시 마이크 대기 (무음 절전모드)",
-            "조용할 땐 200ms 간격으로 음압(dB)만 확인해 배터리를 아끼고, 설정 데시벨 이상의 큰 소리가 나면 1.2초를 담아 내 목소리인지 비교한 뒤 호출어('헤이 녹스'·'녹스야'·'녹스')로 불렀을 때만 깨워 바로 듣고 답해요. 켜져 있는 동안 알림 바에 'NOX 상시 대기 중'이 표시됩니다."
+            "조용할 땐 200ms 간격으로 음압(dB)만 확인해 배터리를 아끼고, 설정 데시벨 이상의 큰 소리가 나면 0.3초만 짧게 확인한 뒤 바로 호출어('헤이 녹스'·'녹스야'·'녹스')를 듣고 내 목소리일 때만 깨워 바로 답해요. 켜져 있는 동안 알림 바에 'NOX 상시 대기 중'이 표시됩니다."
         ) {
             if (voiceProfile != null) {
                 Badge("내 목소리 등록됨 · 평균 피치 ${String.format(Locale.US, "%.0f", voiceProfile!!.avgPitchHz)}Hz", NexusColors.Green)
             } else {
                 Badge("내 목소리 미등록 — 누구 목소리든 큰 소리면 반응해요", NexusColors.Amber)
             }
+            // 1.0.65 — 전화 통화·음성 메시지에 내 목소리만 전달
+            Spacer(Modifier.height(6.dp))
+            ToggleRow(
+                "전화·음성메시지에 내 목소리만 듣기",
+                "통화·음성 입력에서 등록된 내 목소리만 AI 에 전달해요. 내 목소리를 등록하지 않았으면 누구 목소리든 그대로 들려요",
+                s.voiceOnlyFilterEnabled,
+            ) { s.voiceOnlyFilterEnabled = it }
+            Text(
+                "지금 통화·음성 필터: ${VoiceSpeakerGate.statusLabel(s.voiceOnlyFilterEnabled, voiceProfile != null).ifBlank { "꺼짐" }}",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 4.dp),
+            )
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !enrolling, onClick = {
                     if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {

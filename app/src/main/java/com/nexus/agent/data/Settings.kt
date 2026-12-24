@@ -498,6 +498,15 @@ class Settings(context: Context) {
         get() = cleanWakeWord(p.getString("wake_word", WAKE_WORD_DEFAULT))
         set(v) { p.edit().putString("wake_word", cleanWakeWord(v)).apply(); bump() }
 
+    /**
+     * 1.0.65 — 전화 통화 · 음성 메시지에 내 목소리만 전달.
+     * 켜져 있고 등록된 내 목소리 프로필(voice_profile.json)이 있을 때만 동작하고,
+     * 미등록이면 누구 목소리든 그대로 들려준다.
+     */
+    var voiceOnlyFilterEnabled: Boolean
+        get() = p.getBoolean("voice_only_filter_enabled", VOICE_ONLY_FILTER_DEFAULT)
+        set(v) { p.edit().putBoolean("voice_only_filter_enabled", v).apply(); bump() }
+
     // ───────── 화면 글씨 크기 ─────────
 
     /**
@@ -580,6 +589,37 @@ class Settings(context: Context) {
             themeMode = themeMode,
             catalogs = catalogs,
             keys = keys,
+            // 1.0.65 — 나머지 모든 설정도 계정별로 빠짐없이 동기화한다
+            remoteBrowserUrl = remoteBrowserUrl,
+            notificationWatch = notificationWatch,
+            typecastVoiceId = typecastVoiceId,
+            typecastVoiceName = typecastVoiceName,
+            typecastModel = typecastModel,
+            typecastEmotion = typecastEmotion,
+            codingMode = codingMode,
+            deepThink = deepThink,
+            writingMode = writingMode,
+            searchMode = searchMode,
+            imageMode = imageMode,
+            learningMode = learningMode,
+            videoMode = videoMode,
+            videoAspect = videoAspect,
+            videoSeconds = videoSeconds,
+            promptAssistEnabled = promptAssistEnabled,
+            imageModel = imageModel,
+            imageEngine = imageEngine,
+            systemTtsVoice = systemTtsVoice,
+            biometricLock = biometricLock,
+            customFaceLockEnabled = customFaceLockEnabled,
+            faceSensitivity = faceSensitivity,
+            offlineNeuralTts = offlineNeuralTts,
+            offlineSpeakerId = offlineSpeakerId,
+            alwaysOnVoice = alwaysOnVoice,
+            wakeDbThreshold = wakeDbThreshold,
+            wakeWordEnabled = wakeWordEnabled,
+            wakeWord = wakeWord,
+            voiceOnlyFilterEnabled = voiceOnlyFilterEnabled,
+            freeTeamRolesJson = freeTeamRolesJson,
         )
     }
 
@@ -613,11 +653,62 @@ class Settings(context: Context) {
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         e.putString("theme_mode", c.themeMode)
+        // 1.0.65 — 나머지 모든 설정도 계정 스냅샷에서 복원한다
+        e.putString("remote_browser_url", cleanRemoteBrowserUrl(c.remoteBrowserUrl))
+        e.putBoolean("notification_watch", c.notificationWatch)
+        e.putString("typecast_voice_id", c.typecastVoiceId.trim().take(80))
+        e.putString("typecast_voice_name", c.typecastVoiceName.trim().take(60))
+        e.putString("typecast_model", com.nexus.agent.voice.TypecastTuning.effectiveModel(c.typecastModel))
+        e.putString("typecast_emotion", com.nexus.agent.voice.TypecastTuning.effectiveEmotion(c.typecastEmotion))
+        e.putBoolean("coding_mode", c.codingMode)
+        e.putBoolean("deep_think", c.deepThink)
+        e.putBoolean("writing_mode", c.writingMode)
+        e.putString("search_mode", cleanSearchMode(c.searchMode))
+        e.putBoolean("image_mode", c.imageMode)
+        e.putBoolean("learning_mode", c.learningMode)
+        e.putBoolean("video_mode", c.videoMode)
+        e.putString("video_aspect", cleanVideoAspect(c.videoAspect))
+        e.putInt("video_seconds", clampVideoSeconds(c.videoSeconds))
+        e.putBoolean("prompt_assist", c.promptAssistEnabled)
+        e.putString("image_model", com.nexus.agent.ai.NanoBananaApi.validModel(c.imageModel))
+        e.putString("image_engine", com.nexus.agent.ai.ImageRouting.validEngine(c.imageEngine))
+        e.putString("system_tts_voice", cleanSystemTtsVoice(c.systemTtsVoice))
+        e.putBoolean("biometric_lock", c.biometricLock)
+        e.putBoolean("custom_face_lock", c.customFaceLockEnabled)
+        e.putString("face_sensitivity", com.nexus.agent.face.FaceSensitivity.validId(c.faceSensitivity))
+        e.putBoolean("offline_neural_tts", c.offlineNeuralTts)
+        e.putInt("offline_speaker_id", clampOfflineSpeaker(c.offlineSpeakerId))
+        e.putBoolean("always_on_voice", c.alwaysOnVoice)
+        e.putInt("wake_db_threshold", clampWakeDb(c.wakeDbThreshold))
+        e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
+        e.putString("wake_word", cleanWakeWord(c.wakeWord))
+        e.putBoolean("voice_only_filter_enabled", c.voiceOnlyFilterEnabled)
+        e.putString("free_team_roles", c.freeTeamRolesJson.trim())
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
         c.catalogs.forEach { (id, json) -> if (runCatching { JSONObject(json) }.isSuccess) e.putString("catalog_$id", json) }
         e.apply()
         chainCache = null
         customCache = null
+        bump()
+    }
+
+    /**
+     * 1.0.65 — 로그아웃 시 이 계정에 속한 로컬 설정을 모두 기본값으로 되돌린다.
+     * 기기 고유값(기기 이름 · 온디바이스 모델 경로/이름)은 계정과 무관하므로 유지한다.
+     */
+    fun resetToDefaults() {
+        val keepDeviceName = p.getString("device_name", null)
+        val keepLocalPath = p.getString("local_model_path", null)
+        val keepLocalName = p.getString("local_model_name", null)
+        p.edit().clear().apply()
+        val e = p.edit()
+        if (!keepDeviceName.isNullOrBlank()) e.putString("device_name", keepDeviceName)
+        if (!keepLocalPath.isNullOrBlank()) e.putString("local_model_path", keepLocalPath)
+        if (!keepLocalName.isNullOrBlank()) e.putString("local_model_name", keepLocalName)
+        e.apply()
+        chainCache = null
+        customCache = null
+        deadCache = null
         bump()
     }
 
@@ -700,6 +791,9 @@ class Settings(context: Context) {
         const val WAKE_WORD_MAX_LEN = 20
         fun cleanWakeWord(v: String?): String =
             v?.trim()?.take(WAKE_WORD_MAX_LEN)?.takeIf { it.isNotEmpty() } ?: WAKE_WORD_DEFAULT
+
+        /** 1.0.65 — 통화·음성 메시지 내 목소리 전용 필터 기본값 (켜짐 · 내 목소리 등록 시 동작) */
+        const val VOICE_ONLY_FILTER_DEFAULT = true
 
 
         /** 1.0.36 — 분야별 스마트 모델 자동 배정 (기본 켜짐) */

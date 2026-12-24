@@ -2,6 +2,7 @@ package com.nexus.agent.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import com.nexus.agent.sync.AccountInfo
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Random
@@ -55,6 +56,37 @@ data class SettingsSnapshot(
     val catalogs: Map<String, String> = emptyMap(),
     /** 암호화 키 저장소의 key_* 값들 ("이름" -> 값, "" = 삭제됨) */
     val keys: Map<String, String> = emptyMap(),
+    // ───────── 1.0.65 — 계정별로 빠짐없이 저장하는 나머지 설정 ─────────
+    val remoteBrowserUrl: String = "",
+    val notificationWatch: Boolean = Settings.NOTIFICATION_WATCH_DEFAULT,
+    val typecastVoiceId: String = "",
+    val typecastVoiceName: String = "",
+    val typecastModel: String = com.nexus.agent.voice.TypecastTuning.DEFAULT_MODEL,
+    val typecastEmotion: String = com.nexus.agent.voice.TypecastTuning.DEFAULT_EMOTION,
+    val codingMode: Boolean = false,
+    val deepThink: Boolean = false,
+    val writingMode: Boolean = false,
+    val searchMode: String = Settings.SEARCH_OFF,
+    val imageMode: Boolean = false,
+    val learningMode: Boolean = false,
+    val videoMode: Boolean = false,
+    val videoAspect: String = Settings.VIDEO_ASPECT_DEFAULT,
+    val videoSeconds: Int = Settings.VIDEO_SECONDS_DEFAULT,
+    val promptAssistEnabled: Boolean = Settings.PROMPT_ASSIST_DEFAULT,
+    val imageModel: String = com.nexus.agent.ai.NanoBananaApi.DEFAULT_MODEL,
+    val imageEngine: String = com.nexus.agent.ai.ImageRouting.AUTO,
+    val systemTtsVoice: String = Settings.SYSTEM_TTS_VOICE_AUTO,
+    val biometricLock: Boolean = false,
+    val customFaceLockEnabled: Boolean = false,
+    val faceSensitivity: String = "normal",
+    val offlineNeuralTts: Boolean = false,
+    val offlineSpeakerId: Int = Settings.OFFLINE_SPEAKER_DEFAULT,
+    val alwaysOnVoice: Boolean = false,
+    val wakeDbThreshold: Int = Settings.WAKE_DB_DEFAULT,
+    val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
+    val wakeWord: String = Settings.WAKE_WORD_DEFAULT,
+    val voiceOnlyFilterEnabled: Boolean = Settings.VOICE_ONLY_FILTER_DEFAULT,
+    val freeTeamRolesJson: String = "",
 ) {
     /** 클라우드 문서에 넣을 설정 JSON 문자열 (키는 따로 map 으로 저장) */
     fun settingsJson(): String {
@@ -88,6 +120,36 @@ data class SettingsSnapshot(
             .put("personalityCustom", personalityCustom)
             .put("themeMode", themeMode)
             .put("catalogs", cat)
+            .put("remoteBrowserUrl", remoteBrowserUrl)
+            .put("notificationWatch", notificationWatch)
+            .put("typecastVoiceId", typecastVoiceId)
+            .put("typecastVoiceName", typecastVoiceName)
+            .put("typecastModel", typecastModel)
+            .put("typecastEmotion", typecastEmotion)
+            .put("codingMode", codingMode)
+            .put("deepThink", deepThink)
+            .put("writingMode", writingMode)
+            .put("searchMode", searchMode)
+            .put("imageMode", imageMode)
+            .put("learningMode", learningMode)
+            .put("videoMode", videoMode)
+            .put("videoAspect", videoAspect)
+            .put("videoSeconds", videoSeconds)
+            .put("promptAssistEnabled", promptAssistEnabled)
+            .put("imageModel", imageModel)
+            .put("imageEngine", imageEngine)
+            .put("systemTtsVoice", systemTtsVoice)
+            .put("biometricLock", biometricLock)
+            .put("customFaceLockEnabled", customFaceLockEnabled)
+            .put("faceSensitivity", faceSensitivity)
+            .put("offlineNeuralTts", offlineNeuralTts)
+            .put("offlineSpeakerId", offlineSpeakerId)
+            .put("alwaysOnVoice", alwaysOnVoice)
+            .put("wakeDbThreshold", wakeDbThreshold)
+            .put("wakeWordEnabled", wakeWordEnabled)
+            .put("wakeWord", wakeWord)
+            .put("voiceOnlyFilterEnabled", voiceOnlyFilterEnabled)
+            .put("freeTeamRolesJson", freeTeamRolesJson)
             .toString()
     }
 
@@ -105,6 +167,21 @@ data class SettingsSnapshot(
         imageRatio = Settings.cleanImageRatio(imageRatio),
         chainJson = if (isJsonArray(chainJson)) chainJson else "[]",
         customProvidersJson = if (isJsonArray(customProvidersJson)) customProvidersJson else "[]",
+        remoteBrowserUrl = Settings.cleanRemoteBrowserUrl(remoteBrowserUrl),
+        typecastVoiceId = typecastVoiceId.trim().take(80),
+        typecastVoiceName = typecastVoiceName.trim().take(60),
+        typecastModel = com.nexus.agent.voice.TypecastTuning.effectiveModel(typecastModel),
+        typecastEmotion = com.nexus.agent.voice.TypecastTuning.effectiveEmotion(typecastEmotion),
+        searchMode = Settings.cleanSearchMode(searchMode),
+        videoAspect = Settings.cleanVideoAspect(videoAspect),
+        videoSeconds = Settings.clampVideoSeconds(videoSeconds),
+        imageModel = com.nexus.agent.ai.NanoBananaApi.validModel(imageModel),
+        imageEngine = com.nexus.agent.ai.ImageRouting.validEngine(imageEngine),
+        systemTtsVoice = Settings.cleanSystemTtsVoice(systemTtsVoice),
+        faceSensitivity = com.nexus.agent.face.FaceSensitivity.validId(faceSensitivity),
+        offlineSpeakerId = Settings.clampOfflineSpeaker(offlineSpeakerId),
+        wakeDbThreshold = Settings.clampWakeDb(wakeDbThreshold),
+        wakeWord = Settings.cleanWakeWord(wakeWord),
     )
 
     companion object {
@@ -146,6 +223,37 @@ data class SettingsSnapshot(
                 themeMode = Settings.cleanThemeMode(o.optString("themeMode", Settings.THEME_DARK)),
                 catalogs = cats,
                 keys = keys,
+                // 1.0.65 — 나머지 설정 (예전 스냅샷에 없으면 기본값)
+                remoteBrowserUrl = o.optString("remoteBrowserUrl", ""),
+                notificationWatch = o.optBoolean("notificationWatch", Settings.NOTIFICATION_WATCH_DEFAULT),
+                typecastVoiceId = o.optString("typecastVoiceId", ""),
+                typecastVoiceName = o.optString("typecastVoiceName", ""),
+                typecastModel = com.nexus.agent.voice.TypecastTuning.effectiveModel(o.optString("typecastModel", com.nexus.agent.voice.TypecastTuning.DEFAULT_MODEL)),
+                typecastEmotion = com.nexus.agent.voice.TypecastTuning.effectiveEmotion(o.optString("typecastEmotion", com.nexus.agent.voice.TypecastTuning.DEFAULT_EMOTION)),
+                codingMode = o.optBoolean("codingMode", false),
+                deepThink = o.optBoolean("deepThink", false),
+                writingMode = o.optBoolean("writingMode", false),
+                searchMode = Settings.cleanSearchMode(o.optString("searchMode", Settings.SEARCH_OFF)),
+                imageMode = o.optBoolean("imageMode", false),
+                learningMode = o.optBoolean("learningMode", false),
+                videoMode = o.optBoolean("videoMode", false),
+                videoAspect = Settings.cleanVideoAspect(o.optString("videoAspect", Settings.VIDEO_ASPECT_DEFAULT)),
+                videoSeconds = Settings.clampVideoSeconds(o.optInt("videoSeconds", Settings.VIDEO_SECONDS_DEFAULT)),
+                promptAssistEnabled = o.optBoolean("promptAssistEnabled", Settings.PROMPT_ASSIST_DEFAULT),
+                imageModel = com.nexus.agent.ai.NanoBananaApi.validModel(o.optString("imageModel", com.nexus.agent.ai.NanoBananaApi.DEFAULT_MODEL)),
+                imageEngine = com.nexus.agent.ai.ImageRouting.validEngine(o.optString("imageEngine", com.nexus.agent.ai.ImageRouting.AUTO)),
+                systemTtsVoice = Settings.cleanSystemTtsVoice(o.optString("systemTtsVoice", Settings.SYSTEM_TTS_VOICE_AUTO)),
+                biometricLock = o.optBoolean("biometricLock", false),
+                customFaceLockEnabled = o.optBoolean("customFaceLockEnabled", false),
+                faceSensitivity = com.nexus.agent.face.FaceSensitivity.validId(o.optString("faceSensitivity", "normal")),
+                offlineNeuralTts = o.optBoolean("offlineNeuralTts", false),
+                offlineSpeakerId = Settings.clampOfflineSpeaker(o.optInt("offlineSpeakerId", Settings.OFFLINE_SPEAKER_DEFAULT)),
+                alwaysOnVoice = o.optBoolean("alwaysOnVoice", false),
+                wakeDbThreshold = Settings.clampWakeDb(o.optInt("wakeDbThreshold", Settings.WAKE_DB_DEFAULT)),
+                wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
+                wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),
+                voiceOnlyFilterEnabled = o.optBoolean("voiceOnlyFilterEnabled", Settings.VOICE_ONLY_FILTER_DEFAULT),
+                freeTeamRolesJson = o.optString("freeTeamRolesJson", ""),
             ).sanitized()
         }
     }
@@ -413,6 +521,12 @@ data class CloudExtras(
     /** 1.0.57 — 기억 범위 (MemoryScope.name) · 마지막 변경 시각 */
     val memoryScope: String = MemoryScope.BASIC.name,
     val memoryScopeAt: Long = 0L,
+    /** 1.0.65 — 자체 얼굴인식 프로필(face_profile.json) · 마지막 변경 시각 */
+    val faceProfileJson: String = "",
+    val faceProfileAt: Long = 0L,
+    /** 1.0.65 — 내 목소리 프로필(voice_profile.json) · 마지막 변경 시각 */
+    val voiceProfileJson: String = "",
+    val voiceProfileAt: Long = 0L,
 ) {
     fun toJson(): String {
         val p = JSONObject()
@@ -428,6 +542,10 @@ data class CloudExtras(
             .put("memoryAt", memoryAt)
             .put("memoryScope", memoryScope)
             .put("memoryScopeAt", memoryScopeAt)
+            .put("faceProfile", faceProfileJson)
+            .put("faceProfileAt", faceProfileAt)
+            .put("voiceProfile", voiceProfileJson)
+            .put("voiceProfileAt", voiceProfileAt)
             .toString()
     }
 
@@ -448,6 +566,10 @@ data class CloudExtras(
                 memoryAt = o.optLong("memoryAt", 0L),
                 memoryScope = MemoryScope.fromName(o.optString("memoryScope", MemoryScope.BASIC.name)).name,
                 memoryScopeAt = o.optLong("memoryScopeAt", 0L),
+                faceProfileJson = o.optString("faceProfile", ""),
+                faceProfileAt = o.optLong("faceProfileAt", 0L),
+                voiceProfileJson = o.optString("voiceProfile", ""),
+                voiceProfileAt = o.optLong("voiceProfileAt", 0L),
             )
         }
     }
@@ -504,13 +626,132 @@ object ExtrasSync {
         val (memoryJson, memoryAt) = mergeMemory(local.memoryJson, local.memoryAt, cloud.memoryJson, cloud.memoryAt)
         val memoryScope = if (cloud.memoryScopeAt > local.memoryScopeAt) cloud.memoryScope else local.memoryScope
         val memoryScopeAt = maxOf(local.memoryScopeAt, cloud.memoryScopeAt)
+        // 1.0.65 — 얼굴인식 프로필 · 내 목소리 프로필은 한 덩어리 LWW (더 최근에 바꾼 쪽)
+        val (faceProfileJson, faceProfileAt) = mergeProfile(local.faceProfileJson, local.faceProfileAt, cloud.faceProfileJson, cloud.faceProfileAt)
+        val (voiceProfileJson, voiceProfileAt) = mergeProfile(local.voiceProfileJson, local.voiceProfileAt, cloud.voiceProfileJson, cloud.voiceProfileAt)
         return CloudExtras(
             plugins, pluginsAt, vaultJson, vaultAt, historyJson, historyAt,
             memoryJson, memoryAt, memoryScope, memoryScopeAt,
+            faceProfileJson, faceProfileAt, voiceProfileJson, voiceProfileAt,
         )
     }
+
+    /** 1.0.65 — 프로필(얼굴 · 목소리)은 한 덩어리 LWW. 결과: (JSON, 적용 시각) */
+    fun mergeProfile(localJson: String, localAt: Long, cloudJson: String, cloudAt: Long): Pair<String, Long> =
+        if (cloudAt > localAt) cloudJson to cloudAt else localJson to localAt
 
     /** 1.0.57 — 기억 목록은 한 덩어리 LWW (더 최근에 바뀐 쪽). 결과: (JSON, 적용 시각) */
     fun mergeMemory(localJson: String, localAt: Long, cloudJson: String, cloudAt: Long): Pair<String, Long> =
         if (cloudJson.isNotBlank() && cloudAt > localAt) cloudJson to cloudAt else localJson to localAt
+}
+
+// ─────────────────────────── 5. 1.0.65 — 로그아웃 상태 제한 정책 · 이메일 회원가입/로그인 순수 로직 ───────────────────────────
+
+/**
+ * 1.0.65 — 계정 귀속 기능 접근 정책.
+ *  - 로그인하지 않으면(account == null) **기본 채팅**만 허용하고, 개인 API 키 · 금고 · 플러그인 · 원격 제어 ·
+ *    자체 얼굴인식 · 목소리 등록처럼 계정에 묶인 기능은 로그인 안내와 함께 잠근다.
+ *  - 기본 채팅 전송은 로그인 없이도 항상 허용된다.
+ */
+object AccountAccess {
+    const val BASIC_CHAT = "basic_chat"
+    const val API_KEYS = "api_keys"
+    const val VAULT = "vault"
+    const val PLUGINS = "plugins"
+    const val REMOTE = "remote"
+    const val FACE = "face"
+    const val VOICE = "voice"
+    const val MODELS = "models"
+    const val SETTINGS = "settings"
+    const val MEMORY = "memory"
+
+    /** 로그인하면 쓸 수 있는 계정 귀속 기능 */
+    val ACCOUNT_FEATURES: Set<String> = setOf(API_KEYS, VAULT, PLUGINS, REMOTE, FACE, VOICE, MODELS, SETTINGS, MEMORY)
+
+    /** 로그아웃 상태에서 보여 줄 안내 문구 */
+    const val LOGIN_REQUIRED_MESSAGE = "로그인하면 내 API 키·설정·얼굴인식 정보가 계정별로 저장돼요"
+
+    fun isLoggedOutRestricted(account: AccountInfo?): Boolean = account == null
+
+    /** [feature] 를 지금 계정 상태에서 쓸 수 있는가 */
+    fun canUse(feature: String, account: AccountInfo?): Boolean = account != null || feature == BASIC_CHAT
+
+    fun isAccountFeature(feature: String): Boolean = feature in ACCOUNT_FEATURES
+
+    fun featureLabel(feature: String): String = when (feature) {
+        API_KEYS, MODELS -> "API 키 · AI 엔진 설정"
+        VAULT -> "암호화 로그인 금고"
+        PLUGINS -> "플러그인 연동"
+        REMOTE -> "원격 제어"
+        FACE -> "자체 얼굴인식"
+        VOICE -> "내 목소리 등록 · 음성 설정"
+        MEMORY -> "기억"
+        SETTINGS -> "설정"
+        else -> "기본 채팅"
+    }
+}
+
+/**
+ * 1.0.65 — 이메일/비밀번호 회원가입·로그인 입력 검증과 Firebase Auth 오류의 한국어 안내 (순수 Kotlin).
+ * Firebase 예외 클래스를 직접 참조하지 않고 클래스 이름·메시지 코드로 판별해 단위 테스트에서 그대로 검증한다.
+ */
+object EmailAuthPolicy {
+    const val MIN_PASSWORD_LENGTH = 6
+    private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+
+    /** 이메일 형식 검사 — 문제가 있으면 안내 문구, 없으면 null */
+    fun validateEmail(email: String): String? {
+        val e = email.trim()
+        if (e.isEmpty()) return "이메일을 입력해 주세요"
+        if (!EMAIL_REGEX.matches(e)) return "이메일 형식이 올바르지 않아요"
+        return null
+    }
+
+    /** 비밀번호 검사 (Firebase 최소 6자) */
+    fun validatePassword(password: String): String? {
+        if (password.isEmpty()) return "비밀번호를 입력해 주세요"
+        if (password.length < MIN_PASSWORD_LENGTH) return "비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상이어야 해요"
+        return null
+    }
+
+    /** 로그인 입력 검사 */
+    fun validateLogin(email: String, password: String): String? =
+        validateEmail(email) ?: validatePassword(password)
+
+    /** 회원가입 입력 검사 (닉네임은 선택 · 비밀번호 확인을 넘기면 일치 여부도 본다) */
+    fun validateSignUp(email: String, password: String, passwordConfirm: String? = null, displayName: String = ""): String? {
+        validateEmail(email)?.let { return it }
+        validatePassword(password)?.let { return it }
+        if (passwordConfirm != null && passwordConfirm != password) return "비밀번호가 서로 달라요"
+        if (displayName.trim().length > 40) return "닉네임은 40자 이내로 적어 주세요"
+        return null
+    }
+
+    /** Firebase Auth 예외를 사람이 읽기 쉬운 한국어로 바꾼다 */
+    fun messageFor(exception: Throwable?): String {
+        val name = exception?.javaClass?.simpleName.orEmpty()
+        val raw = exception?.message.orEmpty()
+        val low = raw.lowercase()
+        return when {
+            name.contains("WeakPassword") || low.contains("weak_password") || low.contains("weak password") || low.contains("6 characters") ->
+                "비밀번호가 너무 약해요. ${MIN_PASSWORD_LENGTH}자 이상으로 다시 정해 주세요"
+            name.contains("EmailAlreadyInUse") || name.contains("UserCollision") || low.contains("email-already-in-use") || low.contains("already in use") ->
+                "이미 가입된 이메일이에요. 로그인해 주세요"
+            name.contains("InvalidEmail") || low.contains("invalid-email") || low.contains("badly formatted") ->
+                "이메일 형식이 올바르지 않아요"
+            name.contains("InvalidCredential") || low.contains("invalid_login_credentials") || low.contains("invalid credential") || low.contains("password is invalid") ->
+                "이메일 또는 비밀번호가 맞지 않아요"
+            name.contains("InvalidUser") || low.contains("no user record") || low.contains("user-not-found") ->
+                "가입되지 않은 이메일이에요. 회원가입을 먼저 해 주세요"
+            name.contains("OperationNotAllowed") || low.contains("operation-not-allowed") || low.contains("operation_not_allowed") ->
+                "이 앱에서 이메일 로그인이 아직 켜져 있지 않아요 (Firebase 콘솔에서 이메일/비밀번호 로그인을 켜 주세요)"
+            low.contains("user-disabled") || low.contains("user_disabled") ->
+                "이 계정은 사용 중지되었어요"
+            low.contains("too-many-requests") || low.contains("too_many_attempts") ->
+                "로그인 시도가 너무 많아요. 잠시 뒤에 다시 시도해 주세요"
+            name.contains("Network") || low.contains("network error") || low.contains("unable to resolve host") || low.contains("timeout") ->
+                "네트워크에 연결할 수 없어요. 인터넷 연결을 확인해 주세요"
+            else -> "로그인하지 못했어요: " + raw.take(160).ifBlank { "알 수 없는 오류" }
+        }
+    }
 }

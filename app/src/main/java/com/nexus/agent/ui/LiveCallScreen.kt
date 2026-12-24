@@ -70,6 +70,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nexus.agent.agent.Role
+import com.nexus.agent.voice.VoiceSpeakerGate
 import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
@@ -101,6 +102,12 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
     val speakerError by app.speaker.lastError.collectAsState()
     val muted by activity.callMuted
     val notice by activity.callNotice
+    // 1.0.65 — "내 목소리만 듣기" 필터 상태 표시
+    val settingsVer by app.settings.version.collectAsState()
+    val voiceProfile by app.voiceProfile.profile.collectAsState()
+    val filterLabel = remember(settingsVer, voiceProfile) {
+        VoiceSpeakerGate.statusLabel(app.settings.voiceOnlyFilterEnabled, voiceProfile != null)
+    }
     var cameraOn by remember { mutableStateOf(false) }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var cameraGranted by remember {
@@ -307,7 +314,8 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                         Spacer(Modifier.height(2.dp))
                         Text(
                             (if (lensFacing == CameraSelector.LENS_FACING_FRONT) "전면 카메라" else "후면 카메라") +
-                                " · " + (if (frameReady) "화면을 읽을 준비됨" else "화면 준비 중…"),
+                                " · " + (if (frameReady) "화면을 읽을 준비됨" else "화면 준비 중…") +
+                                (if (filterLabel.isNotBlank()) " · $filterLabel" else ""),
                             color = Color.White.copy(alpha = 0.66f), fontSize = 11.sp,
                         )
                     }
@@ -331,6 +339,10 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(formatCallTime(seconds), color = NexusColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Light, letterSpacing = 1.sp)
+                    if (filterLabel.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(filterLabel, color = NexusColors.Dim, fontSize = 11.5.sp)
+                    }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     EmoCharacter(

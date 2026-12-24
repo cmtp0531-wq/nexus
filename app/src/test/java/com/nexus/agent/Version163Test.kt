@@ -560,7 +560,7 @@ class Version163Test {
 
         val main = uiSrc("MainActivity.kt")
         assertTrue(main.contains("FACE_ENROLL(\"내 얼굴 학습\", 2)"))
-        assertTrue(main.contains("Screen.FACE_ENROLL -> FaceEnrollScreen(activity, go)"))
+        assertTrue(main.contains("Screen.FACE_ENROLL -> LoginRequiredScreen(activity, AccountAccess.FACE, go) { FaceEnrollScreen(activity, go) }"))
         assertTrue(main.contains("FaceLockPolicy.shouldUseCustomFace(app.settings.customFaceLockEnabled, app.faceProfile.hasProfile())"))
         assertTrue(main.contains("FaceLockPolicy.lockOnResumeEnabled("))
         assertTrue(main.contains("CustomFaceLockOverlay("))
@@ -602,8 +602,8 @@ class Version163Test {
     @Test fun versionIs163() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=64"))
-        assertTrue(props.contains("versionName=1.0.64"))
+        assertTrue(props.contains("versionCode=65"))
+        assertTrue(props.contains("versionName=1.0.65"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.63"))
         assertTrue(readme.contains("Version163Test.kt"))

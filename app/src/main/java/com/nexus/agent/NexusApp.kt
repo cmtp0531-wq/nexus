@@ -268,6 +268,9 @@ class NexusApp : Application() {
         // 1.0.57 — 사용자 기억·기억 범위도 같은 계정에 E2E 암호화로 동기화
         memory.onChange = { sync.onMemoryChanged() }
         settings.onMemoryScopeChange = { sync.onMemoryScopeChanged() }
+        // 1.0.65 — 자체 얼굴인식 프로필 · 내 목소리 프로필도 계정별 E2E 암호화 동기화
+        faceProfile.onChange = { sync.onFaceProfileChanged() }
+        voiceProfile.onChange = { sync.onVoiceProfileChanged() }
         sync.start()
         // 예약 알림 채널 + 켜진 예약 알람 다시 걸기 (앱 업데이트·강제 종료 후 알람이 사라지는 것 대비)
         runCatching { ScheduleAlarm.ensureChannel(this) }

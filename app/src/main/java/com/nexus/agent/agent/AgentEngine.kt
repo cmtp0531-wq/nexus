@@ -793,12 +793,16 @@ class AgentEngine(private val app: NexusApp) {
     private fun memorySuffix(): String = memoryBlock().let { if (it.isBlank()) "" else "\n\n$it" }
 
     private fun enabledPlugins(): List<com.nexus.agent.data.PluginDef> {
+        // 1.0.65 — 로그아웃 상태에서는 기본 채팅만: 개인 API 키·플러그인 도구는 로그인 후에만 쓴다
+        if (app.sync.account.value == null) return emptyList()
         val states = app.plugins.states.value
         return PluginRegistry.all.filter { it.id != "screen_agent" && PluginRegistry.isUsable(it, states) { n -> app.secure.has(n) } }
     }
 
     /** 켜진 플러그인 중 문장에 맞는 것을 실제로 실행해 참고 자료 문장으로 만들어 준다. */
     private suspend fun pluginContext(goal: String): String {
+        // 1.0.65 — 로그아웃 상태에서는 플러그인 도구를 실행하지 않는다
+        if (app.sync.account.value == null) return ""
         // 1.0.43 — 간단한 일상 대화 초고속 패스트트랙이면 플러그인 호출을 생략한다
         if (isQuickCandidate(goal, emptyList())) return ""
         val states = app.plugins.states.value

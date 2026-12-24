@@ -6,6 +6,7 @@ import android.os.Build
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.OAuthCredential
 import com.google.firebase.auth.OAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -18,6 +19,7 @@ import com.nexus.agent.data.AuthCodeUtil
 import com.nexus.agent.data.CloudCrypto
 import com.nexus.agent.data.CloudExtras
 import com.nexus.agent.data.DeviceInfo
+import com.nexus.agent.data.EmailAuthPolicy
 import com.nexus.agent.data.ExtrasSync
 import com.nexus.agent.data.MemoryScope
 import com.nexus.agent.data.PluginRegistry
@@ -195,19 +197,27 @@ class FirebaseSync(private val app: NexusApp) {
 
     // ─────────────────────────── 구글 로그인 ───────────────────────────
 
-    private fun googleProvider(): OAuthProvider = OAuthProvider.newBuilder("google.com")
-        .setScopes(
-            listOf(
-                "email", "profile",
-                // 1.0.37 — 한 번 Google 로그인하면 Gmail·Docs·Drive·Sheets 플러그인이 같은 토큰을 자동 갱신하며 이어 쓴다
-                "https://www.googleapis.com/auth/gmail.send",
-                "https://www.googleapis.com/auth/gmail.readonly",
-                "https://www.googleapis.com/auth/drive.file",
-                "https://www.googleapis.com/auth/documents",
-                "https://www.googleapis.com/auth/spreadsheets",
+    /**
+     * 1.0.65 — 구글 OAuth 로그인 파라미터.
+     *  - `prompt=select_account` 를 넣어야 로그아웃 뒤 다시 로그인할 때 Chrome 쿠키의 기존 계정으로 자동 로그인되지 않고
+     *    **구글 계정 선택 화면**이 항상 먼저 뜬다 (계정 바꿔 로그인 버그 수정).
+     */
+    private fun googleProvider(selectAccount: Boolean = true): OAuthProvider {
+        val builder = OAuthProvider.newBuilder(GOOGLE_PROVIDER_ID)
+            .setScopes(
+                listOf(
+                    "email", "profile",
+                    // 1.0.37 — 한 번 Google 로그인하면 Gmail·Docs·Drive·Sheets 플러그인이 같은 토큰을 자동 갱신하며 이어 쓴다
+                    "https://www.googleapis.com/auth/gmail.send",
+                    "https://www.googleapis.com/auth/gmail.readonly",
+                    "https://www.googleapis.com/auth/drive.file",
+                    "https://www.googleapis.com/auth/documents",
+                    "https://www.googleapis.com/auth/spreadsheets",
+                )
             )
-        )
-        .build()
+        googleOAuthParams(selectAccount).forEach { (k, v) -> builder.addCustomParameter(k, v) }
+        return builder.build()
+    }
 
     /** 구글 로그인 (Gmail 발송 권한 포함). 성공하면 계정과 OAuth 토큰을 저장하고 동기화를 시작한다. */
     suspend fun signIn(activity: Activity): AccountInfo {
@@ -215,6 +225,49 @@ class FirebaseSync(private val app: NexusApp) {
         val user = result.user ?: throw IllegalStateException("구글 로그인 결과에 사용자 정보가 없습니다")
         (result.credential as? OAuthCredential)?.accessToken?.takeIf { it.isNotBlank() }?.let { saveOAuthToken(it) }
         val acc = AccountInfo(user.uid, user.email.orEmpty(), user.displayName.orEmpty())
+        if (_account.value != null && _account.value?.uid != acc.uid) purgeLocalAccountData()
+        if (_account.value?.uid != acc.uid) onSignedIn(acc)
+        return acc
+    }
+
+    /**
+     * 1.0.65 — 이메일/비밀번호 회원가입 (Firebase Auth).
+     *  - 가입 성공 시 닉네임이 있으면 프로필 표시 이름으로 저장하고 계정 동기화를 시작한다.
+     *  - 비밀번호가 약하거나 이미 가입된 이메일이면 [EmailAuthPolicy.messageFor] 로 읽기 쉬운 한국어 오류를 던진다.
+     */
+    suspend fun signUpWithEmail(email: String, password: String, displayName: String = ""): AccountInfo {
+        val e = email.trim()
+        val name = displayName.trim()
+        EmailAuthPolicy.validateSignUp(e, password, displayName = name)?.let { throw IllegalArgumentException(it) }
+        val result = try {
+            auth.createUserWithEmailAndPassword(e, password).await()
+        } catch (ex: Exception) {
+            throw IllegalStateException(EmailAuthPolicy.messageFor(ex), ex)
+        }
+        val user = result.user ?: throw IllegalStateException("회원가입 결과에 사용자 정보가 없습니다")
+        if (name.isNotBlank()) {
+            runCatching {
+                user.updateProfile(UserProfileChangeRequest.Builder().setDisplayName(name).build()).await()
+            }
+        }
+        val acc = AccountInfo(user.uid, user.email.orEmpty(), name.ifBlank { user.displayName.orEmpty() })
+        if (_account.value != null && _account.value?.uid != acc.uid) purgeLocalAccountData()
+        if (_account.value?.uid != acc.uid) onSignedIn(acc) else _account.value = acc
+        return acc
+    }
+
+    /** 1.0.65 — 이메일/비밀번호 로그인. 실패 사유는 [EmailAuthPolicy.messageFor] 로 한국어 안내로 바꿔 던진다. */
+    suspend fun signInWithEmail(email: String, password: String): AccountInfo {
+        val e = email.trim()
+        EmailAuthPolicy.validateLogin(e, password)?.let { throw IllegalArgumentException(it) }
+        val result = try {
+            auth.signInWithEmailAndPassword(e, password).await()
+        } catch (ex: Exception) {
+            throw IllegalStateException(EmailAuthPolicy.messageFor(ex), ex)
+        }
+        val user = result.user ?: throw IllegalStateException("로그인 결과에 사용자 정보가 없습니다")
+        val acc = AccountInfo(user.uid, user.email.orEmpty(), user.displayName.orEmpty())
+        if (_account.value != null && _account.value?.uid != acc.uid) purgeLocalAccountData()
         if (_account.value?.uid != acc.uid) onSignedIn(acc)
         return acc
     }
@@ -229,6 +282,33 @@ class FirebaseSync(private val app: NexusApp) {
         }
         runCatching { auth.signOut() }
         clearUserState()
+        // 1.0.65 — 이 계정에 속한 로컬 API 키 · 금고 · 대화방 · 기억 · 플러그인 · 목소리 · 얼굴 · 설정을 모두 비운다
+        purgeLocalAccountData()
+    }
+
+    /**
+     * 1.0.65 — 로그아웃 · 계정 전환 시 이전 계정 데이터가 남지 않게 로컬에서 모두 지운다.
+     * 이 시점에는 `_account.value == null` 이라 각 저장소의 onChange 가 업로드를 다시 걸지 않는다.
+     * (같은 계정으로 다시 로그인하면 Firestore 의 E2E 암호화 데이터에서 그대로 복원된다)
+     */
+    private fun purgeLocalAccountData() {
+        runCatching { app.agent.stop() }
+        runCatching { app.speaker.stop() }
+        runCatching { app.vault.clear() }
+        runCatching { app.plugins.clearForLogout() }
+        runCatching { app.sessionStore.clear() }
+        runCatching { app.memory.clear() }
+        runCatching { app.voiceProfile.clear() }
+        runCatching { app.faceProfile.clear() }
+        runCatching { app.secure.clearAll() }
+        runCatching { app.settings.resetToDefaults() }
+        runCatching { app.agent.clearChat() }
+        prefs.edit()
+            .remove("oauth_expiry").remove("google_plugins_linked").remove("google_plugins_email")
+            .remove("plugins_at").remove("vault_at").remove("history_at")
+            .remove("memory_at").remove("memory_scope_at")
+            .remove("face_profile_at").remove("voice_profile_at")
+            .apply()
     }
 
     private fun saveOAuthToken(token: String) {
@@ -284,7 +364,8 @@ class FirebaseSync(private val app: NexusApp) {
 
     /** 토큰이 없거나 만료됐을 때 다시 로그인 흐름으로 accessToken 만 새로 받는다 */
     private suspend fun refreshOAuthToken(activity: Activity): String {
-        val result = auth.startActivityForSignInWithProvider(activity, googleProvider()).await()
+        // 1.0.65 — 토큰 갱신은 이미 로그인한 계정을 이어 쓰는 것이므로 계정 선택 화면을 다시 띄우지 않는다
+        val result = auth.startActivityForSignInWithProvider(activity, googleProvider(selectAccount = false)).await()
         val token = (result.credential as? OAuthCredential)?.accessToken
         if (token.isNullOrBlank()) throw IllegalStateException("Gmail 권한 토큰을 받지 못했어. 다시 로그인해줘.")
         saveOAuthToken(token)
@@ -329,6 +410,20 @@ class FirebaseSync(private val app: NexusApp) {
         scheduleUpload()
     }
 
+    /** 1.0.65 — 자체 얼굴인식 프로필이 등록·삭제되면 같은 계정으로 E2E 암호화 동기화 */
+    fun onFaceProfileChanged() {
+        if (applyingRemote || _account.value == null) return
+        prefs.edit().putLong("face_profile_at", System.currentTimeMillis()).apply()
+        scheduleUpload()
+    }
+
+    /** 1.0.65 — 내 목소리 프로필이 등록·삭제되면 같은 계정으로 E2E 암호화 동기화 */
+    fun onVoiceProfileChanged() {
+        if (applyingRemote || _account.value == null) return
+        prefs.edit().putLong("voice_profile_at", System.currentTimeMillis()).apply()
+        scheduleUpload()
+    }
+
     private fun localExtras(): CloudExtras = CloudExtras(
         plugins = app.plugins.states.value,
         pluginsAt = prefs.getLong("plugins_at", 0L),
@@ -340,6 +435,10 @@ class FirebaseSync(private val app: NexusApp) {
         memoryAt = prefs.getLong("memory_at", 0L),
         memoryScope = app.settings.memoryScope.name,
         memoryScopeAt = prefs.getLong("memory_scope_at", 0L),
+        faceProfileJson = app.faceProfile.exportJson(),
+        faceProfileAt = prefs.getLong("face_profile_at", 0L),
+        voiceProfileJson = app.voiceProfile.exportJson(),
+        voiceProfileAt = prefs.getLong("voice_profile_at", 0L),
     )
 
     /** 클라우드의 enc_extras(복호화됨)를 현재 기기 상태와 병합해 적용한다 */
@@ -359,6 +458,9 @@ class FirebaseSync(private val app: NexusApp) {
                 val scope = MemoryScope.fromName(merged.memoryScope)
                 if (app.settings.memoryScope != scope) app.settings.memoryScope = scope
             }
+            // 1.0.65 — 얼굴인식 프로필 · 내 목소리 프로필도 계정 따라 내려와 복원한다
+            if (cloud.faceProfileAt > local.faceProfileAt) app.faceProfile.applyJson(merged.faceProfileJson)
+            if (cloud.voiceProfileAt > local.voiceProfileAt) app.voiceProfile.applyJson(merged.voiceProfileJson)
         } finally {
             applyingRemote = false
         }
@@ -368,6 +470,8 @@ class FirebaseSync(private val app: NexusApp) {
             .putLong("history_at", merged.historyAt)
             .putLong("memory_at", maxOf(merged.memoryAt, local.memoryAt))
             .putLong("memory_scope_at", maxOf(merged.memoryScopeAt, local.memoryScopeAt))
+            .putLong("face_profile_at", maxOf(merged.faceProfileAt, local.faceProfileAt))
+            .putLong("voice_profile_at", maxOf(merged.voiceProfileAt, local.voiceProfileAt))
             .apply()
     }
 
@@ -938,5 +1042,20 @@ class FirebaseSync(private val app: NexusApp) {
             }
             _incoming.value = null
         }
+    }
+
+    companion object {
+        /** 1.0.65 — 구글 OAuth 제공자 ID · 계정 선택 프롬프트 파라미터 */
+        const val GOOGLE_PROVIDER_ID = "google.com"
+        const val GOOGLE_PROMPT_PARAM = "prompt"
+        const val GOOGLE_SELECT_ACCOUNT = "select_account"
+
+        /**
+         * 1.0.65 — 구글 로그인에 붙는 추가 OAuth 파라미터.
+         * selectAccount = true 면 `prompt=select_account` 로 계정 선택 화면을 강제해
+         * 로그아웃 후 재로그인 때도 다른 계정을 고를 수 있다.
+         */
+        fun googleOAuthParams(selectAccount: Boolean = true): Map<String, String> =
+            if (selectAccount) mapOf(GOOGLE_PROMPT_PARAM to GOOGLE_SELECT_ACCOUNT) else emptyMap()
     }
 }

@@ -16,7 +16,17 @@ object WakeWordMatcher {
     const val DEFAULT_WAKE_WORD = "녹스"
 
     /** 호출어 앞에 붙을 수 있는 인사말·추임새 (정규화된 소문자·공백 없음). 맨 끝의 "" 는 인사말 없이 바로 부르는 경우 */
-    private val PREFIXES = listOf("헤이", "오케이", "야", "하이", "hey", "okay", "ok", "hi", "")
+    private val PREFIXES = listOf("헤이", "오케이", "에이", "야", "하이", "hey", "okay", "ok", "hi", "")
+
+    /**
+     * 1.0.65 — 호출어 앞에 흔히 딸려 오는 추임새·머뭇거림 ("어 녹스야" · "음… 녹스" · "저기 녹스").
+     *  - 음성인식이 맨 앞에 "음"·"어"·"아"·"저기"·"저"·"있잖아" 등을 붙여도 호출어를 놓치지 않게 한다.
+     *  - 긴 것부터 먼저 소비한다 ("있잖아" → "이", "저기" → "저").
+     */
+    private val FILLERS = listOf("있잖아", "그러니까", "저기요", "저기", "잠깐", "음", "어", "아", "저", "에", "이")
+
+    /** 1.0.65 — 앞 추임새는 최대 2개까지 연달아 붙을 수 있다 ("어 음 녹스야") */
+    private const val MAX_FILLERS = 2
 
     /** 호출어 뒤에 공백 없이 붙는 호칭 조사 (녹스야 · 녹스아 · 자비스야 …) */
     private const val VOCATIVE_SUFFIXES = "야아이여요씨"
@@ -65,26 +75,39 @@ object WakeWordMatcher {
         if (norm.isEmpty()) return -1
         val s = buildString { norm.forEach { append(it.ch) } }
         val variants = variantsFor(wakeWord).sortedByDescending { it.length }
-        for (prefix in PREFIXES) {
-            if (!s.startsWith(prefix)) continue
-            val pos = prefix.length
-            if (pos >= s.length) continue
-            for (v in variants) {
-                if (!s.startsWith(v, pos)) continue
-                var end = pos + v.length
-                if (end < norm.size) {
-                    val attached = norm[end].at == norm[end - 1].at + 1
-                    val ch = norm[end].ch
-                    if (attached && ch in VOCATIVE_SUFFIXES) {
-                        // 호출어 뒤에 공백 없이 붙은 호칭 조사(야·아·이·여·요·씨)는 호출어의 일부로 본다.
-                        end++
-                    } else if (attached) {
-                        // "노스페이스" · "noxious" 처럼 호출어로 시작하는 더 긴 낱말은 호출어가 아니다
-                        // ("녹스 야구 보여줘" 처럼 띄어 쓴 명령은 이 경우가 아니라서 그대로 통과한다)
-                        continue
+        // 1.0.65 — 후보 시작 위치: 0(추임새 없음) + 앞 추임새를 최대 MAX_FILLERS 개까지 소비한 위치
+        val starts = ArrayList<Int>(MAX_FILLERS + 1)
+        starts.add(0)
+        var p = 0
+        var used = 0
+        while (used < MAX_FILLERS) {
+            val next = FILLERS.firstOrNull { f -> s.startsWith(f, p) && p + f.length < s.length } ?: break
+            p += next.length
+            starts.add(p)
+            used++
+        }
+        for (start in starts) {
+            for (prefix in PREFIXES) {
+                if (!s.startsWith(prefix, start)) continue
+                val pos = start + prefix.length
+                if (pos >= s.length) continue
+                for (v in variants) {
+                    if (!s.startsWith(v, pos)) continue
+                    var end = pos + v.length
+                    if (end < norm.size) {
+                        val attached = norm[end].at == norm[end - 1].at + 1
+                        val ch = norm[end].ch
+                        if (attached && ch in VOCATIVE_SUFFIXES) {
+                            // 호출어 뒤에 공백 없이 붙은 호칭 조사(야·아·이·여·요·씨)는 호출어의 일부로 본다.
+                            end++
+                        } else if (attached) {
+                            // "노스페이스" · "noxious" 처럼 호출어로 시작하는 더 긴 낱말은 호출어가 아니다
+                            // ("녹스 야구 보여줘" 처럼 띄어 쓴 명령은 이 경우가 아니라서 그대로 통과한다)
+                            continue
+                        }
                     }
+                    return end
                 }
-                return end
             }
         }
         return -1

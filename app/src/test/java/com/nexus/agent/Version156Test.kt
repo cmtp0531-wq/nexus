@@ -162,7 +162,7 @@ class Version156Test {
         // 알림 문구에 호출어 반영
         assertTrue(svc.contains("WakeGate.notificationText("))
         assertTrue(svc.contains("runningInstance?.refreshNotification()"))
-        assertTrue(WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS in 2_000L..3_500L)
+        assertTrue(WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS in 3_500L..5_000L)
         assertTrue(WakeGate.notificationText(52, true, "녹스").contains("호출어 '녹스' 부르면"))
         assertTrue(WakeGate.notificationText(52, true, "").contains("호출어 '녹스' 부르면"))
         assertTrue(WakeGate.notificationText(60, true, "자비스").contains("호출어 '자비스' 부르면"))
@@ -420,8 +420,8 @@ class Version156Test {
     @Test fun versionIs156() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=64"))
-        assertTrue(props.contains("versionName=1.0.64"))
+        assertTrue(props.contains("versionCode=65"))
+        assertTrue(props.contains("versionName=1.0.65"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.56"))
         assertTrue(readme.contains("Version156Test.kt"))

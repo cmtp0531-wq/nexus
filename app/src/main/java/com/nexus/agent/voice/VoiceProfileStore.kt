@@ -214,6 +214,10 @@ class VoiceProfileStore(context: Context) {
     private val _lastError = MutableStateFlow("")
     val lastError: StateFlow<String> = _lastError
 
+    /** 1.0.65 — 내 목소리 프로필이 등록·삭제될 때 계정 동기화(FirebaseSync)에 알린다 */
+    var onChange: (() -> Unit)? = null
+    private var suppressOnChange = false
+
     init {
         _profile.value = load()
     }
@@ -227,11 +231,34 @@ class VoiceProfileStore(context: Context) {
     fun save(p: VoiceProfile) {
         runCatching { file.writeText(p.toJson().toString()) }
         _profile.value = p
+        if (!suppressOnChange) onChange?.invoke()
     }
 
     fun clear() {
         runCatching { if (file.exists()) file.delete() }
         _profile.value = null
+        if (!suppressOnChange) onChange?.invoke()
+    }
+
+    /** 1.0.65 — 계정 동기화용 내 목소리 프로필 JSON (미등록이면 빈 문자열) */
+    fun exportJson(): String = (_profile.value ?: load())?.toJson()?.toString().orEmpty()
+
+    /** 1.0.65 — 클라우드에서 내려온 내 목소리 프로필 JSON 을 적용한다 (업로드 역호출 없음) */
+    fun applyJson(json: String?) {
+        val t = json?.trim().orEmpty()
+        suppressOnChange = true
+        try {
+            if (t.isEmpty() || t == "null") {
+                runCatching { if (file.exists()) file.delete() }
+                _profile.value = null
+                return
+            }
+            val p = runCatching { VoiceProfile.fromJson(JSONObject(t)) }.getOrNull() ?: return
+            runCatching { file.writeText(p.toJson().toString()) }
+            _profile.value = p
+        } finally {
+            suppressOnChange = false
+        }
     }
 
     /** [seconds]초 동안 마이크(16kHz PCM)로 목소리를 녹음해 특징을 추출·저장한다. */

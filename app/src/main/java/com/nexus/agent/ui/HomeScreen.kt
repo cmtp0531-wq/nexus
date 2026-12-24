@@ -146,6 +146,7 @@ import com.nexus.agent.agent.VideoRouting
 import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.Settings
 import com.nexus.agent.data.StepLog
+import com.nexus.agent.voice.VoiceSpeakerGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -985,6 +986,12 @@ private fun ChatColumn(
             input = input,
             onInput = onInput,
             placeholder = when {
+                // 1.0.65 — 듣는 중에는 "내 목소리만 듣기" 필터 상태를 함께 보여 준다
+                listening -> {
+                    val voiceProfile by app.voiceProfile.profile.collectAsState()
+                    val filterLabel = VoiceSpeakerGate.statusLabel(app.settings.voiceOnlyFilterEnabled, voiceProfile != null)
+                    if (filterLabel.isNotBlank()) "듣고 있어요 · $filterLabel" else "듣고 있어요…"
+                }
                 state.running -> if (state.chatting) "답하는 중… 계속 입력하면 이어서 답해요" else "작업 중이에요…"
                 localOnly -> "로컬 AI에게 물어보세요 (오프라인)"
                 imageMode -> "무엇이든 그려보세요"

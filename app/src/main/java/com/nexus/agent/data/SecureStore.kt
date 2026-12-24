@@ -86,6 +86,19 @@ class SecureStore(context: Context) {
     fun keyEntries(): Map<String, String> =
         knownKeyNames().associateWith { get(it).orEmpty() }
 
+    /**
+     * 1.0.65 — 로그아웃 시 이 계정에 속한 모든 API 키·토큰·금고 항목을 지운다.
+     * (다른 계정으로 로그인했을 때 이전 계정의 키가 절대 남지 않게 한다)
+     */
+    fun clearAll() {
+        val e = prefs.edit()
+        prefs.all.keys.forEach { k -> e.remove(k) }
+        e.apply()
+        cacheValues.clear()
+        cacheAbsent.clear()
+        bump()
+    }
+
     /** 클라우드에서 받은 키 묶음을 적용한다 ("" 면 삭제). 여러 키를 한 번에 반영하고 버전은 한 번만 올린다. */
     fun applyKeyEntries(entries: Map<String, String>) {
         var changed = false

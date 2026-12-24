@@ -591,7 +591,7 @@ class Version141Test {
         assertFalse(WakeGate.speakerMatches(similarity = null, hasProfile = true))
         assertTrue(WakeGate.speakerMatches(similarity = 0.8f, hasProfile = true))
         assertFalse(WakeGate.speakerMatches(similarity = 0.4f, hasProfile = true))
-        assertEquals(WakeGate.MIN_SIMILARITY, 0.62f, 0.0001f)
+        assertEquals(WakeGate.MIN_SIMILARITY, 0.50f, 0.0001f)
     }
 
     // ─────────── 8. 온디바이스 기본 추천 모델 = Gemma 4 E2B ───────────

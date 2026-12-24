@@ -56,12 +56,17 @@ object WakeGate {
     const val SAMPLE_RATE = 16000
     const val POLL_MS = 200L
     const val CAPTURE_MS = 1200L
-    const val MIN_SIMILARITY = 0.62f
+    /** 1.0.65 — 화자 비교 기준을 0.62 → 0.50 으로 완화해 작은 목소리·짧은 발화도 내 목소리로 잡는다 */
+    const val MIN_SIMILARITY = 0.50f
     const val COOLDOWN_MS = 6_000L
-    /** 1.0.56 — 호출어 확인용 1회 음성인식 최대 대기 (초과하면 깨우지 않고 정리) */
-    const val WAKE_WORD_LISTEN_TIMEOUT_MS = 2_800L
+    /** 1.0.65 — 호출어 확인용 1회 음성인식 최대 대기 (2.8초는 "헤이 녹스" 중간에 끊겨 4.2초로 늘림) */
+    const val WAKE_WORD_LISTEN_TIMEOUT_MS = 4_200L
     /** 1.0.56 — 호출어가 아니었을 때 잠깐 쉬었다가 절전 감시로 돌아가는 간격 */
     const val NON_WAKE_COOLDOWN_MS = 900L
+    /** 1.0.65 — 호출어 경로에서 1.2초를 다 녹음하지 않고 지속음만 짧게 확인하는 시간 (0.25~0.35초) */
+    const val SHORT_CONFIRM_MS = 300L
+    /** 1.0.65 — 짧은 조각에서 화자 비교에 유효(발화) 프레임이 이만큼은 있어야 판단한다 */
+    const val MIN_SHORT_FRAMES = 2
     /** 16-bit PCM 조각의 음압 dB (0~96 스케일 · 조용한 방 ~35, 보통 말소리 ~65~75) */
     const val DB_SCALE_MAX = 96.0
 
@@ -92,6 +97,15 @@ object WakeGate {
     fun speakerMatches(similarity: Float?, hasProfile: Boolean, threshold: Float = MIN_SIMILARITY): Boolean =
         !hasProfile || (similarity != null && similarity >= threshold)
 
+    /**
+     * 1.0.65 — 짧은 발화 조각(0.3초)에서의 화자 판정.
+     *  - 프로필이 없으면 통과.
+     *  - 유효 프레임이 [MIN_SHORT_FRAMES] 보다 적어 판단할 근거가 없으면 막지 않고 호출어 인식기에 맡긴다.
+     *  - 유효 프레임이 잡혔는데 유사도가 기준 미만이면 타인 목소리로 보고 막는다.
+     */
+    fun shortSpeakerMatches(similarity: Float?, hasProfile: Boolean, validFrames: Int, threshold: Float = MIN_SIMILARITY): Boolean =
+        !hasProfile || validFrames < MIN_SHORT_FRAMES || (similarity != null && similarity >= threshold)
+
     /** 감지 폴링 한 번에 읽을 샘플 수 (200ms) */
     fun pollSamples(sampleRate: Int = SAMPLE_RATE, pollMs: Long = POLL_MS): Int =
         (sampleRate * pollMs / 1000L).toInt().coerceAtLeast(160)
@@ -99,6 +113,10 @@ object WakeGate {
     /** 화자 분석용으로 모을 샘플 수 (1.2초) */
     fun captureSamples(sampleRate: Int = SAMPLE_RATE, captureMs: Long = CAPTURE_MS): Int =
         (sampleRate * captureMs / 1000L).toInt().coerceAtLeast(1600)
+
+    /** 1.0.65 — 호출어 경로에서 지속음을 짧게 확인할 샘플 수 (0.3초 = 4800) */
+    fun shortConfirmSamples(sampleRate: Int = SAMPLE_RATE, confirmMs: Long = SHORT_CONFIRM_MS): Int =
+        (sampleRate * confirmMs / 1000L).toInt().coerceAtLeast(1600)
 }
 
 /**
@@ -234,6 +252,7 @@ class AlwaysOnVoiceService : Service() {
         val app = application as NexusApp
         val pollLen = WakeGate.pollSamples()
         val capLen = WakeGate.captureSamples()
+        val shortLen = WakeGate.shortConfirmSamples()
         while (currentCoroutineContext().isActive) {
             if (!app.settings.alwaysOnVoice) {
                 requestStopIfOff()
@@ -264,7 +283,41 @@ class AlwaysOnVoiceService : Service() {
             val db = WakeGate.dbOf(poll, 0, n)
             if (!WakeGate.isWake(db, app.settings.wakeDbThreshold)) continue
 
-            // ── 큰 소리 감지: 1.2초를 모아 화자(내 목소리)인지 비교 ──
+            val settings = app.settings
+            if (settings.wakeWordEnabled) {
+                // ── 1.0.65 — 호출어 경로: 1.2초를 다 녹음하지 않는다 ──
+                //    0.3초만 지속음을 확인하고 바로 녹음기를 놓아 SpeechRecognizer 가 "헤이 녹스" 첫 마디부터 듣게 한다.
+                val confirm = ShortArray(shortLen)
+                var filled = minOf(n, shortLen)
+                System.arraycopy(poll, 0, confirm, 0, filled)
+                while (filled < shortLen && currentCoroutineContext().isActive) {
+                    val want = minOf(pollLen, shortLen - filled)
+                    val got = runCatching { rec.read(confirm, filled, want) }.getOrDefault(0)
+                    if (got <= 0) break
+                    filled += got
+                }
+                releaseRecorder()
+                // 짧은 조각 화자 확인: 유효 프레임이 잡혔는데 유사도가 낮으면 타인으로 보고 호출어 인식도 하지 않는다
+                val profile = app.voiceProfile.load()
+                val allowed = if (profile != null) {
+                    val sample = VoiceProfileCalc.extract(confirm.copyOf(filled), WakeGate.SAMPLE_RATE)
+                    val similarity = VoiceProfileCalc.similarity(sample, profile)
+                    WakeGate.shortSpeakerMatches(similarity, hasProfile = true, validFrames = sample.frames)
+                } else true
+                var woke = false
+                if (allowed) {
+                    // 마이크 충돌을 막기 위해 AudioRecord 를 먼저 놓은 뒤 메인 스레드에서 짧게 1회 인식한다
+                    val check = listenForWakeWord(settings.wakeWord)
+                    if (check != null) {
+                        if (app.settings.alwaysOnVoice) wakeApp(check.query)
+                        woke = true
+                    }
+                }
+                delay(if (woke) WakeGate.COOLDOWN_MS else WakeGate.NON_WAKE_COOLDOWN_MS)
+                continue
+            }
+
+            // ── 호출어 OFF: 큰 소리 감지 → 1.2초를 모아 화자(내 목소리)인지 비교 → 내 목소리면 바로 깨운다 ──
             val capture = ShortArray(capLen)
             var filled = minOf(n, capLen)
             System.arraycopy(poll, 0, capture, 0, filled)
@@ -280,23 +333,10 @@ class AlwaysOnVoiceService : Service() {
                 VoiceProfileCalc.similarity(sample, profile)
             } else null
             if (WakeGate.speakerMatches(similarity, hasProfile = profile != null)) {
-                // 1.0.56 — 화자 확인을 통과했으면 호출어("헤이 녹스" · "녹스야" · "녹스")로 불렀는지 한 번 더 확인한다
-                val settings = app.settings
-                var woke = false
-                if (settings.wakeWordEnabled) {
-                    // 마이크 충돌을 막기 위해 AudioRecord 를 먼저 놓은 뒤 메인 스레드에서 짧게 1회 인식한다
-                    releaseRecorder()
-                    val check = listenForWakeWord(settings.wakeWord)
-                    if (check != null) {
-                        if (app.settings.alwaysOnVoice) wakeApp(check.query)
-                        woke = true
-                    }
-                } else {
-                    // 호출어 확인을 끄면 예전처럼 바로 깨운다
-                    if (app.settings.alwaysOnVoice) wakeApp("")
-                    woke = true
-                }
-                delay(if (woke) WakeGate.COOLDOWN_MS else WakeGate.NON_WAKE_COOLDOWN_MS)
+                // 호출어 확인을 끄면 예전처럼 바로 깨운다
+                releaseRecorder()
+                if (app.settings.alwaysOnVoice) wakeApp("")
+                delay(WakeGate.COOLDOWN_MS)
             }
         }
     }
@@ -358,8 +398,8 @@ class AlwaysOnVoiceService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_100L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
             }
             val started = runCatching { recognizer.startListening(intent) }.isSuccess
             if (!started) {

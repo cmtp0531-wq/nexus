@@ -70,6 +70,15 @@ import com.nexus.agent.face.FaceLockPolicy
 import com.nexus.agent.voice.AlwaysOnVoiceService
 import com.nexus.agent.voice.SpeechInput
 import com.nexus.agent.voice.SpeechTuning
+import com.nexus.agent.voice.SpeakerGate
+import com.nexus.agent.voice.VoiceSpeakerGate
+import com.nexus.agent.data.AccountAccess
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** 화면 목록. depth 는 전환 애니메이션 방향을 정하는 데 쓴다. (1.0.23 — 12대 메뉴) */
 enum class Screen(val title: String, val depth: Int) {
@@ -136,6 +145,11 @@ class MainActivity : FragmentActivity() {
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private lateinit var speech: SpeechInput
     private var pendingListen = false
+
+    /** 1.0.65 — 내 목소리만 듣기: SpeechRecognizer 전에 짧게 화자 확인하는 게이트 */
+    private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var gateJob: Job? = null
+    private val speakerGate by lazy { SpeakerGate(this, app.voiceProfile, { app.settings.voiceOnlyFilterEnabled }) }
 
     /**
      * 1.0.28 — 오류·발화 뒤 자동 재시작 예약.
@@ -339,6 +353,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         cancelRestartListen()
+        cancelGate()
+        gateScope.cancel()
         speech.destroy()
         super.onDestroy()
     }
@@ -347,6 +363,12 @@ class MainActivity : FragmentActivity() {
 
     private fun cancelRestartListen() {
         mainHandler.removeCallbacks(restartListenRunnable)
+    }
+
+    /** 1.0.65 — 듣기 전 화자 확인 게이트를 취소한다 */
+    private fun cancelGate() {
+        gateJob?.cancel()
+        gateJob = null
     }
 
     /** 1.0.28 — 자동 재시작 공통 조건: 통화 중 · 음소거 아님 · 연속 대화 · 발화 중 아님 · 에이전트 실행 중 아님 */
@@ -368,6 +390,7 @@ class MainActivity : FragmentActivity() {
     fun startListening() {
         // 1.0.28 — 예약된 자동 재시작이 겹치지 않도록 항상 먼저 취소한다
         cancelRestartListen()
+        cancelGate()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingListen = true
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -378,17 +401,44 @@ class MainActivity : FragmentActivity() {
         app.speaker.stop()
         partial.value = ""
         app.router.prewarm()
-        speech.start()
+        // 1.0.65 — "내 목소리만 통화·음성메시지에 들어가게": 등록된 내 목소리 프로필이 있고 설정이 켜져 있으면
+        //            SpeechRecognizer 를 열기 전에 짧은 화자 확인 게이트를 먼저 통과한다
+        if (!VoiceSpeakerGate.shouldFilter(app.settings.voiceOnlyFilterEnabled, app.voiceProfile.hasProfile())) {
+            speech.start()
+            return
+        }
+        listening.value = true
+        listeningActive = true
+        gateJob = gateScope.launch {
+            val result = runCatching { speakerGate.awaitMyVoice() }.getOrDefault(VoiceSpeakerGate.Result.SILENT)
+            gateJob = null
+            if (result == VoiceSpeakerGate.Result.PASS) {
+                if (callActive.value && callMuted.value) {
+                    listening.value = false
+                    listeningActive = false
+                    return@launch
+                }
+                if (!speech.isListeningOrStarting) speech.start()
+            } else {
+                // 내 목소리가 잡히지 않았거나 타인 목소리만 들렸다 → AI 에 보내지 않고 듣기를 접는다(통화 중이면 다시 기다린다)
+                listening.value = false
+                listeningActive = false
+                partial.value = ""
+                if (canAutoRestart()) scheduleRestartListen(VoiceSpeakerGate.BLOCK_PAUSE_MS)
+            }
+        }
     }
 
     fun stopListening() {
         cancelRestartListen()
+        cancelGate()
         speech.stop()
     }
 
     /** 1.0.22 — 라이브 음성 통화 열기: 전체 화면 전화 UI + 바로 듣기 시작 */
     fun startVoiceCall() {
         cancelRestartListen()
+        cancelGate()
         speech.cancel()
         callActive.value = true
         callMuted.value = false
@@ -402,6 +452,7 @@ class MainActivity : FragmentActivity() {
     /** 통화 종료: 마이크·음성 출력·카메라 프레임 모두 정리 */
     fun endVoiceCall() {
         cancelRestartListen()
+        cancelGate()
         callActive.value = false
         callMuted.value = false
         callCameraOn.value = false
@@ -416,8 +467,12 @@ class MainActivity : FragmentActivity() {
     fun toggleCallMute() {
         callMuted.value = !callMuted.value
         cancelRestartListen()
+        cancelGate()
         if (callMuted.value) {
             speech.cancel()
+            listening.value = false
+            listeningActive = false
+            partial.value = ""
         } else {
             callNotice.value = ""
             startListening()
@@ -634,12 +689,13 @@ fun NexusRoot(activity: MainActivity) {
 private fun ScreenBody(activity: MainActivity, s: Screen, go: (Screen) -> Unit) {
     when (s) {
         Screen.SETTINGS -> SettingsHub(activity, go)
-        Screen.MODELS -> ModelsScreen(activity)
+        // 1.0.65 — 로그아웃 상태에서는 기본 채팅만: 계정 귀속 기능은 로그인 안내로 잠근다
+        Screen.MODELS -> LoginRequiredScreen(activity, AccountAccess.API_KEYS, go) { ModelsScreen(activity) }
         Screen.DEVICE -> DeviceScreen(activity)
-        Screen.PREFS -> SettingsScreen(activity, go)
+        Screen.PREFS -> LoginRequiredScreen(activity, AccountAccess.VOICE, go) { SettingsScreen(activity, go) }
         // 1.0.63 — 자체 얼굴 학습·인식 전용 화면
-        Screen.FACE_ENROLL -> FaceEnrollScreen(activity, go)
-        Screen.MEMORY -> MemoryScreen(activity)
+        Screen.FACE_ENROLL -> LoginRequiredScreen(activity, AccountAccess.FACE, go) { FaceEnrollScreen(activity, go) }
+        Screen.MEMORY -> LoginRequiredScreen(activity, AccountAccess.MEMORY, go) { MemoryScreen(activity) }
         Screen.HISTORY -> HistoryScreen(activity, go)
         Screen.TASKS -> TasksScreen(activity)
         Screen.CLOUD -> CloudScreen(activity)
@@ -652,7 +708,7 @@ private fun ScreenBody(activity: MainActivity, s: Screen, go: (Screen) -> Unit) 
         Screen.IMAGE -> ImageScreen(activity, go)
         Screen.AGENT -> AgentScreen(activity, go)
         Screen.SCHEDULES -> SchedulesScreen(activity, go)
-        Screen.PLUGINS -> PluginsScreen(activity, go)
+        Screen.PLUGINS -> LoginRequiredScreen(activity, AccountAccess.PLUGINS, go) { PluginsScreen(activity, go) }
         Screen.AUTOMATION -> AutomationScreen(activity, go)
         Screen.HOME -> {}
     }

@@ -21,6 +21,10 @@ class FaceProfileStore(context: Context) {
     private val _lastError = MutableStateFlow("")
     val lastError: StateFlow<String> = _lastError
 
+    /** 1.0.65 — 얼굴인식 프로필이 등록·삭제될 때 계정 동기화(FirebaseSync)에 알린다 */
+    var onChange: (() -> Unit)? = null
+    private var suppressOnChange = false
+
     init {
         _profile.value = load()
     }
@@ -36,6 +40,7 @@ class FaceProfileStore(context: Context) {
     fun save(p: FaceProfile) {
         runCatching { file.writeText(p.toJson().toString()) }
         _profile.value = p
+        if (!suppressOnChange) onChange?.invoke()
     }
 
     /** 5컷 등 여러 샘플을 한 번에 학습·저장한다 (최대 MAX_SAMPLES 컷) */
@@ -54,6 +59,33 @@ class FaceProfileStore(context: Context) {
         runCatching { if (file.exists()) file.delete() }
         _profile.value = null
         _lastError.value = ""
+        if (!suppressOnChange) onChange?.invoke()
+    }
+
+    /** 1.0.65 — 계정 동기화용 얼굴인식 프로필 JSON (미등록이면 빈 문자열) */
+    fun exportJson(): String = (_profile.value ?: load())?.toJson()?.toString().orEmpty()
+
+    /** 1.0.65 — 클라우드에서 내려온 얼굴인식 프로필 JSON 을 적용한다 (업로드 역호출 없음) */
+    fun applyJson(json: String?) {
+        val t = json?.trim().orEmpty()
+        suppressOnChange = true
+        try {
+            if (t.isEmpty() || t == "null") {
+                runCatching { if (file.exists()) file.delete() }
+                _profile.value = null
+                return
+            }
+            val p = runCatching { FaceProfile.fromJson(JSONObject(t)) }.getOrNull() ?: return
+            if (p.samples.isEmpty()) {
+                runCatching { if (file.exists()) file.delete() }
+                _profile.value = null
+                return
+            }
+            runCatching { file.writeText(p.toJson().toString()) }
+            _profile.value = p
+        } finally {
+            suppressOnChange = false
+        }
     }
 
     fun match(sample: FaceSample?, sensitivity: FaceSensitivity): FaceMatch =

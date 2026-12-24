@@ -30,10 +30,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardOptions
 import com.nexus.agent.data.DeviceInfo
+import com.nexus.agent.data.EmailAuthPolicy
 import com.nexus.agent.data.RemoteRouter
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -66,6 +68,14 @@ fun CloudScreen(activity: MainActivity) {
 
     var signInBusy by remember { mutableStateOf(false) }
     var signInMsg by remember { mutableStateOf("") }
+    // 1.0.65 — 이메일/비밀번호 회원가입 · 로그인
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passwordConfirm by remember { mutableStateOf("") }
+    var nickname by remember { mutableStateOf("") }
+    var signUpMode by remember { mutableStateOf(false) }
+    var emailBusy by remember { mutableStateOf(false) }
+    var emailMsg by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var name by remember(account?.uid) { mutableStateOf(s.deviceName) }
     var nameSaved by remember { mutableStateOf(false) }
@@ -84,13 +94,83 @@ fun CloudScreen(activity: MainActivity) {
 
         // ── 1. 구글 계정 & 동기화 ──
         SectionCard(
-            "구글 계정",
-            "Firebase 프로젝트 remix-nexus-personal · 설정·모델·API 키 전체 동기화 · 메일 인증 코드 발송 권한(gmail.send) 포함",
+            "계정 · 동기화",
+            "Firebase 프로젝트 remix-nexus-personal · 이메일/Google 로그인·계정별 설정·API 키·얼굴인식·목소리 E2E 암호화 동기화 · 메일 인증 코드 발송 권한(gmail.send) 포함",
         ) {
             if (account == null) {
-                Text("아직 로그인하지 않았어요. 로그인하면 이 기기의 설정·모델·API 키가 클라우드로 올라가고, 다른 기기에서 로그인만 하면 그대로 들어옵니다.", fontSize = 13.sp, color = NexusColors.Dim)
+                Text("로그인하지 않았어요. 로그인하면 이 기기의 설정·모델·API 키·금고·대화방·기억·얼굴인식·목소리 정보가 계정별로 암호화되어 저장되고, 다른 기기에서 로그인만 하면 그대로 복원돼요. 로그아웃 상태에서는 기본 채팅만 사용할 수 있어요.", fontSize = 13.sp, color = NexusColors.Dim)
+                Spacer(Modifier.height(12.dp))
+                // 1.0.65 — 이메일/비밀번호 회원가입 · 로그인 (브라우저 창 없이 앱 안에서 바로)
+                OutlinedTextField(
+                    value = email, onValueChange = { email = it.take(120); emailMsg = "" }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), label = { Text("이메일") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = password, onValueChange = { password = it.take(100); emailMsg = "" }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), label = { Text("비밀번호 (${EmailAuthPolicy.MIN_PASSWORD_LENGTH}자 이상)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),
+                )
+                if (signUpMode) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = passwordConfirm, onValueChange = { passwordConfirm = it.take(100); emailMsg = "" }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(), label = { Text("비밀번호 확인") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = nickname, onValueChange = { nickname = it.take(40); emailMsg = "" }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(), label = { Text("닉네임 · 이름 (선택)") },
+                        shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
-                ClaudeButton(if (signInBusy) "구글 로그인 중…" else "Google로 로그인", onClick = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClaudeButton(
+                        text = if (emailBusy) "처리 중…" else if (signUpMode) "회원가입" else "로그인",
+                        onClick = {
+                            val invalid = if (signUpMode) EmailAuthPolicy.validateSignUp(email, password, passwordConfirm, nickname)
+                            else EmailAuthPolicy.validateLogin(email, password)
+                            if (invalid != null) {
+                                emailMsg = invalid
+                            } else {
+                                emailBusy = true
+                                emailMsg = ""
+                                scope.launch {
+                                    runCatching {
+                                        if (signUpMode) app.sync.signUpWithEmail(email, password, nickname)
+                                        else app.sync.signInWithEmail(email, password)
+                                    }.onFailure {
+                                        val err = it.cause ?: it
+                                        emailMsg = if (err is IllegalArgumentException) err.message.orEmpty() else EmailAuthPolicy.messageFor(err)
+                                    }
+                                    emailBusy = false
+                                }
+                            }
+                        },
+                        enabled = !emailBusy, primary = true,
+                    )
+                    ClaudeButton(if (signUpMode) "로그인으로" else "회원가입", onClick = {
+                        signUpMode = !signUpMode
+                        emailMsg = ""
+                    }, enabled = !emailBusy, compact = true)
+                }
+                if (emailMsg.isNotBlank()) {
+                    Text(emailMsg, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = NexusColors.Hairline)
+                Spacer(Modifier.height(10.dp))
+                Text("또는 Google 계정으로 로그인 (메일·드라이브 연동)", fontSize = 12.sp, color = NexusColors.Dim)
+                Spacer(Modifier.height(8.dp))
+                ClaudeButton(if (signInBusy) "구글 로그인 중…" else "Google로 로그인 (메일·드라이브 연동)", onClick = {
                     signInBusy = true
                     signInMsg = ""
                     scope.launch {
@@ -98,7 +178,7 @@ fun CloudScreen(activity: MainActivity) {
                             .onFailure { signInMsg = "로그인이 취소됐거나 실패했어요: ${it.message?.take(160)}" }
                         signInBusy = false
                     }
-                }, enabled = !signInBusy, primary = true)
+                }, enabled = !signInBusy, primary = false)
                 if (signInMsg.isNotBlank()) {
                     Text(signInMsg, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -123,12 +203,17 @@ fun CloudScreen(activity: MainActivity) {
                                 .onFailure { cmdMsg = "동기화 실패: ${it.message?.take(160)}" }
                         }
                     }, enabled = !syncing, primary = true)
+                    // 1.0.65 — 동기화 중이어도 즉시 로그아웃할 수 있고, 로그아웃하면 이 계정의 로컬 데이터를 모두 비운다
                     ClaudeButton("로그아웃", onClick = {
+                        cmdMsg = ""
+                        signInMsg = ""
+                        emailMsg = ""
+                        password = ""
+                        passwordConfirm = ""
                         scope.launch {
                             runCatching { app.sync.signOut() }
-                            signInMsg = ""
                         }
-                    }, enabled = !syncing, primary = false)
+                    }, primary = false)
                 }
                 if (cmdMsg.isNotBlank()) Text(cmdMsg, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 Text("설정을 바꾸면 1~2초 안에 자동으로 올라가고, 다른 기기가 바꾸면 이 기기에도 바로 반영됩니다.", fontSize = 12.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 8.dp))

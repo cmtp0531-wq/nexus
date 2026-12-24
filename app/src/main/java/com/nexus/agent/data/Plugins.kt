@@ -407,6 +407,17 @@ class PluginStore(context: Context) {
         prefs.edit().putString("states", PluginRegistry.encodeStates(d)).apply()
         onChange?.invoke()
     }
+
+    /** 1.0.65 — 로그아웃 시 플러그인 상태를 모두 끄고 웹 연동도 해제한다 (업로드 역호출 없음) */
+    fun clearForLogout() {
+        val off = PluginRegistry.all.associate { it.id to false }
+        _states.value = off
+        _linked.value = emptySet()
+        prefs.edit()
+            .putString("states", PluginRegistry.encodeStates(off))
+            .putStringSet("web_linked", emptySet())
+            .apply()
+    }
 }
 
 /**
