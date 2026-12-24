@@ -21,6 +21,7 @@ import com.nexus.agent.data.CloudExtras
 import com.nexus.agent.data.DeviceInfo
 import com.nexus.agent.data.EmailAuthPolicy
 import com.nexus.agent.data.ExtrasSync
+import com.nexus.agent.data.GuestIsolation
 import com.nexus.agent.data.MemoryScope
 import com.nexus.agent.data.PluginRegistry
 import com.nexus.agent.data.RemoteCommandInfo
@@ -28,6 +29,7 @@ import com.nexus.agent.data.RemoteRoute
 import com.nexus.agent.data.RemoteRouter
 import com.nexus.agent.data.SettingsSnapshot
 import com.nexus.agent.data.SettingsSync
+import com.nexus.agent.data.SyncSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +99,10 @@ class FirebaseSync(private val app: NexusApp) {
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing
 
+    /** 1.0.66 — 클라우드에 실제로 저장·복원된 항목 수 요약 (CloudScreen "클라우드 저장 확인") */
+    private val _syncSummary = MutableStateFlow(SyncSummary())
+    val syncSummary: StateFlow<SyncSummary> = _syncSummary
+
     private val _lastSyncAt = MutableStateFlow(prefs.getLong("last_sync_at", 0L))
     val lastSyncAt: StateFlow<Long> = _lastSyncAt
 
@@ -130,6 +136,10 @@ class FirebaseSync(private val app: NexusApp) {
     private val commandMutex = Mutex()
     private var started = false
     @Volatile private var lastGmailError = ""
+    /** 1.0.66 — 로그인/가입 직후 Firebase Auth 리스너의 중복 onSignedIn 을 막는다 (게스트 정리 후 직접 처리) */
+    @Volatile private var suppressAuthListener = false
+    /** 1.0.66 — 로그인 직후 첫 클라우드 동기화 Job (signIn/signUp 이 완료를 기다려 요약을 즉시 갱신한다) */
+    private var initialSyncJob: Job? = null
 
     // ─────────────────────────── 시작 ───────────────────────────
 
@@ -141,14 +151,36 @@ class FirebaseSync(private val app: NexusApp) {
             auth.addAuthStateListener { fa ->
                 val u = fa.currentUser
                 if (u == null) {
-                    if (_account.value != null) clearUserState()
+                    val wasSignedIn = _account.value != null
+                    if (wasSignedIn) clearUserState()
+                    // 1.0.66 — 세션 만료 등으로 계정이 없어지면(로그인 중이었더라도) 게스트 상태로 완전 격리한다
+                    if (wasSignedIn) purgeLocalAccountData() else ensureGuestIsolated()
                 } else {
+                    if (suppressAuthListener) return@addAuthStateListener
                     val acc = AccountInfo(u.uid, u.email.orEmpty(), u.displayName.orEmpty())
                     if (_account.value?.uid != acc.uid) onSignedIn(acc)
                 }
             }
         }.onFailure {
             _syncStatus.value = "Firebase 초기화 실패: ${it.message?.take(120)}"
+        }
+        // 1.0.66 — 앱 시작 시 로그인 계정이 없으면(1.0.65 이하에서 남은 잔여 데이터 포함) 즉시 게스트 상태로 정리한다
+        runCatching {
+            if (auth.currentUser == null) ensureGuestIsolated()
+        }
+    }
+
+    /**
+     * 1.0.66 — 앱 시작 시 `auth.currentUser == null` 일 때 로컬 잔여 개인 데이터를 격리한다.
+     *  - 1.0.66 이전에서 업데이트한 기기(마이그레이션 전)이거나, 이전에 로그인했던 계정 흔적이 남아 있으면
+     *    API 키 · 설정 · 기기 이름 · 금고 · 기억 · 대화방 · 얼굴/목소리 프로필 · 플러그인을 모두 비운다.
+     *  - 한 번 정리한 뒤에는 플래그를 남겨 게스트가 새로 만든 데이터는 건드리지 않는다.
+     */
+    private fun ensureGuestIsolated() {
+        val legacyUnmigrated = !prefs.getBoolean(GuestIsolation.KEY_PURGED_V66, false)
+        val lastUid = prefs.getString(GuestIsolation.KEY_LAST_ACCOUNT_UID, null)
+        if (GuestIsolation.shouldPurgeOnStart(auth.currentUser == null, legacyUnmigrated, lastUid)) {
+            purgeLocalAccountData()
         }
     }
 
@@ -162,9 +194,12 @@ class FirebaseSync(private val app: NexusApp) {
     private fun onSignedIn(acc: AccountInfo) {
         if (_account.value?.uid == acc.uid) return
         _account.value = acc
+        // 1.0.66 — 이 기기에 계정 데이터가 있다는 표시 (게스트로 돌아올 때 잔여 데이터 판별)
+        prefs.edit().putString(GuestIsolation.KEY_LAST_ACCOUNT_UID, acc.uid).apply()
         _authCodeUi.value = AuthCodeUi()
         _remoteTrusted.value = app.settings.remoteTrusted
-        ui.launch {
+        initialSyncJob?.cancel()
+        initialSyncJob = ui.launch {
             runCatching { registerDevice() }.onFailure { _syncStatus.value = "기기 등록 실패: ${it.message?.take(120)}" }
             startDevicesListener(acc.uid)
             startSettingsListener(acc.uid)
@@ -174,6 +209,11 @@ class FirebaseSync(private val app: NexusApp) {
         }
     }
 
+    /** 1.0.66 — 로그인/가입 직후 첫 동기화(설정·API 키·얼굴·목소리 복원)가 끝날 때까지 잠깐 기다려 저장 확인 요약을 즉시 갱신한다 */
+    private suspend fun awaitInitialSync() {
+        runCatching { withTimeoutOrNull(INITIAL_SYNC_WAIT_MS) { initialSyncJob?.join() } }
+    }
+
     private fun clearUserState() {
         _account.value = null
         settingsListener?.remove(); settingsListener = null
@@ -181,10 +221,15 @@ class FirebaseSync(private val app: NexusApp) {
         commandListener?.remove(); commandListener = null
         heartbeatJob?.cancel(); heartbeatJob = null
         uploadJob?.cancel(); uploadJob = null
+        initialSyncJob?.cancel(); initialSyncJob = null
         _devices.value = emptyList()
         _activeCommand.value = null
         _incoming.value = null
         _syncing.value = false
+        _syncStatus.value = ""
+        _lastSyncAt.value = 0L
+        // 1.0.66 — 게스트 상태에서는 저장 확인 요약도 비운다
+        _syncSummary.value = SyncSummary()
         _remoteTrusted.value = app.settings.remoteTrusted
         runCatching { app.secure.put("google_oauth_token", null) }
         // 1.0.37 — 플러그인 공용 Google 토큰도 함께 해제
@@ -192,6 +237,7 @@ class FirebaseSync(private val app: NexusApp) {
         prefs.edit()
             .remove("oauth_expiry").remove("google_plugins_linked").remove("google_plugins_email")
             .remove("plugins_at").remove("vault_at").remove("history_at")
+            .remove("last_sync_at")
             .apply()
     }
 
@@ -221,12 +267,24 @@ class FirebaseSync(private val app: NexusApp) {
 
     /** 구글 로그인 (Gmail 발송 권한 포함). 성공하면 계정과 OAuth 토큰을 저장하고 동기화를 시작한다. */
     suspend fun signIn(activity: Activity): AccountInfo {
-        val result = auth.startActivityForSignInWithProvider(activity, googleProvider()).await()
+        // 1.0.66 — 게스트/이전 계정의 로컬 데이터와 섞이지 않게 리스너가 먼저 올리지 못하게 막는다
+        suppressAuthListener = true
+        val result = try {
+            auth.startActivityForSignInWithProvider(activity, googleProvider()).await()
+        } finally {
+            suppressAuthListener = false
+        }
         val user = result.user ?: throw IllegalStateException("구글 로그인 결과에 사용자 정보가 없습니다")
-        (result.credential as? OAuthCredential)?.accessToken?.takeIf { it.isNotBlank() }?.let { saveOAuthToken(it) }
+        val token = (result.credential as? OAuthCredential)?.accessToken?.takeIf { it.isNotBlank() }
         val acc = AccountInfo(user.uid, user.email.orEmpty(), user.displayName.orEmpty())
-        if (_account.value != null && _account.value?.uid != acc.uid) purgeLocalAccountData()
-        if (_account.value?.uid != acc.uid) onSignedIn(acc)
+        if (_account.value?.uid != acc.uid) {
+            // 1.0.66 — 게스트(로그아웃) 또는 다른 계정의 로컬 데이터를 비운 뒤 이 계정 데이터만 복원한다
+            purgeLocalAccountData()
+            onSignedIn(acc)
+        }
+        // 1.0.66 — 정리(purgeLocalAccountData 의 SecureStore.clearAll) 뒤에 토큰을 저장해 방금 받은 토큰이 지워지지 않게 한다
+        token?.let { saveOAuthToken(it) }
+        awaitInitialSync()
         return acc
     }
 
@@ -239,10 +297,13 @@ class FirebaseSync(private val app: NexusApp) {
         val e = email.trim()
         val name = displayName.trim()
         EmailAuthPolicy.validateSignUp(e, password, displayName = name)?.let { throw IllegalArgumentException(it) }
+        suppressAuthListener = true
         val result = try {
             auth.createUserWithEmailAndPassword(e, password).await()
         } catch (ex: Exception) {
             throw IllegalStateException(EmailAuthPolicy.messageFor(ex), ex)
+        } finally {
+            suppressAuthListener = false
         }
         val user = result.user ?: throw IllegalStateException("회원가입 결과에 사용자 정보가 없습니다")
         if (name.isNotBlank()) {
@@ -251,8 +312,11 @@ class FirebaseSync(private val app: NexusApp) {
             }
         }
         val acc = AccountInfo(user.uid, user.email.orEmpty(), name.ifBlank { user.displayName.orEmpty() })
-        if (_account.value != null && _account.value?.uid != acc.uid) purgeLocalAccountData()
-        if (_account.value?.uid != acc.uid) onSignedIn(acc) else _account.value = acc
+        if (_account.value?.uid != acc.uid) {
+            purgeLocalAccountData()
+            onSignedIn(acc)
+        } else _account.value = acc
+        awaitInitialSync()
         return acc
     }
 
@@ -260,15 +324,21 @@ class FirebaseSync(private val app: NexusApp) {
     suspend fun signInWithEmail(email: String, password: String): AccountInfo {
         val e = email.trim()
         EmailAuthPolicy.validateLogin(e, password)?.let { throw IllegalArgumentException(it) }
+        suppressAuthListener = true
         val result = try {
             auth.signInWithEmailAndPassword(e, password).await()
         } catch (ex: Exception) {
             throw IllegalStateException(EmailAuthPolicy.messageFor(ex), ex)
+        } finally {
+            suppressAuthListener = false
         }
         val user = result.user ?: throw IllegalStateException("로그인 결과에 사용자 정보가 없습니다")
         val acc = AccountInfo(user.uid, user.email.orEmpty(), user.displayName.orEmpty())
-        if (_account.value != null && _account.value?.uid != acc.uid) purgeLocalAccountData()
-        if (_account.value?.uid != acc.uid) onSignedIn(acc)
+        if (_account.value?.uid != acc.uid) {
+            purgeLocalAccountData()
+            onSignedIn(acc)
+        }
+        awaitInitialSync()
         return acc
     }
 
@@ -282,12 +352,13 @@ class FirebaseSync(private val app: NexusApp) {
         }
         runCatching { auth.signOut() }
         clearUserState()
-        // 1.0.65 — 이 계정에 속한 로컬 API 키 · 금고 · 대화방 · 기억 · 플러그인 · 목소리 · 얼굴 · 설정을 모두 비운다
+        // 1.0.65/1.0.66 — 이 계정에 속한 로컬 API 키 · 금고 · 대화방 · 기억 · 플러그인 · 목소리 · 얼굴 · 설정을 모두 비우고
+        //                게스트 상태(초기 상태)로 돌린다
         purgeLocalAccountData()
     }
 
     /**
-     * 1.0.65 — 로그아웃 · 계정 전환 시 이전 계정 데이터가 남지 않게 로컬에서 모두 지운다.
+     * 1.0.65/1.0.66 — 로그아웃 · 계정 전환 · 게스트 격리 시 이전 계정 데이터가 남지 않게 로컬에서 모두 지운다.
      * 이 시점에는 `_account.value == null` 이라 각 저장소의 onChange 가 업로드를 다시 걸지 않는다.
      * (같은 계정으로 다시 로그인하면 Firestore 의 E2E 암호화 데이터에서 그대로 복원된다)
      */
@@ -308,7 +379,12 @@ class FirebaseSync(private val app: NexusApp) {
             .remove("plugins_at").remove("vault_at").remove("history_at")
             .remove("memory_at").remove("memory_scope_at")
             .remove("face_profile_at").remove("voice_profile_at")
+            .remove("last_sync_at")
+            .remove(GuestIsolation.KEY_LAST_ACCOUNT_UID)
+            .putBoolean(GuestIsolation.KEY_PURGED_V66, true)
             .apply()
+        _lastSyncAt.value = 0L
+        _syncSummary.value = SyncSummary()
     }
 
     private fun saveOAuthToken(token: String) {
@@ -506,7 +582,8 @@ class FirebaseSync(private val app: NexusApp) {
         snap.keys.forEach { (k, v) -> keyMap.put(k, v) }
         val packed = JSONObject().put("settings", snap.settingsJson()).put("keys", keyMap).toString()
         val encPayload = CloudCrypto.encryptForUid(packed, acc.uid)
-        val encExtras = CloudCrypto.encryptForUid(localExtras().toJson(), acc.uid)
+        val extras = localExtras()
+        val encExtras = CloudCrypto.encryptForUid(extras.toJson(), acc.uid)
         db.collection("nexus_settings").document(acc.uid).set(
             mapOf(
                 "uid" to acc.uid,
@@ -521,6 +598,16 @@ class FirebaseSync(private val app: NexusApp) {
         ).await()
         app.settings.localUpdatedAt = now
         markSynced(now)
+        // 1.0.66 — 실제로 올라간 스냅샷·extras 로 "클라우드 저장 확인" 요약을 즉시 갱신한다
+        publishSummary(snap, extras, now)
+    }
+
+    /** 1.0.66 — 클라우드 저장 확인 요약 StateFlow 갱신 */
+    private fun publishSummary(snap: SettingsSnapshot?, extras: CloudExtras?, at: Long) {
+        _syncSummary.value = SyncSummary.from(
+            snapshot = snap, extras = extras, syncedAt = at,
+            synced = snap != null, deviceName = app.settings.deviceName,
+        )
     }
 
     private fun markSynced(at: Long) {
@@ -575,8 +662,10 @@ class FirebaseSync(private val app: NexusApp) {
             val local = localSnapshot()
             val localAt = app.settings.localUpdatedAt
             val extrasBefore = localExtras()
-            applyExtrasFromCloud(cloudExtrasOf(doc))
-            val extrasChanged = localExtras() != extrasBefore
+            val cloudExtras = cloudExtrasOf(doc)
+            applyExtrasFromCloud(cloudExtras)
+            val localAfter = localExtras()
+            val extrasChanged = localAfter != extrasBefore
             if (cloud == null) {
                 pushSettings(local)
                 return
@@ -584,7 +673,11 @@ class FirebaseSync(private val app: NexusApp) {
             val merged = SettingsSync.merge(local, localAt, cloud, cloudAt)
             if (cloudAt >= localAt) {
                 applyMerged(merged, cloudAt)
-                if (merged.keys != cloud.keys || merged.catalogs != cloud.catalogs || extrasChanged) pushSettings(merged) else markSynced(cloudAt)
+                if (merged.keys != cloud.keys || merged.catalogs != cloud.catalogs || extrasChanged) pushSettings(merged) else {
+                    markSynced(cloudAt)
+                    // 1.0.66 — 클라우드에서 복원만 한 경우도 저장 확인 요약을 즉시 갱신한다
+                    publishSummary(merged, ExtrasSync.merge(localAfter, cloudExtras), cloudAt)
+                }
             } else {
                 pushSettings(merged)
             }
@@ -622,13 +715,15 @@ class FirebaseSync(private val app: NexusApp) {
             }
             runCatching {
                 val doc = db.collection("nexus_settings").document(uid).get().await()
-                applyExtrasFromCloud(cloudExtrasOf(doc))
+                val cloudExtras = cloudExtrasOf(doc)
+                applyExtrasFromCloud(cloudExtras)
                 val cloud = cloudSnapshotOf(doc) ?: return@runCatching
                 val cloudAt = cloudUpdatedAt(doc)
                 if (cloudAt > app.settings.localUpdatedAt) {
                     val merged = SettingsSync.merge(localSnapshot(), app.settings.localUpdatedAt, cloud, cloudAt)
                     applyMerged(merged, cloudAt)
                     markSynced(cloudAt)
+                    publishSummary(merged, ExtrasSync.merge(localExtras(), cloudExtras), cloudAt)
                 }
             }
         }
@@ -647,10 +742,12 @@ class FirebaseSync(private val app: NexusApp) {
                 if (cloudAt <= app.settings.localUpdatedAt) return@addSnapshotListener
                 ui.launch {
                     runCatching {
-                        applyExtrasFromCloud(cloudExtrasOf(doc))
+                        val cloudExtras = cloudExtrasOf(doc)
+                        applyExtrasFromCloud(cloudExtras)
                         val merged = SettingsSync.merge(localSnapshot(), app.settings.localUpdatedAt, cloud, cloudAt)
                         applyMerged(merged, cloudAt)
                         markSynced(cloudAt)
+                        publishSummary(merged, ExtrasSync.merge(localExtras(), cloudExtras), cloudAt)
                     }.onFailure { _syncStatus.value = "동기화 실패: ${it.message?.take(120)}" }
                 }
             }
@@ -1049,6 +1146,9 @@ class FirebaseSync(private val app: NexusApp) {
         const val GOOGLE_PROVIDER_ID = "google.com"
         const val GOOGLE_PROMPT_PARAM = "prompt"
         const val GOOGLE_SELECT_ACCOUNT = "select_account"
+
+        /** 1.0.66 — 로그인/가입 직후 첫 클라우드 동기화를 기다리는 최대 시간 */
+        const val INITIAL_SYNC_WAIT_MS = 15_000L
 
         /**
          * 1.0.65 — 구글 로그인에 붙는 추가 OAuth 파라미터.

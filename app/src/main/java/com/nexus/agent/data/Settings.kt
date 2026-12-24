@@ -693,16 +693,17 @@ class Settings(context: Context) {
     }
 
     /**
-     * 1.0.65 — 로그아웃 시 이 계정에 속한 로컬 설정을 모두 기본값으로 되돌린다.
-     * 기기 고유값(기기 이름 · 온디바이스 모델 경로/이름)은 계정과 무관하므로 유지한다.
+     * 1.0.65/1.0.66 — 로그아웃 · 게스트 격리 시 이 계정에 속한 로컬 설정을 모두 기본값으로 되돌린다.
+     * 1.0.66 — 기기 이름(device_name)도 사용자가 붙인 이름을 지우고 **Build.MODEL 기본값**으로 되돌린다.
+     *          (온디바이스 모델 파일 경로/이름만 기기 고유값이라 유지)
      */
     fun resetToDefaults() {
-        val keepDeviceName = p.getString("device_name", null)
         val keepLocalPath = p.getString("local_model_path", null)
         val keepLocalName = p.getString("local_model_name", null)
         p.edit().clear().apply()
         val e = p.edit()
-        if (!keepDeviceName.isNullOrBlank()) e.putString("device_name", keepDeviceName)
+        // 1.0.66 — deviceName = Build.MODEL 초기화 (이전 계정의 '승후의 폰' 같은 이름이 남지 않게)
+        e.putString("device_name", defaultDeviceName())
         if (!keepLocalPath.isNullOrBlank()) e.putString("local_model_path", keepLocalPath)
         if (!keepLocalName.isNullOrBlank()) e.putString("local_model_name", keepLocalName)
         e.apply()

@@ -1,7 +1,10 @@
 package com.nexus.agent.ui
 
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -10,8 +13,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
@@ -28,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -57,6 +63,8 @@ fun CloudScreen(activity: MainActivity) {
     val account by app.sync.account.collectAsState()
     val syncing by app.sync.syncing.collectAsState()
     val syncStatus by app.sync.syncStatus.collectAsState()
+    // 1.0.66 — 클라우드에 실제로 저장된 항목 수 요약 (설정 · API 키 · 얼굴인식 · 목소리 · 기억 등)
+    val summary by app.sync.syncSummary.collectAsState()
     val lastSyncAt by app.sync.lastSyncAt.collectAsState()
     val devices by app.sync.devices.collectAsState()
     val trusted by app.sync.remoteTrusted.collectAsState()
@@ -90,15 +98,20 @@ fun CloudScreen(activity: MainActivity) {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ClaudePageHeader("구글 계정 · 동기화 · 원격 제어", "같은 구글 계정이면 설정·모델·API 키가 기기끼리 자동으로 같아지고, 다른 기기를 원격으로 조종할 수 있어요.")
+        ClaudePageHeader(
+            "구글 계정 · 동기화 · 원격 제어",
+            if (account == null) "로그인하면 이 기기의 설정·API 키·얼굴인식·목소리가 계정별로 저장되고 다른 기기에서 복원돼요."
+            else "같은 구글 계정이면 설정·모델·API 키가 기기끼리 자동으로 같아지고, 다른 기기를 원격으로 조종할 수 있어요.",
+        )
 
         // ── 1. 구글 계정 & 동기화 ──
         SectionCard(
             "계정 · 동기화",
-            "Firebase 프로젝트 remix-nexus-personal · 이메일/Google 로그인·계정별 설정·API 키·얼굴인식·목소리 E2E 암호화 동기화 · 메일 인증 코드 발송 권한(gmail.send) 포함",
+            if (account == null) "이메일 회원가입 · 로그인 또는 Google 로그인"
+            else "Firebase 프로젝트 remix-nexus-personal · 계정별 설정·API 키·얼굴인식·목소리·금고·기억·대화방 E2E 암호화 동기화",
         ) {
             if (account == null) {
-                Text("로그인하지 않았어요. 로그인하면 이 기기의 설정·모델·API 키·금고·대화방·기억·얼굴인식·목소리 정보가 계정별로 암호화되어 저장되고, 다른 기기에서 로그인만 하면 그대로 복원돼요. 로그아웃 상태에서는 기본 채팅만 사용할 수 있어요.", fontSize = 13.sp, color = NexusColors.Dim)
+                Text("로그인하지 않았어요. 로그인하면 설정·모델·API 키·금고·대화방·기억·얼굴인식·목소리 정보가 계정별로 암호화되어 저장되고, 다른 기기에서 로그인만 하면 그대로 복원돼요. 로그아웃 상태에서는 기본 채팅만 사용할 수 있어요.", fontSize = 13.sp, color = NexusColors.Dim)
                 Spacer(Modifier.height(12.dp))
                 // 1.0.65 — 이메일/비밀번호 회원가입 · 로그인 (브라우저 창 없이 앱 안에서 바로)
                 OutlinedTextField(
@@ -217,9 +230,51 @@ fun CloudScreen(activity: MainActivity) {
                 }
                 if (cmdMsg.isNotBlank()) Text(cmdMsg, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 Text("설정을 바꾸면 1~2초 안에 자동으로 올라가고, 다른 기기가 바꾸면 이 기기에도 바로 반영됩니다.", fontSize = 12.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 8.dp))
+
+                // ── 1.0.66 — 클라우드 저장 확인 (실제로 계정에 암호화 저장된 항목 요약) ──
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = NexusColors.Hairline)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("클라우드 저장 확인", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    when {
+                        syncing -> Badge("확인 중…", NexusColors.Cyan)
+                        summary.synced -> Badge("클라우드에 저장됨", NexusColors.Green)
+                        else -> Badge("확인 대기", NexusColors.Amber)
+                    }
+                }
+                Text(
+                    "이 계정에 암호화되어 실제로 저장된 항목이에요. 다른 기기에서 로그인하면 그대로 복원돼요.",
+                    fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 3.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CloudSaveChip("설정", if (summary.settingsSaved) "저장됨" else "없음", summary.settingsSaved)
+                    CloudSaveChip("API 키", "${summary.apiKeyCount}개", summary.apiKeyCount > 0)
+                    CloudSaveChip("얼굴인식", if (summary.faceRegistered) "${summary.faceCuts}컷" else "미등록", summary.faceRegistered)
+                    CloudSaveChip("목소리", if (summary.voiceRegistered) "등록됨" else "미등록", summary.voiceRegistered)
+                    CloudSaveChip("기억", "${summary.memoryCount}개", summary.memoryCount > 0)
+                    CloudSaveChip("플러그인", "${summary.pluginCount}개", summary.pluginCount > 0)
+                    CloudSaveChip("금고", "${summary.vaultCount}개", summary.vaultCount > 0)
+                    CloudSaveChip("대화방", "${summary.sessionCount}개", summary.sessionCount > 0)
+                }
+                val savedAt = summary.lastSyncAt.takeIf { it > 0L } ?: lastSyncAt
+                if (savedAt > 0L) {
+                    Text(
+                        "마지막 저장 확인: ${fmt.format(Date(savedAt))}" + if (summary.updatedByDeviceName.isNotBlank()) " · ${summary.updatedByDeviceName}" else "",
+                        fontSize = 11.5.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                Text(
+                    "저장이 안 맞으면 [지금 동기화]를 눌러 다시 올리고 확인해 보세요.",
+                    fontSize = 11.5.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 2.dp),
+                )
             }
         }
 
+        // 1.0.66 — 게스트(로그아웃 · 첫 실행) 상태에서는 이메일 로그인/회원가입 + Google 로그인 카드만 보여 준다.
+        //          이 기기(기기 이름 · 모델 · ID) · 원격 제어 인증 · 기기 목록은 로그인한 계정이 있을 때만 보인다.
+        if (account != null) {
         // ── 2. 이 기기 ──
         SectionCard("이 기기", "원격 명령에서 이 기기를 부를 이름입니다. 기본값은 기기 모델명이에요.") {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -386,8 +441,26 @@ fun CloudScreen(activity: MainActivity) {
                 }
             }
         }
+        } // 1.0.66 — if (account != null) 끝
 
         Spacer(Modifier.height(40.dp))
+    }
+}
+
+/** 1.0.66 — 클라우드 저장 확인 칩: 항목명 + 실제 저장된 수/상태 */
+@Composable
+private fun CloudSaveChip(label: String, value: String, ok: Boolean) {
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.clip(shape).background(NexusColors.Panel2)
+            .border(0.6.dp, if (ok) NexusColors.Green.copy(alpha = 0.4f) else NexusColors.Hairline, shape)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(if (ok) NexusColors.Green else NexusColors.Faint))
+        Text(label, fontSize = 11.5.sp, color = NexusColors.Dim)
+        Text(value, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text)
     }
 }
 

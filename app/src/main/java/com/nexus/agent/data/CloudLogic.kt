@@ -645,6 +645,99 @@ object ExtrasSync {
         if (cloudJson.isNotBlank() && cloudAt > localAt) cloudJson to cloudAt else localJson to localAt
 }
 
+// ─────────────────────────── 4-B. 1.0.66 — 클라우드 저장 확인 요약 (순수 로직) ───────────────────────────
+
+/**
+ * 1.0.66 — "내 설정이 진짜 클라우드에 저장됐는지" 를 한눈에 보여 주는 요약.
+ *  - [SettingsSnapshot] (설정 + API 키) 과 [CloudExtras] (금고 · 기억 · 대화방 · 얼굴/목소리 프로필 · 플러그인) 를
+ *    실제로 올리거나 내려받은 직후 그 내용으로 계산한다.
+ *  - 로그아웃(게스트) 상태에서는 항상 기본값(모두 0 · synced=false)으로 비워 둔다.
+ */
+data class SyncSummary(
+    /** 계정에 암호화 저장된 설정 문서가 실제로 확인됐는지 */
+    val synced: Boolean = false,
+    val lastSyncAt: Long = 0L,
+    val settingsSaved: Boolean = false,
+    val apiKeyCount: Int = 0,
+    val faceRegistered: Boolean = false,
+    val faceCuts: Int = 0,
+    val voiceRegistered: Boolean = false,
+    val memoryCount: Int = 0,
+    val pluginCount: Int = 0,
+    val vaultCount: Int = 0,
+    val sessionCount: Int = 0,
+    val updatedByDeviceName: String = "",
+) {
+    companion object {
+        /** 저장·복원된 스냅샷과 extras 로 요약을 계산한다. snapshot 이 null 이면 아직 저장된 것이 없다 */
+        fun from(
+            snapshot: SettingsSnapshot?,
+            extras: CloudExtras?,
+            syncedAt: Long = 0L,
+            synced: Boolean = snapshot != null,
+            deviceName: String = "",
+        ): SyncSummary {
+            val cuts = countFaceCuts(extras?.faceProfileJson)
+            return SyncSummary(
+                synced = synced && snapshot != null,
+                lastSyncAt = syncedAt,
+                settingsSaved = snapshot != null,
+                apiKeyCount = snapshot?.keys?.count { it.value.isNotBlank() } ?: 0,
+                faceRegistered = cuts > 0,
+                faceCuts = cuts,
+                voiceRegistered = isVoiceRegistered(extras?.voiceProfileJson),
+                memoryCount = countArray(extras?.memoryJson),
+                pluginCount = extras?.plugins?.count { it.value } ?: 0,
+                vaultCount = countArray(extras?.vaultJson),
+                sessionCount = countArray(extras?.historyJson),
+                updatedByDeviceName = deviceName,
+            )
+        }
+
+        /** JSON 배열(기억 · 금고 · 대화방)의 항목 수. 비었거나 깨진 값이면 0 */
+        fun countArray(raw: String?): Int {
+            val t = raw?.trim().orEmpty()
+            if (t.isEmpty() || t == "null" || t == "[]") return 0
+            return runCatching { JSONArray(t).length() }.getOrDefault(0)
+        }
+
+        /** 얼굴인식 프로필 JSON 의 학습 컷 수 (samples 배열 길이). 미등록·깨진 값이면 0 */
+        fun countFaceCuts(raw: String?): Int {
+            val t = raw?.trim().orEmpty()
+            if (t.isEmpty() || t == "null") return 0
+            val o = runCatching { JSONObject(t) }.getOrNull() ?: return 0
+            val arr = o.optJSONArray("samples") ?: return 0
+            var n = 0
+            for (i in 0 until arr.length()) if (arr.optJSONObject(i) != null) n++
+            return n
+        }
+
+        /** 목소리 프로필 JSON 이 실제로 등록된 상태인지 (특징 프레임이 1개 이상) */
+        fun isVoiceRegistered(raw: String?): Boolean {
+            val t = raw?.trim().orEmpty()
+            if (t.isEmpty() || t == "null") return false
+            val o = runCatching { JSONObject(t) }.getOrNull() ?: return false
+            return o.optInt("frames", 0) > 0
+        }
+    }
+}
+
+/**
+ * 1.0.66 — 게스트(미로그인) 상태 격리 판단 (순수 로직).
+ *  - 앱 시작 시 `auth.currentUser == null` 이면, ① 1.0.66 이전에서 올라온 기기(1회 마이그레이션 전) 또는
+ *    ② 이전에 로그인했던 계정 흔적(`last_account_uid`)이 남아 있을 때 로컬 개인 데이터를 확실히 비운다.
+ *  - 워크챗의 `applyAccountState(GUEST_SCOPE)` 처럼 계정과 게스트를 완전히 분리한다.
+ */
+object GuestIsolation {
+    /** 1회 잔여 데이터 정리 마이그레이션 완료 표시 */
+    const val KEY_PURGED_V66 = "guest_purged_v66"
+    /** 마지막으로 로그인했던 계정 uid (게스트로 돌아왔을 때 잔여 데이터 판별용) */
+    const val KEY_LAST_ACCOUNT_UID = "last_account_uid"
+
+    fun shouldPurgeOnStart(hasAuthUser: Boolean, legacyUnmigrated: Boolean, lastAccountUid: String?): Boolean =
+        !hasAuthUser && (legacyUnmigrated || !lastAccountUid.isNullOrBlank())
+}
+
 // ─────────────────────────── 5. 1.0.65 — 로그아웃 상태 제한 정책 · 이메일 회원가입/로그인 순수 로직 ───────────────────────────
 
 /**
@@ -675,6 +768,18 @@ object AccountAccess {
 
     /** [feature] 를 지금 계정 상태에서 쓸 수 있는가 */
     fun canUse(feature: String, account: AccountInfo?): Boolean = account != null || feature == BASIC_CHAT
+
+    /**
+     * 1.0.66 — Face ID · 생체 잠금은 **로그인한 계정이 있을 때만** 허용한다.
+     * 게스트(로그아웃 · 첫 실행) 상태에서는 절대 잠금 화면을 띄우지 않는다.
+     */
+    fun lockAllowed(account: AccountInfo?): Boolean = account != null
+
+    /** 1.0.66 — 계정 설정 허브(상태 카드 · 금고 · API 키 · 바로가기)는 로그인했을 때만 보여 준다 */
+    fun showsSettingsHub(account: AccountInfo?): Boolean = account != null
+
+    /** 1.0.66 — 기기 이름 · 기기 ID · 원격 제어 · 클라우드 저장 확인은 로그인했을 때만 보여 준다 */
+    fun showsDeviceInfo(account: AccountInfo?): Boolean = account != null
 
     fun isAccountFeature(feature: String): Boolean = feature in ACCOUNT_FEATURES
 
@@ -743,15 +848,30 @@ object EmailAuthPolicy {
                 "이메일 또는 비밀번호가 맞지 않아요"
             name.contains("InvalidUser") || low.contains("no user record") || low.contains("user-not-found") ->
                 "가입되지 않은 이메일이에요. 회원가입을 먼저 해 주세요"
-            name.contains("OperationNotAllowed") || low.contains("operation-not-allowed") || low.contains("operation_not_allowed") ->
-                "이 앱에서 이메일 로그인이 아직 켜져 있지 않아요 (Firebase 콘솔에서 이메일/비밀번호 로그인을 켜 주세요)"
+            // 1.0.66 — 실제 Firebase 영문 원문("This operation is not allowed. … sign-in provider is disabled …")을
+            //          놓쳐 160자에서 잘린 채 노출되던 문제를 고쳐, 모든 변형을 간결한 한국어 안내로 바꾼다
+            name.contains("OperationNotAllowed") || low.contains("operation-not-allowed") || low.contains("operation_not_allowed") ||
+                low.contains("operation not allowed") || low.contains("operation is not allowed") ||
+                low.contains("sign-in provider is disabled") || low.contains("sign in provider is disabled") ||
+                low.contains("provider is disabled for this firebase") ->
+                "이메일 로그인이 아직 켜져 있지 않아요. Firebase 콘솔에서 이메일/비밀번호 로그인을 켜 주세요"
             low.contains("user-disabled") || low.contains("user_disabled") ->
                 "이 계정은 사용 중지되었어요"
             low.contains("too-many-requests") || low.contains("too_many_attempts") ->
                 "로그인 시도가 너무 많아요. 잠시 뒤에 다시 시도해 주세요"
             name.contains("Network") || low.contains("network error") || low.contains("unable to resolve host") || low.contains("timeout") ->
                 "네트워크에 연결할 수 없어요. 인터넷 연결을 확인해 주세요"
-            else -> "로그인하지 못했어요: " + raw.take(160).ifBlank { "알 수 없는 오류" }
+            else -> "로그인하지 못했어요. " + briefRaw(raw)
         }
+    }
+
+    /** 1.0.66 — 영문 예외 원문을 단어 중간에서 자르지 않도록 첫 문장만 짧게 줄인다 */
+    fun briefRaw(raw: String?, maxLen: Int = 100): String {
+        val t = raw.orEmpty().lineSequence().firstOrNull().orEmpty().trim()
+        if (t.isEmpty()) return "알 수 없는 오류"
+        val first = t.substringBefore(". ").trim().ifEmpty { t }
+        val sentence = if (first.length <= maxLen) first else first.take(maxLen).substringBeforeLast(' ', first.take(maxLen)).trim()
+        val out = if (sentence.length < t.length && !sentence.endsWith(".")) "$sentence…" else sentence
+        return out.ifBlank { "알 수 없는 오류" }
     }
 }

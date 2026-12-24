@@ -225,11 +225,13 @@ class MainActivity : FragmentActivity() {
         app.sync.onForeground()
         // 1.0.41 — 앱 시작·백그라운드 복귀 시 얼굴인식 잠금 오버레이 + 생체인증 프롬프트
         // 1.0.63 — 자체 학습 얼굴인식 잠금이 켜져 있고 등록된 얼굴이 있으면 그 잠금을 우선 사용한다
+        // 1.0.66 — 로그인한 계정이 없으면(게스트 · 첫 실행 · 로그아웃) Face ID/생체 잠금을 절대 띄우지 않는다
         val bgMs = backgroundedAt.takeIf { it > 0L }?.let { System.currentTimeMillis() - it } ?: Long.MAX_VALUE
-        val customFaceActive = FaceLockPolicy.shouldUseCustomFace(app.settings.customFaceLockEnabled, app.faceProfile.hasProfile())
+        val lockAllowed = AccountAccess.lockAllowed(app.sync.account.value)
+        val customFaceActive = lockAllowed && FaceLockPolicy.shouldUseCustomFace(app.settings.customFaceLockEnabled, app.faceProfile.hasProfile())
         if (customFaceActive && LockPolicy.shouldLockOnResume(true, locked.value, bgMs)) lockApp()
-        else if (LockPolicy.shouldLockOnResume(app.settings.biometricLock, locked.value, bgMs)) lockApp()
-        else if (!customFaceActive && !app.settings.biometricLock && locked.value) { locked.value = false; customFaceLock.value = false }
+        else if (lockAllowed && LockPolicy.shouldLockOnResume(app.settings.biometricLock, locked.value, bgMs)) lockApp()
+        else if ((!lockAllowed || (!customFaceActive && !app.settings.biometricLock)) && locked.value) { locked.value = false; customFaceLock.value = false }
         // 1.0.41 — 상시 마이크 대기 설정·마이크 권한에 맞춰 서비스를 유지/종료한다
         runCatching { AlwaysOnVoiceService.sync(this) }
         // 1.0.41 — 상시 대기가 깨운 앱이면(잠금이 풀린 상태) 바로 듣기 시작
@@ -291,6 +293,12 @@ class MainActivity : FragmentActivity() {
 
     /** 1.0.41 — 잠금 오버레이를 띄우고 생체인증 프롬프트를 요청한다 */
     fun lockApp() {
+        // 1.0.66 — 게스트(로그아웃 · 첫 실행) 상태에서는 Face ID/생체 잠금을 절대 띄우지 않는다
+        if (!AccountAccess.lockAllowed(app.sync.account.value)) {
+            locked.value = false
+            customFaceLock.value = false
+            return
+        }
         val effective = FaceLockPolicy.lockOnResumeEnabled(
             app.settings.biometricLock, app.settings.customFaceLockEnabled, app.faceProfile.hasProfile(),
         )
@@ -526,6 +534,9 @@ fun NexusRoot(activity: MainActivity) {
     // 1.0.38 — 넓은 화면(태블릿)은 사이드바 기본 열림, 좁은 폰 세로 화면은 기본 닫힘
     var sidebarOpen by rememberSaveable { mutableStateOf(configuration.screenWidthDp >= PUSH_SIDEBAR_MIN_WIDTH_DP) }
     val sessions by app.sessionStore.sessions.collectAsState()
+    val account by app.sync.account.collectAsState()
+    // 1.0.66 — 게스트(로그아웃) 상태에서는 사이드바에도 기본 채팅 + 로그인/회원가입만 보여 준다
+    val loggedIn = account != null
     // 1.0.48 — 사이드바 하이라이트(activeId)는 현재 보고 있는 화면의 대화방(동영상·이미지·자동화·홈)과 항상 일치시킨다
     val agentActiveId by app.agent.activeSessionId.collectAsState()
     val imageActiveId by app.imageChat.activeSessionId.collectAsState()
@@ -570,6 +581,7 @@ fun NexusRoot(activity: MainActivity) {
                 activeId = activeId,
                 agentName = agentName,
                 running = state.running,
+                loggedIn = loggedIn,
                 onClose = { sidebarOpen = false },
                 onNew = {
                     closeIfNarrow()

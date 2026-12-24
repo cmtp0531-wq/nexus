@@ -324,6 +324,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val activeLocalOnly = remember(sessions, activeSessionId) { sessions.firstOrNull { it.id == activeSessionId }?.isLocalOnly == true }
     val connected by NexusAccessibilityService.connected.collectAsState()
     val activeModel by app.router.active.collectAsState()
+    // 1.0.66 — 게스트(로그아웃) 상태에서는 기본 채팅 + 로그인/회원가입만 보여 준다
+    val account by app.sync.account.collectAsState()
+    val loggedIn = account != null
     val listening by activity.listening
     val callActive by activity.callActive
     val settingsVer by app.settings.version.collectAsState()
@@ -462,6 +465,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                 newEnabled = true,
                 onMenu = onMenu,
                 onNew = { startNewChat() },
+                loggedIn = loggedIn,
+                onLogin = { go(Screen.CLOUD) },
             )
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
@@ -504,6 +509,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         videoEngine = videoEngine,
                         usableCount = usableCount,
                         connected = connected,
+                        loggedIn = loggedIn,
                         send = ::send,
                         onCall = { openCall() },
                         onTools = { toolsOpen = true },
@@ -542,24 +548,37 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         takePhoto()
                     }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
-                    Text(
-                        "능력 · 여러 개를 동시에 켜서 조합할 수 있어요",
-                        color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.2.sp, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp),
-                    )
-                    AbilityToggleRow(Glyph.PENCIL, "글쓰기", "독후감·에세이·보고서·기사·대본·메일 — 문체와 구성을 다듬어 써요", writingMode) { app.settings.writingMode = !writingMode }
-                    AbilityToggleRow(Glyph.SEARCH, "검색", "빠른 웹 검색 — 상위 2~3개 페이지 핵심만 읽고 출처 번호로 답해요", searchMode == "search") { app.settings.searchMode = if (searchMode == "search") "off" else "search" }
-                    AbilityToggleRow(Glyph.RESEARCH, "심층리서치", "다단계 재검색 + 상위 6개 페이지 정독 → 구조화된 리서치 보고서", searchMode == "deep") { app.settings.searchMode = if (searchMode == "deep") "off" else "deep" }
-                    AbilityToggleRow(Glyph.DEEP, "깊게 생각하기", "여러 AI가 병렬로 분석하고 하나로 종합해요", deepThink) { app.settings.deepThink = !deepThink }
-                    AbilityToggleRow(Glyph.CODE, "코딩", "요구사항 분석 → 설계 → 코드 → 아티팩트", codingMode) { app.settings.codingMode = !codingMode }
-                    AbilityToggleRow(Glyph.PHOTO, "이미지 만들기", "채팅처럼 말하면 바로 이미지를 만들고 이어서 수정해요", imageMode) { app.settings.imageMode = !imageMode }
-                    AbilityToggleRow(Glyph.VIDEO, "동영상 만들기", "채팅처럼 말하면 바로 동영상을 만들고 이어서 수정해요", videoMode) { app.settings.videoMode = !videoMode }
-                    AbilityToggleRow(Glyph.BOOK, "학습", "답을 바로 주지 않고 2~3단계 로드맵·힌트로 스스로 풀게 이끄는 학습 코치", learningMode) { app.settings.learningMode = !learningMode }
-                    // 1.0.49 — ✨ 프롬프트 보조: 목적에 맞게 요청을 구조화·보강해 AI 에 넘긴다 (화면엔 원문 그대로)
-                    AbilityToggleRow(Glyph.DEEP, "✨ 프롬프트 보조", "목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 넘겨요 · 화면 말풍선엔 원문 그대로", promptAssist) { app.settings.promptAssistEnabled = !promptAssist }
-                    // 1.0.57 — ✨ 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
-                    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
-                    ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
+                    if (loggedIn) {
+                        Text(
+                            "능력 · 여러 개를 동시에 켜서 조합할 수 있어요",
+                            color = NexusColors.Faint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.2.sp, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp),
+                        )
+                        AbilityToggleRow(Glyph.PENCIL, "글쓰기", "독후감·에세이·보고서·기사·대본·메일 — 문체와 구성을 다듬어 써요", writingMode) { app.settings.writingMode = !writingMode }
+                        AbilityToggleRow(Glyph.SEARCH, "검색", "빠른 웹 검색 — 상위 2~3개 페이지 핵심만 읽고 출처 번호로 답해요", searchMode == "search") { app.settings.searchMode = if (searchMode == "search") "off" else "search" }
+                        AbilityToggleRow(Glyph.RESEARCH, "심층리서치", "다단계 재검색 + 상위 6개 페이지 정독 → 구조화된 리서치 보고서", searchMode == "deep") { app.settings.searchMode = if (searchMode == "deep") "off" else "deep" }
+                        AbilityToggleRow(Glyph.DEEP, "깊게 생각하기", "여러 AI가 병렬로 분석하고 하나로 종합해요", deepThink) { app.settings.deepThink = !deepThink }
+                        AbilityToggleRow(Glyph.CODE, "코딩", "요구사항 분석 → 설계 → 코드 → 아티팩트", codingMode) { app.settings.codingMode = !codingMode }
+                        AbilityToggleRow(Glyph.PHOTO, "이미지 만들기", "채팅처럼 말하면 바로 이미지를 만들고 이어서 수정해요", imageMode) { app.settings.imageMode = !imageMode }
+                        AbilityToggleRow(Glyph.VIDEO, "동영상 만들기", "채팅처럼 말하면 바로 동영상을 만들고 이어서 수정해요", videoMode) { app.settings.videoMode = !videoMode }
+                        AbilityToggleRow(Glyph.BOOK, "학습", "답을 바로 주지 않고 2~3단계 로드맵·힌트로 스스로 풀게 이끄는 학습 코치", learningMode) { app.settings.learningMode = !learningMode }
+                        // 1.0.49 — ✨ 프롬프트 보조: 목적에 맞게 요청을 구조화·보강해 AI 에 넘긴다 (화면엔 원문 그대로)
+                        AbilityToggleRow(Glyph.DEEP, "✨ 프롬프트 보조", "목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 넘겨요 · 화면 말풍선엔 원문 그대로", promptAssist) { app.settings.promptAssistEnabled = !promptAssist }
+                        // 1.0.57 — ✨ 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
+                        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
+                        ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
+                    } else {
+                        // 1.0.66 — 게스트(로그아웃) 상태: 계정 기능(능력 토글·예약) 없이 기본 채팅과 로그인/회원가입만
+                        Text(
+                            "로그인하면 글쓰기 · 검색 · 이미지 · 동영상 · 코딩 · 예약 능력이 열려요",
+                            color = NexusColors.Faint, fontSize = 11.5.sp, lineHeight = 16.sp,
+                            modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
+                        )
+                        ToolRow(Glyph.CLOUD, "로그인 · 회원가입", "로그인하면 내 설정 · API 키 · 얼굴인식 · 목소리가 계정별로 저장되고 복원돼요") {
+                            toolsOpen = false
+                            go(Screen.CLOUD)
+                        }
+                    }
                 }
             }
         }
@@ -577,7 +596,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
 
 /** 상단 최소 헤더: ☰ · 모델명 ▾ · 🔊 음성 읽기 토글 · ＋ 새 대화 — 1.0.23 48dp 슬림 헤더 */
 @Composable
-private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Unit, onNew: () -> Unit) {
+private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Unit, onNew: () -> Unit, loggedIn: Boolean = true, onLogin: () -> Unit = {}) {
     val app = activity.app
     val voiceVer by app.settings.version.collectAsState()
     // 1.0.53 — 음성 읽기 ON/OFF 원터치 토글 (settings.voiceFeedback "off" ↔ "final", 끌 때는 읽던 음성 즉시 중단)
@@ -587,23 +606,43 @@ private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Un
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CircleButton(Glyph.MENU, onMenu, size = 36.dp, bg = Color.Transparent, fg = NexusColors.Text, iconSize = 18.dp)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { ModelChip(activity) }
-        CircleButton(
-            glyph = if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
-            onClick = {
-                val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
-                if (nowOn) app.speaker.stop()
-                app.settings.voiceFeedback = VoiceFeedbackToggle.next(app.settings.voiceFeedback)
-            },
-            size = 36.dp,
-            bg = if (voiceOn) NexusColors.Panel2 else Color.Transparent,
-            fg = if (voiceOn) NexusColors.Mist else NexusColors.Faint,
-            iconSize = 18.dp,
-        )
+        // 1.0.66 — 게스트(로그아웃) 상태에서는 모델 선택·음성 읽기 토글 없이 로그인 · 회원가입 칩만 보여 준다
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)
+        }
+        if (loggedIn) {
+            CircleButton(
+                glyph = if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
+                onClick = {
+                    val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
+                    if (nowOn) app.speaker.stop()
+                    app.settings.voiceFeedback = VoiceFeedbackToggle.next(app.settings.voiceFeedback)
+                },
+                size = 36.dp,
+                bg = if (voiceOn) NexusColors.Panel2 else Color.Transparent,
+                fg = if (voiceOn) NexusColors.Mist else NexusColors.Faint,
+                iconSize = 18.dp,
+            )
+        }
         CircleButton(
             Glyph.PLUS, onNew, size = 36.dp, bg = Color.Transparent,
             fg = if (newEnabled) NexusColors.Text else NexusColors.Faint, iconSize = 18.dp, enabled = newEnabled,
         )
+    }
+}
+
+/** 1.0.66 — 게스트(로그아웃) 상단 칩: 모델 선택 대신 로그인 · 회원가입으로 안내 */
+@Composable
+private fun GuestLoginChip(onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
+            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(50))
+            .bouncyClick(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(Glyph.CLOUD, NexusColors.Mist, size = 13.dp)
+        Spacer(Modifier.width(6.dp))
+        Text("로그인 · 회원가입", color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -644,6 +683,7 @@ private fun ChatColumn(
     videoEngine: String,
     usableCount: Int?,
     connected: Boolean,
+    loggedIn: Boolean = true,
     send: () -> Unit,
     onCall: () -> Unit,
     onTools: () -> Unit,
@@ -691,7 +731,8 @@ private fun ChatColumn(
 
     Column(Modifier.fillMaxSize()) {
         // 1.0.25 — 채팅 상단 헤더: 현재 활성 에이전트 이름 배지 (클릭하면 전환·해제)
-        GemHeaderRow(gems = gems, activeGem = activeGem, running = state.running, onSelect = onSelectGem, onManage = { go(Screen.AGENT) })
+        // 1.0.66 — 에이전트(Gem)는 계정 귀속 기능이라 게스트(로그아웃) 상태에서는 숨긴다
+        if (loggedIn) GemHeaderRow(gems = gems, activeGem = activeGem, running = state.running, onSelect = onSelectGem, onManage = { go(Screen.AGENT) })
         // 1.0.45 — 로컬 AI 전용(오프라인) 대화방 배지
         if (localOnly) {
             Row(
@@ -759,6 +800,8 @@ private fun ChatColumn(
 
         // 연결·키 안내는 입력창 바로 위 한 줄로만 조용히
         val notice = when {
+            // 1.0.66 — 게스트(로그아웃) 상태: 모델·키 설정 대신 로그인/회원가입으로 안내
+            !loggedIn -> "로그인하면 AI 대화를 시작할 수 있어요" to Screen.CLOUD
             usableCount == 0 -> "AI 키를 넣어 주세요" to Screen.MODELS
             !connected -> "화면 제어 권한을 켜 주세요" to Screen.DEVICE
             else -> null
@@ -2412,6 +2455,7 @@ fun ChatSidebar(
     onOpen: (Screen) -> Unit,
     onCall: () -> Unit,
     activeScreen: Screen = Screen.HOME,
+    loggedIn: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.background(NexusColors.SidebarBg)) {
@@ -2479,20 +2523,32 @@ fun ChatSidebar(
                 }
 
                 // ── 그룹 2: 스튜디오 · 그룹 3: 에이전트 & 설정 ──
-                sidebarGroups.forEach { group ->
-                    item(key = "group-${group.title}") {
-                        Spacer(Modifier.height(8.dp))
-                        SectionLabel(group.title)
+                if (loggedIn) {
+                    sidebarGroups.forEach { group ->
+                        item(key = "group-${group.title}") {
+                            Spacer(Modifier.height(8.dp))
+                            SectionLabel(group.title)
+                        }
+                        items(group.items, key = { "nav-" + it.screen.name }) { item ->
+                            SidebarRow(item.glyph, item.title, active = activeScreen == item.screen) { onOpen(item.screen) }
+                        }
                     }
-                    items(group.items, key = { "nav-" + it.screen.name }) { item ->
-                        SidebarRow(item.glyph, item.title, active = activeScreen == item.screen) { onOpen(item.screen) }
+                } else {
+                    // 1.0.66 — 게스트(로그아웃 · 첫 실행) 상태: 스튜디오/설정 메뉴 없이 기본 채팅 + 로그인/회원가입만
+                    item(key = "guest-group-account") {
+                        Spacer(Modifier.height(8.dp))
+                        SectionLabel("계정")
+                    }
+                    item(key = "guest-login") {
+                        SidebarRow(Glyph.CLOUD, "로그인 · 회원가입", active = activeScreen == Screen.CLOUD) { onOpen(Screen.CLOUD) }
                     }
                 }
             }
             Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Hairline))
-            SidebarThemeToggle()
+            if (loggedIn) SidebarThemeToggle()
             Text(
-                "대화는 이 기기에 저장됩니다", color = NexusColors.Faint, fontSize = 10.5.sp,
+                if (loggedIn) "대화는 이 기기에 저장됩니다" else "로그인하면 이미지 · 동영상 · 설정이 열려요",
+                color = NexusColors.Faint, fontSize = 10.5.sp,
                 modifier = Modifier.padding(start = 8.dp, top = 1.dp, bottom = 1.dp),
             )
         }

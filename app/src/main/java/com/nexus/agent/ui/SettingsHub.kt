@@ -204,14 +204,19 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     val cardShape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 28.dp)) {
-            ClaudePageHeader("설정", "AI 엔진 · 목소리 · 권한 · 로그인 금고를 한곳에서 정리해요.")
+            ClaudePageHeader(
+                "설정",
+                if (account == null) "로그인하면 계정별 설정을 관리할 수 있어요"
+                else "AI 엔진 · 목소리 · 권한 · 로그인 금고를 한곳에서 정리해요.",
+            )
 
-            // 1.0.65 — 로그아웃 상태: 기본 채팅만 허용, 계정 귀속 기능은 로그인 안내로 잠근다
+            // 1.0.65/1.0.66 — 로그아웃(게스트) 상태: 계정 설정 메뉴·카드·아코디언을 일절 보여 주지 않고 로그인/회원가입 카드만 보여 준다
             if (account == null) {
                 LoginRequiredCard(activity, go)
                 Spacer(Modifier.height(6.dp))
             }
 
+            if (account != null) {
             // ── 1.0.37 핵심 상태 카드 4개 (맨 위) ──
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatusSummaryCard(
@@ -288,7 +293,6 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             }
 
             // ── 1.0.37 암호화 로그인 금고 (VaultStore) — 1.0.65: 로그인한 계정에서만 사용 ──
-            if (account != null) {
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
                     .border(0.6.dp, NexusColors.Hairline, cardShape).padding(14.dp)
@@ -753,7 +757,6 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             }
 
             // ── 나머지 설정 바로가기 ──
-            }
             Spacer(Modifier.height(4.dp))
             GroupBox {
                 GroupRow(Glyph.PIN, if (faceLockOn && faceProfile != null) NexusColors.Green else NexusColors.Amber, "자체 얼굴인식 · 내 얼굴 학습", faceSummary) { go(Screen.FACE_ENROLL) }
@@ -780,6 +783,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 GroupRow(Glyph.CLOCK, NexusColors.Cyan, "작업 기록", "${history.size}개") { go(Screen.HISTORY) }
                 GroupRow(Glyph.LIST, NexusColors.Dim, "최근 작업 단계", divider = false) { go(Screen.TASKS) }
             }
+            } // 1.0.66 — if (account != null) 끝
             Spacer(Modifier.height(14.dp))
             Text(
                 "NOX ${BuildConfig.VERSION_NAME}",
