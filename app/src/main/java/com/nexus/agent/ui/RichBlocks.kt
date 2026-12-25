@@ -19,6 +19,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,6 +63,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -67,8 +72,10 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
@@ -76,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.nexus.agent.agent.ArtifactShare
+import com.nexus.agent.agent.CodingModules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,17 +127,161 @@ sealed interface RichBlock {
     data class Spoiler(val label: String, val body: String) : RichBlock
     /** `{widget:제목}HTML/JS{/widget}` · `{sim:제목}HTML/JS{/sim}` — 인라인 인터랙티브 위젯 */
     data class Widget(val title: String, val source: String) : RichBlock
+    /** 1.0.76 `{timeline:제목}연도|사건|설명 ...{/timeline}` — 인터랙티브 타임라인 카드 */
+    data class Timeline(val title: String, val items: List<TimelineItem>) : RichBlock
+    /** 1.0.76 `{webimage:제목}URL|설명|출처URL ...{/webimage}` — 외부 웹 이미지 참고자료 카드 */
+    data class WebImages(val title: String, val items: List<WebImageItem>) : RichBlock
+    /** 1.0.76 `{svg:제목}...{/svg}` · `{mermaid:제목}...{/mermaid}` — 벡터 다이어그램 */
+    data class Diagram(val kind: String, val title: String, val source: String) : RichBlock
+    /** 1.0.76 `{radar:제목}...{/radar}` — 레이더(육각형) 스탯 비교 */
+    data class Radar(val title: String, val axes: List<String>, val series: List<RadarSeries>) : RichBlock
+    /** 1.0.76 `{gantt:제목}작업|시작일|종료일 ...{/gantt}` — 간트 차트 */
+    data class Gantt(val title: String, val tasks: List<GanttTask>, val minDay: Long, val maxDay: Long) : RichBlock
+    /** 1.0.76 `{formulagraph:y=...}설명{/formulagraph}` — 수식 + 함수 그래프 */
+    data class FormulaGraph(val expr: String, val note: String) : RichBlock
+    /** 1.0.76 `{beforeafter:제목}Before|||After{/beforeafter}` — 전후 비교 */
+    data class BeforeAfter(val title: String, val before: String, val after: String) : RichBlock
+    /** 1.0.76 `{infographic:제목}숫자|라벨|설명 ...{/infographic}` — 인포그래픽 요약 카드 */
+    data class Infographic(val title: String, val stats: List<InfoStat>, val summary: String) : RichBlock
+}
+
+data class TimelineItem(val time: String, val title: String, val desc: String = "")
+data class WebImageItem(val url: String, val caption: String = "", val source: String = "")
+data class RadarPoint(val axis: String, val value: Float)
+data class RadarSeries(val name: String, val points: List<RadarPoint>)
+data class GanttTask(val name: String, val startDay: Long, val endDay: Long)
+data class InfoStat(val value: String, val label: String, val desc: String = "")
+
+/** 1.0.76 — 타임라인 · 웹 이미지 · SVG/Mermaid · 레이더 · 간트 · 수식 그래프 · 전후 비교 · 인포그래픽 파서 (순수 Kotlin) */
+object RichWidgetParser {
+
+    /** 외부 이미지 URL 은 http(s) 만 허용 (javascript: · data: 차단) */
+    fun safeHttpUrl(raw: String): String? {
+        val t = raw.trim().trim('<', '>').trim('"', '\'')
+        if (t.contains("javascript:", true) || t.startsWith("data:", true)) return null
+        return if (Regex("^https?://[^\\s]+$", RegexOption.IGNORE_CASE).matches(t)) t else null
+    }
+
+    private fun sortKey(time: String): Int = Regex("\\d{3,4}").find(time)?.value?.toIntOrNull() ?: Int.MAX_VALUE
+
+    fun parseTimeline(args: String, body: String): RichBlock.Timeline? {
+        val lines = body.replace("\r\n", "\n").split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val items = lines.mapNotNull { line ->
+            val p = line.split('|').map { it.trim() }
+            if (p.size < 2 || p[0].isBlank() || p[1].isBlank()) null
+            else TimelineItem(p[0], p[1], p.getOrElse(2) { "" })
+        }.sortedBy { sortKey(it.time) }
+        if (items.isEmpty()) return null
+        return RichBlock.Timeline(args.ifBlank { "타임라인" }, items)
+    }
+
+    fun parseWebImages(args: String, body: String): RichBlock.WebImages? {
+        val items = body.replace("\r\n", "\n").split('\n').map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { line ->
+            val p = line.split('|').map { it.trim() }
+            val url = safeHttpUrl(p[0]) ?: return@mapNotNull null
+            WebImageItem(url, p.getOrElse(1) { "" }, p.getOrElse(2) { "" }.let { safeHttpUrl(it) ?: "" })
+        }
+        if (items.isEmpty()) return null
+        return RichBlock.WebImages(args.ifBlank { "참고 이미지" }, items)
+    }
+
+    fun parseDiagram(tag: String, args: String, body: String): RichBlock.Diagram? {
+        val src = RichBlockParser.stripCodeFence(body).trim()
+        if (src.isBlank()) return null
+        val kind = if (tag.equals("svg", true)) "svg" else "mermaid"
+        if (kind == "svg" && !src.contains("<svg", true)) return null
+        return RichBlock.Diagram(kind, args.ifBlank { if (kind == "svg") "다이어그램" else "관계도" }, src)
+    }
+
+    fun parseRadar(args: String, body: String): RichBlock.Radar? {
+        val lines = body.replace("\r\n", "\n").split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val series = lines.mapIndexedNotNull { idx, line ->
+            val p = line.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+            if (p.isEmpty()) return@mapIndexedNotNull null
+            val firstHasColon = p[0].contains(':') || p[0].contains('：')
+            val name = if (!firstHasColon && p.size >= 2) p[0] else if (lines.size == 1) "값" else "S" + (idx + 1)
+            val toks = if (!firstHasColon && p.size >= 2) p.drop(1) else p
+            val pts = toks.mapNotNull { t ->
+                val i = maxOf(t.lastIndexOf(':'), t.lastIndexOf('：'))
+                if (i <= 0) return@mapNotNull null
+                val v = t.substring(i + 1).trim().toFloatOrNull() ?: return@mapNotNull null
+                RadarPoint(t.substring(0, i).trim(), v)
+            }
+            if (pts.isEmpty()) null else RadarSeries(name, pts)
+        }
+        if (series.isEmpty()) return null
+        val axes = series.flatMap { it.points.map { p -> p.axis } }.distinct()
+        if (axes.size < 3) return null
+        return RichBlock.Radar(args.ifBlank { "레이더 비교" }, axes, series)
+    }
+
+    private fun parseDay(s: String): Long? {
+        val t = s.trim()
+        t.toLongOrNull()?.let { return it }
+        return runCatching { java.time.LocalDate.parse(t).toEpochDay() }.getOrNull()
+            ?: Regex("(\\d{4})[./-](\\d{1,2})[./-](\\d{1,2})").matchEntire(t)?.let { m ->
+                runCatching { java.time.LocalDate.of(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()).toEpochDay() }.getOrNull()
+            }
+    }
+
+    fun parseGantt(args: String, body: String): RichBlock.Gantt? {
+        val tasks = body.replace("\r\n", "\n").split('\n').map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { line ->
+            val p = line.split('|').map { it.trim() }
+            if (p.size < 3) return@mapNotNull null
+            val s = parseDay(p[1]) ?: return@mapNotNull null
+            val e = parseDay(p[2]) ?: return@mapNotNull null
+            GanttTask(p[0], minOf(s, e), maxOf(s, e))
+        }
+        if (tasks.isEmpty()) return null
+        return RichBlock.Gantt(args.ifBlank { "일정표" }, tasks, tasks.minOf { it.startDay }, tasks.maxOf { it.endDay })
+    }
+
+    fun parseFormulaGraph(args: String, body: String): RichBlock.FormulaGraph? {
+        val raw = args.trim()
+        if (raw.isBlank()) return null
+        val expr = raw.substringAfter('=', raw).trim()
+        if (expr.isBlank()) return null
+        return RichBlock.FormulaGraph(expr, body.trim().ifBlank { "함수 그래프" })
+    }
+
+    fun parseBeforeAfter(args: String, body: String): RichBlock.BeforeAfter? {
+        val b = body.replace("\r\n", "\n")
+        val sep = when {
+            b.contains("|||") -> "|||"
+            b.contains("\n===\n") -> "\n===\n"
+            b.contains("\n---\n") -> "\n---\n"
+            else -> null
+        } ?: return null
+        val parts = b.split(sep, limit = 2)
+        if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) return null
+        return RichBlock.BeforeAfter(args.ifBlank { "Before / After" }, parts[0].trim(), parts[1].trim())
+    }
+
+    fun parseInfographic(args: String, body: String): RichBlock.Infographic? {
+        val lines = body.replace("\r\n", "\n").split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        var summary = ""
+        val stats = lines.mapNotNull { line ->
+            if (Regex("^(?:한줄 ?)?요약\\s*[:：]", RegexOption.IGNORE_CASE).containsMatchIn(line)) {
+                summary = line.substringAfter(':').substringAfter('：').trim(); return@mapNotNull null
+            }
+            val p = line.split('|').map { it.trim() }
+            if (p.size < 2 || p[0].isBlank() || p[1].isBlank()) return@mapNotNull null
+            InfoStat(p[0], p[1], p.getOrElse(2) { "" })
+        }
+        if (stats.isEmpty()) return null
+        return RichBlock.Infographic(args.ifBlank { "핵심 요약" }, stats, summary)
+    }
 }
 
 object RichBlockParser {
 
     private val OPEN = Regex(
-        "\\{\\s*(boxstart|quiz_mc|quiz_sa|chart|callout|steps|spoiler|widget|sim)(?:\\s*:\\s*([^}]*))?\\}",
+        "\\{\\s*(boxstart|quiz_mc|quiz_sa|chart|callout|steps|spoiler|widget|sim|timeline|webimage|svg|mermaid|radar|gantt|formulagraph|beforeafter|infographic)(?:\\s*:\\s*([^}]*))?\\}",
         RegexOption.IGNORE_CASE,
     )
     private val BOX_END = Regex("\\{\\s*(?:boxend|/\\s*boxstart)\\s*\\}", RegexOption.IGNORE_CASE)
     private val ANY_TAG = Regex(
-        "\\{\\s*/?\\s*(?:boxstart|boxend|quiz_mc|quiz_sa|chart|callout|steps|spoiler|widget|sim)(?:\\s*:[^}]*)?\\}",
+        "\\{\\s*/?\\s*(?:boxstart|boxend|quiz_mc|quiz_sa|chart|callout|steps|spoiler|widget|sim|timeline|webimage|svg|mermaid|radar|gantt|formulagraph|beforeafter|infographic)(?:\\s*:[^}]*)?\\}",
         RegexOption.IGNORE_CASE,
     )
 
@@ -168,6 +320,14 @@ object RichBlockParser {
                 "steps" -> parseSteps(args, body)
                 "spoiler" -> RichBlock.Spoiler(args.ifBlank { "보기" }, body.trim())
                 "widget", "sim" -> parseWidget(args, body)
+                "timeline" -> RichWidgetParser.parseTimeline(args, body)
+                "webimage" -> RichWidgetParser.parseWebImages(args, body)
+                "svg", "mermaid" -> RichWidgetParser.parseDiagram(tag, args, body)
+                "radar" -> RichWidgetParser.parseRadar(args, body)
+                "gantt" -> RichWidgetParser.parseGantt(args, body)
+                "formulagraph" -> RichWidgetParser.parseFormulaGraph(args, body)
+                "beforeafter" -> RichWidgetParser.parseBeforeAfter(args, body)
+                "infographic" -> RichWidgetParser.parseInfographic(args, body)
                 else -> null
             }
             if (block != null) {
@@ -321,6 +481,14 @@ object RichBlockParser {
         is RichBlock.Steps -> block.items.joinToString(", ")
         is RichBlock.Spoiler -> block.body
         is RichBlock.Widget -> block.title + ": 화면에서 직접 조작해 볼 수 있어요."
+        is RichBlock.Timeline -> block.title + ". " + block.items.joinToString(", ") { it.time + " " + it.title }
+        is RichBlock.WebImages -> block.title + ": 참고 이미지 " + block.items.size + "개"
+        is RichBlock.Diagram -> block.title + ": " + (if (block.kind == "svg") "다이어그램" else "관계도")
+        is RichBlock.Radar -> block.title + ". " + block.series.joinToString(", ") { it.name + " " + it.points.joinToString(" ") { p -> p.axis + " " + p.value } }
+        is RichBlock.Gantt -> block.title + ". " + block.tasks.joinToString(", ") { it.name }
+        is RichBlock.FormulaGraph -> "y = " + block.expr + ". " + block.note
+        is RichBlock.BeforeAfter -> block.title + ". 수정 전 " + block.before.take(40) + " 수정 후 " + block.after.take(40)
+        is RichBlock.Infographic -> block.title + ". " + block.stats.joinToString(", ") { it.value + " " + it.label } + (if (block.summary.isNotBlank()) ". " + block.summary else "")
     }
 }
 
@@ -347,6 +515,14 @@ fun RichBlockView(block: RichBlock, color: Color, baseSize: TextUnit = 14.sp, ba
         is RichBlock.Steps -> StepsView(block)
         is RichBlock.Spoiler -> SpoilerView(block, baseSize, baseLine)
         is RichBlock.Widget -> InlineWidgetBlock(block)
+        is RichBlock.Timeline -> TimelineView(block)
+        is RichBlock.WebImages -> WebImagesView(block)
+        is RichBlock.Diagram -> DiagramView(block)
+        is RichBlock.Radar -> RadarView(block)
+        is RichBlock.Gantt -> GanttView(block)
+        is RichBlock.FormulaGraph -> FormulaGraphView(block)
+        is RichBlock.BeforeAfter -> BeforeAfterView(block)
+        is RichBlock.Infographic -> InfographicView(block)
     }
 }
 
@@ -1057,3 +1233,250 @@ fun InlineWidgetCard(title: String, source: String) {
 }
 
 const val WIDGET_HEIGHT_DP = 360
+
+// ─────────────────────────── 1.0.76 신규 위젯 렌더러 ───────────────────────────
+
+@Composable
+private fun TimelineView(b: RichBlock.Timeline) {
+    Column(richCard().padding(14.dp)) {
+        Text(b.title, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
+        Spacer(Modifier.height(8.dp))
+        b.items.forEachIndexed { i, item ->
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.width(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(NexusColors.Mist))
+                    if (i < b.items.lastIndex) Box(Modifier.width(2.dp).height(38.dp).background(NexusColors.Hairline))
+                }
+                Column(Modifier.weight(1f).padding(start = 8.dp, bottom = 8.dp)) {
+                    Text(item.time, color = NexusColors.Mist, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(item.title, color = NexusColors.Text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                    if (item.desc.isNotBlank()) Text(item.desc, color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 1.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteImage(url: String, modifier: Modifier = Modifier) {
+    var bmp by remember(url) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var failed by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(url) {
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = java.net.URL(url).openConnection()
+                if (conn is java.net.HttpURLConnection) {
+                    conn.connectTimeout = 8_000; conn.readTimeout = 8_000
+                    conn.setRequestProperty("User-Agent", "NOX-Android/1.0")
+                }
+                conn.getInputStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+        }
+        if (loaded != null) bmp = loaded else failed = true
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        val img = bmp
+        when {
+            img != null -> Image(bitmap = img.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            failed -> Text("이미지를 불러올 수 없어요", color = NexusColors.Dim, fontSize = 11.5.sp)
+            else -> SmallSpinner()
+        }
+    }
+}
+
+@Composable
+private fun WebImagesView(b: RichBlock.WebImages) {
+    Column(richCard().padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(Glyph.PHOTO, NexusColors.Mist, size = 14.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(b.title, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
+        b.items.forEach { item ->
+            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                RemoteImage(item.url, Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(10.dp)).background(NexusColors.Panel2))
+                if (item.caption.isNotBlank()) {
+                    Text(item.caption, color = NexusColors.Text, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 5.dp))
+                }
+                Text(if (item.source.isNotBlank()) "출처: " + item.source else item.url, color = NexusColors.Faint, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagramView(b: RichBlock.Diagram) {
+    val html = remember(b.kind, b.source) {
+        if (b.kind == "svg") {
+            "<div style=\"display:flex;justify-content:center;align-items:center;height:100%;padding:8px;box-sizing:border-box\">" + b.source + "</div>"
+        } else {
+            val esc = b.source.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>" +
+                "<pre class=\"mermaid\" style=\"background:transparent;color:var(--nox-fg);text-align:center\">" + esc + "</pre>" +
+                "<script type=\"module\">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';mermaid.initialize({startOnLoad:true,theme:'dark',securityLevel:'strict'});</script>" +
+                "</body></html>"
+        }
+    }
+    InlineWidgetCard(b.title, html)
+}
+
+@Composable
+private fun RadarView(b: RichBlock.Radar) {
+    val colors = listOf(NexusColors.Mist, NexusColors.Violet, NexusColors.Amber, NexusColors.Green)
+    val measurer = rememberTextMeasurer()
+    val labelStyle = TextStyle(color = NexusColors.Dim, fontSize = 10.sp)
+    Column(richCard().padding(14.dp)) {
+        Text(b.title, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Canvas(Modifier.fillMaxWidth().height(220.dp)) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f + 4f
+            val r = minOf(size.width, size.height) * 0.34f
+            val n = b.axes.size.coerceAtLeast(3)
+            fun pt(i: Int, frac: Float): Offset {
+                val a = -Math.PI / 2 + i * 2 * Math.PI / n
+                return Offset(cx + kotlin.math.cos(a).toFloat() * r * frac, cy + kotlin.math.sin(a).toFloat() * r * frac)
+            }
+            for (ring in 1..4) {
+                val p = Path()
+                for (i in 0 until n) { val q = pt(i, ring / 4f); if (i == 0) p.moveTo(q.x, q.y) else p.lineTo(q.x, q.y) }
+                p.close()
+                drawPath(p, NexusColors.Hairline, style = Stroke(1.dp.toPx()))
+            }
+            for (i in 0 until n) drawLine(NexusColors.Hairline, Offset(cx, cy), pt(i, 1f), 1.dp.toPx())
+            val maxV = b.series.flatMap { it.points }.maxOfOrNull { it.value }?.coerceAtLeast(1f) ?: 1f
+            b.series.forEachIndexed { si, sr ->
+                val col = colors[si % colors.size]
+                val path = Path()
+                for (i in 0 until n) {
+                    val v = sr.points.firstOrNull { it.axis == b.axes[i] }?.value ?: 0f
+                    val q = pt(i, (v / maxV).coerceIn(0f, 1f))
+                    if (i == 0) path.moveTo(q.x, q.y) else path.lineTo(q.x, q.y)
+                }
+                path.close()
+                drawPath(path, col.copy(alpha = 0.22f))
+                drawPath(path, col, style = Stroke(2.dp.toPx()))
+            }
+            for (i in 0 until n) {
+                val q = pt(i, 1.18f)
+                val tl = measurer.measure(b.axes.getOrElse(i) { "" }, labelStyle)
+                drawText(tl, topLeft = Offset(q.x - tl.size.width / 2f, q.y - tl.size.height / 2f))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            b.series.forEachIndexed { i, sr ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(colors[i % colors.size]))
+                    Spacer(Modifier.width(4.dp))
+                    Text(sr.name, color = NexusColors.Dim, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun formatGanttDay(day: Long): String =
+    if (day > 100_000L) runCatching { java.time.LocalDate.ofEpochDay(day).toString().substring(5) }.getOrDefault("D$day") else "D$day"
+
+@Composable
+private fun GanttView(b: RichBlock.Gantt) {
+    val total = (b.maxDay - b.minDay + 1).coerceAtLeast(1L).toFloat()
+    Column(richCard().padding(14.dp)) {
+        Text(b.title, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        b.tasks.forEach { t ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(t.name, color = NexusColors.Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(92.dp))
+                BoxWithConstraints(Modifier.weight(1f).height(14.dp).clip(RoundedCornerShape(7.dp)).background(NexusColors.Panel2)) {
+                    val startF = ((t.startDay - b.minDay) / total).coerceIn(0f, 1f)
+                    val lenF = ((t.endDay - t.startDay + 1) / total).coerceIn(0.06f, 1f - startF)
+                    Box(Modifier.offset(x = maxWidth * startF).width(maxWidth * lenF).fillMaxHeight().clip(RoundedCornerShape(7.dp)).background(NexusColors.Mist))
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 92.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatGanttDay(b.minDay), color = NexusColors.Faint, fontSize = 10.sp)
+            Text(formatGanttDay(b.maxDay), color = NexusColors.Faint, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
+private fun FormulaGraphView(b: RichBlock.FormulaGraph) {
+    val pts = remember(b.expr) {
+        (0..200).map { i ->
+            val x = -10.0 + 20.0 * i / 200.0
+            x to CodingModules.evalExpr(b.expr, x)
+        }
+    }
+    val finite = pts.mapNotNull { it.second }.filter { it.isFinite() && kotlin.math.abs(it) < 1e6 }
+    val yMin = (finite.minOrNull() ?: -1.0).let { if (it > 0) -1.0 else it * 1.1 - 0.5 }
+    val yMax = (finite.maxOrNull() ?: 1.0).let { if (it < 0) 1.0 else it * 1.1 + 0.5 }
+    Column(richCard().padding(14.dp)) {
+        Text("y = " + b.expr, color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        if (b.note.isNotBlank()) Text(b.note, color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+        Spacer(Modifier.height(8.dp))
+        Canvas(Modifier.fillMaxWidth().height(190.dp)) {
+            val w = size.width; val h = size.height
+            fun sx(x: Double) = ((x + 10.0) / 20.0 * w).toFloat()
+            fun sy(y: Double) = (h - (y - yMin) / (yMax - yMin) * h).toFloat()
+            // 눈금
+            for (gx in -10..10 step 2) drawLine(NexusColors.Hairline, Offset(sx(gx.toDouble()), 0f), Offset(sx(gx.toDouble()), h), 1f)
+            val y0 = sy(0.0)
+            if (y0 in 0f..h) drawLine(NexusColors.Faint, Offset(0f, y0), Offset(w, y0), 1.5f)
+            val x0 = sx(0.0)
+            if (x0 in 0f..w) drawLine(NexusColors.Faint, Offset(x0, 0f), Offset(x0, h), 1.5f)
+            // 곡선
+            val path = Path()
+            var started = false
+            pts.forEach { (x, y) ->
+                if (y == null || !y.isFinite()) { started = false; return@forEach }
+                val py = sy(y).coerceIn(-h * 4f, h * 5f)
+                if (!started) { path.moveTo(sx(x), py); started = true } else path.lineTo(sx(x), py)
+            }
+            drawPath(path, NexusColors.Mist, style = Stroke(2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
+
+@Composable
+private fun BeforeAfterView(b: RichBlock.BeforeAfter) {
+    Column(richCard().padding(14.dp)) {
+        Text(b.title, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        listOf("Before" to b.before, "After" to b.after).forEachIndexed { i, (label, body) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(if (i == 0) NexusColors.Red else NexusColors.Green))
+                Spacer(Modifier.width(6.dp))
+                Text(label, color = if (i == 0) NexusColors.Red else NexusColors.Green, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text(body, color = NexusColors.Text, fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = FontFamily.Monospace,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp).clip(RoundedCornerShape(8.dp)).background(NexusColors.Panel2).padding(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun InfographicView(b: RichBlock.Infographic) {
+    Column(richCard().padding(14.dp)) {
+        Text(b.title, color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            b.stats.take(4).forEach { st ->
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(NexusColors.Panel2).padding(vertical = 10.dp, horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(st.value, color = NexusColors.Mist, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(st.label, color = NexusColors.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (st.desc.isNotBlank()) Text(st.desc, color = NexusColors.Faint, fontSize = 10.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                }
+            }
+        }
+        if (b.summary.isNotBlank()) {
+            Text(b.summary, color = NexusColors.Text.copy(alpha = 0.86f), fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 9.dp))
+        }
+    }
+}

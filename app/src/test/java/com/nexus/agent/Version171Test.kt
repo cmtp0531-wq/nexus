@@ -200,10 +200,12 @@ class Version171Test {
         assertTrue(ContinuousVoiceFlow.shouldOpenMicAtRest(alwaysOnVoice = true, floatingCallButton = true))
         assertFalse(ContinuousVoiceFlow.shouldOpenMicAtRest(alwaysOnVoice = false, floatingCallButton = false))
 
-        // 대기 중 플로팅 버튼은 통화 중이 아닐 때만 보인다
-        assertTrue(ContinuousVoiceFlow.shouldShowRestingButton(floatingCallButton = true, inCall = false))
+        // 1.0.76 — 평소 대기(IDLE)에는 어떤 플로팅 버튼/아이콘도 띄우지 않는다. 호출되어 통화 중(inCall)일 때만 상단 중앙 배지가 보인다
+        assertFalse(ContinuousVoiceFlow.shouldShowRestingButton(floatingCallButton = true, inCall = false))
         assertFalse(ContinuousVoiceFlow.shouldShowRestingButton(floatingCallButton = true, inCall = true))
         assertFalse(ContinuousVoiceFlow.shouldShowRestingButton(floatingCallButton = false, inCall = false))
+        assertTrue(ContinuousVoiceFlow.shouldShowFloatingBadge(inCall = true))
+        assertFalse(ContinuousVoiceFlow.shouldShowFloatingBadge(inCall = false))
 
         // 통화 중에는 호출어 감시 루프가 마이크를 잡지 않는다
         assertTrue(ContinuousVoiceFlow.shouldPauseWakeLoop(inCall = true))
@@ -432,9 +434,9 @@ class Version171Test {
     @Test
     fun version71AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=75"))
-        assertTrue(props.contains("versionName=1.0.75"))
-        assertEquals(75, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=76"))
+        assertTrue(props.contains("versionName=1.0.76"))
+        assertEquals(76, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.71"))
         assertTrue(readme.contains("Version171Test.kt"))

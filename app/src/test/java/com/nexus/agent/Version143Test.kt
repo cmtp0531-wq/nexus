@@ -303,7 +303,7 @@ class Version143Test {
         assertTrue(e.contains("val chatDomain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL"))
         assertTrue(e.contains("hedgeAfterMs = when { offline -> -1L; voice -> VOICE_FAST_HEDGE_MS; quick -> QUICK_HEDGE_MS; else -> 6_000L }"))
         assertTrue(e.contains("else if (quick) QUICK_MAX_TOKENS else params.maxTokens"))
-        assertTrue(e.contains("if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + visionNote"))
+        assertTrue(e.contains("if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote"))
         // 1.0.48 — 롤링 요약 LLM 호출 자체가 제거돼 fast 패스트트랙도 항상 0ms 로컬 컨텍스트를 쓴다
         assertTrue(e.contains("val conversation = buildConversationContext(goal)"))
         assertFalse(e.contains("launchIncrementalSummary"))

@@ -115,9 +115,14 @@ object ContinuousVoiceFlow {
     /** 평소에 마이크(AudioRecord)를 열어 호출어를 감시할지 — 플로팅 버튼만 켠 모드에서는 절대 열지 않는다 */
     fun shouldOpenMicAtRest(alwaysOnVoice: Boolean, floatingCallButton: Boolean): Boolean = alwaysOnVoice
 
-    /** 대기 중 작은 플로팅 호출 버튼을 보여 줄지 */
-    fun shouldShowRestingButton(floatingCallButton: Boolean, inCall: Boolean): Boolean =
-        floatingCallButton && !inCall
+    /** 대기 중 작은 플로팅 호출 버튼을 보여 줄지 — 1.0.76 부터 평소 대기에는 어떤 아이콘도 띄우지 않는다 (항상 false) */
+    fun shouldShowRestingButton(floatingCallButton: Boolean, inCall: Boolean): Boolean = false
+
+    /** 1.0.76 — 시리식 상단 중앙 배지를 보여 줄지: 호출어로 통화가 시작(inCall)될 때만 true, IDLE 은 무조건 숨김 */
+    fun shouldShowFloatingBadge(inCall: Boolean): Boolean = inCall
+
+    /** 1.0.76 — 화면 오버레이를 IDLE 에서 반드시 숨길지 (패널 visibility GONE) */
+    fun shouldHideOverlayInIdle(inCall: Boolean): Boolean = !inCall
 
     /** 통화 중에는 호출어 감시 루프가 마이크를 잡지 않는다 */
     fun shouldPauseWakeLoop(inCall: Boolean): Boolean = inCall

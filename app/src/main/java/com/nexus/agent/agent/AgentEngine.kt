@@ -1661,6 +1661,12 @@ class AgentEngine(private val app: NexusApp) {
     }
 
 
+    /** 1.0.76 — 질문에 맞는 스킬 1~3개를 자동 라우팅해 실행 지침·루브릭을 시스템 프롬프트에 붙인다 */
+    private fun skillNote(goal: String): String {
+        val p = runCatching { SkillRouter.promptFor(goal) }.getOrDefault("")
+        return if (p.isBlank()) "" else "\n\n" + p
+    }
+
     /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 성격·말투와 활성 에이전트(Gem)의 역할·지침·참고 자료를 반영한다. */
     private fun chatSystem(voiceCall: Boolean = false): String {
         val name = app.settings.agentNameOr()
@@ -1879,7 +1885,7 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.73 — 통화 중 패스트트랙은 최근 6턴만 짧게 싣는다 (입력 토큰·첫 토큰 지연 축소)
                     val turns = if (isLocal) emptyList() else if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns
                     LlmRequest(
-                        system = if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + visionNote,
+                        system = if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote,
                         user = buildChatUser(if (isLocal) goal else aiUserGoal, if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
                         onPartial = if (offline) ({ t -> set { it.copy(streamText = t, streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,

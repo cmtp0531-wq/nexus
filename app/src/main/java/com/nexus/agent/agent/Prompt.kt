@@ -78,7 +78,23 @@ object Prompt {
      * 채팅 화면은 이 특수 블록들을 카드·퀴즈·도표·인터랙티브 위젯으로 그려 준다.
      * 대화·학습·글쓰기·시스템 프롬프트 모두에 붙여 AI 가 성실하게 길게 쓰고, 문제·도표·시뮬레이션을 적극 활용하게 한다.
      */
-    val RICH_FORMAT_GUIDE = """
+    /** 1.0.76 — 110개 스킬 카탈로그 + 새 시각화 위젯 명령어 */
+    val SKILL_CATALOG_GUIDE: String = SkillRegistry.promptBlock() + """
+
+# 새 시각화 위젯 (1.0.76)
+- 타임라인: `{timeline:제목}연도|사건|설명` 줄바꿈으로 여러 항목`{/timeline}`
+- 외부 웹 이미지 참고자료: `{webimage:제목}https://이미지URL|설명|출처URL{/webimage}` — 실제 검색으로 찾은 이미지 URL만 (지어내기 금지)
+- SVG 다이어그램/흐름도: `{svg:제목}<svg viewBox="0 0 640 360">...</svg>{/svg}` · Mermaid: `{mermaid:제목}flowchart TD A-->B{/mermaid}`
+- 레이더 비교: `{radar:제목}항목:값 | 항목:값{/radar}` (여러 대상은 줄바꿈)
+- 간트 일정표: `{gantt:제목}작업|YYYY-MM-DD|YYYY-MM-DD{/gantt}`
+- 수식+함수 그래프: `{formulagraph:y = x^2 - 2x + 1}설명{/formulagraph}`
+- Before/After 비교: `{beforeafter:제목}수정 전|||수정 후{/beforeafter}`
+- 인포그래픽 요약: `{infographic:제목}숫자|라벨|설명{/infographic}`
+- 3D 영상 녹화(WebM)·Verlet 천·물리·파티클·궤도·파동·분자·지형·관절 캐릭터·오디오 비주얼라이저·셰이더·프랙탈·신디사이저·QR·SRT 같은 코드 템플릿은 CodingModules 에 검증된 스니펫이 있다. 3D·시뮬레이션은 `{widget:제목}...{/widget}` 안에 완전한 HTML/JS 로 넣는다.
+- 학술 조사는 Semantic Scholar · arXiv · Crossref · OpenAlex · PubMed 실제 API 결과만 인용하고 MLA 9판/APA 7판/Chicago 형식으로 참고문헌을 만든다.
+"""
+
+    val RICH_FORMAT_GUIDE = ("""
 채팅 화면은 아래 특수 블록을 예쁜 카드·퀴즈·도표·인터랙티브 위젯으로 그려 준다. 필요할 때 적극 사용하라.
 - 긴 글·소설·에세이·보고서·요약문·기사·대본·메일 등은 반드시 `{boxstart:제목}` ... `{boxend}` 안에 쓴다.
   · 분량 제한은 없다(책 한 권 분량도 가능). 절대 대충 줄이거나 "...", "…", "이하 생략", "등"으로 건너뛰지 말고, 요청한 분량과 구조를 끝까지 성실하고 풍부하게 작성하라. (박스 상단에 제목·글자수·복사·TXT 저장 버튼이 자동으로 붙는다)
@@ -92,7 +108,7 @@ object Prompt {
 - 단계별 가이드·체크리스트: `{steps}항목1 | 항목2 | 항목3{/steps}` — 사용자가 항목을 직접 눌러 체크할 수 있다.
 - 접이식 힌트·정답: `{spoiler:버튼라벨}숨긴 내용{/spoiler}`
 - 규칙: 모든 블록은 반드시 열고 닫는다(`{boxstart}` 는 `{boxend}` 로 닫음). 서로 겹쳐 쓰지 말고, 코드 블록(```) 안에는 넣지 않는다. 블록 안에서도 자연스러운 한국어로 쓴다.
-    """.trimIndent()
+    """.trimIndent()) + "\n\n" + SKILL_CATALOG_GUIDE
 
     val SYSTEM = """
 $EXECUTION_AGENT_LINE

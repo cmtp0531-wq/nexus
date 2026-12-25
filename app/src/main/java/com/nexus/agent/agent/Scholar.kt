@@ -129,6 +129,9 @@ object Scholar {
                 { parseOpenAlex(get(http, openAlexUrl(q, 8))) },
                 { parseCrossref(get(http, crossrefUrl(q, 8))) },
                 { parseArxiv(get(http, arxivUrl(q, 5))) },
+                // 1.0.76 — Semantic Scholar · PubMed (NCBI E-utilities) 무료 API 추가
+                { AcademicResearch.parseSemanticScholar(get(http, AcademicResearch.semanticScholarUrl(q, 8))) },
+                { AcademicResearch.searchPubMed(http, q, 3) },
             ).map { call ->
                 async {
                     withTimeoutOrNull(9_000L) {

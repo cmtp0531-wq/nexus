@@ -2,12 +2,8 @@ package com.nexus.agent.voice
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -16,12 +12,37 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.nexus.agent.ui.EmoFaceView
 import com.nexus.agent.ui.Mood
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * 1.0.76 — 시리식 상단 중앙 플로팅 통화 배지 규격 (순수 Kotlin · 단위 테스트 대상).
+ *  - 디자인은 1.0.74 라이브 통화 화면 카메라 상단 배지(`LiveCallScreen.kt` 의 58dp · RoundedCornerShape(16dp) ·
+ *    Color.Black.copy(alpha = 0.34f) · 패딩 5dp · 내부 EmoCharacter)와 완전히 동일하다.
+ *  - 원형(Circle) 오브·상태 링 테두리는 1.0.76 에서 제거했다.
+ *  - 평소 대기(CaptionPhase.IDLE)에는 아무것도 띄우지 않고, 호출되어 통화가 시작(inCall)될 때만 상단 가운데에 나타난다.
+ *  - 위치: Gravity.TOP or Gravity.CENTER_HORIZONTAL · 상단 여백 72dp · 자막 박스는 배지 바로 아래 6dp 간격.
+ */
+object SiriBadgeSpec {
+    const val SIZE_DP = 58
+    const val CORNER_RADIUS_DP = 16
+    const val BG_ALPHA = 0.34f
+    const val PADDING_DP = 5
+    const val CONTENT_SIZE_DP = SIZE_DP - PADDING_DP * 2
+    const val TOP_MARGIN_DP = 72
+    const val CAPTION_GAP_DP = 6
+    const val GRAVITY = "TOP|CENTER_HORIZONTAL"
+    /** 반투명 검정 둥근 사각형 배경 (0.34 alpha → 0x57) */
+    fun bgColor(): Int = (255 * BG_ALPHA).roundToInt() shl 24 // ARGB: (0.34*255=87=0x57) << 24
+    /** 이 상태에서 플로팅 배지를 보여 줄지 — 통화 중(inCall)일 때만 true (IDLE 은 항상 숨김) */
+    fun shouldShow(state: CaptionState): Boolean = state.inCall
+}
 
 /**
  * 1.0.71 — 플로팅 아이콘(+아래 자막)과 잠금화면 투명 액티비티가 함께 보는 자막 상태.
@@ -50,10 +71,11 @@ object FloatingVoiceUi {
 }
 
 /**
- * 1.0.71 — 작은 NOX 원형(블래키풍 청록 눈) 아이콘 + 상태 링 + 바로 아래 반투명 자막 박스.
- *  - 대기(플로팅 호출 버튼 모드): 작은 아이콘만 반투명하게 떠 있고 한 번 누르면 통화가 시작된다.
- *  - 통화 중: 아이콘 아래 "나: ..." / "NOX: ..." 자막 + [일시정지·계속] [닫기] 버튼.
- *  - 아이콘을 끌면 드래그로 위치를 옮길 수 있다(오버레이 모드).
+ * 1.0.76 — 시리식 상단 중앙 플로팅 배지 + 바로 아래 자막 박스.
+ *  - 배지: 58dp · 둥근 모서리 16dp · 반투명 검정(0.34) · 패딩 5dp · 내부 EmoFaceView(= EmoCharacter 와 같은 렌더러) — 라이브 통화 화면 배지와 동일.
+ *  - 평소(CaptionPhase.IDLE)에는 visibility = GONE — 어떤 버튼/아이콘도 보이지 않는다.
+ *  - 호출어로 통화가 시작(inCall)되면 나타나고, 통화가 끝나면 즉시 사라진다.
+ *  - 통화 중: 배지 아래 "나: ..." / "NOX: ..." 자막 + [일시정지·계속] [닫기] 버튼.
  */
 class FloatingVoicePanel(context: Context) : LinearLayout(context) {
 
@@ -61,23 +83,37 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
     var onCloseClick: (() -> Unit)? = null
     var onPauseClick: (() -> Unit)? = null
     var allowDrag: Boolean = false
-    /** 드래그로 움직인 양 (raw px · 증분) */
+    /** 드래그로 움직인 양 (raw px · 증분) — 1.0.76 부터는 allowDrag=false 로 위치 고정 */
     var onDrag: ((Float, Float) -> Unit)? = null
 
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
+    /** 내부 EmoCharacter 와 같은 눈 렌더러(EmoRobotRenderer) 를 쓰는 뷰 — 배지 안 48dp */
     private val orb = EmoFaceView(context).apply {
-        layoutParams = LayoutParams(dp(58), dp(58))
+        layoutParams = FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     }
     private var orbPhase: CaptionPhase? = null
     private var orbMood: Mood? = null
     /** 1.0.74 — 지금 말하는 답변의 맥락 표정 (render 가 state.mood 로 채운다) */
     private var answerMood: Mood? = null
 
+    /** 1.0.76 — LiveCallScreen 배지와 완전히 동일한 58dp 반투명 검정 둥근 사각형 컨테이너 (테두리·원형 링 없음) */
+    private val badge = FrameLayout(context).apply {
+        layoutParams = LayoutParams(dp(SiriBadgeSpec.SIZE_DP), dp(SiriBadgeSpec.SIZE_DP))
+        setPadding(dp(SiriBadgeSpec.PADDING_DP), dp(SiriBadgeSpec.PADDING_DP), dp(SiriBadgeSpec.PADDING_DP), dp(SiriBadgeSpec.PADDING_DP))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(SiriBadgeSpec.CORNER_RADIUS_DP).toFloat()
+            setColor(SiriBadgeSpec.bgColor())
+        }
+        addView(orb)
+    }
+
     /**
-     * 1.0.73 — 통화 단계(CaptionPhase)에 맞는 EmoCharacter 표정으로 바꾸고 상태 링 색을 칠한다.
+     * 1.0.73 — 통화 단계(CaptionPhase)에 맞는 EmoCharacter 표정으로 바꾼다.
      * 1.0.74 — SPEAKING 단계에서는 답변 맥락 표정(answerMood)으로 말한다. THINKING 은 집중 찌푸림 유지, 눈웃음 없음.
+     * 1.0.76 — 배지 배경은 라이브 통화 화면과 같은 반투명 검정 사각형으로 고정 (상태 링 없음).
      */
     private fun applyOrbPhase(phase: CaptionPhase) {
         val mood = when (phase) {
@@ -93,26 +129,12 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         orbMood = mood
         // 1.0.74 — 맥락 표정이어도 말하는 중이면 입 모양은 말 리듬으로 움직인다
         orb.setExpression(mood, speaking = phase == CaptionPhase.SPEAKING, listening = phase == CaptionPhase.LISTENING)
-        orb.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#F20A0D16"))
-            setStroke(dp(2), ringColor(phase))
-        }
-    }
-
-    private fun ringColor(phase: CaptionPhase): Int = when (phase) {
-        CaptionPhase.IDLE -> Color.parseColor("#7767E8F9")
-        CaptionPhase.ASKING -> Color.parseColor("#22D3EE")
-        CaptionPhase.LISTENING -> Color.parseColor("#34D399")
-        CaptionPhase.THINKING -> Color.parseColor("#F59E0B")
-        CaptionPhase.SPEAKING -> Color.parseColor("#22D3EE")
-        CaptionPhase.PAUSED -> Color.parseColor("#94A3B8")
     }
 
     private val userLine = TextView(context).apply {
         setTextColor(Color.parseColor("#67E8F9"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
         maxWidth = dp(236)
     }
     private val noxLine = TextView(context).apply {
@@ -162,7 +184,7 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         gravity = Gravity.CENTER_HORIZONTAL
         setPadding(dp(12), dp(8), dp(12), dp(8))
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(6)
+            topMargin = dp(SiriBadgeSpec.CAPTION_GAP_DP)
         }
         background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
@@ -180,7 +202,7 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         gravity = Gravity.CENTER_HORIZONTAL
         clipChildren = false
         setPadding(dp(4), dp(4), dp(4), dp(4))
-        addView(orb)
+        addView(badge)
         addView(captionCard)
         setOnTouchListener { _, _ -> false }
         attachOrbTouch()
@@ -193,7 +215,7 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         var downX = 0f
         var downY = 0f
         var moved = false
-        orb.setOnTouchListener { _, ev ->
+        badge.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.rawX; downY = ev.rawY; moved = false; true
@@ -220,14 +242,15 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
 
     /** 자막 상태를 화면에 반영한다 (메인 스레드) */
     fun render(state: CaptionState) {
-        answerMood = state.mood
-        applyOrbPhase(state.phase)
-        if (!state.inCall) {
-            // 대기(플로팅 호출 버튼) 모드: 작은 아이콘만
+        // 1.0.76 — 평소 대기(IDLE)에는 어떤 플로팅 버튼/아이콘도 띄우지 않는다. 호출되어 통화가 시작될 때만 나타난다.
+        if (!SiriBadgeSpec.shouldShow(state)) {
+            visibility = GONE
             captionCard.visibility = GONE
-            alpha = 0.82f
             return
         }
+        visibility = VISIBLE
+        answerMood = state.mood
+        applyOrbPhase(state.phase)
         alpha = 1f
         captionCard.visibility = VISIBLE
         val user = ContinuousVoiceFlow.userCaptionLine(state)
@@ -245,69 +268,12 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
     }
 }
 
-/** 작은 NOX 원형 아이콘 — 상태 링(듣는 중 초록 · 생각 중 주황 · 말하는 중 청록)과 블래키풍 청록 눈 두 개 */
-class NoxOrbView(context: Context) : View(context) {
-    var phase: CaptionPhase = CaptionPhase.IDLE
-        set(v) {
-            if (field != v) { field = v; invalidate() }
-        }
-
-    private val density = resources.displayMetrics.density
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F20A0D16") }
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2.4f * density
-    }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.parseColor("#22D3EE") }
-    private val rect = RectF()
-
-    private fun ringColor(): Int = when (phase) {
-        CaptionPhase.IDLE -> Color.parseColor("#7767E8F9")
-        CaptionPhase.ASKING -> Color.parseColor("#22D3EE")
-        CaptionPhase.LISTENING -> Color.parseColor("#34D399")
-        CaptionPhase.THINKING -> Color.parseColor("#F59E0B")
-        CaptionPhase.SPEAKING -> Color.parseColor("#22D3EE")
-        CaptionPhase.PAUSED -> Color.parseColor("#94A3B8")
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val cx = w / 2f
-        val cy = h / 2f
-        val radius = minOf(w, h) / 2f
-        val ring = ringColor()
-        // 은은한 링 글로우
-        glowPaint.color = Color.argb(40, Color.red(ring), Color.green(ring), Color.blue(ring))
-        canvas.drawCircle(cx, cy, radius, glowPaint)
-        canvas.drawCircle(cx, cy, radius - 2f * density, bgPaint)
-        ringPaint.color = ring
-        canvas.drawCircle(cx, cy, radius - 2f * density, ringPaint)
-        // 블래키풍 길쭉한 청록 눈 두 개 (바깥쪽으로 살짝 기울임)
-        val ew = w * 0.17f
-        val eh = h * 0.26f
-        val gap = w * 0.11f
-        val cyEye = cy + h * 0.02f
-        eyePaint.color = if (phase == CaptionPhase.IDLE) Color.parseColor("#AA22D3EE") else Color.parseColor("#22D3EE")
-        canvas.save()
-        canvas.rotate(-12f, cx - gap - ew / 2f, cyEye)
-        rect.set(cx - gap - ew, cyEye - eh / 2f, cx - gap - ew * 0.12f, cyEye + eh / 2f)
-        canvas.drawRoundRect(rect, ew, ew, eyePaint)
-        canvas.restore()
-        canvas.save()
-        canvas.rotate(12f, cx + gap + ew / 2f, cyEye)
-        rect.set(cx + gap + ew * 0.12f, cyEye - eh / 2f, cx + gap + ew, cyEye + eh / 2f)
-        canvas.drawRoundRect(rect, ew, ew, eyePaint)
-        canvas.restore()
-    }
-}
-
 /**
- * 1.0.71 — TYPE_APPLICATION_OVERLAY 기반 플로팅 아이콘(+자막) 컨트롤러.
- * '다른 앱 위에 표시' 권한이 있을 때 다른 앱·홈 화면 위에 작은 NOX 아이콘을 띄운다.
- * 잠금화면·화면 꺼짐에는 잠금화면 아래에 깔리므로 대신 투명 [com.nexus.agent.ui.FloatingVoiceActivity] 를 쓴다.
+ * 1.0.71 — TYPE_APPLICATION_OVERLAY 기반 플로팅 배지(+자막) 컨트롤러.
+ * 1.0.76 — 시리처럼 화면 상단 가운데 고정 (Gravity.TOP or Gravity.CENTER_HORIZONTAL · y=72dp).
+ *  - '다른 앱 위에 표시' 권한이 있을 때 다른 앱·홈 화면 위에 띄운다.
+ *  - 호출되어 통화가 시작될 때만 보이고, IDLE 이면 패널이 스스로 GONE 이 되며 통화 종료 시 오버레이를 제거한다.
+ *  - 잠금화면·화면 꺼짐에는 잠금화면 아래에 깔리므로 대신 투명 [com.nexus.agent.ui.FloatingVoiceActivity] 를 쓴다.
  */
 class FloatingVoiceOverlay(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
@@ -324,7 +290,8 @@ class FloatingVoiceOverlay(private val context: Context) {
         main.post {
             if (panel != null || wm == null) return@post
             val p = FloatingVoicePanel(context)
-            p.allowDrag = true
+            // 1.0.76 — 시리식 상단 중앙 고정: 드래그로 위치를 옮기지 않는다
+            p.allowDrag = false
             p.onOrbClick = {
                 if (FloatingVoiceUi.state.inCall) AlwaysOnVoiceService.togglePauseFromUi()
                 else AlwaysOnVoiceService.startCallFromUi("")
@@ -340,11 +307,12 @@ class FloatingVoiceOverlay(private val context: Context) {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                x = dp(10)
-                y = dp(96)
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = dp(SiriBadgeSpec.TOP_MARGIN_DP)
             }
             p.onDrag = { dx, dy ->
+                // allowDrag=false 라 실제로는 호출되지 않는다 (고정 위치)
                 lp.x -= dx.toInt()
                 lp.y += dy.toInt()
                 runCatching { wm.updateViewLayout(p, lp) }

@@ -56,12 +56,12 @@ class FloatingVoiceActivity : Activity() {
         setContentView(p)
         panel = p
         instance = WeakReference(this)
-        // 화면 구석(위·오른쪽)에 작은 패널로만 띄운다 — 전체 화면을 가리지 않는다
+        // 1.0.76 — 시리식 상단 가운데 고정 (Gravity.TOP or Gravity.CENTER_HORIZONTAL · 상단 여백 72dp)
         window.setLayout(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
         val lp = window.attributes
-        lp.gravity = Gravity.TOP or Gravity.END
-        lp.x = dp(8)
-        lp.y = dp(90)
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        lp.x = 0
+        lp.y = dp(com.nexus.agent.voice.SiriBadgeSpec.TOP_MARGIN_DP)
         window.attributes = lp
 
         FloatingVoiceUi.addListener(listener)

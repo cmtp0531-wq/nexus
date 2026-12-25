@@ -783,6 +783,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 GroupRow(Glyph.PROJECT, NexusColors.Dim, "프로젝트", "${app.projects.items.collectAsState().value.size}개") { go(Screen.PROJECTS) }
                 GroupRow(Glyph.LIBRARY, NexusColors.Dim, "라이브러리", "${app.library.items.collectAsState().value.size}개") { go(Screen.LIBRARY) }
                 GroupRow(Glyph.PLUGIN, NexusColors.Dim, "플러그인", "${app.plugins.states.collectAsState().value.count { it.value }}개 켜짐") { go(Screen.PLUGINS) }
+                // 1.0.76 — 110+ 스킬 카탈로그 브라우저
+                GroupRow(Glyph.SPARKLE, NexusColors.Mist, "스킬 카탈로그", com.nexus.agent.agent.SkillRegistry.all.size.toString() + "개 · 10개 영역") { go(Screen.SKILLS) }
                 GroupRow(Glyph.SCHEDULE, NexusColors.Dim, "예약", "${app.schedules.items.collectAsState().value.count { it.enabled }}개 켜짐", divider = false) { go(Screen.SCHEDULES) }
             }
             GroupBox {

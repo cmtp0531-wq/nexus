@@ -1231,16 +1231,19 @@ class AlwaysOnVoiceService : Service() {
         o.render(FloatingVoiceUi.state)
     }
 
-    /** 대기 중 작은 NOX 호출 버튼 (마이크 OFF · 플로팅 호출 버튼 모드) */
+    /** 대기 중 작은 NOX 호출 버튼 — 1.0.76 부터 평소 대기에는 아무 아이콘도 띄우지 않는다. 통화 중일 때만 배지를 보이고 IDLE 이면 숨김 */
     private fun ensureRestingOverlay() {
         val app = application as NexusApp
-        if (!app.settings.floatingCallButton || callActive) return
-        val now = SystemClock.elapsedRealtime()
-        if (overlay?.isShown == true && FloatingVoiceUi.state.phase == CaptionPhase.IDLE && now - lastRestingEnsureAt < 1_000L) return
-        lastRestingEnsureAt = now
-        if (!overlayAllowed()) return
+        // 1.0.76 — 시리식: 호출어로 통화가 시작(callActive && inCall)된 동안에만 상단 중앙 배지를 띄운다
+        if (callActive && FloatingVoiceUi.state.inCall && SiriBadgeSpec.shouldShow(FloatingVoiceUi.state)) {
+            ensureOverlay()
+            return
+        }
         if (FloatingVoiceUi.state.phase != CaptionPhase.IDLE) FloatingVoiceUi.update(ContinuousVoiceFlow.onEnded())
-        ensureOverlay()
+        // 평소 대기(IDLE): 어떤 플로팅 버튼/아이콘도 남기지 않는다
+        hideOverlay()
+        lastRestingEnsureAt = SystemClock.elapsedRealtime()
+        runCatching { app.settings.floatingCallButton }
     }
 
     private fun hideOverlay() {

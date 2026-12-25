@@ -60,7 +60,7 @@ class Version173Test {
         assertTrue(e.contains("maxTokens = if (voice) (if (images.isNotEmpty()) VOICE_VISION_MAX_TOKENS else VOICE_FAST_MAX_TOKENS) else if (quick) QUICK_MAX_TOKENS else params.maxTokens"))
         assertTrue(e.contains("hedgeAfterMs = when { offline -> -1L; voice -> VOICE_FAST_HEDGE_MS; quick -> QUICK_HEDGE_MS; else -> 6_000L }"))
         assertTrue(e.contains("if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns"))
-        assertTrue(e.contains("if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + visionNote"))
+        assertTrue(e.contains("if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote"))
 
         // 통화 경량 프롬프트: 통화 지침(추임새·구어체) 포함 · [tts_script] 대본 미요청
         val vq = e.substring(e.indexOf("private fun voiceQuickChatSystem()"), e.indexOf("private fun buildChatUser("))
@@ -471,9 +471,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=75"))
-        assertTrue(props.contains("versionName=1.0.75"))
-        assertEquals(75, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=76"))
+        assertTrue(props.contains("versionName=1.0.76"))
+        assertEquals(76, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

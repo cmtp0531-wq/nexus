@@ -108,10 +108,12 @@ enum class Screen(val title: String, val depth: Int) {
     SCHEDULES("예약", 1),
     PLUGINS("플러그인", 1),
     // 1.0.34 — 젠스파크식 멀티 에이전트 협업실
-    AUTOMATION("자동화", 1);
+    AUTOMATION("자동화", 1),
+    // 1.0.76 — 110+ 스킬 카탈로그 브라우저
+    SKILLS("스킬", 1);
 
     val parent: Screen get() = when (this) {
-        HOME, SETTINGS, CODE, ARTIFACTS, SEARCH, PROJECTS, LIBRARY, VIDEO, IMAGE, AGENT, SCHEDULES, PLUGINS, AUTOMATION -> HOME
+        HOME, SETTINGS, CODE, ARTIFACTS, SEARCH, PROJECTS, LIBRARY, VIDEO, IMAGE, AGENT, SCHEDULES, PLUGINS, AUTOMATION, SKILLS -> HOME
         else -> SETTINGS
     }
 }
@@ -758,6 +760,7 @@ private fun ScreenBody(activity: MainActivity, s: Screen, go: (Screen) -> Unit) 
         Screen.SCHEDULES -> SchedulesScreen(activity, go)
         Screen.PLUGINS -> LoginRequiredScreen(activity, AccountAccess.PLUGINS, go) { PluginsScreen(activity, go) }
         Screen.AUTOMATION -> AutomationScreen(activity, go)
+        Screen.SKILLS -> SkillCatalogScreen(activity, go)
         Screen.HOME -> {}
     }
 }
