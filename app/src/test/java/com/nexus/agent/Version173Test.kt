@@ -452,7 +452,9 @@ class Version173Test {
     fun alwaysOnMicrophoneDefaultsOnAndStaysOn() {
         val st = src("src/main/java/com/nexus/agent/data/Settings.kt")
         assertTrue(st.contains("const val ALWAYS_ON_VOICE_DEFAULT = true"))
-        assertTrue(st.contains("get() = p.getBoolean(\"always_on_voice\", ALWAYS_ON_VOICE_DEFAULT)"))
+        // 1.0.73 이전에 "끔" 으로 저장된 값이 남아 있어도 한 번은 켬으로 시작한다
+        assertTrue(st.contains("if (p.contains(\"always_on_voice_v2\")) p.getBoolean(\"always_on_voice_v2\", ALWAYS_ON_VOICE_DEFAULT) else ALWAYS_ON_VOICE_DEFAULT"))
+        assertTrue(st.contains("putBoolean(\"always_on_voice_v2\", v)"))
         // 플로팅 버튼을 함께 켜도 상시 마이크가 켜져 있으면 마이크 감시를 연다
         assertTrue(ContinuousVoiceFlow.shouldOpenMicAtRest(alwaysOnVoice = true, floatingCallButton = true))
         assertTrue(ContinuousVoiceFlow.shouldOpenMicAtRest(alwaysOnVoice = true, floatingCallButton = false))
