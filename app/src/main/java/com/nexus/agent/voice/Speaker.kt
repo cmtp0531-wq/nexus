@@ -90,6 +90,15 @@ object VoiceTuning {
      */
     const val FIRST_FAST_MAX_CHARS = 45
 
+    /**
+     * 1.0.78 — 클라우드 TTS 첫 조각 최대 대기 시간.
+     * 3.5초 안에 첫 소리가 오지 않으면 10~60초를 기다리지 않고 즉시 기기 TTS 로 폴백해 바로 말한다.
+     */
+    const val FIRST_CHUNK_TIMEOUT_MS = 3_500L
+
+    /** 1.0.78 — 통화 스트리밍 첫 조각을 문장 부호 없이도 이 글자 수에 도달하면 바로 말하기 시작한다 */
+    const val STREAM_FIRST_FAST_CHARS = 15
+
     /** 1.0.44 — 첫 조각을 자를 수 있는 최소 경계 위치 (10자 이상) */
     const val FAST_MIN_CUT_CHARS = 10
 
@@ -728,6 +737,24 @@ object VoiceTuning {
         return end
     }
 
+    /**
+     * 1.0.78 — 통화 스트리밍 첫 조각을 더 빠르게 자른다.
+     *  - 첫 문장 부호(. ! ? … 줄바꿈)가 있으면 바로 그 위치까지.
+     *  - 부호가 아직 없어도 [STREAM_FIRST_FAST_CHARS](15자) 이상 차면 공백 경계(없으면 15자)에서 잘라
+     *    첫 프리패치를 즉시 시작한다. (0 이면 아직 말할 만큼 차지 않았다는 뜻)
+     */
+    fun streamFirstChunkEnd(tail: String): Int {
+        val sentence = streamSentenceEnd(tail)
+        if (sentence > 0) return sentence
+        val t = tail.trimStart()
+        if (t.length < STREAM_FIRST_FAST_CHARS) return 0
+        val lead = tail.length - t.length
+        val window = t.take(STREAM_FIRST_FAST_CHARS)
+        val sp = window.lastIndexOf(' ')
+        val cut = if (sp >= STREAM_FIRST_FAST_CHARS / 2) sp + 1 else window.length
+        return lead + cut
+    }
+
     fun cleanText(text: String, keepAudioTags: Boolean = false): String {
         // 1.0.49 — 표정·리액션 태그·마크다운 링크·표·수식·장식 기호·리치 태그를 음성에서 완전히 제거
         var s = stripSpeechNoise(text, "링크")
@@ -1245,7 +1272,8 @@ class Speaker(private val app: NexusApp) {
             return true
         }
         if (!final) {
-            val end = VoiceTuning.streamSentenceEnd(tail)
+            // 1.0.78 — 첫 조각은 문장 부호가 없어도 15자가 차면 바로 프리패치를 시작한다 (이후 조각은 문장 단위)
+            val end = if (voiceStreamSaid) VoiceTuning.streamSentenceEnd(tail) else VoiceTuning.streamFirstChunkEnd(tail)
             if (end <= 0) return true
             tail = tail.substring(0, end)
         }
@@ -1552,7 +1580,17 @@ class Speaker(private val app: NexusApp) {
                     var lastPlayed = -1
                     var completedChars = 0
                     for (i in chunks.indices) {
-                        val result = pending[i]!!.await()
+                        // 1.0.78 — 첫 조각(i == 0)은 최대 3.5초만 기다린다. 그 안에 첫 소리가 안 오면 즉시 기기 TTS 로 폴백
+                        val result: T = if (i == 0) {
+                            val first = withTimeoutOrNull(VoiceTuning.FIRST_CHUNK_TIMEOUT_MS) { pending[0]!!.await() }
+                            if (first == null) {
+                                pending.forEach { it?.cancel() }
+                                throw IllegalStateException("$engine 첫 조각 ${VoiceTuning.FIRST_CHUNK_TIMEOUT_MS}ms 시간 초과")
+                            }
+                            first
+                        } else {
+                            pending[i]!!.await()
+                        }
                         // 1.0.44 — 첫 조각이 오면 다음 조각들을 백그라운드로 병렬 프리패치한다
                         for (k in (i + 1)..minOf(i + VoiceTuning.PREFETCH_AHEAD, chunks.lastIndex)) start(k)
                         if (isEmpty(result)) { completedChars += chunks[i].length; continue }
@@ -2069,9 +2107,20 @@ class Speaker(private val app: NexusApp) {
                             }
                         }
                         start(0)
+                        var timedOutFirst = false
                         for (i in fast.indices) {
-                            val f = deferred[i]?.await()
+                            // 1.0.78 — 첫 조각은 최대 3.5초만 기다리고, 늦으면 바로 기기 TTS 로 폴백한다
+                            val f: File? = if (i == 0) {
+                                val d = deferred[0]
+                                val res = withTimeoutOrNull(VoiceTuning.FIRST_CHUNK_TIMEOUT_MS) { d?.await() }
+                                if (res == null && d?.isActive == true) { d.cancel(); timedOutFirst = true }
+                                res
+                            } else deferred[i]?.await()
                             if (i == 0) markReady()
+                            if (timedOutFirst) {
+                                deferred.forEach { it?.cancel() }
+                                break
+                            }
                             // 1.0.48 — 지금 조각을 받는 동안 다음 1~2개를 백그라운드로 병렬 프리패치한다
                             start(i + 1)
                             start(i + 2)
@@ -2080,7 +2129,7 @@ class Speaker(private val app: NexusApp) {
                     }
                     markReady()
                     if (sent == 0) {
-                        // 클라우드 응답이 전부 실패하면 기기 음성으로 조용히 대신 읽는다
+                        // 클라우드 응답이 전부 실패하거나 첫 조각이 3.5초를 넘으면 기기 음성으로 조용히 대신 읽는다
                         _lastError.value = "스트리밍 TTS 실패 → 기기 음성으로 대신 읽음"
                         main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), null) }
                     }
@@ -2113,8 +2162,8 @@ class Speaker(private val app: NexusApp) {
                 if (livePending.decrementAndGet() <= 0 && play.isEmpty) finishLiveSession()
                 continue
             }
-            // 1.0.73 — 지연 필러(추임새)가 아직 재생 중이면 끝날 때까지 기다렸다가 본 답변을 이어 읽는다 (겹침·씹힘 방지)
-            while (fillerPlaying) delay(25L)
+            // 1.0.78 — 지연 필러(추임새)가 아직 재생 중이면 끝날 때까지만 기다렸다가, 끝나자마자 0ms 에 가깝게 본 답변을 이어 읽는다
+            while (fillerPlaying) delay(8L)
             _speaking.value = true
             playChunkChars = 0
             playBaseChars = 0

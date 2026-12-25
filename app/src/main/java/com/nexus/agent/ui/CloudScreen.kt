@@ -91,6 +91,10 @@ fun CloudScreen(activity: MainActivity) {
     var selectedId by remember { mutableStateOf<String?>(null) }
     var prompt by remember { mutableStateOf("") }
     var cmdMsg by remember { mutableStateOf("") }
+    // 1.0.78 — 다른 기기 원격 조작 시 잠금화면을 자동 해제할 PIN/비밀번호 (이 기기 로컬 SecureStore 에만 암호화 저장)
+    var unlockPin by remember { mutableStateOf("") }
+    var unlockPinSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(unlockPinSaved) { if (unlockPinSaved) { kotlinx.coroutines.delay(2400); unlockPinSaved = false } }
 
     val others = remember(devices) { devices.filter { it.deviceId != app.sync.deviceId } }
     LaunchedEffect(others) {
@@ -299,6 +303,43 @@ fun CloudScreen(activity: MainActivity) {
                 "모델: ${Build.MODEL}\n기기 ID: ${app.sync.deviceId.take(8)}…\n계정: ${account?.email ?: "로그인 전"}",
                 fontSize = 12.sp, color = NexusColors.Dim,
             )
+        }
+
+        // ── 2-1. 1.0.78 — 원격 잠금해제 PIN/비밀번호 ──
+        SectionCard(
+            "원격 잠금해제 PIN/비밀번호",
+            "다른 기기에서 원격 명령을 보낼 때 이 기기의 잠금화면(PIN·비밀번호)을 자동으로 풀어요. 이 기기 로컬에만 암호화 저장되고 클라우드로는 동기화되지 않아요.",
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = unlockPin,
+                    onValueChange = { v -> unlockPin = v.take(32) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.weight(1f),
+                    label = { Text(if (app.secure.hasDeviceUnlockPin()) "PIN/비밀번호 (저장됨 · 바꾸려면 새로 입력)" else "PIN/비밀번호 (선택)") },
+                    shape = RoundedCornerShape(12.dp), colors = claudeFieldColors(),
+                )
+                Spacer(Modifier.width(8.dp))
+                ClaudeButton("저장", onClick = {
+                    app.secure.putDeviceUnlockPin(unlockPin)
+                    unlockPin = ""
+                    unlockPinSaved = true
+                    activity.toast("원격 잠금해제 PIN 을 저장했어요")
+                }, enabled = unlockPin.isNotBlank(), primary = true)
+            }
+            if (unlockPinSaved) {
+                Spacer(Modifier.height(6.dp))
+                Badge("이 기기에만 암호화 저장됨", NexusColors.Green)
+            }
+            if (app.secure.hasDeviceUnlockPin()) {
+                Spacer(Modifier.height(8.dp))
+                ClaudeButton("저장된 PIN 삭제", onClick = {
+                    app.secure.clearDeviceUnlockPin()
+                    activity.toast("저장된 PIN 을 삭제했어요")
+                }, primary = false)
+            }
         }
 
         // ── 3. 메일 6자리 코드 인증 ──

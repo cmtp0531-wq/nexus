@@ -7,6 +7,32 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.78 — TTS 10초 지연 완전 수리(첫 조각 3.5초 타임아웃 즉시 기기 TTS 폴백 · 스트리밍 첫 조각 15자 즉시 발화 · 필러 뒤 0ms 이어 재생) · 상황 맞춤 필러(인사·단문 제외 · 1.8초+ 검색·조작·복잡한 질문만) · 상시 마이크·작은 목소리 즉시 깨우기(화면 켜짐 SpeechRecognizer 연속 리스닝 150ms 재개 · 화면 꺼짐 온디바이스 템플릿 폴백 0.78/0.55/3) · 다른 기기 원격 조작 잠금화면 PIN 자동 해제(`key_device_unlock_pin` · `enterPinOrPassword`)
+
+- **요구 (사용자 제보)**: "글이 다 나온 뒤 10초 뒤에 말하는 TTS 지연" · "인사·짧은 대화에도 무조건 나오는 '어… 잠깐만.' 필러" · "시끄러운 소리 낸 다음에 불러야 됨 / 마이크 걍 항상 켜놔 / 화면 꺼져도 되게 해" · "다른 기기 조작할 때 잠금해제 가능하게 해줘".
+- **① TTS 지연 완전 수리 (`voice/Speaker.kt` · `agent/AgentEngine.kt`)**:
+  - **원인**: 클라우드 TTS(ElevenLabs·Typecast·Fish) 첫 조각이 `CALL_TIMEOUT_SEC = 90s` / `READ_TIMEOUT_SEC = 60s` 로만 묶여 있어, 느리거나 막힌 요청 하나가 답변 전체를 10~60초 지연시켰다. 또 통화 중 스트리밍 TTS 는 첫 문장 부호가 찍힐 때까지(긴 문장은 끝까지) 첫 조각을 만들지 않았고, 통화 외 경로는 말풍선 순차 표시(`BUBBLE_DELAY_MS`)·세션 저장·원격 완료 같은 후처리 뒤에야 `speaker.say()` 를 불렀다.
+  - `VoiceTuning.FIRST_CHUNK_TIMEOUT_MS = 3_500L` 추가 — `speakCloudPipeline` 은 첫 조각(`i == 0`)을 `withTimeoutOrNull(3_500ms)` 로만 기다리고, 3.5초 안에 첫 소리가 안 오면 남은 합성을 취소하고 **즉시 기기 TTS 로 폴백**해 바로 말한다. 통화 스트리밍(`runLiveFetcher`)의 첫 조각도 같은 3.5초 타임아웃으로 기기 TTS 폴백.
+  - `VoiceTuning.streamFirstChunkEnd(tail)` 신설 + `voiceStreamUpdate` 첫 조각 기준으로 적용: 첫 문장 부호가 있으면 그 위치까지, 부호가 아직 없어도 `STREAM_FIRST_FAST_CHARS = 15` 자가 차면 공백 경계(없으면 15자)에서 잘라 첫 프리패치를 즉시 시작한다.
+  - `AgentEngine.finishChat` 은 답이 정해지자마자 `speaker.say()`(또는 `voiceStreamUpdate(final=true)`)를 **말풍선 순차 표시·세션 저장·원격 완료·제목/기억 추출보다 먼저** 호출한다. 도구 결과 직후 경로 `finish()` 도 `addChat`·`history.add`·화면 상태 갱신보다 먼저 발화한다.
+  - `Speaker.runLivePlayer` 는 `fillerPlaying` 을 8ms 폴링으로만 기다려 필러가 끝나자마자 0ms 에 가깝게 본 답변을 이어 읽는다.
+- **② 상황에 맞는 자연스러운 필러 (`voice/ContinuousVoiceFlow.kt` · `voice/AlwaysOnVoiceService.kt`)**:
+  - `shouldSpeakFiller(command, elapsedMs, answered, speaking, alreadySpoke)` 로 확장. `FILLER_DELAY_MS = 1_800L`.
+  - `isSimpleChat(command)` — 인사·호응·감사·잘자·짧은 질문(`FILLER_NEVER_PHRASES`: "안녕"·"고마워"·"응"·"뭐해" 등) 또는 6자 이하 단문(`FILLER_SIMPLE_MAX_CHARS = 6`)에는 **필러를 절대 말하지 않는다**.
+  - `fillerKindFor(command)` — 검색·조사·분석·추천·최신 정보 → `FillerKind.SEARCH`(`"찾아볼게."`), 기기 조작·실행·검색 → `FillerKind.DEVICE`(`"어… 잠깐만."` / `"어… 그거 확인 좀 해 볼게."`), 12자 이상 복잡한 질문·설명·계산 → `FillerKind.THINK`(`"잠깐만, 생각해 볼게."` / `"음…"`). `pickFillerFor(command)` 로 성격에 맞는 한 마디를 고르고, 간단한 대화면 빈 문자열.
+  - `AlwaysOnVoiceService.askAgentAndWait` 는 듣고 있는 명령 `command` 를 그대로 넘겨 1.8초 넘게 첫 응답이 없고 시간이 걸리는 요청일 때만 필러를 말한다.
+- **③ 상시 마이크 · 작은 목소리 즉시 깨우기 · 화면 꺼짐 (`voice/AlwaysOnVoiceService.kt` · `WakeGate` · `data/Settings.kt`)**:
+  - `Settings.alwaysOnVoice` 기본값 `true` 유지(`ALWAYS_ON_VOICE_DEFAULT = true`, `always_on_voice_v2` 마이그레이션) + `PARTIAL_WAKE_LOCK` · 포그라운드 마이크 서비스(`FOREGROUND_SERVICE_TYPE_MICROPHONE`)를 끊김 없이 유지.
+  - `WAKE_DB_DEFAULT = 36`(44 → 36), 자동 감도 `AUTO_DB_OFFSET = 4.0` · `AUTO_DB_MIN = 30.0` · `AUTO_DB_MAX = 52.0` · `NOISE_FLOOR_DEFAULT = 32.0`, `SHORT_SPEAKER_THRESHOLD = 0.35f` — 작은 목소리·짧은 첫 마디를 타인으로 오판해 자르지 않는다.
+  - **화면이 켜져 있을 때는 `SpeechRecognizer` 연속 리스닝 우선** (`ContinuousVoiceFlow.shouldUseContinuousRecognizer`): 큰 소리 없이 평소 목소리로 "헤이 녹스"만 말해도 바로 깨운다. 녹음기는 먼저 놓아 마이크 충돌 없이 넘기고, 무음(`ERROR_NO_MATCH`/`SPEECH_TIMEOUT`)·오류가 나면 `RECOGNIZER_RESTART_DELAY_MS = 150L` 안에 스스로 다시 듣는다. 인식기가 OS 에 막히면 `RECOGNIZER_RETRY_MS = 10_000L` 동안은 AudioRecord 폴백으로 내려간 뒤 다시 시도한다.
+  - **화면이 꺼진 상태(`!isInteractive`)** 에서 인식기가 막히거나 실패·무응답이면 AudioRecord 1.8초 `RingBuffer` 기반 온디바이스 호출어 템플릿 매칭이 즉시 동작한다 — `TEMPLATE_MATCH_THRESHOLD = 0.78f` · `FAST_SPEAKER_THRESHOLD = 0.55f` · `FAST_WAKE_MIN_FRAMES = 3` 로 합리화해 작은 소리도 통과시키고, 화면 꺼짐에서 `templateOk` 면 바로 깨운다.
+- **④ 다른 기기 원격 조작 시 잠금화면 자동 해제 (`data/SecureStore.kt` · `agent/NexusAccessibilityService.kt` · `agent/DeviceTools.kt` · `sync/FirebaseSync.kt` · `ui/CloudScreen.kt`)**:
+  - `SecureStore.KEY_DEVICE_UNLOCK_PIN = "key_device_unlock_pin"` + `putDeviceUnlockPin` / `getDeviceUnlockPin` / `hasDeviceUnlockPin` / `clearDeviceUnlockPin` — AES‑256‑GCM 으로 암호화해 이 기기 로컬에만 저장하고 `knownKeyNames()` · `keyEntries()` · `applyKeyEntries()` 에서 제외해 **Firebase 동기화와 분리**한다.
+  - 설정 → 구글 계정 · 동기화 · 원격 제어(`CloudScreen`)에 `원격 잠금해제 PIN/비밀번호` 섹션 추가(선택 입력·저장·삭제 · 이 기기에만 암호화 저장).
+  - `NexusAccessibilityService.enterPinOrPassword(pin)`: 잠금화면 숫자 키패드 버튼(`text`/`contentDescription` 이 각 자리 숫자인 노드 클릭) + 확인/OK/Enter/완료 버튼 클릭, 또는 비밀번호 입력창(`EditText`·`isEditable`)에 `ACTION_SET_TEXT` + `submitEnter`.
+  - `DeviceTools.prepareScreen(ctx, svc, swipe = true, unlockPin = null)` 이 `wakeScreen` → `unlockSwipeOnce` 뒤에도 `isLocked(ctx)` 가 true 이고 `unlockPin` 이 있으면 `enterPinOrPassword(unlockPin)` 을 실행한다. `AgentEngine.run` 과 `FirebaseSync.receiveCommand` 가 `app.secure.getDeviceUnlockPin()` 을 넘겨 원격 명령·접근성 조작이 잠금 상태에서도 실행된다.
+- **테스트**: `Version178Test.kt` 추가 — TTS 첫 조각 3.5초 타임아웃(파이프라인·스트리밍 폴백) · 첫 조각 15자 즉시 발화(`streamFirstChunkEnd`) · `finishChat`/`finish` 발화 순서 · `fillerPlaying` 8ms 폴링 · 상황별 필러(`"안녕"`·`"고마워"`·`"응"`·`"뭐해"`·6자 이하 제외 / 1.8초+ 검색·조작·복잡한 질문만 허용) · 낮은 dB(`WAKE_DB_DEFAULT=36` · 4dB · 30~52dB) · `shortSpeakerMatches` 0.35 완화 · 화면 켜짐 연속 리스닝 · 화면 꺼짐 폴백(0.78/0.55/3) · `SecureStore` PIN 저장·동기화 제외 · `enterPinOrPassword` · `DeviceTools.prepareScreen` PIN 연결 · `CloudScreen` 설정 UI · 버전 78 / 1.0.78. `Version141Test` · `Version167Test` · `Version171Test` · `Version173Test` 의 dB·폴백·필러 단언을 1.0.78 기준으로 갱신하고 기존 버전 단언 테스트를 1.0.78 로 올렸다.
+
 ## NOX 1.0.77 — 설정·API 키 증발 영구 차단 (자동 `purgeLocalAccountData` 완전 제거 · `localUpdatedAt` 선기록 · 250ms 업로드 · 백그라운드 즉시 flush · 빈 클라우드가 로컬 API 키를 덮지 않는 안전 병합)
 
 - **요구 (사용자·1.0.76 설치 직후 제보)**: **"야 설정 저장안돼서 또 날라갔잖아!!!!!!"** — 로그인/세션 상태에 따라 앱 시작 순간에 로컬 설정·API 키가 통째로 지워지고, 미로그인 상태에서 저장한 설정이 로그인 직후 예전 클라우드 스냅샷에 덮이던 두 가지 원인을 수리했다.

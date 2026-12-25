@@ -309,15 +309,15 @@ class Version167Test {
     }
 
     @Test fun fastWakeAndDiagnosticsPolicy() {
-        // 1.0.71 — 소리만으로 깨우던 오작동 수리: 템플릿 0.88 · 화자 0.68 · 유성 프레임 6+ 로 대폭 엄격화 (인식기 실패 시 폴백 전용)
-        assertEquals(0.88f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
-        assertEquals(0.68f, WakeGate.FAST_SPEAKER_THRESHOLD, 0.0001f)
+        // 1.0.78 — 온디바이스 폴백 완화: 템플릿 0.78 · 화자 0.55 · 유성 프레임 3+ (화면 꺼짐·인식기 실패 시 바로 동작)
+        assertEquals(0.78f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
+        assertEquals(0.55f, WakeGate.FAST_SPEAKER_THRESHOLD, 0.0001f)
         assertTrue(WakeGate.fastWakeAllowed(0.75f, 0.92f, hasProfile = true))
-        assertTrue(WakeGate.fastWakeAllowed(0.68f, 0.88f, hasProfile = true, validFrames = 6))
-        assertFalse(WakeGate.fastWakeAllowed(0.60f, 0.95f, hasProfile = true))
-        assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.85f, hasProfile = true))
+        assertTrue(WakeGate.fastWakeAllowed(0.55f, 0.80f, hasProfile = true, validFrames = 3))
+        assertFalse(WakeGate.fastWakeAllowed(0.50f, 0.95f, hasProfile = true))
+        assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.70f, hasProfile = true))
         assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.75f, hasProfile = true))
-        assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.95f, hasProfile = true, validFrames = 5))
+        assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.95f, hasProfile = true, validFrames = 2))
         assertFalse(WakeGate.fastWakeAllowed(0.90f, 0.95f, hasProfile = false))
         assertFalse(WakeGate.fastWakeAllowed(null, 0.95f, hasProfile = true))
         assertFalse(WakeGate.fastWakeAllowed(0.90f, null, hasProfile = true))
@@ -333,6 +333,7 @@ class Version167Test {
         // 사유 문구
         assertTrue(WakeGate.fastWakeReason(0.30f, 0.90f, true).contains("다른 목소리"))
         assertTrue(WakeGate.fastWakeReason(0.70f, 0.50f, true).contains("호출어 유사도 부족"))
+        assertTrue(WakeGate.fastWakeReason(0.45f, 0.90f, true).contains("다른 목소리"))
         assertTrue(WakeGate.fastWakeReason(0.70f, null, true).contains("호출어 구간"))
         assertTrue(WakeGate.fastWakeReason(null, null, false).contains("미등록"))
         assertTrue(WakeGate.fastWakeReason(0.70f, 0.90f, true).contains("일치"))
@@ -505,8 +506,8 @@ class Version167Test {
 
     @Test fun versionBumpedTo167() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=77"))
-        assertTrue(props.contains("versionName=1.0.77"))
+        assertTrue(props.contains("versionCode=78"))
+        assertTrue(props.contains("versionName=1.0.78"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.67"))
         assertTrue(readme.contains("## NOX 1.0.66"))

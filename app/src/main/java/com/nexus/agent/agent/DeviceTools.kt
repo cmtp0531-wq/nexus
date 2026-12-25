@@ -128,9 +128,10 @@ object DeviceTools {
 
     /**
      * 화면을 깨우고, 잠금 화면이면 아래→위 스와이프를 한 번 시도한다.
+     * 1.0.78 — 스와이프 뒤에도 잠금이 남아 있고 저장된 [unlockPin] 이 있으면 잠금화면 PIN/비밀번호 입력까지 자동으로 해제한다.
      * 사용자에게 "핸드폰 열어 달라 / 잠금을 풀어 달라 / 깨워 달라"고 묻지 않는다.
      */
-    suspend fun prepareScreen(ctx: Context, svc: NexusAccessibilityService?, swipe: Boolean = true) {
+    suspend fun prepareScreen(ctx: Context, svc: NexusAccessibilityService?, swipe: Boolean = true, unlockPin: String? = null) {
         wakeScreen(ctx)
         if (!isLocked(ctx)) return
         if (swipe && svc != null) {
@@ -139,6 +140,11 @@ object DeviceTools {
         }
         // 화면이 켜지고 잠금 화면이 올라올 시간을 아주 짧게 준다
         delay(150)
+        // 1.0.78 — 스와이프만으로는 풀리지 않는 PIN/비밀번호 잠금: 저장된 PIN 이 있으면 자동으로 입력해 해제한다
+        if (svc != null && isLocked(ctx) && !unlockPin.isNullOrBlank()) {
+            val entered = runCatching { svc.enterPinOrPassword(unlockPin) }.getOrDefault(false)
+            if (entered) delay(450)
+        }
     }
 
     fun openUrl(ctx: Context, url: String): Pair<Boolean, String> {

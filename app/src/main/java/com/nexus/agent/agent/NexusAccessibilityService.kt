@@ -374,6 +374,95 @@ class NexusAccessibilityService : AccessibilityService() {
         return swipe(w * 0.5f, h * 0.82f, w * 0.5f, h * 0.27f, 300)
     }
 
+    // ─────────── 1.0.78 — 잠금화면 PIN/비밀번호 자동 입력 ───────────
+
+    /** 트리 전체 노드를 깊이 우선으로 모은다 (잠금화면 키패드는 루트 아래 여러 컨테이너에 흩어져 있다) */
+    private fun collectAllNodes(root: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>, depth: Int = 0) {
+        if (root == null || depth > 30 || out.size > 400) return
+        out += root
+        for (i in 0 until root.childCount) {
+            val c = runCatching { root.getChild(i) }.getOrNull() ?: continue
+            collectAllNodes(c, out, depth + 1)
+        }
+    }
+
+    private fun nodeLabel(n: AccessibilityNodeInfo): String =
+        ((runCatching { n.text?.toString() }.getOrNull().orEmpty()) + " " +
+            (runCatching { n.contentDescription?.toString() }.getOrNull().orEmpty())).trim()
+
+    private suspend fun clickLockNode(n: AccessibilityNodeInfo): Boolean {
+        if (runCatching { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) return true
+        val r = Rect()
+        runCatching { n.getBoundsInScreen(r) }
+        if (r.width() <= 0 || r.height() <= 0) return false
+        return tap(r.exactCenterX(), r.exactCenterY())
+    }
+
+    private fun findConfirmButton(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        val okWords = listOf("확인", "OK", "ok", "Enter", "enter", "엔터", "완료", "Done", "done", "잠금해제", "Unlock", "unlock", "다음", "Next")
+        return nodes.firstOrNull { n ->
+            val label = nodeLabel(n)
+            label.isNotBlank() && okWords.any { label == it || label.contains(it) }
+        }
+    }
+
+    /**
+     * 1.0.78 — 다른 기기에서 원격 조작할 때 잠금화면의 PIN/비밀번호를 자동으로 입력한다.
+     *  1) 비밀번호 입력창(EditText · isEditable)이 있으면 포커스 후 ACTION_SET_TEXT + 엔터(확인 버튼 폴백)
+     *  2) 숫자 키패드 버튼(contentDescription 또는 text 가 각 자리 숫자인 노드)을 차례로 누른 뒤 확인/OK/Enter 버튼을 누른다
+     * 하나라도 실제로 입력했으면 true.
+     */
+    suspend fun enterPinOrPassword(pin: String): Boolean {
+        val p = pin.trim()
+        if (p.isEmpty()) return false
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        runCatching { rootInActiveWindow }.getOrNull()?.let { roots += it }
+        runCatching { windows }.getOrNull()?.forEach { w -> runCatching { w.root }.getOrNull()?.let { roots += it } }
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        val seen = mutableSetOf<Int>()
+        roots.forEach { r -> if (seen.add(System.identityHashCode(r))) collectAllNodes(r, nodes) }
+        if (nodes.isEmpty()) return false
+
+        // 1) 비밀번호 입력창(EditText · isEditable)이 있으면 먼저 그쪽에 넣는다
+        val edit = nodes.firstOrNull { n ->
+            runCatching { n.isEditable || n.isPassword || n.className?.toString()?.contains("EditText", true) == true }.getOrDefault(false)
+        }
+        if (edit != null) {
+            runCatching { edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            if (setNodeText(edit, p)) {
+                delay(80)
+                if (!submitEnter(edit)) findConfirmButton(nodes)?.let { clickLockNode(it) }
+                return true
+            }
+        }
+
+        // 2) 숫자 키패드 버튼을 자리마다 차례로 누른다
+        val digits = p.filter { it.isDigit() }
+        if (digits.isNotEmpty()) {
+            val used = mutableSetOf<Int>()
+            var clicked = 0
+            for (ch in digits) {
+                val target = nodes.firstOrNull { n ->
+                    val id = System.identityHashCode(n)
+                    if (id in used) return@firstOrNull false
+                    val label = nodeLabel(n)
+                    label == ch.toString() || label == "숫자 $ch" || label == "number $ch"
+                }
+                if (target != null) {
+                    used += System.identityHashCode(target)
+                    if (clickLockNode(target)) clicked++
+                    delay(70)
+                }
+            }
+            if (clicked > 0) {
+                delay(120)
+                findConfirmButton(nodes)?.let { clickLockNode(it) }
+                return true
+            }
+        }
+        return false
+    }
+
     // ─────────── 화면 캡처 (비전 모델용 · Set-of-Mark 번호 박스) ───────────
 
     /**

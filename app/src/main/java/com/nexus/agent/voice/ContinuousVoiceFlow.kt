@@ -51,21 +51,98 @@ object ContinuousVoiceFlow {
     const val CAPTION_MAX_CHARS = 80
 
     // ─────────── 1.0.73 — 통화 중 지연 시 자동 추임새(필러 애드립) ───────────
-    /** 사용자가 말을 마치고 이만큼(1초) 안에 AI 답이 안 내려오면 사람처럼 짧은 추임새를 먼저 건넨다 */
-    const val FILLER_DELAY_MS = 1_000L
-    /** 지연 시 무작정 침묵하지 않도록 즉석에서 고르는 짧은 사람 같은 애드립 */
-    val FILLERS: List<String> = listOf(
-        "어… 잠깐만.",
-        "음… 잠만 기다려 봐.",
-        "어… 그거 확인 좀 해 볼게.",
-        "음, 잠깐만 봐 봐.",
+    /** 1.0.78 — 실제로 시간이 걸리는 요청이고 1.8초 넘게 첫 응답이 없을 때만 추임새를 말한다 */
+    const val FILLER_DELAY_MS = 1_800L
+    /** 1.0.78 — 이 글자 수 이하의 짧은 말(인사·호응·간단한 대화)에는 절대 필러를 말하지 않는다 */
+    const val FILLER_SIMPLE_MAX_CHARS = 6
+
+    /** 1.0.78 — 필러를 절대 말하지 않는 인사·호응·짧은 일상 대화 (정규화 비교) */
+    val FILLER_NEVER_PHRASES: List<String> = listOf(
+        "안녕", "안녕하세요", "안녕녹스", "하이", "헬로", "반가워", "반가워요",
+        "고마워", "고마워요", "고맙습니다", "감사", "감사해", "감사합니다", "땡큐",
+        "응", "어", "네", "예", "움", "엉", "아니", "아니야", "좋아", "좋아요", "알았어", "알겠어",
+        "오케이", "ㅇㅇ", "ㅋㅋ", "ㅎㅎ", "뭐해", "뭐하고 있어", "뭐해요", "잘자", "잘있어", "바이",
+        "누구야", "누구세요", "몇시야", "지금 몇시야",
     )
+
+    /** 1.0.78 — 시간이 걸리는 요청의 성격 (NONE 이면 필러 금지) */
+    enum class FillerKind { NONE, SEARCH, DEVICE, THINK }
+
+    private val SEARCH_HINTS = listOf(
+        "검색", "찾아", "조사", "알아봐", "리서치", "분석", "비교", "추천", "정리해", "요약",
+        "최신", "뉴스", "날씨", "가격", "정보", "순위", "통계", "논문", "자료",
+    )
+    private val DEVICE_HINTS = listOf(
+        "열어", "켜", "꺼", "실행", "틀어", "재생", "보내", "전화", "문자", "알람", "타이머",
+        "예약", "설정", "설치", "다운로드", "스크롤", "눌러", "검색해",
+    )
+    private val THINK_HINTS = listOf(
+        "왜", "어떻게", "무슨 뜻", "설명해", "풀어", "계산", "번역", "만들어", "작성", "차이", "알려줘",
+    )
+    /** 1.0.78 — 이 길이 이상의 문장은 "복잡한 질문"으로 보고 생각 필러를 쓴다 */
+    const val FILLER_COMPLEX_MIN_CHARS = 12
+
+    /** 1.0.78 — 인사·호응·짧은 일상 대화인지 (그렇다면 필러를 절대 말하지 않는다) */
+    fun isSimpleChat(command: String): Boolean {
+        val n = normalizeCommand(command)
+        if (n.isBlank()) return true
+        val compact = n.replace(" ", "")
+        if (FILLER_NEVER_PHRASES.any { it.replace(" ", "") == compact }) return true
+        // 6자 이하 단문은 필러를 말하지 않는다
+        if (compact.length <= FILLER_SIMPLE_MAX_CHARS) return true
+        // 인사·호응·감사·잘자로 시작/끝나는 짧은 말도 필러 금지 ("안녕 녹스야", "진짜 고마워" 등)
+        val polite = listOf("안녕", "고마워", "고맙", "감사", "반가워", "잘자", "잘있어", "바이", "뭐해", "뭐하고")
+        if (compact.length <= 12 && polite.any { compact.startsWith(it) || compact.endsWith(it) }) return true
+        return false
+    }
+
+    /** 1.0.78 — 요청 성격에 따른 필러 종류 (인사·짧은 대화·단순한 말은 [FillerKind.NONE]) */
+    fun fillerKindFor(command: String): FillerKind {
+        if (isSimpleChat(command)) return FillerKind.NONE
+        val c = normalizeCommand(command)
+        if (SEARCH_HINTS.any { c.contains(it) }) return FillerKind.SEARCH
+        if (DEVICE_HINTS.any { c.contains(it) }) return FillerKind.DEVICE
+        if (c.length >= FILLER_COMPLEX_MIN_CHARS || THINK_HINTS.any { c.contains(it) }) return FillerKind.THINK
+        return FillerKind.NONE
+    }
+
+    /** 1.0.78 — 요청 성격별 자연스러운 한 마디 */
+    val FILLER_SEARCH: List<String> = listOf("찾아볼게.")
+    val FILLER_DEVICE: List<String> = listOf("어… 잠깐만.", "어… 그거 확인 좀 해 볼게.")
+    val FILLER_THINK: List<String> = listOf("잠깐만, 생각해 볼게.", "음…")
+
+    /** 1.0.73 — 지연 시 무작정 침묵하지 않도록 고르는 짧은 사람 같은 애드립 (1.0.78 — 성격별 목록의 합) */
+    val FILLERS: List<String> = FILLER_SEARCH + FILLER_DEVICE + FILLER_THINK
+
     /** 필러 중 하나를 무작위로 고른다 */
     fun pickFiller(random: kotlin.random.Random = kotlin.random.Random.Default): String =
         FILLERS[random.nextInt(FILLERS.size)]
-    /** 지금 필러를 말해야 하는 시점인가 (답이 아직 없고 · 이미 말하지 않았고 · 스피커가 조용하고 · 1초 이상 지났을 때) */
-    fun shouldSpeakFiller(elapsedMs: Long, answered: Boolean, speaking: Boolean, alreadySpoke: Boolean): Boolean =
-        !answered && !alreadySpoke && !speaking && elapsedMs >= FILLER_DELAY_MS
+
+    /** 1.0.78 — 요청 성격에 맞는 필러를 고른다 (간단한 대화면 빈 문자열 — 말하지 않는다) */
+    fun pickFillerFor(command: String, random: kotlin.random.Random = kotlin.random.Random.Default): String {
+        val list = when (fillerKindFor(command)) {
+            FillerKind.NONE -> return ""
+            FillerKind.SEARCH -> FILLER_SEARCH
+            FillerKind.DEVICE -> FILLER_DEVICE
+            FillerKind.THINK -> FILLER_THINK
+        }
+        return list[random.nextInt(list.size)]
+    }
+
+    /**
+     * 1.0.78 — 지금 필러를 말해야 하는 시점인가 (상황 맞춤 확장).
+     *  - 인사·짧은 호응·간단한 대화([command])에는 절대 말하지 않는다.
+     *  - 검색·조사·분석·기기 조작·복잡한 질문처럼 실제로 시간이 걸리는 요청이고,
+     *    [elapsedMs] >= [FILLER_DELAY_MS](1.8초) 동안 아직 첫 응답이 시작되지 않았을 때만 true.
+     */
+    fun shouldSpeakFiller(
+        command: String,
+        elapsedMs: Long,
+        answered: Boolean,
+        speaking: Boolean,
+        alreadySpoke: Boolean,
+    ): Boolean = !answered && !alreadySpoke && !speaking &&
+        elapsedMs >= FILLER_DELAY_MS && fillerKindFor(command) != FillerKind.NONE
 
     /** 종료어 목록 (정규화 비교 · "이제 그만"·"그만해줘"·"통화 끊어" 같은 변형 포함) */
     val STOP_WORDS: List<String> = listOf(
@@ -114,6 +191,19 @@ object ContinuousVoiceFlow {
 
     /** 평소에 마이크(AudioRecord)를 열어 호출어를 감시할지 — 플로팅 버튼만 켠 모드에서는 절대 열지 않는다 */
     fun shouldOpenMicAtRest(alwaysOnVoice: Boolean, floatingCallButton: Boolean): Boolean = alwaysOnVoice
+
+    /**
+     * 1.0.78 — 화면이 켜져 있고 대기 중일 때는 SpeechRecognizer 연속 리스닝을 우선 사용한다.
+     *  - 큰 소리 없이 평소 목소리로 호출어만 말해도 바로 깨운다.
+     *  - 화면 꺼짐·통화 중·스피커/작업 중·인식기 장애 때는 false → AudioRecord 링버퍼 폴백 경로로 내려간다.
+     */
+    fun shouldUseContinuousRecognizer(
+        interactive: Boolean,
+        wakeWordEnabled: Boolean,
+        recognizerAvailable: Boolean,
+        inCall: Boolean,
+        speakerBusy: Boolean,
+    ): Boolean = interactive && wakeWordEnabled && recognizerAvailable && !inCall && !speakerBusy
 
     /** 대기 중 작은 플로팅 호출 버튼을 보여 줄지 — 1.0.76 부터 평소 대기에는 어떤 아이콘도 띄우지 않는다 (항상 false) */
     fun shouldShowRestingButton(floatingCallButton: Boolean, inCall: Boolean): Boolean = false

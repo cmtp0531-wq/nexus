@@ -147,7 +147,7 @@ class Version173Test {
         assertTrue(fin.contains("val cb = liveVoiceOnDone"))
         assertTrue(fin.contains("if (cb != null) main.post { runCatching { cb() } }"))
         // 필러가 재생 중이면 본 답변 스트림 재생이 기다린다 (겹침·씹힘 방지)
-        assertTrue(sp.contains("while (fillerPlaying) delay(25L)"))
+        assertTrue(sp.contains("while (fillerPlaying) delay(8L)"))
         assertTrue(sp.contains("fillerPlaying = true"))
         assertTrue(sp.contains("fillerPlaying = false"))
         // 기존 클라우드 TTS 계약 유지
@@ -206,7 +206,7 @@ class Version173Test {
         assertTrue(ask.contains("val stream = st.streamText"))
         assertTrue(ask.contains("ContinuousVoiceFlow.onStreaming(FloatingVoiceUi.state, stream)"))
         assertTrue(ask.contains("ContinuousVoiceFlow.shouldSpeakFiller("))
-        assertTrue(ask.contains("ContinuousVoiceFlow.pickFiller()"))
+        assertTrue(ask.contains("ContinuousVoiceFlow.pickFillerFor(command)"))
         assertTrue(ask.contains("ContinuousVoiceFlow.onFiller(FloatingVoiceUi.state, filler)"))
         assertTrue(ask.contains("app.speaker.sayFiller(filler)"))
         assertTrue(ask.contains("delay(AGENT_POLL_MS)"))
@@ -218,7 +218,8 @@ class Version173Test {
 
     @Test
     fun fillerAdlibCatalogAndRules() {
-        assertEquals(1_000L, ContinuousVoiceFlow.FILLER_DELAY_MS)
+        // 1.0.78 — 1초 → 1.8초: 실제로 시간이 걸리는 요청일 때만, 1.8초 넘게 응답이 없을 때 말한다
+        assertEquals(1_800L, ContinuousVoiceFlow.FILLER_DELAY_MS)
         assertTrue("필러는 4개 이상이어야 한다", ContinuousVoiceFlow.FILLERS.size >= 4)
         assertTrue(ContinuousVoiceFlow.FILLERS.any { it.contains("잠깐만") || it.contains("잠만") })
         assertTrue(ContinuousVoiceFlow.FILLERS.any { it.startsWith("어…") })
@@ -226,13 +227,14 @@ class Version173Test {
         // 무작위 선택은 항상 목록 안에서
         repeat(20) { assertTrue(ContinuousVoiceFlow.pickFiller(Random(it)) in ContinuousVoiceFlow.FILLERS) }
 
-        // 1초 전에는 말하지 않는다 · 답이 오면/말하는 중/이미 말했으면 말하지 않는다
-        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(elapsedMs = 400L, answered = false, speaking = false, alreadySpoke = false))
-        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(elapsedMs = 999L, answered = false, speaking = false, alreadySpoke = false))
-        assertTrue(ContinuousVoiceFlow.shouldSpeakFiller(elapsedMs = 1_000L, answered = false, speaking = false, alreadySpoke = false))
-        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(elapsedMs = 1_500L, answered = true, speaking = false, alreadySpoke = false))
-        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(elapsedMs = 1_500L, answered = false, speaking = true, alreadySpoke = false))
-        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(elapsedMs = 1_500L, answered = false, speaking = false, alreadySpoke = true))
+        // 1.8초 전에는 말하지 않는다 · 답이 오면/말하는 중/이미 말했으면 말하지 않는다 (1.0.78 — command 인자 확장)
+        val searchCmd = "오늘 서울 날씨 검색해줘"
+        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(command = searchCmd, elapsedMs = 400L, answered = false, speaking = false, alreadySpoke = false))
+        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(command = searchCmd, elapsedMs = 1_799L, answered = false, speaking = false, alreadySpoke = false))
+        assertTrue(ContinuousVoiceFlow.shouldSpeakFiller(command = searchCmd, elapsedMs = 1_800L, answered = false, speaking = false, alreadySpoke = false))
+        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(command = searchCmd, elapsedMs = 3_000L, answered = true, speaking = false, alreadySpoke = false))
+        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(command = searchCmd, elapsedMs = 3_000L, answered = false, speaking = true, alreadySpoke = false))
+        assertFalse(ContinuousVoiceFlow.shouldSpeakFiller(command = searchCmd, elapsedMs = 3_000L, answered = false, speaking = false, alreadySpoke = true))
 
         // 자막: 필러 표시 → 스트리밍 표시 → 본 답으로 교체
         val thinking = CaptionState(phase = CaptionPhase.THINKING, userText = "오늘 날씨")
@@ -471,9 +473,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=77"))
-        assertTrue(props.contains("versionName=1.0.77"))
-        assertEquals(77, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=78"))
+        assertTrue(props.contains("versionName=1.0.78"))
+        assertEquals(78, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

@@ -3201,6 +3201,22 @@ class AgentEngine(private val app: NexusApp) {
         val now = System.currentTimeMillis()
         // 1.0.43 — AI가 이모지 리액션만 보냈으면 새 말풍선 없이 직전 사용자 말풍선에 반응만 붙인다
         if (reacts.isNotEmpty()) reactToLastUser(reacts)
+        // 1.0.78 — TTS 지연 수리: 답이 정해지자마자 말부터 시작한다.
+        //          말풍선 순차 표시(BUBBLE_DELAY_MS)·세션 저장·원격 완료·제목/기억 추출 같은 후처리보다 먼저 speaker.say() 를 호출한다.
+        if (!isStaleBackgroundCall() && !suppressSpeech && status != "stopped" && speech.isNotBlank() && app.settings.voiceFeedback != "off") {
+            // 1.0.73 — 통화 중에는 스트림 발화가 이 답변을 맡았는지 먼저 확인한다 (첫 문장은 이미 말을 시작했을 수 있다)
+            val voiceStreamHandled = if (voiceStream) runCatching { app.speaker.voiceStreamUpdate(text, final = true) }.getOrDefault(false) else false
+            if (!voiceStreamHandled) {
+                // 1.0.49 — 최종 확정 ttsScript 전체를 쪼개지 않고 통째로 1회 전달.
+                //          (잘게 끊어 읽던 50자·250자 분할을 없앴다: 내용 누락 0 · 1,500자 이하 답변은 TTS 요청 1회)
+                val speechText = VoiceTuning.stripForSpeech(speech)
+                val toSpeak = if (app.voiceCallActive) VoiceTuning.trimForSpeech(speechText, VoiceTuning.VOICE_CALL_MAX_CHARS) else speechText
+                app.speaker.say(toSpeak, flush = true, onDone = { afterSpeech() })
+            }
+        } else if (voiceStream && (status == "stopped" || isStaleBackgroundCall() || suppressSpeech)) {
+            // 1.0.73 — 중지·폐기된 통화 답변은 스트림 발화도 함께 멈춘다
+            runCatching { app.speaker.stopVoiceStream() }
+        }
         if (onlyReaction) {
             completeRemote(RemoteOutcome(true, reacts.joinToString(" ")))
         } else {
@@ -3236,20 +3252,6 @@ class AgentEngine(private val app: NexusApp) {
                 steps = if (complex) it.steps else emptyList(),
                 requestSummary = if (complex) it.requestSummary else "",
             )
-        }
-        if (!isStaleBackgroundCall() && !suppressSpeech && status != "stopped" && speech.isNotBlank() && app.settings.voiceFeedback != "off") {
-            // 1.0.73 — 통화 중에는 스트림 발화가 이 답변을 맡았는지 먼저 확인한다 (첫 문장은 이미 말을 시작했을 수 있다)
-            val voiceStreamHandled = if (voiceStream) runCatching { app.speaker.voiceStreamUpdate(text, final = true) }.getOrDefault(false) else false
-            if (!voiceStreamHandled) {
-                // 1.0.49 — 최종 확정 ttsScript 전체를 쪼개지 않고 통째로 1회 전달.
-                //          (잘게 끊어 읽던 50자·250자 분할을 없앴다: 내용 누락 0 · 1,500자 이하 답변은 TTS 요청 1회)
-                val speechText = VoiceTuning.stripForSpeech(speech)
-                val toSpeak = if (app.voiceCallActive) VoiceTuning.trimForSpeech(speechText, VoiceTuning.VOICE_CALL_MAX_CHARS) else speechText
-                app.speaker.say(toSpeak, flush = true, onDone = { afterSpeech() })
-            }
-        } else if (voiceStream && (status == "stopped" || isStaleBackgroundCall() || suppressSpeech)) {
-            // 1.0.73 — 중지·폐기된 통화 답변은 스트림 발화도 함께 멈춘다
-            runCatching { app.speaker.stopVoiceStream() }
         }
         // 1.0.53 — 첫 답변이 끝나면 대화 요지로 AI 제목을 비동기 생성 (응답 속도에 영향 없음)
         if (status == "done" && !onlyReaction) scheduleAiTitle(display)
@@ -3858,7 +3860,7 @@ class AgentEngine(private val app: NexusApp) {
             withTimeout(15 * 60_000L) {
                 // 0) 화면이 꺼져 있으면 깨우고, 잠금 화면이면 아래→위로 한 번 조용히 밀어 올린다.
                 //    사용자에게 "핸드폰 열어달라 / 잠금 풀어달라 / 깨워달라"고 묻지 않는다.
-                runCatching { DeviceTools.prepareScreen(app, NexusAccessibilityService.instance) }
+                runCatching { DeviceTools.prepareScreen(app, NexusAccessibilityService.instance, unlockPin = app.secure.getDeviceUnlockPin()) }
 
                 // 간단한 명령은 AI 없이 바로
                 FastPath.match(goal)?.let { cmd ->
@@ -4396,6 +4398,14 @@ class AgentEngine(private val app: NexusApp) {
         val answer = app.vault.scrub(parts.displayText).let { Prompt.stripMoodTags(it) }.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
         val speech = parts.ttsScript.ifBlank { answer }
         val safeSpeech = app.vault.scrub(speech)
+        // 1.0.78 — 도구 결과 직후 경로: 답이 정해지자마자 말부터 시작한다
+        //          (말풍선 저장·기록·화면 상태 갱신·복귀 같은 후처리보다 먼저 speaker.say() 를 호출한다)
+        if (!isStaleBackgroundCall() && status != "stopped" && app.settings.voiceFeedback != "off") {
+            val spokenText = VoiceTuning.stripForSpeech(safeSpeech)
+            if (spokenText.isNotBlank()) {
+                app.speaker.say(if (app.voiceCallActive) VoiceTuning.trimForSpeech(spokenText, VoiceTuning.VOICE_CALL_MAX_CHARS) else spokenText, flush = true, onDone = { afterSpeech() })
+            }
+        }
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다
         summarizeActions(steps).takeIf { it.isNotBlank() }?.let { recentActions = it }
         addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty(), generatedFiles = files.toList()))
@@ -4420,11 +4430,7 @@ class AgentEngine(private val app: NexusApp) {
                 overlayResult = if (!ownFront && status != "stopped" && !leftApp) answer else null,
             )
         }
-        if (!isStaleBackgroundCall() && status != "stopped" && app.settings.voiceFeedback != "off") {
-            // 1.0.49 — 최종 답 전체를 잘림 없이 통째로 읽는다 (통화 중에만 550자 제한)
-            val spokenText = VoiceTuning.stripForSpeech(safeSpeech)
-            app.speaker.say(if (app.voiceCallActive) VoiceTuning.trimForSpeech(spokenText, VoiceTuning.VOICE_CALL_MAX_CHARS) else spokenText, flush = true, onDone = { afterSpeech() })
-        }
+        // 1.0.78 — 발화는 위에서 답이 정해지자마자 이미 시작했다 (후처리 뒤로 밀리지 않게)
         if (app.settings.returnToAppWhenDone && !ownFront && status != "stopped" && !leftApp) {
             runCatching {
                 app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))

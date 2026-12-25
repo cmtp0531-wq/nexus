@@ -35,8 +35,10 @@ class SecureStore(context: Context) {
     private val cacheValues = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val cacheAbsent: MutableSet<String> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
-    /** 한 번이라도 저장된(key_*) 이름들 — 삭제 후에도 남겨 두어 동기화에서 삭제 표시("")를 보낼 수 있게 한다 */
-    fun knownKeyNames(): Set<String> = prefs.getStringSet(namesKey, emptySet()).orEmpty().filter { it.startsWith("key_") }.toSet()
+    /** 한 번이라도 저장된(key_*) 이름들 — 삭제 후에도 남겨 두어 동기화에서 삭제 표시("")를 보낼 수 있게 한다
+     *  1.0.78 — 기기 잠금해제 PIN(key_device_unlock_pin)은 이 기기 로컬 전용이라 동기화 목록에서 뺀다 */
+    fun knownKeyNames(): Set<String> = prefs.getStringSet(namesKey, emptySet()).orEmpty()
+        .filter { it.startsWith("key_") && it != KEY_DEVICE_UNLOCK_PIN }.toSet()
 
     private fun secretKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -72,7 +74,7 @@ class SecureStore(context: Context) {
             cacheValues[name] = v
             cacheAbsent.remove(name)
         }
-        if (name.startsWith("key_")) {
+        if (name.startsWith("key_") && name != KEY_DEVICE_UNLOCK_PIN) {
             prefs.edit().putStringSet(namesKey, knownKeyNames() + name).apply()
         }
     }
@@ -103,7 +105,8 @@ class SecureStore(context: Context) {
     fun applyKeyEntries(entries: Map<String, String>) {
         var changed = false
         entries.forEach { (name, value) ->
-            if (name.startsWith("key_")) {
+            // 1.0.78 — 기기 잠금해제 PIN 은 클라우드 동기화로 받지 않는다 (이 기기 로컬 전용)
+            if (name.startsWith("key_") && name != KEY_DEVICE_UNLOCK_PIN) {
                 putInternal(name, value.takeIf { it.isNotBlank() })
                 changed = true
             }
@@ -136,10 +139,35 @@ class SecureStore(context: Context) {
 
     fun has(name: String): Boolean = !get(name).isNullOrBlank()
 
+    // ─────────── 1.0.78 — 다른 기기 원격 조작 시 잠금화면 자동 해제용 기기 PIN ───────────
+
+    /** 1.0.78 — 기기 잠금해제 PIN/비밀번호를 암호화 저장한다 (빈 값이면 삭제 · 이 기기 로컬 전용 · 클라우드 동기화 제외) */
+    fun putDeviceUnlockPin(pin: String?) {
+        val v = pin?.trim().orEmpty().take(32)
+        putInternal(KEY_DEVICE_UNLOCK_PIN, v.takeIf { it.isNotEmpty() })
+        bump()
+    }
+
+    /** 1.0.78 — 저장된 기기 잠금해제 PIN/비밀번호 (없으면 null) */
+    fun getDeviceUnlockPin(): String? = get(KEY_DEVICE_UNLOCK_PIN)?.takeIf { it.isNotBlank() }
+
+    fun hasDeviceUnlockPin(): Boolean = has(KEY_DEVICE_UNLOCK_PIN)
+
+    /** 1.0.78 — 저장된 기기 잠금해제 PIN/비밀번호 삭제 */
+    fun clearDeviceUnlockPin() {
+        putInternal(KEY_DEVICE_UNLOCK_PIN, null)
+        bump()
+    }
+
     /** 화면에 보여 줄 때 쓰는 가린 값 (앞 4자리 + 뒤 4자리). */
     fun masked(name: String): String {
         val v = get(name) ?: return ""
         if (v.length <= 10) return "•".repeat(v.length)
         return v.take(4) + "•".repeat(6) + v.takeLast(4)
+    }
+
+    companion object {
+        /** 1.0.78 — 기기 잠금해제 PIN/비밀번호 저장 키 (이 기기 로컬 SecureStore 에만 암호화 저장 · Firebase 동기화와 분리) */
+        const val KEY_DEVICE_UNLOCK_PIN = "key_device_unlock_pin"
     }
 }

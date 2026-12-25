@@ -14,6 +14,8 @@ import com.google.firebase.firestore.SetOptions
 import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.ChatItem
+import com.nexus.agent.agent.DeviceTools
+import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Role
 import com.nexus.agent.data.AuthCodeUtil
 import com.nexus.agent.data.CloudCrypto
@@ -1167,6 +1169,8 @@ class FirebaseSync(private val app: NexusApp) {
                 }
             }
             val outcome = try {
+                // 1.0.78 — 다른 기기 원격 명령을 받으면 화면이 잠겨 있어도 저장된 기기 PIN 으로 먼저 잠금을 해제한다
+                runCatching { DeviceTools.prepareScreen(app, NexusAccessibilityService.instance, unlockPin = app.secure.getDeviceUnlockPin()) }
                 app.agent.runRemote(prompt)
             } catch (e: CancellationException) {
                 throw e

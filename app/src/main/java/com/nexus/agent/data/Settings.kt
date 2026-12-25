@@ -478,17 +478,18 @@ class Settings(context: Context) {
      * 1.0.41 — 상시 마이크 대기(무음 절전모드): 조용할 땐 dB 만 확인하다 큰 소리에 화자 분석 후 바로 듣기
      * 1.0.73 — "마이크는 항상 켜 놔. 그래야 부르지" — 기본값을 켬(true)으로 바꾸고, 1.0.73 이전에 저장된
      *          "끔" 값이 남아 있어도 한 번은 켬으로 시작한다(always_on_voice_v2 키). 사용자가 직접 끄면 그 값을 따른다.
+     * 1.0.78 — 기본 켬 유지: 사용자가 명시적으로 끈(OFF) 경우가 아니면 업데이트 직후에도 상시 마이크가 살아 있다.
      */
     var alwaysOnVoice: Boolean
         get() = if (p.contains("always_on_voice_v2")) p.getBoolean("always_on_voice_v2", ALWAYS_ON_VOICE_DEFAULT) else ALWAYS_ON_VOICE_DEFAULT
         set(v) { p.edit().putBoolean("always_on_voice", v).putBoolean("always_on_voice_v2", v).apply(); bump() }
 
-    /** 1.0.41 — 상시 대기 감지 감도 (dB · 기본 44, 30~85). 1.0.71 — 자동 감도가 꺼져 있을 때의 고정 기준 */
+    /** 1.0.41 — 상시 대기 감지 감도 (dB · 1.0.78 기본 36, 30~85). 자동 감도가 꺼져 있을 때의 고정 기준 */
     var wakeDbThreshold: Int
         get() = clampWakeDb(p.getInt("wake_db_threshold", WAKE_DB_DEFAULT))
         set(v) { p.edit().putInt("wake_db_threshold", clampWakeDb(v)).apply(); bump() }
 
-    /** 1.0.71 — 자동 dB 감도: 주변 소음(조용한 200ms 샘플 EMA)보다 8dB만 커도 반응 (38~62dB 클램프) · 기본 켜짐 */
+    /** 1.0.71 — 자동 dB 감도: 주변 소음(조용한 200ms 샘플 EMA)보다 4dB만 커도 반응 (30~52dB 클램프) · 기본 켜짐 */
     var autoWakeDb: Boolean
         get() = p.getBoolean("auto_wake_db", AUTO_WAKE_DB_DEFAULT)
         set(v) { p.edit().putBoolean("auto_wake_db", v).apply(); bump() }
@@ -803,8 +804,8 @@ class Settings(context: Context) {
         const val OFFLINE_SPEAKER_MAX = 9
         fun clampOfflineSpeaker(v: Int): Int = v.coerceIn(OFFLINE_SPEAKER_MIN, OFFLINE_SPEAKER_MAX)
 
-        /** 1.0.41 — 상시 마이크 대기 감지 dB (1.0.71 — 기본 52 → 44 로 낮춰 큰 소리 없이도 보통 말소리에 반응 · 자동 감도가 기본) */
-        const val WAKE_DB_DEFAULT = 44
+        /** 1.0.41 — 상시 마이크 대기 감지 dB (1.0.78 — 기본 44 → 36 으로 낮춰 평소 목소리·작은 소리에도 반응 · 자동 감도가 기본) */
+        const val WAKE_DB_DEFAULT = 36
         const val WAKE_DB_MIN = 30
         const val WAKE_DB_MAX = 85
         fun clampWakeDb(v: Int): Int = v.coerceIn(WAKE_DB_MIN, WAKE_DB_MAX)
