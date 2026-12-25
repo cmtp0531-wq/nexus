@@ -333,8 +333,10 @@ class Version149Test {
         assertTrue(e.contains("AgentWorkService.start(app, \"답변 생성 중…\")"))
         assertTrue(e.contains("AgentWorkService.stop(app)"))
         val team = teamSrc()
-        assertTrue(team.contains("onWorkStart = { AgentWorkService.start(app, \"자동화 작업 중…\") }"))
-        assertTrue(team.contains("onWorkStop = { AgentWorkService.stop(app) }"))
+        assertTrue(team.contains("onWorkStart = {"))
+        assertTrue(team.contains("AgentWorkService.start(app, \"자동화 작업 중…\")"))
+        assertTrue(team.contains("onWorkStop = {"))
+        assertTrue(team.contains("AgentWorkService.stop(app)"))
     }
 
     // ─────────── 5. 무응답 안전망 (repliedThisTurn) ───────────
@@ -495,7 +497,8 @@ class Version149Test {
         val e = engineSrc()
         assertTrue(e.contains("turnPurpose = FastIntentRouter.classifyPurpose(goal, currentAbilities(), fastIntent)"))
         assertTrue(e.contains("if (turnPurpose == PromptPurpose.CHAT) fastIntent = IntentKind.SMALL_TALK"))
-        assertTrue(e.contains("val actualDomain = if (chatDomain == TaskDomain.GENERAL && turnPurpose == PromptPurpose.CHAT"))
+        assertTrue(e.contains("gemDomain != TaskDomain.GENERAL -> gemDomain"))
+        assertTrue(e.contains("chatDomain == TaskDomain.GENERAL && turnPurpose == PromptPurpose.CHAT && images.isEmpty() && !voice && !keepFullContext -> TaskDomain.FAST"))
         assertTrue(e.contains("turnPurpose == PromptPurpose.RESEARCH"))
         assertTrue(e.contains("domain = if (deep) TaskDomain.RESEARCH else TaskDomain.FAST"))
         assertTrue(e.contains("Prompt.enrichUserPrompt(goal, fastIntent, currentAbilities())"))
@@ -510,8 +513,8 @@ class Version149Test {
     @Test fun versionBumpedTo149() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(74, code)
-        assertTrue(props.contains("versionName=1.0.74"))
+        assertEquals(75, code)
+        assertTrue(props.contains("versionName=1.0.75"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.49"))
         assertTrue(readme.contains("Version149Test.kt"))

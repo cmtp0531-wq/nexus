@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import com.nexus.agent.agent.AgentEngine
 import com.nexus.agent.agent.AgentTeamEngine
+import com.nexus.agent.agent.ProjectMemoryStore
 import com.nexus.agent.agent.AgnesClient
 import com.nexus.agent.agent.BackgroundWebEngine
 import com.nexus.agent.agent.VideoRouter
@@ -184,6 +185,8 @@ class NexusApp : Application() {
     lateinit var gems: GemStore; private set
     /** 1.0.34 — 자동화 멀티 에이전트 협업실 엔진 */
     lateinit var team: AgentTeamEngine; private set
+    /** 1.0.75 — 실행·시각 검증에서 얻은 코딩 실패 교훈 저장소 (ProjectMemory) */
+    lateinit var codingMemory: ProjectMemoryStore; private set
     /** 1.0.35 — 사이드바 `이미지` 화면 대화형 이미지 세션 (제미나이식) */
     lateinit var imageChat: com.nexus.agent.agent.ImageChatStore; private set
     /** 1.0.36 — 사이드바 `동영상` 화면 대화형 동영상 세션 (제미나이식) */
@@ -252,6 +255,7 @@ class NexusApp : Application() {
         nano = NanoBananaClient(this)
         imageRouter = ImageRouter(this, nano)
         gems = GemStore(this)
+        codingMemory = ProjectMemoryStore(File(filesDir, "nexus_coding_lessons.json"))
         imageChat = com.nexus.agent.agent.ImageChatStore(this)
         videoChat = com.nexus.agent.agent.VideoChatStore(this)
         agent = AgentEngine(this)

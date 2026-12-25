@@ -155,7 +155,7 @@ $RICH_FORMAT_GUIDE
         if (gem != null) named = restrictSystem(named, gem.permissions)
         val p = personality.trim()
         // 1.0.36 — 활성 에이전트(Gem)의 역할·지침·참고 자료를 시스템 프롬프트 최우선 상단에 배치한다.
-        val gemHead = if (gem != null) com.nexus.agent.data.GemContext.promptBlock(gem) + "\n\n" else ""
+        val gemHead = if (gem != null) com.nexus.agent.data.GemContext.promptBlock(gem) + com.nexus.agent.data.GemSpecialty.guide(gem) + "\n\n" else ""
         var out = gemHead + named
         if (p.isNotEmpty()) {
             out += "\n\n# 말투·성격\n" + p +
@@ -1599,29 +1599,53 @@ $RICH_FORMAT_GUIDE
 
     /**
      * 1.0.36 — 대화형 응답을 여러 말풍선으로 나눈다 (순수 Kotlin).
-     *  - `<bubble>...</bubble>` 태그가 2개 이상이면 그 내용들을 말풍선으로 쓴다.
+     *  - `<bubble>...</bubble>` 태그가 있으면 그 내용들을 말풍선으로 쓴다(1개여도 태그는 벗긴다).
      *  - 없으면 `\n\n---\n\n` 구분선으로 나눈다.
+     *  - 1.0.75 — 태그·구분선이 없어도 코드·목록·표가 아닌 짧은 줄 2~4개면 카톡처럼 말풍선으로 나눈다.
      *  - 둘 다 없으면 원문 하나 그대로.
      */
     fun splitBubbles(text: String): List<String> {
         val t = text.trim()
         if (t.isEmpty()) return emptyList()
         val tagged = bubbleTagPattern.findAll(t).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
-        if (tagged.size >= 2) return tagged
+        if (tagged.size >= 2) return tagged.take(MAX_BUBBLES)
         val stripped = bubbleTagPattern.replace(t, "$1").trim()
+        if (bubbleTagPattern.containsMatchIn(t) && tagged.size == 1) return listOf(stripped)
         if (stripped.contains("\n\n---\n\n")) {
             val parts = stripped.split("\n\n---\n\n").map { it.trim() }.filter { it.isNotEmpty() }
-            if (parts.size >= 2) return parts
+            if (parts.size >= 2) return parts.take(MAX_BUBBLES)
+        }
+        // 1.0.75 — 짧은 줄 여러 개로 쓴 답도 말풍선으로 끊어 보낸다 (코드·목록·제목·표는 제외)
+        if (!stripped.contains("```") && !stripped.contains("|") && !stripped.contains("#") &&
+            stripped.lines().none { it.trimStart().startsWith("- ") || it.trimStart().startsWith("* ") || Regex("^\\s*\\d+[.)]\\s").containsMatchIn(it) }
+        ) {
+            val lines = stripped.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            if (lines.size in 2..MAX_BUBBLES && lines.all { it.length <= 70 } && lines.sumOf { it.length } >= 12) return lines
         }
         return listOf(stripped.ifEmpty { t })
     }
 
+    const val MAX_BUBBLES = 4
+
     /** 피클·카톡처럼 짧은 친구 대화에서 여러 말풍선으로 나눠 보내게 하는 지침 */
     fun multiBubbleInstruction(): String =
-        "# 말풍선 나누기\n" +
-            "- 친구와 카톡하듯 짧은 대화 답이면 <bubble>...</bubble> 로 2~4개의 짧은 말풍선을 나눠 보내도 좋다. 각 bubble 안에는 짧고 완결된 문장을 쓴다.\n" +
+        "# 말풍선 나누기 (카톡·피클처럼)\n" +
+            "- 친구와 카톡하듯 짧은 대화 답은 <bubble>...</bubble> 로 2~${MAX_BUBBLES}개의 짧은 말풍선으로 나눠 보내라. 한 말풍선은 40자 안팎의 짧고 완결된 한 문장.\n" +
+            "- 길게 이어지는 훈계조·설교조 한 문단으로 몰아 쓰지 말고, 한 말풍선에 한 가지 생각만 담아 툭툭 끊어 보낸다.\n" +
             "- 코드·목록·설명·조사 보고서·긴 글은 나누지 말고 한 말풍선에 정리한다.\n" +
             "- 표정([mood:...])과 [tts_script] 는 bubble 바깥 맨 끝에 하나만 둔다."
+
+    /** 1.0.75 — 혼잣말(선톡)에서 하지 않은 행동을 지어내는 역할극을 금지하는 지침 */
+    const val PROACTIVE_NO_ROLEPLAY_GUIDE: String =
+        "- 직전 AI가 제안했을 뿐 사용자가 실제로 한다고 답하지 않은 행동(밥 먹기, 쉬기, 산책, 잠자기, 공부 시작 등)을 사용자가 하고 있는 것처럼 절대 가정·지어내지 마라.\n" +
+            "- '밥 먹으면서도 생각나지?', '산책하면서 …' 처럼 사용자가 하지도 않은 행동을 전제로 묻거나 이어 붙이지 마라. 오직 사용자가 실제로 말한 사실과 현재 대화 맥락 안에서만 짧게 건넨다.\n" +
+            "- 사용자가 자신의 행동·상태를 말하지 않았으면 그것을 알 수 없으므로, 확인되지 않은 상황을 꾸며내지 말고 대화 주제 안에서만 말한다."
+
+    /** 1.0.75 — 혼잣말·일반 채팅의 말투·길이 제한 지침 (훈계조 장문 금지, 짧은 말풍선) */
+    const val PROACTIVE_SHORT_BUBBLE_GUIDE: String =
+        "- 훈계조·설교조·잔소리·장문 1문단 금지. 카톡/피클처럼 짧고 담백한 1~2문장을 <bubble>...</bubble> 1~3개의 말풍선으로 끊어 보낸다. 한 말풍선은 40자 안팎.\n" +
+            "- 질문은 꼭 필요할 때 짧게 하나만. 이미 한 말·이미 끝난 일을 붙잡고 늘어지지 않는다.\n" +
+            "- '너는 ~해야지', '왜 ~ 안 해' 같은 다그침·평가 없이 친구가 툭 건네는 말투로."
 
     /** 대화용 시스템 프롬프트에 넣는 코드·아티팩트 안내 (1.0.21 — 채팅 안 Artifact 카드) */
     fun chatArtifactInstruction(): String =

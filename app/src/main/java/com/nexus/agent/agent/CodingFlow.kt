@@ -163,6 +163,24 @@ object CodingFlow {
         return verb && softwareNouns.any { t.contains(it) }
     }
 
+    /**
+     * 1.0.75 — 3D 게임·물리 시뮬레이션·복잡한 인터랙티브 웹 요청인지.
+     * "옷 시뮬레이션 만들어줘" 처럼 일반 softwareNouns 목록에 없는 고난도 웹 코딩도
+     * 단순 채팅이 아니라 코딩 파이프라인(실행·검증 루프)으로 보내기 위한 판별.
+     */
+    fun isHeavyWebCoding(text: String): Boolean {
+        val t = text.lowercase().trim()
+        if (t.isEmpty()) return false
+        val topic = listOf(
+            "html", "웹", "게임", "3d", "3디", "시뮬레이션", "시뮬레이터", "물리", "마인크래프트", "오픈월드",
+            "옷", "천", "cloth", "physics", "애니메이션", "webgl", "canvas", "캔버스", "렌더", "캐릭터", "지형",
+        ).any { t.contains(it) }
+        if (!topic) return false
+        // 추천·설명·질문만 하는 경우(만들기 동사 없음)는 코딩으로 보내지 않는다
+        val build = buildVerbs.any { t.contains(it) } || listOf("만들", "짜", "구현", "코딩", "코드", "프로그램", "개발", "고쳐", "수정").any { t.contains(it) }
+        return build
+    }
+
     /** 처음 상태: 1단계(요구사항 분석)가 실행 중, 나머지는 대기 */
     // initialSteps() 는 위에서 1.0.36 productionSteps() 와 함께 정의한다.
 

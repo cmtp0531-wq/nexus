@@ -141,10 +141,11 @@ class Version125Test {
 
     @Test fun gemPresetsProvideBuiltInAgentsWithIndividualPermissions() {
         val presets = GemPresets.defaults(1000L)
-        assertEquals(4, presets.size)
+        // 1.0.75 — 기본 4종 + 특화 프리셋 4종(코딩 아키텍트·심층 리서처·수학 튜터·프로 작가)
+        assertEquals(8, presets.size)
         val names = presets.map { it.name }
-        assertTrue(names.containsAll(listOf("글쓰기 도우미", "코딩 파트너", "학습 코치", "비서")))
-        assertEquals(4, presets.map { it.id }.distinct().size)
+        assertTrue(names.containsAll(listOf("글쓰기 도우미", "코딩 파트너", "학습 코치", "비서", "코딩 아키텍트", "심층 리서처", "수학 튜터", "프로 작가")))
+        assertEquals(8, presets.map { it.id }.distinct().size)
         val researcher = presets.first { it.id == GemPresets.RESEARCHER }
         assertTrue(researcher.permissions.webSearch)
         assertFalse(researcher.permissions.deviceControl)

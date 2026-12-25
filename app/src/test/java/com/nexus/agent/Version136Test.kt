@@ -140,7 +140,7 @@ class Version136Test {
         assertTrue(seg.indexOf("promptBlock") <= seg.indexOf("systemBase") || seg.indexOf("gemHead") >= 0)
         val e = engineSrc()
         val chatSys = e.substring(e.indexOf("private fun chatSystem("), e.indexOf("private fun buildChatUser("))
-        assertTrue(chatSys.contains("GemContext.promptBlock(gem) + \"\\n\\n\" + withPlugins"))
+        assertTrue(chatSys.contains("GemContext.promptBlock(gem) + GemSpecialty.guide(gem) + \"\\n\\n\" + withPlugins"))
     }
 
     @Test fun modeTuningDiffersByMode() {

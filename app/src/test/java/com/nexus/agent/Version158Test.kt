@@ -88,7 +88,7 @@ class Version158Test {
         assertTrue(e.contains("val lastReply = prior.lastOrNull { it.first != \"사용자\" }?.second.orEmpty()"))
         assertTrue(e.contains("Prompt.isQuickChat(goal, extraAbilities = extra, priorTurnCount = prior.size, lastAssistantReply = lastReply)"))
         assertTrue(e.contains("val keepFullContext = Prompt.shouldKeepFullContext(goal, prior.size, lastAssistantReply)"))
-        assertTrue(e.contains("&& !keepFullContext) TaskDomain.FAST else chatDomain"))
+        assertTrue(e.contains("chatDomain == TaskDomain.GENERAL && turnPurpose == PromptPurpose.CHAT && images.isEmpty() && !voice && !keepFullContext -> TaskDomain.FAST"))
         assertTrue(e.contains("val historyTurns = ConversationMemory.toHistoryTurns(prior)"))
         // QUICK_MAX_TOKENS 600 → 1,200
         assertTrue(e.contains("const val QUICK_MAX_TOKENS = 1200"))
@@ -372,8 +372,8 @@ class Version158Test {
     @Test fun versionIs158() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=74"))
-        assertTrue(props.contains("versionName=1.0.74"))
+        assertTrue(props.contains("versionCode=75"))
+        assertTrue(props.contains("versionName=1.0.75"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.58"))
         assertTrue(readme.contains("Version158Test.kt"))

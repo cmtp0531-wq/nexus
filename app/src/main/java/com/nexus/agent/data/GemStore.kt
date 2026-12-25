@@ -1,6 +1,7 @@
 package com.nexus.agent.data
 
 import android.content.Context
+import com.nexus.agent.ai.TaskDomain
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -183,12 +184,80 @@ object GemCodec {
     }
 }
 
+/**
+ * 1.0.75 — 에이전트(Gem)의 역할·능력 특화 판별 (순수 로직).
+ *
+ * 예전에는 에이전트를 골라도 시스템 프롬프트 앞에 지침 블록이 붙기만 하고 실행 파이프라인·모델 도메인은
+ * 일반 채팅과 똑같았다. 이름·설명·지침의 키워드로 특화 분야를 판별해 실제로 다른 경로·모델 도메인을 타게 한다.
+ */
+enum class GemSpecialty(val id: String, val label: String, val domain: TaskDomain) {
+    CODING("coding", "코딩·개발", TaskDomain.CODING),
+    RESEARCH("research", "리서치·조사", TaskDomain.RESEARCH),
+    LEARNING("learning", "학습·수학", TaskDomain.LEARNING),
+    WRITING("writing", "글쓰기", TaskDomain.WRITING),
+    GENERAL("general", "일반", TaskDomain.GENERAL);
+
+    /** 이 특화 입력은 일반 경로가 아니라 전용 파이프라인으로 보낸다 (한 글자 포함이면 해당) */
+    val buildWords: List<String> get() = when (this) {
+        CODING -> listOf("만들", "짜", "구현", "코드", "코딩", "개발", "고쳐", "수정", "리팩터", "최적화", "프로그램", "스크립트", "html", "게임", "사이트", "페이지")
+        else -> emptyList()
+    }
+
+    companion object {
+        private val codingWords = listOf("코딩", "코드", "개발", "프로그래밍", "프로그래머", "아키텍트", "html", "javascript", "webgl", "게임 개발", "앱 개발")
+        private val researchWords = listOf("리서처", "리서치", "자료 조사", "자료조사", "조사원", "연구", "논문", "출처", "심층", "근거", "웹 검색", "팩트체크")
+        private val learningWords = listOf("수학", "학습", "공부", "튜터", "선생", "문제", "풀이", "힌트", "소크라테스", "개념", "시험", "과외")
+        private val writingWords = listOf("글쓰기", "작가", "에세이", "독후감", "문체", "원고", "작문", "첨삭", "소설", "칼럼", "대본")
+
+        private fun score(text: String, words: List<String>): Int = words.sumOf { w -> Regex(Regex.escape(w)).findAll(text).count() }
+
+        /** 이름(×3) · 설명(×2) · 지침(×1) 키워드 점수로 특화 분야를 고른다 */
+        fun detect(gem: AgentGem?): GemSpecialty {
+            if (gem == null) return GENERAL
+            val name = gem.name.lowercase()
+            val desc = gem.description.lowercase()
+            val ins = gem.instructions.lowercase()
+            fun s(words: List<String>) = score(name, words) * 3 + score(desc, words) * 2 + score(ins, words)
+            val scored = listOf(
+                CODING to s(codingWords),
+                RESEARCH to s(researchWords),
+                LEARNING to s(learningWords),
+                WRITING to s(writingWords),
+            ).sortedByDescending { it.second }
+            val top = scored.first()
+            return if (top.second >= 2) top.first else GENERAL
+        }
+
+        /** 특화 분야가 있으면 반환 (없으면 null) */
+        fun active(gem: AgentGem?): GemSpecialty? = if (gem == null) null else detect(gem).takeIf { it != GENERAL }
+
+        /** 시스템 프롬프트에 덧붙이는 특화 실행 지침 */
+        fun guide(gem: AgentGem?): String {
+            val sp = active(gem) ?: return ""
+            val body = when (sp) {
+                CODING -> "이 에이전트는 코딩·개발 특화다. 웹·앱·게임·시뮬레이션 요청은 코딩 파이프라인(설계 → 구현 → WebView 실행·디버깅 → 스냅샷 시각 검수)으로 끝까지 완성하고, TaskDomain.CODING 상위 모델을 쓴다. 코드는 전체를 한 파일로 실행 가능하게 내고 실행 오류·빈 화면을 남기지 않는다."
+                RESEARCH -> "이 에이전트는 리서치·조사 특화다. 답하기 전에 심층 웹 검색(여러 검색어·논문·상위 페이지 정독)을 우선 실행하고, 모든 주장에 [1][2] 출처와 근거 수치를 붙여 4단 상세 보고서로 정리한다. 검색 없이 추측으로 답하지 않는다."
+                LEARNING -> "이 에이전트는 학습·수학 특화다. 정답을 바로 주지 않고 단계별 풀이·힌트로 이끌며(첫 요청에 정답만 요구하면 예외), 수식은 LaTeX($...$)로 정확히 쓰고 개념 → 예시 → 심화 순서로 설명한다. TaskDomain.LEARNING 추론 모델을 쓴다."
+                WRITING -> "이 에이전트는 글쓰기 특화다. 목적·독자·문체를 먼저 정하고 도입–본론–결론 구조로 완성된 글을 쓰며, AI 번역투·상투어를 걷어내고 문장을 다듬는다. TaskDomain.WRITING 모델을 쓴다."
+                GENERAL -> ""
+            }
+            return if (body.isEmpty()) "" else "\n\n# 이 에이전트의 특화 실행 (최우선)\n- $body"
+        }
+    }
+}
+
 /** 기본 내장 프리셋 4종 (수정·삭제·복제 가능) */
 object GemPresets {
     const val RESEARCHER = "preset_researcher"
     const val CODER = "preset_coder"
     const val TUTOR = "preset_tutor"
     const val DAILY = "preset_daily"
+    /** 1.0.75 — 새로 보강한 실용 특화 프리셋 (기존 사용자 에이전트는 건드리지 않고 없는 것만 1회 시드) */
+    const val RESEARCH_DEEP = "preset_research_deep"
+    const val MATH_TUTOR = "preset_math_tutor"
+    const val CODING_ARCHITECT = "preset_coding_architect"
+    const val WRITER_PRO = "preset_writer_pro"
+    val V75_IDS = listOf(CODING_ARCHITECT, RESEARCH_DEEP, MATH_TUTOR, WRITER_PRO)
 
     fun defaults(now: Long = 0L): List<AgentGem> = listOf(
         AgentGem(
@@ -277,7 +346,74 @@ object GemPresets {
             ),
             updatedAt = now - 1,
         ),
+    ) + specializedV75(now - 10)
+
+    /** 1.0.75 — 바로 골라 차이를 체감할 수 있는 특화 프리셋 4종 (사용자가 수정·삭제 가능) */
+    fun specializedV75(now: Long = 0L): List<AgentGem> = listOf(
+        AgentGem(
+            id = CODING_ARCHITECT,
+            name = "코딩 아키텍트",
+            description = "웹 게임·3D 시뮬레이션·앱을 설계부터 구현·WebView 실행 디버깅·시각 검수까지 끝내는 코딩 특화 에이전트예요.",
+            instructions = listOf(
+                "사고 방식: 요구사항 → 상태·모듈·레이아웃 설계 → 구현 → 브라우저 실행 검증(콘솔 오류·빈 화면·빈 캔버스) → 시각 검수 순서로 끝까지 완성한다.",
+                "3D 게임·물리 시뮬레이션은 지형 높이맵을 먼저 만들고 스폰 y = groundHeight + 2, AABB 바닥 충돌(vy=0), 조명·하늘·다양한 블록, 터치·키보드 조작계를 반드시 넣는다.",
+                "코드는 실행 가능한 단일 HTML(<!doctype html>~</html>)로 CSS·JS를 한 파일에 담고, 오류 핸들링과 DOM 초기화를 넣는다.",
+                "수정 요청은 전체를 다시 쓰지 말고 원인이 되는 곳만 정확히 고친다(SEARCH/REPLACE).",
+                "금지: TODO·... 생략, 빈 버튼, 단색 초록 판만 있는 껍데기, 스폰 직후 무한 낙하.",
+            ).joinToString("\n"),
+            permissions = GemPermissions(webSearch = true, deviceControl = false, fileCreate = true, schedule = false, remoteControl = false, mediaGen = false),
+            updatedAt = now - 0,
+        ),
+        AgentGem(
+            id = RESEARCH_DEEP,
+            name = "심층 리서처",
+            description = "질문을 여러 갈래로 나눠 심층 웹 검색·논문 조사·출처 검증까지 해서 근거 중심 보고서로 정리하는 리서치 특화 에이전트예요.",
+            instructions = listOf(
+                "사고 방식: 질문을 하위 질문으로 쪼개 다중 검색어로 조사하고, 상위 페이지·논문을 실제로 읽어 수치·근거를 대조한다.",
+                "출력 구조: 핵심 요약(불릿 3~5) → 배경 및 상세 분석(수치·비교표·차트 포함) → 장단점·리스크 → 출처 및 결론.",
+                "모든 주장에 [1][2] 출처 번호와 링크를 붙이고, 확인되지 않은 내용은 추정이라고 밝힌다. 지어내지 않는다.",
+                "짧은 요약 몇 줄로 끝내지 말고 요청에 맞게 깊고 충실하게 쓴다.",
+            ).joinToString("\n"),
+            permissions = GemPermissions(webSearch = true, deviceControl = false, fileCreate = true, schedule = false, remoteControl = false, mediaGen = false),
+            updatedAt = now - 1,
+        ),
+        AgentGem(
+            id = MATH_TUTOR,
+            name = "수학 튜터",
+            description = "답을 바로 주지 않고 단계별 풀이·힌트·유도 질문으로 수학 문제를 함께 풀어 주는 수학·학습 특화 에이전트예요.",
+            instructions = listOf(
+                "사고 방식: 먼저 무엇을 생각해야 하는지(첫 아이디어)를 묻고, 막히면 1단계 방향 힌트 → 2단계 식·개념 순으로 점진 지원한다.",
+                "정답은 사용자가 답만 요구할 때만 먼저 말하고, 평소에는 풀이 과정을 함께 끌고 간다.",
+                "수식은 LaTeX($...$)로 정확히 쓰고 개념 → 예시 → 심화 확장 순서로 설명한다.",
+                "중학생 눈높이로 쉽게 설명하되 개념과 함정·자주 틀리는 부분은 충실히 다룬다.",
+            ).joinToString("\n"),
+            permissions = GemPermissions(webSearch = true, deviceControl = false, fileCreate = true, schedule = true, remoteControl = false, mediaGen = false),
+            updatedAt = now - 2,
+        ),
+        AgentGem(
+            id = WRITER_PRO,
+            name = "프로 작가",
+            description = "독후감·에세이·보고서·대본을 목적과 독자에 맞는 구조와 문체로 완성하고 문장을 다듬는 글쓰기 특화 에이전트예요.",
+            instructions = listOf(
+                "사고 방식: 쓰기 전에 독자·목적·분량·형식을 정하고, 도입–본론–결론 흐름으로 완성된 글을 쓴다.",
+                "문장 길이와 리듬을 살리고 능동태·구체적 표현을 쓴다. 사람이 직접 쓴 것처럼 자연스럽게 쓴다.",
+                "금지: '결론적으로', '요약하자면', '다양한 측면에서' 같은 AI 번역투·상투어·불필요한 이모지.",
+                "없는 사실·통계를 지어내지 않고, 요청한 형식과 분량을 맞춘다.",
+            ).joinToString("\n"),
+            permissions = GemPermissions(webSearch = true, deviceControl = false, fileCreate = true, schedule = false, remoteControl = false, mediaGen = false),
+            updatedAt = now - 3,
+        ),
     )
+
+    /**
+     * 1.0.75 — 기존 사용자 에이전트는 그대로 두고, 목록에 없는 새 특화 프리셋만 덧붙인다 (1회 시드용, 순수).
+     * 이미 같은 id 가 있으면 절대 수정하지 않는다.
+     */
+    fun seedMissing(existing: List<AgentGem>, now: Long = 0L): List<AgentGem> {
+        val have = existing.map { it.id }.toSet()
+        val add = specializedV75(now).filter { it.id !in have }
+        return if (add.isEmpty()) existing else existing + add
+    }
 }
 
 /** 에이전트의 역할·지침·참고 자료를 시스템 프롬프트 블록으로 만드는 순수 로직 */
@@ -385,15 +521,28 @@ class GemStore(context: Context) {
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<AgentGem>> = _items
 
+    private val seedKey = "gems_seed_v75"
+
     private fun load(): List<AgentGem> {
         val raw = prefs.getString(key, null)
         if (raw.isNullOrBlank()) {
             val presets = GemPresets.defaults(System.currentTimeMillis())
-            prefs.edit().putString(key, GemCodec.encode(presets)).apply()
+            prefs.edit().putString(key, GemCodec.encode(presets)).putBoolean(seedKey, true).apply()
             return presets
         }
         val decoded = GemCodec.decode(raw)
-        // 사용자가 전부 지운 상태(raw == "[]")는 그대로 존중한다
+        // 1.0.75 — 기존 사용자 에이전트는 건드리지 않고, 없는 특화 프리셋만 1회 덧붙인다.
+        //          사용자가 전부 지운 상태("[]")는 그대로 존중한다.
+        if (!prefs.getBoolean(seedKey, false)) {
+            if (decoded.isEmpty()) {
+                prefs.edit().putBoolean(seedKey, true).apply()
+                return decoded
+            }
+            val seeded = GemPresets.seedMissing(decoded, System.currentTimeMillis())
+            if (seeded.size != decoded.size) prefs.edit().putString(key, GemCodec.encode(seeded)).apply()
+            prefs.edit().putBoolean(seedKey, true).apply()
+            return seeded
+        }
         return decoded
     }
 

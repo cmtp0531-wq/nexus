@@ -5,6 +5,7 @@ import com.nexus.agent.ai.ChainItem
 import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.ai.ModelSkills
 import com.nexus.agent.ai.TaskDomain
+import com.nexus.agent.data.ChatSession
 import com.nexus.agent.ai.cleanModelText
 import com.nexus.agent.ui.MessagePart
 import com.nexus.agent.ui.artifactFileName
@@ -181,6 +182,21 @@ class TeamFileStorage(private val file: File) : TeamStorage {
 
 // ─────────────────────────── 순수 로직 ───────────────────────────
 
+/**
+ * 1.0.75 — 자동화(AgentTeamEngine)와 일반 채팅(AgentEngine)의 대화방·선톡 격리 규칙 (순수 로직).
+ * 자동화가 끝났다고 해서 일반 채팅 AI 가 자동화 방(mode="team")을 물려받거나 선톡으로 끼어들면 안 된다.
+ */
+object AutomationChatGuard {
+    /** 이 대화방을 일반 채팅 에이전트가 열고 답해도 되는가 (자동화 소유 방 mode="team" 은 불가) */
+    fun canAgentUseRoom(roomMode: String?): Boolean = ChatSession.cleanMode(roomMode) != ChatSession.MODE_TEAM
+
+    /** 일반 채팅 선톡(혼잣말)을 지금 띄워도 되는가 — 자동화가 돌거나 자동화 방이면 절대 금지 */
+    fun proactiveAllowed(teamRunning: Boolean, roomMode: String?): Boolean = !teamRunning && canAgentUseRoom(roomMode)
+
+    /** 자동화가 끝난 직후 일반 채팅 AI 가 끼어들지 않게 타이머를 되돌려야 하는가 */
+    fun shouldSilenceAgentOnAutomationEnd(teamRunning: Boolean, roomMode: String?): Boolean = !teamRunning && canAgentUseRoom(roomMode)
+}
+
 object TeamFlow {
     const val BROADCAST = "전체"
     const val USER_ROLE = "사용자"
@@ -212,6 +228,8 @@ object TeamFlow {
     const val CRITIC_SYSTEM = """너는 'NOX 자동화 협업실'의 검증·비평가다. 동료가 만든 초안을 목표·사용자 지시·조사 근거와 대조해 무조건 비판적 시선으로 검수한다.
 - 대충 '좋아요'로 통과시키지 마라. 실제 버그, 미정의 변수/함수, DOM 초기화 오류, 모바일 터치/화면 넘침, 빈 버튼/미완성 기능, 촌스러운 디자인, 엣지 케이스 중 **최소 3가지 결함**을 반드시 찾아내어 구체적 수정 지시를 내려라.
 - 정말 바로 웹사이트/게임으로 배포 가능한 수준일 때만 PASS 판정을 내려라.
+- **실행 검증 결과에 JS 오류가 1개라도 있거나 빈 화면·빈 캔버스·단색 캔버스(단순 초록 네모 판)이면 무조건 FAIL 이다.** 화면 스냅샷이 단순 판 하나만 보이면 지형·조명·조작계·UI가 빠진 것으로 보고 FAIL 을 내려라.
+- 3D 게임·물리 시뮬레이션이면 스폰 y=groundHeight+2 고정·AABB 바닥 충돌(vy=0)·조명·하늘·다양한 블록·터치/키보드 조작계가 실제로 구현됐는지 코드에서 확인하라.
 형식: `판정: FAIL` (또는 `판정: PASS`) → 잘한 점 1줄 → 번호 목록(각각 구체적인 수정 방법 포함). 500자 내외.
 - 사소한 취향보다 정확성·빠진 요구사항·실행 오류·오타를 우선한다."""
 
@@ -540,12 +558,50 @@ object TeamFlow {
             "\n\n이 자료를 바탕으로 팀에게 보고할 조사 정리를 작성하세요."
     }
 
-    fun creatorSystem(role: TeamRole): String = """너는 'NOX 자동화 협업실'의 ${role.name}이다. 담당 임무: ${role.duty}
+    fun creatorSystem(role: TeamRole, extraRules: String = ""): String = """너는 'NOX 자동화 협업실'의 ${role.name}이다. 담당 임무: ${role.duty}
 - 사용자의 목표를 실제로 이룰 수 있는 완성도 높은 결과물을 한국어로 작성한다.
 - 조사원이 준 자료가 있으면 근거로 활용하고, 없는 사실은 지어내지 않는다.
 - 코드·HTML·앱·게임이 필요한 목표면 **하나의 완전한 실행 가능한 파일 전체**를 ```lang 펜스 하나에 담는다. CDN 외 외부 파일 의존 금지, CSS·JS 포함, 모바일 터치 동작 고려.
+- 결과물은 실제 숨은 WebView에서 실행해 검증한다. JS 오류·빈 화면·빈 캔버스가 나오면 자동 반려되어 다시 고치게 된다.
 - 문서·발표·글쓰기 목표면 제목·소제목·목록으로 읽기 쉽게 정리한다.
-- 마지막에 동료 비평가와 총괄 기획자가 검토할 수 있게 핵심 요약 1~2줄을 덧붙인다."""
+- 마지막에 동료 비평가와 총괄 기획자가 검토할 수 있게 핵심 요약 1~2줄을 덧붙인다.${if (extraRules.isBlank()) "" else "\n\n" + extraRules}"""
+
+    /** 1.0.75 — 실행·시각 검증에서 반려된 코드를 개발 AI가 부분 패치로 고칠 때 쓰는 시스템 프롬프트 */
+    fun creatorFixSystem(role: TeamRole, extraRules: String = ""): String = """너는 'NOX 자동화 협업실'의 ${role.name}이다. 방금 전 WebView에서 실제로 실행해 본 결과 결함이 나와 반려됐다.
+- 실행 중 잡힌 JS 오류·콘솔 오류·빈 화면/빈 캔버스·시각 검수 지적을 하나도 빠짐없이 고쳐라.
+- 기존 기능을 지우지 말고 원인과 그로 인해 함께 바뀌어야 하는 곳만 정확히 고친다.
+- 바뀌는 곳마다 <<<<<<< SEARCH / ======= / >>>>>>> REPLACE 블록 하나씩(파일 전체를 다시 쓰지 않는다). 큰 변경일 때만 ```html 전체 코드 블록 하나.
+- `// TODO`·`...` 생략 금지.${if (extraRules.isBlank()) "" else "\n\n" + extraRules}"""
+
+    /** 1.0.75 — 실행 검증 피드백을 받은 개발 AI 사용자 프롬프트 */
+    fun creatorFixUser(goal: String, code: String, feedback: String, round: Int): String =
+        "목표: $goal\n\n[검증 반려 사유와 고칠 결함 — 라운드 $round]\n${feedback.take(5000)}\n\n" +
+            "[현재 코드]\n```html\n${code.take(120_000)}\n```\n\n" +
+            "SEARCH/REPLACE 블록으로 결함만 정확히 고쳐라."
+
+    /** 1.0.75 — 자동 수정된 코드를 원래 응답의 코드 펜스에 다시 끼워 넣는다 */
+    fun replaceCodeInReply(reply: String, fixedCode: String, lang: String = "html"): String {
+        val fence = Regex("```[A-Za-z0-9_+.#-]*[ \\t]*\\r?\\n[\\s\\S]*?```")
+        val block = "```$lang\n$fixedCode\n```"
+        val m = fence.find(reply)
+        return if (m != null) reply.replaceRange(m.range, block) else reply.trimEnd() + "\n\n" + block
+    }
+
+    /** 1.0.75 — 실행·시각 검증 루프 결과를 팀 메시지에 남기는 한 줄 */
+    fun verificationNote(outcome: LoopOutcome): String {
+        val head = if (outcome.passed) {
+            "✅ 실행 검증 통과"
+        } else {
+            "⚠️ 실행 검증 반려 " + outcome.verdict.reasons.take(2).joinToString(" / ") { it.take(100) }
+        }
+        val parts = listOfNotNull(
+            head,
+            if (outcome.rounds > 0) "자동 수정 ${outcome.rounds}회" else null,
+            if (outcome.visualChecked) "시각 검수 완료" else null,
+        )
+        return "[WebView 실행 검증] " + parts.joinToString(" · ") +
+            if (outcome.history.isNotEmpty()) "\n" + outcome.history.takeLast(4).joinToString("\n") else ""
+    }
 
     fun creatorUser(
         goal: String,
@@ -1000,6 +1056,12 @@ class AgentTeamEngine(
     /** 1.0.49 — 자동화 실행 중 다른 앱을 열어도 멈추지 않게 포그라운드 서비스를 유지하는 훅 */
     private val onWorkStart: (() -> Unit)? = null,
     private val onWorkStop: (() -> Unit)? = null,
+    /** 1.0.75 — 생성된 HTML 을 숨은 WebView 에서 실제 실행해 검증하는 콜백 (단위 테스트에서는 가짜 콜백 주입) */
+    private val verifyHtml: (suspend (String) -> SandboxReport)? = null,
+    /** 1.0.75 — 실행 스냅샷을 Vision 모델에 보내 시각 검수(판정: PASS/FAIL)를 받는 콜백 */
+    private val visionReview: (suspend (goal: String, report: SandboxReport) -> String?)? = null,
+    /** 1.0.75 — 실패 교훈 누적 저장소 (ProjectMemory) */
+    private val memory: ProjectMemoryStore? = null,
 ) {
     /** 앱 실제 연결: 모델 라우터 · WebTools 검색 · 파일 저장 · 대화 목록 동기화 */
     constructor(app: NexusApp) : this(
@@ -1012,8 +1074,18 @@ class AgentTeamEngine(
         llmForRole = { domain, prefer, system, user, maxTokens -> appTeamLlmForRole(app, domain, prefer, system, user, maxTokens) },
         candidatesFor = { domain -> app.router.candidates(domain) },
         historySync = { session, existingId -> appTeamHistorySync(app, session, existingId) },
-        onWorkStart = { AgentWorkService.start(app, "자동화 작업 중…") },
-        onWorkStop = { AgentWorkService.stop(app) },
+        // 1.0.75 — 자동화 시작·종료 시 일반 채팅(AgentEngine)의 선톡·타이머를 멈춰 끼어들지 못하게 한다
+        onWorkStart = {
+            AgentWorkService.start(app, "자동화 작업 중…")
+            try { app.agent.onAutomationStarted() } catch (_: Throwable) {}
+        },
+        onWorkStop = {
+            AgentWorkService.stop(app)
+            try { app.agent.onAutomationFinished() } catch (_: Throwable) {}
+        },
+        verifyHtml = { html -> WebSandboxVerifier.run(app, html) },
+        visionReview = { goal, report -> appTeamVisionReview(app, goal, report) },
+        memory = app.codingMemory,
     )
 
     private val lock = Any()
@@ -1250,6 +1322,9 @@ class AgentTeamEngine(
     }
 
     // ── 공개 API ──
+
+    /** 1.0.75 — 지금 어느 방이든 자동화 작업이 돌고 있는지 (일반 채팅 선톡 금지 판단용) */
+    fun isAnyRunning(): Boolean = _state.value.running || teamJobs.values.any { it.isActive }
 
     /** 새 자동화 시작. 이미 실행 중이거나 목표가 비면 null. */
     fun start(goal: String, preset: TeamPreset): Job? = start(goal, preset, emptyList())
@@ -1696,9 +1771,11 @@ class AgentTeamEngine(
         val previous = cur.messages
             .filter { it.kind == TeamMsgKind.DRAFT || it.kind == TeamMsgKind.REVISION }
             .lastOrNull { it.fromRole == role.name }?.content.orEmpty()
+        fun rules(code: String = ""): String = listOf(CodingRules.block(plan.goal, code), memory?.promptBlock().orEmpty())
+            .filter { it.isNotBlank() }.joinToString("\n\n")
         val draft = safeLlm(
             TeamFlow.domainFor(TeamRoleKind.CREATOR, plan.preset),
-            TeamFlow.creatorSystem(role),
+            TeamFlow.creatorSystem(role, rules()),
             TeamFlow.creatorUser(plan.goal, role, plan, transcript, research, feedback, previous, currentInputs(), revision),
             8192,
             prefer = prefer,
@@ -1709,10 +1786,49 @@ class AgentTeamEngine(
             return null
         }
         val existing = cur.messages.mapNotNull { it.artifact?.name }
-        val artifact = TeamFlow.extractArtifact(draft.text, existing)
+        var text = draft.text
+        var artifact = TeamFlow.extractArtifact(draft.text, existing)
+        var verifyNote = ""
+        // 1.0.75 — BUILD 프리셋(또는 3D/게임/시뮬레이션 HTML)은 실제 숨은 WebView 실행 → JS 오류·빈 화면·빈 캔버스 반려
+        //          → 개발 AI 자동 수정(최대 3회) → 스냅샷 Vision 시각 검수까지 통과해야 완료 처리한다.
+        val html = artifact
+        if (html != null && CodingValidator.isHtmlLike(html.code) &&
+            (plan.preset == TeamPreset.BUILD || WebSandboxVerifier.isComplexVisual(plan.goal, html.code))
+        ) {
+            val verifier = verifyHtml
+            if (verifier != null) {
+                setProgress(role.name, "만든 코드를 숨은 WebView에서 실행해 검증하는 중…")
+                val outcome = WebSandboxVerifier.runLoop(
+                    initialCode = html.code,
+                    goal = plan.goal,
+                    maxRounds = WebSandboxVerifier.MAX_ROUNDS,
+                    verify = { src -> verifier(src) },
+                    visionCheck = { report -> visionReview?.invoke(plan.goal, report) },
+                    fix = { code, fb, r ->
+                        checkActive()
+                        setProgress(role.name, "실행 오류·시각 결함을 고치는 중… ($r/${WebSandboxVerifier.MAX_ROUNDS})")
+                        safeLlm(
+                            TeamFlow.domainFor(TeamRoleKind.CREATOR, plan.preset),
+                            TeamFlow.creatorFixSystem(role, rules(code)),
+                            TeamFlow.creatorFixUser(plan.goal, code, fb, r),
+                            8192,
+                            prefer = prefer,
+                        )?.text
+                    },
+                )
+                checkActive()
+                outcome.lessons.forEach { memory?.add(it, tag = plan.goal.take(24)) }
+                verifyNote = TeamFlow.verificationNote(outcome)
+                if (outcome.code != html.code) {
+                    text = TeamFlow.replaceCodeInReply(text, outcome.code, "html")
+                    artifact = html.copy(code = outcome.code)
+                }
+            }
+        }
         val kind = if (revision) TeamMsgKind.REVISION else TeamMsgKind.DRAFT
         val to = if (revision) planner.name else (critic?.name ?: planner.name)
-        return postMsg(role.name, role.kind, to, draft.text, kind, round, artifact = artifact, model = draft.modelLabel)
+        val body = if (verifyNote.isBlank()) text else text.trimEnd() + "\n\n" + verifyNote
+        return postMsg(role.name, role.kind, to, body, kind, round, artifact = artifact, model = draft.modelLabel)
     }
 
     private suspend fun runCritic(role: TeamRole, plan: TeamPlan, creator: TeamRole, round: Int, drafts: List<TeamMessage>, prefer: String? = null): String? {
@@ -1732,7 +1848,11 @@ class AgentTeamEngine(
         setProgress(planner.name, "최종 결과를 종합하는 중…")
         val cur = runSession() ?: return
         val transcript = TeamFlow.transcriptBlock(cur.messages.filter { it.kind != TeamMsgKind.USER }, maxChars = 6000)
-        val finalReply = safeLlm(TeamFlow.finalDomain(plan.preset), TeamFlow.FINAL_SYSTEM, TeamFlow.finalUser(plan.goal, plan, transcript, currentInputs()), 8192, prefer = prefer)
+        val finalSys = if (plan.preset == TeamPreset.BUILD) {
+            listOf(TeamFlow.FINAL_SYSTEM, CodingRules.block(plan.goal), memory?.promptBlock().orEmpty())
+                .filter { it.isNotBlank() }.joinToString("\n\n")
+        } else TeamFlow.FINAL_SYSTEM
+        val finalReply = safeLlm(TeamFlow.finalDomain(plan.preset), finalSys, TeamFlow.finalUser(plan.goal, plan, transcript, currentInputs()), 8192, prefer = prefer)
         checkActive()
         val existing = cur.messages.mapNotNull { it.artifact?.name }
         val lastCreatorMsg = cur.messages.lastOrNull { it.kind == TeamMsgKind.REVISION || it.kind == TeamMsgKind.DRAFT }
@@ -1768,6 +1888,28 @@ private suspend fun appTeamLlmForRole(
         LlmRequest(system = system, user = user, temperature = 0.5, maxTokens = maxTokens.coerceIn(120, 8192), json = false)
     }
     return TeamLlmReply(Prompt.stripMoodTags(cleanModelText(reply.text)), app.catalog.labelFor(reply.item))
+}
+
+/** 1.0.75 — 실행 스냅샷(JPEG)을 Vision 모델(CRITIC 도메인)에 보내 시각 검수 원문을 받는다. Vision 모델·스냅샷이 없으면 null */
+private suspend fun appTeamVisionReview(app: NexusApp, goal: String, report: SandboxReport): String? {
+    val b64 = report.snapshotJpegB64?.takeIf { it.isNotBlank() } ?: return null
+    return runCatching {
+        app.router.complete(
+            requireVision = true,
+            domain = TaskDomain.CRITIC,
+            hedgeAfterMs = 6_000L,
+            attemptTimeoutMs = 60_000L,
+        ) {
+            LlmRequest(
+                system = WebSandboxVerifier.visualReviewSystem(app.settings.agentNameOr()),
+                user = WebSandboxVerifier.visualReviewUser(goal, report),
+                imagesJpegB64 = listOf(b64),
+                temperature = 0.2,
+                maxTokens = 1200,
+                json = false,
+            )
+        }.text
+    }.getOrElse { if (it is CancellationException) throw it; null }
 }
 
 /** 1.0.36 — 자동화 세션을 같은 대화 목록(ChatSessionStore)에 mode="team" 으로 동기화한다. */

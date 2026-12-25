@@ -419,8 +419,8 @@ class Version142Test {
         assertTrue(coding.contains("CapabilityPlan.from(app.settings)"))
         assertTrue(coding.contains("CapabilityCombo.needsEvidence(capPlan, \"coding\")"))
         assertTrue(coding.contains("CapabilityCombo.extraSystem(capPlan, \"coding\") + brief.userBlock()"))
-        assertTrue(coding.contains("Prompt.codingPlanSystem(app.settings.agentNameOr()) + comboExtra + gemBlock()"))
-        assertTrue(coding.contains("Prompt.codingCodeSystem(app.settings.agentNameOr()) + comboExtra + gemBlock()"))
+        assertTrue(coding.contains("Prompt.codingPlanSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock()"))
+        assertTrue(coding.contains("Prompt.codingCodeSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock()"))
 
         // 라우팅: 코딩이 글쓰기·검색보다 먼저(조합 시) · 기존 검증 문구도 유지
         val start = e.substring(e.indexOf("private fun start(goal: String"), e.indexOf("// ─────────── 순수 대화 경로"))

@@ -276,11 +276,15 @@ internal fun openSessionFromList(app: NexusApp, s: ChatSession, go: (Screen) -> 
             app.videoChat.openSession(s); go(Screen.VIDEO)
         }
         ChatSession.MODE_TEAM -> {
-            if (!app.agent.switchSession(s.id)) return false
-            // 1.0.48 — chatId 매칭이 실패(구버전 세션 등)해도 제목·updatedAt 폴백으로 정확한 자동화 방을 연다
-            val target = com.nexus.agent.agent.TeamFlow.matchChatSession(app.team.sessions.value, s.id, s.title, s.updatedAt)
-            if (target != null) target.let { app.team.openSession(it.id) } else app.team.newSession()
-            go(Screen.AUTOMATION)
+            // 1.0.75 — 자동화 대화방은 AgentTeamEngine 소유다. 일반 채팅 에이전트(AgentEngine)를 이 방으로 전환하지 않는다.
+            //          (전환하면 자동화가 끝난 뒤 홈 채팅이 그 방을 물려받아 일반 채팅 AI 가 튀어나온다)
+            if (!com.nexus.agent.agent.AutomationChatGuard.canAgentUseRoom(s.mode)) {
+                val target = com.nexus.agent.agent.TeamFlow.matchChatSession(app.team.sessions.value, s.id, s.title, s.updatedAt)
+                if (target != null) target.let { app.team.openSession(it.id) } else app.team.newSession()
+                go(Screen.AUTOMATION)
+                return true
+            }
+            return false
         }
         else -> {
             if (!app.agent.switchSession(s.id)) return false

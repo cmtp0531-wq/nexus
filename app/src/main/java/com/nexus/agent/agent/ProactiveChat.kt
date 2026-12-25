@@ -76,6 +76,30 @@ object ProactiveChat {
 
     /** 1.0.61 — 선톡 프롬프트에 넣는 대화 맥락 최대 길이 (최근 8턴이 잘리지 않게 넉넉히) */
     const val CONTEXT_MAX_CHARS = 6000
+    /** 1.0.75 — 혼잣말 한 말풍선 최대 글자 수 / 최대 말풍선 수 / 한 말풍선 1문장 길이 상한 */
+    const val BUBBLE_MAX_CHARS = 60
+    const val MAX_BUBBLES = 3
+    const val BUBBLE_TARGET_CHARS = 40
+
+    /**
+     * 1.0.75 — 혼잣말 응답을 짧은 말풍선 여러 개로 다듬는다 (순수).
+     *  - <bubble> 태그·구분선·짧은 줄나눔으로 말풍선을 나눈다.
+     *  - 문장이 길면 문장 끝(. ? ! ~ …)에서 최대 [MAX_BUBBLES]개로 끊고, 한 말풍선은 [BUBBLE_MAX_CHARS]자로 제한한다.
+     *  - 훈계조 장문 1문단으로 나오지 않게 하는 마지막 안전장치.
+     */
+    fun clampBubbles(text: String): List<String> {
+        val cleaned = Prompt.stripMoodTags(text).trim()
+        if (cleaned.isEmpty()) return emptyList()
+        var parts = Prompt.splitBubbles(cleaned).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size == 1 && parts[0].length > BUBBLE_MAX_CHARS) {
+            val split = Regex("[^.!?~…。？！]+[.!?~…。？！]*").findAll(parts[0])
+                .map { it.value.trim() }.filter { it.isNotEmpty() }.toList()
+            if (split.size >= 2) parts = split
+        }
+        return parts.take(MAX_BUBBLES)
+            .map { if (it.length > BUBBLE_MAX_CHARS) it.take(BUBBLE_MAX_CHARS - 1).trimEnd() + "…" else it }
+            .filter { it.isNotEmpty() }
+    }
 
     fun system(agentName: String): String {
         val name = agentName.trim().ifEmpty { "NOX" }
@@ -86,7 +110,9 @@ object ProactiveChat {
             "- 대화가 이미 자연스럽게 마무리됐거나 눈치 없는 과거 얘기밖에 떠오르지 않거나, 굳이 지금 말을 걸 내용이 없으면 다른 말 대신 반드시 SKIP 이라고만 답한다.\n" +
             "- 재촉하지 마라. '뭘 기다리는 거야?', '빨리 말해라'처럼 다그치는 말·시비조·질문 공세·반복·설교는 절대 금지. 부담 없이 떠오른 잡담·응원·가벼운 궁금증 정도로 짧게.\n" +
             "- 이미 한 말을 반복하지 말고 새로운 각도로 한마디. 질문이 필요하면 아주 짧게 하나만.\n" +
-            "- `[이전 대화 흐름]`·컨텍스트·세션 같은 내부 라벨은 말에 꺼내지 말고, 기억을 놓쳤다고 '다 너 때문'·'네가 안 알려줘서' 같은 핑계도 절대 하지 마라."
+            "- `[이전 대화 흐름]`·컨텍스트·세션 같은 내부 라벨은 말에 꺼내지 말고, 기억을 놓쳤다고 '다 너 때문'·'네가 안 알려줘서' 같은 핑계도 절대 하지 마라.\n" +
+            Prompt.PROACTIVE_NO_ROLEPLAY_GUIDE + "\n" +
+            Prompt.PROACTIVE_SHORT_BUBBLE_GUIDE
     }
 
     /**
@@ -104,6 +130,8 @@ object ProactiveChat {
             "지금 사용자가 조용하다. 위 흐름을 이어 가볍게 한마디 걸어라.\n" +
             "- 먼저 마지막 2~3턴의 최신 상태를 확인하라. 사용자가 이미 끝냈다·보고 왔다·다 했다고 한 일은 완료된 과거다 — 절대 아직 진행 중인 것처럼 되묻지 마라.\n" +
             "- 대화가 자연스럽게 마무리됐거나 할 말이 애매하면 과거 얘기를 꺼내지 말고 반드시 SKIP 이라고만 답하라.\n" +
-            "- 각 줄의 [18:35 · 4시간 전] 표기는 시간 순서를 파악하는 데만 쓰고, 답변에 그대로 인용·복사하지 마라."
+            "- 각 줄의 [18:35 · 4시간 전] 표기는 시간 순서를 파악하는 데만 쓰고, 답변에 그대로 인용·복사하지 마라.\n" +
+            Prompt.PROACTIVE_NO_ROLEPLAY_GUIDE + "\n" +
+            Prompt.PROACTIVE_SHORT_BUBBLE_GUIDE
     }
 }

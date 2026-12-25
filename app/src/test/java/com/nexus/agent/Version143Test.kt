@@ -299,7 +299,7 @@ class Version143Test {
         assertTrue(e.contains("private fun isQuickCandidate(goal: String, attachments: List<ChatAttachment>): Boolean"))
         assertTrue(e.contains("Prompt.isQuickChat(goal, extraAbilities = extra, priorTurnCount = prior.size, lastAssistantReply = lastReply)"))
         assertTrue(e.contains("private fun quickChatSystem(): String"))
-        assertTrue(e.contains("val quick = (isQuickCandidate(goal, attachments) || voiceFast) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline"))
+        assertTrue(e.contains("val quick = activeGem() == null && (isQuickCandidate(goal, attachments) || voiceFast) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline"))
         assertTrue(e.contains("val chatDomain = if (quick) TaskDomain.FAST else TaskDomain.GENERAL"))
         assertTrue(e.contains("hedgeAfterMs = when { offline -> -1L; voice -> VOICE_FAST_HEDGE_MS; quick -> QUICK_HEDGE_MS; else -> 6_000L }"))
         assertTrue(e.contains("else if (quick) QUICK_MAX_TOKENS else params.maxTokens"))
