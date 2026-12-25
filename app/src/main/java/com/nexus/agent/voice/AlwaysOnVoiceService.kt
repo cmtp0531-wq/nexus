@@ -31,6 +31,7 @@ import com.nexus.agent.data.CrashLog
 import com.nexus.agent.data.Settings
 import com.nexus.agent.ui.FloatingVoiceActivity
 import com.nexus.agent.ui.MainActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -163,6 +164,8 @@ object WakeGate {
     const val FAST_SPEAKER_THRESHOLD = 0.68f
     /** 1.0.71 — 폴백 빠른 깨우기에 필요한 최소 유효 유성음 프레임 수 (단발성 충격음·잡음 차단) */
     const val FAST_WAKE_MIN_FRAMES = 6
+    /** 1.0.72 — 상시 녹음기에서 연속으로 이만큼 실패하면(드라이버 먹통 등) 녹음기를 놓고 다시 연다 */
+    const val MAX_DEAD_READS = 10
 
     fun ringSamples(sampleRate: Int = SAMPLE_RATE, ringMs: Long = RING_BUFFER_MS): Int =
         (sampleRate * ringMs / 1000L).toInt().coerceAtLeast(1600)
@@ -276,7 +279,8 @@ class AlwaysOnVoiceService : Service() {
         }
         // 1.0.71 — 플로팅 버튼만 켠 모드(마이크 OFF)에서는 CPU 를 붙잡지 않는다. 상시 마이크 감시 때만 부분 wake lock
         if (settings.alwaysOnVoice) acquirePartialWakeLock()
-        if (loopJob?.isActive != true) loopJob = scope.launch { runLoop() }
+        // 1.0.72 — 상시 마이크 루프는 예외가 나도 스스로 다시 이어 달린다 (통화·오류 뒤에도 계속 켜 둔다)
+        startWakeLoop()
         // 1.0.56 — 앱을 꺼도(최근 앱 목록에서 스와이프) 상시 대기가 살아 있게 START_STICKY
         return START_STICKY
     }
@@ -331,6 +335,32 @@ class AlwaysOnVoiceService : Service() {
     private fun releasePartialWakeLock() {
         runCatching { partialWakeLock?.let { if (it.isHeld) it.release() } }
         partialWakeLock = null
+    }
+
+    /**
+     * 1.0.72 — 상시 마이크 감시 루프를 켜고, 실행 중에 예기치 않은 예외·종료가 나도 다시 이어 붙인다.
+     *  - 상시 대기(`alwaysOnVoice`)나 플로팅 버튼 모드가 살아 있는 한 루프를 끝내지 않는다.
+     *  - [runLoop] 가 정상 종료하는 유일한 경우는 설정이 꺼졌을 때(`requestStopIfOff`)이므로 그때만 빠진다.
+     */
+    private fun startWakeLoop() {
+        if (loopJob?.isActive == true) return
+        loopJob = scope.launch {
+            while (currentCoroutineContext().isActive) {
+                try {
+                    runLoop()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    runCatching { CrashLog.write(filesDir, CrashLog.format("voiceLoop", t)) }
+                }
+                // 여기까지 왔거나 예외로 끊겼다면, 서비스 유지 조건과 마이크 권한을 다시 보고 계속 켜 둔다
+                val s = runCatching { (application as NexusApp).settings }.getOrNull() ?: break
+                if (!ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton)) break
+                if (s.alwaysOnVoice && !micGranted(this@AlwaysOnVoiceService)) break
+                releaseRecorder()
+                delay(WAKE_LOOP_RESTART_DELAY_MS)
+            }
+        }
     }
 
     /** 1.0.56 — 잠금화면·화면 꺼짐 상태에서 호출어가 감지되면 잠깐(5초) 화면을 밝힌다 */
@@ -391,6 +421,8 @@ class AlwaysOnVoiceService : Service() {
         var lastRecorder: AudioRecord? = null
         // 1.0.71 — 조용한 200ms 샘플들의 주변 소음 지수이동평균 (자동 dB 감도)
         var noiseFloorDb: Double? = null
+        // 1.0.72 — 마이크가 응답하지 않는 연속 실패 횟수 (이만큼 쌓이면 녹음기를 놓고 다시 연다)
+        var deadReads = 0
         while (currentCoroutineContext().isActive) {
             val settings = app.settings
             // 1.0.71 — 상시 마이크가 꺼져 있어도 플로팅 호출 버튼만 켜져 있으면 서비스는 유지한다
@@ -437,9 +469,17 @@ class AlwaysOnVoiceService : Service() {
             val poll = ShortArray(pollLen)
             val n = runCatching { rec.read(poll, 0, pollLen) }.getOrDefault(0)
             if (n <= 0) {
+                deadReads++
+                // 1.0.72 — 통화·음성인식이 마이크를 쓴 직후 드라이버가 먹통이면 read 가 계속 0/음수를 돌려준다.
+                //          오래된 녹음기를 붙잡고 영원히 돌지 않고 놓아서 다음 바퀴에 새로 연다.
+                if (deadReads >= WakeGate.MAX_DEAD_READS) {
+                    releaseRecorder()
+                    deadReads = 0
+                }
                 delay(200L)
                 continue
             }
+            deadReads = 0
             ring.write(poll, 0, n)
             val db = WakeGate.dbOf(poll, 0, n)
             // 1.0.71 — 자동 dB 감도: 주변 소음(조용한 샘플 EMA) + 8dB 기준 (38~62dB), 끄면 고정 설정값
@@ -851,6 +891,9 @@ class AlwaysOnVoiceService : Service() {
         }
         if (!app.settings.alwaysOnVoice) releasePartialWakeLock()
         if (wasActive) refreshNotification()
+        // 1.0.72 — 통화가 끝나면 상시 마이크 감시 루프가 반드시 다시 돌아가게 한다
+        //          (플로팅 버튼 모드에서만 마이크를 열지 않고, 상시 대기면 즉시 다시 연다)
+        if (app.settings.alwaysOnVoice || app.settings.floatingCallButton) startWakeLoop()
     }
 
     private sealed class ListenOutcome {
@@ -1233,6 +1276,8 @@ class AlwaysOnVoiceService : Service() {
         const val WAKE_NOTIF_ID = 41056
         const val WAKE_FALLBACK_DELAY_MS = 1_500L
         const val SCREEN_WAKE_MS = 5_000L
+        /** 1.0.72 — 감시 루프가 예외·종료로 끊겼을 때 다시 이어 붙이기 전 짧은 숨 고르기 */
+        const val WAKE_LOOP_RESTART_DELAY_MS = 600L
 
         /** 1.0.71 — 서비스 내부 연속 음성통화가 진행 중인지 (MainActivity 가 listenRequests 를 무시하는 데 쓴다) */
         fun isContinuousCallActive(): Boolean = runningInstance?.callActive == true

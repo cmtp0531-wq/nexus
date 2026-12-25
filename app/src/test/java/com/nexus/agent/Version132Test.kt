@@ -557,7 +557,8 @@ class Version132Test {
         assertTrue(speaker.contains("FishTuning.effectiveModel(s.fishModel)"))
         assertTrue(speaker.contains("val useFish = !offline && s.ttsEngine == \"fish\" && !fishKey.isNullOrBlank()"))
         assertTrue(speaker.contains("VoiceTuning.supportsAudioTags(\"fish\", fishModel)"))
-        assertTrue(speaker.contains("speakFish(chunks, fishKey, s.fishVoiceId, fishModel, onDone)"))
+        // 1.0.72 — 클라우드 TTS 는 첫 조각 고속 분할(cloudChunks)을 넘긴다
+        assertTrue(speaker.contains("speakFish(cloudChunks, fishKey, s.fishVoiceId, fishModel, onDone)"))
         assertTrue(speaker.contains("FishTuning.TTS_URL"))
         assertTrue(speaker.contains("FishTuning.ttsHeaders(key, model)"))
         assertTrue(speaker.contains("FishTuning.requestBody(text, voiceId)"))

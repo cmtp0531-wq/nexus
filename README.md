@@ -7,6 +7,21 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.72 — 클라우드 TTS 첫 소리 지연(TTFA) 대폭 단축 · “할 거면 계속 마이크 켜 놔” 상시 마이크 자기회복 루프
+
+- **요구 (사용자)**: **"아니 근데 말하는 api 그거 너무 느린데;"**, **"그리고 할거면 계속 마이크 켜놔."**
+- **원인 (TTS)**: 1.0.49부터 `Speaker.say()` 가 `VoiceTuning.splitForTts(t)` 로 1,500자 이하 답변을 **단 1청크로 묶어** ElevenLabs · Fish Audio · Typecast 에 보내고, 응답 오디오 전체(`r.body?.bytes()`)가 다 내려올 때까지 기다렸다가 재생했다 — 몇 백 자만 돼도 수초~십수초가 지연됐다.
+- **수리 ① 첫 25~45자 조각을 먼저 떼어 병렬 합성 (`voice/Speaker.kt` `VoiceTuning.splitCloudFast` · `say()` · `speakCloudPipeline`)**
+  - `VoiceTuning.splitCloudFast(text, maxChars = 1500, followupMax = 350)`: 45자(`FIRST_FAST_MAX_CHARS`) 이하 답변은 기존 `splitForTts` 결과(1청크) 그대로, **45자 초과 답변은 `splitSentences(t, maxLen = followupMax, merge = true)` → `splitFirstFast(sentences)`** 로 맨 첫 조각만 25~45자 안팎(문장 끝·쉼표·어절 경계, v3 `[laughs]` 같은 오디오 태그는 반토막 나지 않게 태그 경계)으로 먼저 떼어 낸다. 나머지는 220~350자 묶음으로 유지되고 내용(단어)은 하나도 사라지지 않는다.
+  - `say()` 는 기존 `val chunks = VoiceTuning.splitForTts(t)` 를 그대로 두고(기기 TTS·오프라인 폴백용) 클라우드 엔진에만 `cloudChunks = VoiceTuning.splitCloudFast(t)` 를 넘긴다 — `speakEleven(cloudChunks, …)` · `speakFish(cloudChunks, …)` · `speakTypecast(cloudChunks, …)`. `splitForTts` 함수 자체와 1,500자 이하 1청크 계약은 1.0.49 호환으로 유지.
+  - `speakCloudPipeline` 은 **`start(0)` 직후 0번 `await()` 를 기다리지 않고 `if (chunks.size > 1) start(1)` 로 두 번째 조각까지 즉시 `async(Dispatchers.IO)` 병렬 출발**시킨다. 이후 조각은 기존대로 `PREFETCH_AHEAD = 2` 로 미리 받아 첫 조각이 끝나자마자 0ms 간격으로 이어 읽는다.
+  - `AgentEngine.streamReply` 스트리밍 중 중간 발화는 확인 결과 `tts_script` 숨은 대본 누출·중복 발화 위험이 커(기존 테스트도 `streamReply` 안 `speaker.say` 금지) 적용하지 않았고, 응답 완료 즉시 `finishChat` → `say()` 로 넘기는 기존 경로에 첫 조각 고속 분할·병렬 프리패치를 적용해 첫 글자~첫 음성 지연을 줄였다.
+- **수리 ② 상시 마이크 자기회복 루프 (`voice/AlwaysOnVoiceService.kt`)**
+  - `startWakeLoop()` 신설: `runLoop()` 을 `try/catch(CancellationException 은 재전파, 그 외 `Throwable` 은 `CrashLog` `voiceLoop` 로 기록)` 로 감싸고, 설정이 살아 있으면(`ContinuousVoiceFlow.shouldKeepService(alwaysOnVoice, floatingCallButton)` · 마이크 권한 유지) `releaseRecorder()` 후 `WAKE_LOOP_RESTART_DELAY_MS = 600L` 뒤 **감시 루프를 다시 이어 붙인다**. `onStartCommand` 도 이 함수로 루프를 켠다.
+  - `finishCallOnMain()`(호출어 통화 종료 "응, 끊을게" · "필요하면 다시 불러" · 닫기 버튼 · 오류 finally) 뒤 `startWakeLoop()` 로 상시 마이크 감시를 즉시 재가동한다. `alwaysOnVoice = true` 면 `releasePartialWakeLock()` 을 하지 않아 화면이 꺼져도 계속 감시하고, 플로팅 버튼 모드에서만 마이크를 열지 않는다.
+  - 통화·음성인식이 마이크를 쓴 뒤 드라이버가 먹통이면 `AudioRecord.read` 가 계속 0/음수를 돌려주므로, 연속 실패 `WakeGate.MAX_DEAD_READS = 10`(약 2초)에 도달하면 `releaseRecorder()` 로 녹음기를 놓아 다음 바퀴에 `ensureRecorder()` 가 새로 연다. 성공하면 실패 횟수를 0 으로 되돌린다.
+- **테스트**: `Version172Test.kt` 추가 — `splitCloudFast`(45자 이하 1청크 · 문장 경계 첫 25~45자 조각 · 220~350자 묶음 · 1,500자 이하 보장 · 오디오 태그 경계 · 내용 보존 · `splitForTts` 계약 유지), `Speaker.say()` 가 클라우드 엔진에만 `cloudChunks` 를 넘기고 폴백은 `chunks` 인지 · `speakCloudPipeline` 이 `start(0)` 직후 0번 await 전에 `start(1)` 을 출발시키는지 · `PREFETCH_AHEAD = 2` 유지, `AlwaysOnVoiceService.startWakeLoop()` 의 예외 자기회복 · `finishCallOnMain()` 재가동 · wake lock 유지 · `MAX_DEAD_READS = 10` 녹음기 재오픈, 버전 72 / 1.0.72 검증. 기존 버전 단언 테스트(Version148~171)는 72 / 1.0.72 로 갱신하고, 클라우드 엔진 인자 이름을 고정하던 Version132(`speakFish`) · Version137(`speakEleven`·`speakFish`) 단언을 `cloudChunks` 로 갱신했다.
+
 ## NOX 1.0.71 — 화면 밖·잠금화면 플로팅 연속 음성통화(Gemini Live 식) · 자동 dB 감도 · 플로팅 호출 버튼 · 소리만으로 깨우던 오작동 수리
 
 - **요구 (사용자)**: **"아 그리고 헤이 녹스 부르면 그 화면 밖에서 하는거임. 플로팅 아이콘만 뜨고 명령어 말하면 왜? 부터 하고 사용자 말 계속 듣고 답하는 음성통화를 걍 다른곳에서 그리고 탭이나 핸드폰이 잠겨있어도 가능하게해줘"**, **"그리고 음성을 인식하면 뭘말했는지 밑에 자막표시하고"**, **"제미나이 화면 끄고(잠기고) 대화 할수있는 모드랑 비슷하게 만들면될듯"**, **"작은 목소리에도 반응하게 자동 dB 감도 + 원할 땐 마이크 끄고 플로팅 버튼 한 번 눌러 바로 부르는 모드"**.

@@ -209,6 +209,29 @@ object VoiceTuning {
         return out
     }
 
+    /**
+     * 1.0.72 — 클라우드 TTS 첫 소리 지연(TTFA) 대폭 단축 분할 (순수 Kotlin · 단위 테스트 대상).
+     *  - [FIRST_FAST_MAX_CHARS](45자) 이하의 짧은 답변은 기존 [splitForTts] 결과(1청크) 그대로 보낸다.
+     *  - 45자 초과 답변은 문장 경계로 나눈 뒤([splitSentences], [followupMax] 안에서 merge) 맨 첫 조각만
+     *    [splitFirstFast] 로 25~45자 안팎까지 떼어 내어 첫 요청을 즉시 보낼 수 있게 한다.
+     *  - 나머지 조각은 220~350자 단위로 묶여 뒤에서 병렬 프리패치된다. 내용(단어)은 하나도 사라지지 않는다.
+     *  - 1,500자 초대형 답변도 첫 조각은 짧게 떼고 나머지만 [maxChars] 이하로 안전하게 나눈다.
+     */
+    fun splitCloudFast(
+        text: String,
+        maxChars: Int = TTS_SINGLE_MAX_CHARS,
+        followupMax: Int = FOLLOWUP_MAX_CHARS,
+    ): List<String> {
+        val t = text.trim()
+        if (t.isEmpty()) return emptyList()
+        if (t.length <= FIRST_FAST_MAX_CHARS) return splitForTts(t, maxChars)
+        val sentences = splitSentences(t, maxLen = followupMax, merge = true).ifEmpty { listOf(t) }
+        val fast = splitFirstFast(sentences)
+            .filter { it.isNotBlank() }
+            .flatMap { c -> if (c.length > maxChars) splitForTts(c, maxChars) else listOf(c) }
+        return fast.ifEmpty { splitForTts(t, maxChars) }
+    }
+
     /** [cut] 이 `[laughs]` 같은 오디오 태그 내부면 태그 경계로 옮긴다 (태그가 반토막 나지 않게) */
     private fun adjustCutForAudioTag(text: String, cut0: Int, max: Int): Int {
         var cut = cut0
@@ -1088,13 +1111,17 @@ class Speaker(private val app: NexusApp) {
         // 1.0.49 — 통째로 1회 읽기: 1,500자 이하 답변은 분할 없이 단 1청크(1회 TTS 요청)로 보낸다.
         //          토큰·크레딧 낭비와 중간 내용 누락을 막고, 1,500자 초과 초대형 답변만 문장 경계로 나눈다.
         val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }
+        // 1.0.72 — 첫 소리 지연(TTFA) 대폭 단축: 클라우드 TTS 는 45자 초과 답변의 맨 첫 조각을 25~45자로
+        //          먼저 떼어 내어(문장 분할 → splitFirstFast) 첫 조각·두 번째 조각을 병렬 합성해 바로 재생한다.
+        //          기기 TTS 폴백은 기존 chunks(1청크) 그대로 쓴다.
+        val cloudChunks = VoiceTuning.splitCloudFast(t).ifEmpty { chunks }
         when {
             useEleven -> {
-                speakEleven(chunks, key!!, s.elevenVoiceId, model, onDone)
+                speakEleven(cloudChunks, key!!, s.elevenVoiceId, model, onDone)
             }
             s.ttsEngine == "fish" -> {
                 if (!offline && !fishKey.isNullOrBlank()) {
-                    speakFish(chunks, fishKey, s.fishVoiceId, fishModel, onDone)
+                    speakFish(cloudChunks, fishKey, s.fishVoiceId, fishModel, onDone)
                 } else {
                     if (offline) _lastError.value = "인터넷이 없어 오프라인 음성으로 읽어요"
                     else _lastError.value = "Fish Audio API 키가 설정되지 않아 기기 음성으로 읽어요"
@@ -1104,7 +1131,7 @@ class Speaker(private val app: NexusApp) {
             s.ttsEngine == "typecast" -> {
                 val tKey = app.secure.get(TypecastTuning.KEY_NAME)
                 if (!offline && !tKey.isNullOrBlank() && s.typecastVoiceId.isNotBlank()) {
-                    speakTypecast(chunks, tKey, onDone)
+                    speakTypecast(cloudChunks, tKey, onDone)
                 } else {
                     if (offline) _lastError.value = "인터넷이 없어 오프라인 음성으로 읽어요"
                     else _lastError.value = "Typecast API 키 또는 목소리가 설정되지 않아 기기 음성으로 읽어요"
@@ -1316,6 +1343,8 @@ class Speaker(private val app: NexusApp) {
                         pending[i] = async(Dispatchers.IO) { fetch(text) }
                     }
                     start(0)
+                    // 1.0.72 — 0번 await 를 기다리지 않고 두 번째 조각도 즉시 병렬 합성 출발 (첫 조각→두 번째 조각 0ms 연결)
+                    if (chunks.size > 1) start(1)
                     var played = 0
                     var lastPlayed = -1
                     var completedChars = 0

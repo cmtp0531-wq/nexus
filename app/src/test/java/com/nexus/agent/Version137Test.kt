@@ -410,8 +410,9 @@ class Version137Test {
         assertTrue(sp.contains("fun splitFirstFast(chunks: List<String>): List<String>"))
         assertTrue(sp.contains("val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }"))
         assertFalse(sp.contains("val fastChunks = VoiceTuning.splitFirstFast(chunks)"))
-        assertTrue(sp.contains("speakEleven(chunks,"))
-        assertTrue(sp.contains("speakFish(chunks, fishKey, s.fishVoiceId, fishModel, onDone)"))
+        // 1.0.72 — 클라우드 TTS 는 첫 조각을 25~45자로 먼저 떼어 낸 cloudChunks(splitCloudFast)를 넘긴다
+        assertTrue(sp.contains("speakEleven(cloudChunks,"))
+        assertTrue(sp.contains("speakFish(cloudChunks, fishKey, s.fishVoiceId, fishModel, onDone)"))
         assertTrue(sp.contains("private fun speakFish(chunksIn: List<String>"))
         assertTrue(sp.contains("private fun speakTypecast(chunksIn: List<String>"))
         assertEquals(0, Regex("val chunks = VoiceTuning.splitFirstFast\\(chunksIn\\)").findAll(sp).count())
