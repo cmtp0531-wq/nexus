@@ -16,6 +16,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -671,6 +673,17 @@ fun NexusRoot(activity: MainActivity) {
                     Box(Modifier.fillMaxHeight().graphicsLayer { translationX = -sidebarWidth.toPx() * (1f - open.coerceIn(0f, 1f)) }) { sidebar() }
                 }
             }
+        }
+        // 1.0.73 — 전체 화면 라이브 통화(카메라 포함)는 사이드바까지 덮는 루트 최상단에 그린다.
+        //          콘텐츠 영역(HomeScreen) 안에 그리면 태블릿 가로 화면에서 왼쪽 사이드바가 옆에 남아 빈공간처럼 보였고,
+        //          카메라 프리뷰도 전체 화면을 꽉 채우지 못했다.
+        val callUiActive by activity.callActive
+        AnimatedVisibility(
+            visible = callUiActive,
+            enter = fadeIn(tween(180, easing = NexusMotion.EaseOut)) + slideInVertically(NexusMotion.easeOut(260)) { it / 8 },
+            exit = fadeOut(tween(140, easing = NexusMotion.EaseOut)) + slideOutVertically(NexusMotion.easeOut(200)) { it / 8 },
+        ) {
+            LiveCallScreen(activity, onClose = { activity.endVoiceCall() })
         }
         // 1.0.34 — 클로드 스타일 전체화면 아티팩트 뷰어 (어느 화면 위에도 바로 덮는다 — 화면 이동 없음)
         ArtifactSheet.request?.let { req ->

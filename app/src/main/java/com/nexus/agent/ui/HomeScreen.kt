@@ -328,7 +328,6 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val account by app.sync.account.collectAsState()
     val loggedIn = account != null
     val listening by activity.listening
-    val callActive by activity.callActive
     val settingsVer by app.settings.version.collectAsState()
     val keysVer by app.secure.version.collectAsState()
     // 1.0.42 — 라우팅 후보 계산(디스크·ConnectivityManager·정렬)을 IO 로 빼고, 새 계산이 끝날 때까지 이전 값을 유지해 깜빡임을 막는다
@@ -583,14 +582,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
             }
         }
 
-        // ── 전체 화면 라이브 음성 통화 (음성 통화 중에만 얼굴 캐릭터가 보인다) ──
-        AnimatedVisibility(
-            visible = callActive,
-            enter = fadeIn(tween(220, easing = NexusMotion.EaseOut)) + slideInVertically(NexusMotion.easeOut(320)) { it / 6 },
-            exit = fadeOut(tween(180, easing = NexusMotion.EaseOut)) + slideOutVertically(NexusMotion.easeOut(260)) { it / 6 },
-        ) {
-            LiveCallScreen(activity, onClose = { activity.endVoiceCall() })
-        }
+        // ── 전체 화면 라이브 음성 통화는 1.0.73부터 [NexusRoot] 가 사이드바까지 덮는 루트 최상단에 그린다 ──
     }
 }
 

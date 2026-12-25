@@ -215,7 +215,7 @@ class Version144Test {
 
         val e = engineSrc()
         // 일반 6초 · 빠른 대화 2.5초 · 오프라인 헤지 없음(-1)
-        assertTrue(e.contains("hedgeAfterMs = when { offline -> -1L; quick -> QUICK_HEDGE_MS; else -> 6_000L }"))
+        assertTrue(e.contains("hedgeAfterMs = when { offline -> -1L; voice -> VOICE_FAST_HEDGE_MS; quick -> QUICK_HEDGE_MS; else -> 6_000L }"))
         // 학습·글쓰기·검색·코딩·깊게 생각하기 모두 6초 이하
         val hedges = Regex("hedgeAfterMs = ([^,\\n]+)").findAll(e).map { it.groupValues[1].trim() }.toList()
         assertTrue(hedges.isNotEmpty())

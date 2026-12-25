@@ -13,6 +13,7 @@ import android.speech.tts.UtteranceProgressListener
 import com.nexus.agent.NexusApp
 import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.ai.await
+import com.nexus.agent.ui.LatexMath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -446,7 +447,8 @@ object VoiceTuning {
      * `[tts_script]`·`[/tts_script]` 태그 토큰은 닫히지 않은 열림 태그까지 모두 지운다.
      */
     private fun stripSpeechNoise(input: String, urlReplacement: String): String {
-        var s = input
+        // 1.0.73 — LaTeX 수식($...$ · $$...$$ · \(...\) · \[...\])은 말로 자연스럽게 읽도록 먼저 한국어 구어로 바꾼다
+        var s = LatexMath.replaceMath(input, speech = true)
         s = TTS_SCRIPT_OPEN.replace(s, " ")
         s = TTS_SCRIPT_CLOSE.replace(s, " ")
         s = TTS_LABEL_LINE.replace(s, " ")
@@ -689,6 +691,41 @@ object VoiceTuning {
         s = kept.joinToString(" ")
         s = s.replace(Regex("[{|}]+"), " ")
         return s.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * 통화 스트림 원문 → 말할 텍스트 (순수 문자열 정리).
+     *  - `[tts_script]`·`[음성 대본]` 같은 대본 태그가 보이면 null (스트리밍 발화 중단 · 태그 누출 방지).
+     *  - `[mood:...]`·`[react:...]` 태그와 오디오 태그는 말하지 않는다.
+     */
+    fun streamSpeechForVoice(raw: String): String? {
+        if (TTS_SCRIPT_OPEN.containsMatchIn(raw) || TTS_SCRIPT_CLOSE.containsMatchIn(raw) ||
+            TTS_OPEN_PARTIAL.containsMatchIn(raw) || TTS_LABEL_INLINE.containsMatchIn(raw) ||
+            TTS_LABEL_LINE.containsMatchIn(raw) || TTS_LABEL_COLON.containsMatchIn(raw)
+        ) return null
+        var s = MOOD_TAG_ANY.replace(raw, "")
+        s = REACT_TAG_ANY.replace(s, "")
+        s = AUDIO_TAG.replace(s, " ")
+        s = s.replace('\n', ' ').replace('\r', ' ')
+        s = s.replace(Regex("[ \\t]{2,}"), " ")
+        return s.trim()
+    }
+
+    /**
+     * 아직 말하지 않은 텍스트 [tail] 에서 "완성된 문장" 이 끝나는 위치(다음 인덱스)를 돌려준다 (없으면 0).
+     * 마침표 뒤에 숫자가 바로 오면(소수 3.14) 문장 끝으로 보지 않는다.
+     */
+    fun streamSentenceEnd(tail: String): Int {
+        var end = 0
+        for (i in tail.indices) {
+            val c = tail[i]
+            if (c == '.' || c == '!' || c == '?' || c == '。' || c == '！' || c == '？' || c == '…' || c == '\n') {
+                if (c == '.' && i + 1 < tail.length && tail[i + 1].isDigit()) continue
+                val cut = i + 1
+                if (tail.substring(0, cut).trim().length >= 2) end = cut
+            }
+        }
+        return end
     }
 
     fun cleanText(text: String, keepAudioTags: Boolean = false): String {
@@ -1075,6 +1112,119 @@ class Speaker(private val app: NexusApp) {
             abandonAudioFocus()
         }
         id?.let { callbacks.remove(it) }?.let { cb -> main.post { cb() } }
+    }
+
+    // ─────────── 1.0.73 — 통화 중 초저지연 스트리밍 TTS ───────────
+    /** 통화 스트리밍 발화 세션이 살아 있는지 */
+    private var voiceStreamOn = false
+    /** 이미 프리패치 파이프라인에 넘긴 말할 글(정리된 텍스트 기준) — 다음 조각은 이 뒤부터만 꺼낸다 */
+    private var voiceStreamFed = ""
+    /** 스트리밍으로 조각을 하나라도 말하기 시작했는지 (중복 발화 방지) */
+    private var voiceStreamSaid = false
+    /** 통화 스트리밍 발화가 끝났을 때 부를 콜백 (afterSpeech) — live 파이프라인과 공유 */
+    @Volatile private var liveVoiceOnDone: (() -> Unit)? = null
+    /** 1.0.73 — 통화 중 지연 시 먼저 말하는 추임새(필러)가 재생 중인지 — 본 답변 스트림 오디오는 이게 끝난 뒤 재생을 시작한다 */
+    @Volatile private var fillerPlaying = false
+
+    /**
+     * 1.0.73 — 통화 중 지연 필러(추임새)를 즉시 말한다.
+     *  - flush=false 로 기존 스트림 세션을 깨지 않고, 필러가 끝날 때까지 본 답변 스트림 재생(runLivePlayer)을 잠깐 기다리게 한다
+     *    (필러 위에 본 답변이 겹쳐 씹히지 않고 자연스럽게 이어진다).
+     */
+    fun sayFiller(text: String) {
+        fillerPlaying = true
+        say(text, flush = false, onDone = { fillerPlaying = false })
+    }
+
+    /** 통화 중 스트리밍 TTS 를 쓸 수 있는지 (클라우드 TTS 일 때만 · 기기 TTS·오프라인은 기존 say 경로) */
+    fun canStreamVoiceCall(): Boolean = liveCloudEngine() != null
+
+    /**
+     * 1.0.73 — 통화 중 초저지연 스트리밍 TTS 세션 시작.
+     * 스트리밍 답변이 도착하는 동안 첫 문장이 완성되는 즉시(응답 완료 전) 백그라운드 TTS 프리패치 파이프라인에 넣는다.
+     *  - [onDone] 은 이 세션의 마지막 오디오가 재생을 마쳤을 때 메인 스레드에서 불린다.
+     *  - 클라우드 TTS 를 쓸 수 없으면 false → 호출부(AgentEngine)는 기존 finishChat → say() 경로를 그대로 쓴다.
+     */
+    fun voiceStreamBegin(onDone: (() -> Unit)? = null): Boolean {
+        if (liveCloudEngine() == null) return false
+        stop()
+        voiceStreamOn = true
+        voiceStreamFed = ""
+        voiceStreamSaid = false
+        liveVoiceOnDone = onDone
+        _spokenChars.value = 0
+        _speechTotalChars.value = 0
+        requestAudioFocus()
+        return true
+    }
+
+    /**
+     * 1.0.73 — 지금까지 도착한 스트림 원문 [raw] 에서 아직 말하지 않은 "완성된 문장" 까지만 잘라 프리패치 파이프라인에 넣는다.
+     *  - [final] 이면 남은 텍스트 전부를 넣는다 (응답 완료 시점).
+     *  - `[tts_script]` 대본 태그가 보이면 태그 누출을 막기 위해 스트리밍 발화를 멈춘다.
+     *  - 반환값 true = 이 통화 답변의 발화를 스트림 경로가 맡았다 → finishChat 은 say() 를 다시 부르지 않는다.
+     */
+    fun voiceStreamUpdate(raw: String, final: Boolean = false): Boolean {
+        if (!voiceStreamOn) return false
+        val clean = VoiceTuning.streamSpeechForVoice(raw)
+        if (clean == null || !clean.startsWith(voiceStreamFed)) {
+            // 대본 태그 등장 또는 앞서 말한 내용이 달라짐 → 안전하게 중단 (이미 말한 게 있으면 다시 읽지 않는다)
+            voiceStreamOn = false
+            voiceStreamFed = ""
+            val said = voiceStreamSaid
+            voiceStreamSaid = false
+            if (!said) { liveVoiceOnDone = null; stopLivePipeline() }
+            return said
+        }
+        val base = voiceStreamFed.length
+        var tail = clean.substring(base)
+        if (tail.isBlank()) {
+            if (!final) return true
+            voiceStreamOn = false
+            val saidBefore = voiceStreamSaid
+            voiceStreamSaid = false
+            if (!saidBefore) { liveVoiceOnDone = null; return false }
+            if (livePending.get() <= 0 && !_speaking.value) {
+                val cb = liveVoiceOnDone
+                liveVoiceOnDone = null
+                if (cb != null) main.post { runCatching { cb() } }
+            }
+            return true
+        }
+        if (!final) {
+            val end = VoiceTuning.streamSentenceEnd(tail)
+            if (end <= 0) return true
+            tail = tail.substring(0, end)
+        }
+        val piece = tail.trim()
+        voiceStreamFed = clean.substring(0, base + tail.length)
+        if (piece.isNotEmpty()) {
+            voiceStreamSaid = true
+            _speechTotalChars.value = voiceStreamFed.length
+            livePending.incrementAndGet()
+            ensureLivePipeline().trySend(LivePiece(piece))
+        }
+        if (final) {
+            voiceStreamOn = false
+            val said = voiceStreamSaid
+            voiceStreamSaid = false
+            if (!said) { liveVoiceOnDone = null; return false }
+            if (livePending.get() <= 0 && !_speaking.value) {
+                val cb = liveVoiceOnDone
+                liveVoiceOnDone = null
+                if (cb != null) main.post { runCatching { cb() } }
+            }
+        }
+        return true
+    }
+
+    /** 통화 스트리밍 발화를 즉시 멈춘다 (통화 종료·중지·일시정지) */
+    fun stopVoiceStream() {
+        voiceStreamOn = false
+        voiceStreamFed = ""
+        voiceStreamSaid = false
+        liveVoiceOnDone = null
+        stop()
     }
 
     fun say(text: String, flush: Boolean = true, onDone: (() -> Unit)? = null) {
@@ -1605,7 +1755,6 @@ class Speaker(private val app: NexusApp) {
     private val liveFiles = java.util.concurrent.ConcurrentLinkedQueue<File>()
     /** 아직 재생을 마치지 않은 조각 수 — 0 이 되면 발화 세션 종료 */
     private val livePending = java.util.concurrent.atomic.AtomicInteger(0)
-
     /** 지금 실제로 쓰이는 클라우드 TTS 종류 (기기 TTS·오프라인 신경망 TTS 면 null → 기존 파이프라인 유지) */
     private fun liveCloudEngine(): String? {
         val s = app.settings
@@ -1654,6 +1803,10 @@ class Speaker(private val app: NexusApp) {
         _speaking.value = false
         resetSpeechProgress()
         abandonAudioFocus()
+        // 1.0.73 — 통화 스트리밍 발화가 이 세션으로 모두 끝났으면 완료 콜백(afterSpeech)을 부른다
+        val cb = liveVoiceOnDone
+        liveVoiceOnDone = null
+        if (cb != null) main.post { runCatching { cb() } }
     }
 
     /**
@@ -1764,6 +1917,8 @@ class Speaker(private val app: NexusApp) {
                 if (livePending.decrementAndGet() <= 0 && play.isEmpty) finishLiveSession()
                 continue
             }
+            // 1.0.73 — 지연 필러(추임새)가 아직 재생 중이면 끝날 때까지 기다렸다가 본 답변을 이어 읽는다 (겹침·씹힘 방지)
+            while (fillerPlaying) delay(25L)
             _speaking.value = true
             playChunkChars = 0
             playBaseChars = 0
@@ -1805,6 +1960,11 @@ class Speaker(private val app: NexusApp) {
         cloudJob?.cancel()
         cloudJob = null
         stopLivePipeline()
+        // 1.0.73 — 통화 스트리밍 발화 세션도 함께 정리
+        voiceStreamOn = false
+        voiceStreamFed = ""
+        liveVoiceOnDone = null
+        fillerPlaying = false
         _speechEndedAt.value = System.currentTimeMillis()
         _speechStartedAt.value = 0L
         _spokenChars.value = 0

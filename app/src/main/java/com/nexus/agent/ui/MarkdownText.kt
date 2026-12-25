@@ -49,9 +49,11 @@ sealed interface MdBlock {
     data class Quote(val lines: List<String>) : MdBlock
     data class Table(val header: List<String>, val rows: List<List<String>>, val aligns: List<MdAlign> = emptyList()) : MdBlock
     object Divider : MdBlock
+    /** 1.0.73 — 블록 수식 ($$...$$ · \[...\]) — 부드러운 배경 박스로 따로 그린다 */
+    data class MathBlock(val text: String) : MdBlock
 }
 
-enum class MdInlineStyle { BOLD, ITALIC, CODE, CITATION }
+enum class MdInlineStyle { BOLD, ITALIC, CODE, CITATION, MATH }
 
 data class MdSpan(val start: Int, val end: Int, val style: MdInlineStyle)
 
@@ -84,6 +86,13 @@ fun parseMarkdownBlocks(text: String): List<MdBlock> {
         if (mdDividerRe.matches(trimmed)) {
             blocks += MdBlock.Divider
             i++
+            continue
+        }
+
+        // 1.0.73 — 블록 수식 $$...$$ · \[...\] 는 별도 수식 블록으로
+        matchBlockMath(lines, i)?.let { (body, next) ->
+            blocks += MdBlock.MathBlock(LatexMath.toUnicode(body))
+            i = next
             continue
         }
 
@@ -182,6 +191,39 @@ fun parseMarkdownBlocks(text: String): List<MdBlock> {
     return blocks
 }
 
+/** 1.0.73 — 블록 수식($$...$$ · \[...\])을 한 덩어리로 모은다. 닫히지 않거나 뒤에 글이 붙으면 null(일반 문단). */
+private fun matchBlockMath(lines: List<String>, start: Int): Pair<String, Int>? {
+    val t = lines[start].trim()
+    val open: String
+    val close: String
+    when {
+        t.startsWith("$$") -> { open = "$$"; close = "$$" }
+        t.startsWith("\\[") -> { open = "\\["; close = "\\]" }
+        else -> return null
+    }
+    val afterOpen = t.substring(open.length)
+    val same = afterOpen.indexOf(close)
+    if (same >= 0) {
+        // 같은 줄에서 닫히되 뒤에 다른 글이 없을 때만 블록 수식
+        if (afterOpen.substring(same + close.length).isNotBlank()) return null
+        val body = afterOpen.substring(0, same)
+        return if (body.isNotBlank()) body to (start + 1) else null
+    }
+    val body = StringBuilder(afterOpen)
+    var j = start + 1
+    while (j < lines.size) {
+        val l = lines[j]
+        val idx = l.indexOf(close)
+        if (idx >= 0) {
+            body.append('\n').append(l.substring(0, idx))
+            return if (body.isNotBlank()) body.toString() to (j + 1) else null
+        }
+        body.append('\n').append(l)
+        j++
+    }
+    return null
+}
+
 private fun splitTableRow(line: String): List<String> {
     var s = line.trim()
     if (s.startsWith("|")) s = s.substring(1)
@@ -201,6 +243,39 @@ private fun parseInlineInto(src: String, out: StringBuilder, spans: MutableList<
     var i = 0
     while (i < src.length) {
         val c = src[i]
+        // 1.0.73 — 인라인 LaTeX 수식: $$...$$ · \(...\) · $...$ (금액 $10·$39.99 는 제외)
+        if (c == '\\' && i + 1 < src.length && src[i + 1] == '(') {
+            val end = src.indexOf("\\)", i + 2)
+            if (end > i + 2) {
+                val start = out.length
+                out.append(LatexMath.toUnicode(src.substring(i + 2, end)))
+                spans += MdSpan(start, out.length, MdInlineStyle.MATH)
+                i = end + 2
+                continue
+            }
+        }
+        if (c == '$' && (i == 0 || src[i - 1] != '\\')) {
+            // 한 줄 안의 디스플레이 수식 $$...$$
+            if (src.startsWith("$$", i)) {
+                val end = src.indexOf("$$", i + 2)
+                if (end > i + 2 && LatexMath.looksLikeMath(src.substring(i + 2, end))) {
+                    val start = out.length
+                    out.append(LatexMath.toUnicode(src.substring(i + 2, end)))
+                    spans += MdSpan(start, out.length, MdInlineStyle.MATH)
+                    i = end + 2
+                    continue
+                }
+            }
+            val end = LatexMath.inlineMathEnd(src, i)
+            if (end > i) {
+                val start = out.length
+                val body = src.substring(i + 1, end)
+                out.append(LatexMath.toUnicode(body))
+                spans += MdSpan(start, out.length, MdInlineStyle.MATH)
+                i = end + 1
+                continue
+            }
+        }
         // 인라인 코드 `...`
         if (c == '`') {
             val end = src.indexOf('`', i + 1)
@@ -269,6 +344,12 @@ private fun buildInlineString(inline: MdInline, base: Color): AnnotatedString = 
                 fontSize = 13.sp,
             )
             MdInlineStyle.CITATION -> SpanStyle(color = NexusColors.Accent, fontWeight = FontWeight.SemiBold)
+            // 1.0.73 — 수식은 코드/수식 톤의 강조 스타일로
+            MdInlineStyle.MATH -> SpanStyle(
+                color = NexusColors.Mist,
+                background = NexusColors.Panel3.copy(alpha = 0.78f),
+                fontWeight = FontWeight.Medium,
+            )
         }
         addStyle(style, start, end)
     }
@@ -423,6 +504,29 @@ private fun MdBlockView(block: MdBlock, color: Color, baseSize: TextUnit, baseLi
             HorizontalDivider(thickness = 0.7.dp, color = NexusColors.Hairline)
         }
 
+        is MdBlock.MathBlock -> {
+            // 1.0.73 — 블록 수식: 부드러운 배경 박스 + 가운데 정렬된 수학 표기
+            val shape = RoundedCornerShape(10.dp)
+            Box(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(shape)
+                    .background(NexusColors.Panel3.copy(alpha = 0.72f))
+                    .border(0.6.dp, NexusColors.Hairline, shape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    block.text,
+                    color = color,
+                    fontSize = (baseSize.value + 1.5f).sp,
+                    lineHeight = (baseLine.value + 2.5f).sp,
+                    letterSpacing = 0.15.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
         is MdBlock.Table -> {
             val shape = RoundedCornerShape(10.dp)
             Column(
@@ -464,6 +568,375 @@ private fun MdTableRow(cells: List<String>, aligns: List<MdAlign>, header: Boole
                 },
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 7.dp),
             )
+        }
+    }
+}
+
+/**
+ * 1.0.73 — LaTeX 수식 → 유니코드 수학 표기 변환기 (순수 Kotlin · 단위 테스트 대상).
+ *  - 인라인 수식 `$...$` · `\(...\)` 와 블록 수식 `$$...$$` · `\[...\]` 을 깔끔한 수학 표기로 바꾼다.
+ *  - `$10` · `$39.99` · `$1,000` 같은 일반 달러 금액은 수식으로 오인하지 않는다.
+ *  - `\frac`(중첩) · `\sqrt`(n제곱근 포함) · 위/아래첨자(유니코드) · 그리스 문자 · 연산/관계 기호 · `\text`/`\mathrm`/`\left`/`\right` 를 처리한다.
+ *  - [toSpeech] 는 TTS 가 그대로 읽기 좋은 한국어 구어 표기(분수 → "분의", 루트 → "루트", 곱하기/나누기 등)를 만든다.
+ */
+object LatexMath {
+    private val SUPER = mapOf(
+        '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴', '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
+        '+' to '⁺', '-' to '⁻', '−' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
+        'a' to 'ᵃ', 'b' to 'ᵇ', 'c' to 'ᶜ', 'd' to 'ᵈ', 'e' to 'ᵉ', 'f' to 'ᶠ', 'g' to 'ᵍ', 'h' to 'ʰ', 'i' to 'ⁱ', 'j' to 'ʲ',
+        'k' to 'ᵏ', 'l' to 'ˡ', 'm' to 'ᵐ', 'n' to 'ⁿ', 'o' to 'ᵒ', 'p' to 'ᵖ', 'r' to 'ʳ', 's' to 'ˢ', 't' to 'ᵗ', 'u' to 'ᵘ',
+        'v' to 'ᵛ', 'w' to 'ʷ', 'x' to 'ˣ', 'y' to 'ʸ', 'z' to 'ᶻ',
+    )
+    private val SUB = mapOf(
+        '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄', '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
+        '+' to '₊', '-' to '₋', '−' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
+        'a' to 'ₐ', 'e' to 'ₑ', 'h' to 'ₕ', 'i' to 'ᵢ', 'j' to 'ⱼ', 'k' to 'ₖ', 'l' to 'ₗ', 'm' to 'ₘ', 'n' to 'ₙ', 'o' to 'ₒ',
+        'p' to 'ₚ', 'r' to 'ᵣ', 's' to 'ₛ', 't' to 'ₜ', 'u' to 'ᵤ', 'v' to 'ᵥ', 'x' to 'ₓ',
+    )
+
+    private val SYMBOLS: Map<String, String> = mapOf(
+        "pm" to "±", "mp" to "∓", "times" to "×", "cdot" to "·", "div" to "÷",
+        "le" to "≤", "leq" to "≤", "ge" to "≥", "geq" to "≥", "neq" to "≠", "ne" to "≠",
+        "approx" to "≈", "equiv" to "≡", "infty" to "∞", "pi" to "π",
+        "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ε", "varepsilon" to "ε",
+        "zeta" to "ζ", "eta" to "η", "theta" to "θ", "vartheta" to "ϑ", "iota" to "ι", "kappa" to "κ",
+        "lambda" to "λ", "mu" to "μ", "nu" to "ν", "xi" to "ξ", "omicron" to "ο", "rho" to "ρ", "sigma" to "σ",
+        "tau" to "τ", "upsilon" to "υ", "phi" to "φ", "varphi" to "φ", "chi" to "χ", "psi" to "ψ", "omega" to "ω",
+        "Gamma" to "Γ", "Delta" to "Δ", "Theta" to "Θ", "Lambda" to "Λ", "Xi" to "Ξ", "Pi" to "Π", "Sigma" to "Σ",
+        "Phi" to "Φ", "Psi" to "Ψ", "Omega" to "Ω",
+        "sum" to "∑", "prod" to "∏", "int" to "∫", "oint" to "∮",
+        "rightarrow" to "→", "to" to "→", "longrightarrow" to "→", "leftarrow" to "←", "gets" to "←",
+        "leftrightarrow" to "↔", "Rightarrow" to "⇒", "implies" to "⇒", "Leftarrow" to "⇐", "Leftrightarrow" to "⇔", "iff" to "⇔",
+        "in" to "∈", "notin" to "∉", "ni" to "∋", "subset" to "⊂", "subseteq" to "⊆", "supset" to "⊃", "supseteq" to "⊇",
+        "cup" to "∪", "cap" to "∩", "emptyset" to "∅", "varnothing" to "∅",
+        "forall" to "∀", "exists" to "∃", "nexists" to "∄",
+        "degree" to "°", "circ" to "∘", "angle" to "∠", "perp" to "⊥", "parallel" to "∥", "triangle" to "△",
+        "therefore" to "∴", "because" to "∵", "prime" to "′", "ldots" to "…", "dots" to "…", "cdots" to "⋯",
+        "lt" to "<", "gt" to ">", "vert" to "|", "mid" to "|",
+        "quad" to " ", "qquad" to "  ", "space" to " ", "neg" to "¬", "lnot" to "¬", "land" to "∧", "wedge" to "∧",
+        "lor" to "∨", "vee" to "∨", "oplus" to "⊕", "otimes" to "⊗", "partial" to "∂", "nabla" to "∇", "hbar" to "ℏ",
+        "ell" to "ℓ", "aleph" to "ℵ", "langle" to "⟨", "rangle" to "⟩",
+        "lceil" to "⌈", "rceil" to "⌉", "lfloor" to "⌊", "rfloor" to "⌋",
+    )
+
+    private val SPEECH_SYMBOLS: Map<String, String> = mapOf(
+        "pm" to " 플러스마이너스 ", "mp" to " 마이너스플러스 ", "times" to " 곱하기 ", "cdot" to " 곱하기 ", "div" to " 나누기 ",
+        "le" to " 작거나 같다 ", "leq" to " 작거나 같다 ", "ge" to " 크거나 같다 ", "geq" to " 크거나 같다 ",
+        "neq" to " 같지 않다 ", "ne" to " 같지 않다 ", "approx" to " 약 ", "equiv" to " 항등 ",
+        "infty" to " 무한대 ", "pi" to " 파이 ", "alpha" to " 알파 ", "beta" to " 베타 ", "gamma" to " 감마 ",
+        "delta" to " 델타 ", "theta" to " 세타 ", "lambda" to " 람다 ", "mu" to " 뮤 ", "sigma" to " 시그마 ",
+        "phi" to " 파이 ", "omega" to " 오메가 ", "Delta" to " 델타 ", "Sigma" to " 시그마 ", "Omega" to " 오메가 ",
+        "sum" to " 시그마 ", "prod" to " 프로덕트 ", "int" to " 적분 ", "oint" to " 면적분 ",
+        "rightarrow" to " 화살표 ", "to" to " 화살표 ", "Rightarrow" to " 이면 ", "implies" to " 이면 ", "leftarrow" to " 왼쪽 화살표 ",
+        "in" to " 포함 ", "subset" to " 부분집합 ", "subseteq" to " 부분집합 ", "forall" to " 모든 ", "exists" to " 존재 ",
+        "degree" to " 도 ", "ldots" to " ", "dots" to " ", "cdots" to " ",
+    )
+
+    private val FUNCTIONS = setOf(
+        "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+        "log", "ln", "lg", "lim", "max", "min", "sup", "inf", "det", "dim", "exp", "gcd", "mod", "deg", "arg",
+    )
+    private val TEXT_COMMANDS = setOf(
+        "text", "textrm", "textbf", "textit", "mathrm", "mathbf", "mathit", "mathsf", "mathtt",
+        "mathcal", "mathbb", "mathfrak", "operatorname", "mbox", "boldsymbol", "bm", "emph",
+    )
+    private val DELIMITER_SIZERS = setOf(
+        "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
+    )
+
+    /** LaTeX 수식 하나를 유니코드 수학 표기로 바꾼다 (예: `x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}` → `x = (-b ± √(b² - 4ac)) / 2a`) */
+    fun toUnicode(latex: String): String {
+        val out = Parser(latex, speech = false).parseAll()
+        return out.replace(Regex("[ \\t]+"), " ").replace(Regex(" *\\n *"), "\n").trim()
+    }
+
+    /** LaTeX 수식 하나를 TTS 가 자연스럽게 읽도록 한국어 구어 표기로 바꾼다 */
+    fun toSpeech(latex: String): String {
+        val out = Parser(latex, speech = true).parseAll()
+        val spaced = spaceMultiplications(out)
+        return spaced.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * 글 안에 섞인 수식(`$$...$$` · `\[...\]` · `\(...\)` · `$...$`)만 찾아 변환한다.
+     * 달러 금액(`$10`, `$39.99`, `$1,000`)과 이스케이프 `\$` 는 그대로 둔다.
+     */
+    fun replaceMath(text: String, speech: Boolean = false): String {
+        if (text.isEmpty() || (!text.contains('$') && !text.contains("\\(") && !text.contains("\\["))) return text
+        val out = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            if (text.startsWith("$$", i)) {
+                val end = text.indexOf("$$", i + 2)
+                if (end > i + 2) {
+                    val body = text.substring(i + 2, end)
+                    if (body.isNotBlank()) {
+                        out.append(render(body, speech))
+                        i = end + 2
+                        continue
+                    }
+                }
+            }
+            if (text.startsWith("\\[", i)) {
+                val end = text.indexOf("\\]", i + 2)
+                if (end > i + 2) {
+                    out.append(render(text.substring(i + 2, end), speech))
+                    i = end + 2
+                    continue
+                }
+            }
+            if (text.startsWith("\\(", i)) {
+                val end = text.indexOf("\\)", i + 2)
+                if (end > i + 2) {
+                    out.append(render(text.substring(i + 2, end), speech))
+                    i = end + 2
+                    continue
+                }
+            }
+            if (text[i] == '$' && (i == 0 || text[i - 1] != '\\')) {
+                val end = inlineMathEnd(text, i)
+                if (end > i) {
+                    out.append(render(text.substring(i + 1, end), speech))
+                    i = end + 1
+                    continue
+                }
+            }
+            out.append(text[i])
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun render(body: String, speech: Boolean): String = if (speech) toSpeech(body) else toUnicode(body)
+
+    /**
+     * 인라인 `$...$` 수식의 닫는 `$` 위치를 돌려준다 (없으면 -1).
+     *  - 여는 `$` 바로 뒤·닫는 `$` 바로 앞에 공백이 있으면 수식이 아니다.
+     *  - 내용이 순수 숫자(금액)이거나 수식 신호가 없으면 수식이 아니다 (`$10`, `$39.99` 보호).
+     */
+    fun inlineMathEnd(src: String, open: Int): Int {
+        if (open < 0 || open > src.length - 2 || src[open] != '$') return -1
+        if (src[open + 1] == '$' || src[open + 1].isWhitespace()) return -1
+        var j = open + 1
+        while (j < src.length) {
+            val ch = src[j]
+            if (ch == '\n' || ch == '\r') return -1
+            if (ch == '\\') { j += 2; continue }
+            if (ch == '$') {
+                if (src[j - 1].isWhitespace()) return -1
+                val inner = src.substring(open + 1, j)
+                if (!looksLikeMath(inner)) return -1
+                return j
+            }
+            j++
+        }
+        return -1
+    }
+
+    /** 달러 사이 내용이 수식인지: 순수 숫자(금액)는 아니고, 수식 신호(백슬래시·연산자·첨자·그리스 문자·짧은 변수)가 있어야 한다 */
+    fun looksLikeMath(inner: String): Boolean {
+        val t = inner.trim()
+        if (t.isEmpty()) return false
+        // $10 · $39.99 · $1,000 같은 금액은 수식이 아니다
+        if (Regex("^[0-9][0-9,.]*$").matches(t)) return false
+        if (Regex("^[0-9][0-9,.]*\\s*[a-zA-Z%]+$").matches(t) && !t.contains('=')) return false // $10 USD 같은 금액 표기 보호
+        if (t.any { it == '\\' || it == '^' || it == '_' || it == '{' || it == '}' || it == '=' || it == '+' || it == '±' || it == '×' || it == '÷' || it == '≤' || it == '≥' || it == '√' }) return true
+        if (t.any { it in 'α'..'ω' || it in 'Α'..'Ω' || it == '∑' || it == '∫' }) return true
+        if (Regex("^[A-Za-z][A-Za-z0-9]?$").matches(t)) return true // $x$ · $a_1$ 등 짧은 변수
+        if (Regex("^[A-Za-z0-9]+\\s*[-+*/]\\s*[A-Za-z0-9]+$").matches(t)) return true // $a-b$ · $2*3$
+        return false
+    }
+
+    /** TTS 구어 표기: 수식 안의 ASCII 글자 묶음을 한 글자씩 띄운다 (4ac → "4 a c", mc → "m c", 2a → "2 a") */
+    private fun spaceMultiplications(s: String): String {
+        var out = Regex("([0-9])([A-Za-z])").replace(s, "$1 $2")
+        out = Regex("([A-Za-z])([0-9])").replace(out, "$1 $2")
+        out = Regex("[A-Za-z]+").replace(out) { m ->
+            val w = m.value
+            if (w.length <= 1 || w in FUNCTIONS) w else w.toCharArray().joinToString(" ")
+        }
+        return out
+    }
+
+    private class Parser(val src: String, val speech: Boolean) {
+        var i = 0
+
+        fun parseAll(): String = parseUntil(stop = null)
+
+        fun parseUntil(stop: Char?): String {
+            val sb = StringBuilder()
+            while (i < src.length) {
+                val c = src[i]
+                if (stop != null && c == stop) { i++; return sb.toString() }
+                when (c) {
+                    '{' -> { i++; sb.append(parseUntil('}')) }
+                    '}' -> { i++ }
+                    '\\' -> sb.append(parseCommand())
+                    '^' -> { i++; val arg = readArg(); sb.append(script(arg, sup = true)) }
+                    '_' -> { i++; val arg = readArg(); sb.append(script(arg, sup = false)) }
+                    '&' -> { i++; sb.append(' ') }
+                    '~' -> { i++; sb.append(' ') }
+                    '\n' -> { i++; sb.append(if (speech) ' ' else '\n') }
+                    else -> { sb.append(c); i++ }
+                }
+            }
+            return sb.toString()
+        }
+
+        fun skipSpaces() { while (i < src.length && src[i] == ' ') i++ }
+
+        fun readArg(): String {
+            skipSpaces()
+            if (i >= src.length) return ""
+            val c = src[i]
+            if (c == '{') { i++; return parseUntil('}') }
+            if (c == '\\') return parseCommand()
+            if (c.isDigit()) {
+                val st = i
+                while (i < src.length && (src[i].isDigit() || src[i] == '.')) i++
+                return src.substring(st, i)
+            }
+            i++
+            return c.toString()
+        }
+
+        private fun readRawGroup(): String {
+            skipSpaces()
+            if (i >= src.length) return ""
+            if (src[i] != '{') return readArg()
+            i++
+            val sb = StringBuilder()
+            var depth = 1
+            while (i < src.length && depth > 0) {
+                val ch = src[i]
+                if (ch == '{') depth++
+                else if (ch == '}') {
+                    depth--
+                    if (depth == 0) { i++; break }
+                }
+                if (depth > 0) sb.append(ch)
+                i++
+            }
+            return sb.toString()
+        }
+
+        private fun compound(s: String): Boolean {
+            val t = s.trim()
+            if (t.isEmpty()) return false
+            // + · - · ± · 공백 · 곱셈/나눗셈이 있으면 괄호로 묶는다 (단독 -x 같은 항은 그대로)
+            if (t.any { it == '+' || it == '±' || it == '∓' || it == '×' || it == '÷' || it == '·' || it == ' ' }) return true
+            val minusIdx = t.indexOf('-')
+            if (minusIdx > 0) return true
+            return false
+        }
+
+        private fun frac(a: String, b: String): String {
+            val na = a.trim()
+            val nb = b.trim()
+            if (speech) return " $nb 분의 $na "
+            val anyParen = compound(na) || compound(nb) || na.contains('/') || nb.contains('/')
+            val n = if (compound(na) || na.contains('/')) "($na)" else na
+            val d = if (compound(nb) || nb.contains('/')) "($nb)" else nb
+            return if (anyParen) " $n / $d " else "$n/$d"
+        }
+
+        private fun sqrt(root: String, a: String): String {
+            val t = a.trim()
+            if (speech) return if (root.isBlank()) " 루트 $t " else " ${root.trim()}제곱근 $t "
+            val single = t.length == 1 || Regex("^[0-9]+(\\.[0-9]+)?$").matches(t)
+            val body = if (single) "√$t" else "√($t)"
+            if (root.isBlank()) return body
+            val r = if (root.length == 1) script(root, sup = true) else script(root, sup = true)
+            return r + body
+        }
+
+        private fun script(arg: String, sup: Boolean): String {
+            val a = arg.trim()
+            if (a.isEmpty()) return ""
+            if (speech) {
+                if (!sup) return " $a"
+                return when (a) {
+                    "2" -> " 제곱"
+                    "3" -> " 세제곱"
+                    else -> " 의 ${a}제곱"
+                }
+            }
+            val map = if (sup) SUPER else SUB
+            if (a.all { map.containsKey(it) }) return a.map { map[it] }.joinToString("")
+            val mark = if (sup) "^" else "_"
+            return if (a.length == 1) "$mark$a" else "$mark($a)"
+        }
+
+        fun parseCommand(): String {
+            i++ // backslash
+            if (i >= src.length) return ""
+            val c = src[i]
+            if (!c.isLetter()) {
+                i++
+                return when (c) {
+                    '\\' -> if (speech) " " else "\n"
+                    ',', ':', ';', ' ', '>', '<' -> " "
+                    '!' -> ""
+                    '{' -> "{"
+                    '}' -> "}"
+                    '%' -> "%"
+                    '$' -> "$"
+                    '_' -> "_"
+                    '&' -> "&"
+                    '#' -> "#"
+                    '|' -> "‖"
+                    else -> c.toString()
+                }
+            }
+            val st = i
+            while (i < src.length && src[i].isLetter()) i++
+            val name = src.substring(st, i)
+            if (i < src.length && src[i] == '*') i++
+            if (name == "begin" || name == "end") {
+                skipSpaces()
+                if (i < src.length && src[i] == '{') { i++; while (i < src.length && src[i] != '}') i++; if (i < src.length) i++ }
+                return " "
+            }
+            return when {
+                name == "frac" || name == "dfrac" || name == "tfrac" || name == "cfrac" -> {
+                    val a = readArg()
+                    val b = readArg()
+                    frac(a, b)
+                }
+                name == "sqrt" -> {
+                    skipSpaces()
+                    var root = ""
+                    if (i < src.length && src[i] == '[') { i++; root = parseUntil(']') }
+                    val a = readArg()
+                    sqrt(root, a)
+                }
+                name == "left" || name == "right" -> {
+                    skipSpaces()
+                    if (i < src.length && src[i] == '.') i++
+                    ""
+                }
+                name in DELIMITER_SIZERS -> {
+                    skipSpaces()
+                    if (i < src.length && src[i] == '.') i++
+                    ""
+                }
+                name == "overline" || name == "bar" -> readArg() + if (speech) "" else "\u0305"
+                name == "hat" || name == "widehat" -> readArg() + if (speech) "" else "\u0302"
+                name == "vec" -> readArg() + if (speech) "" else "\u20D7"
+                name == "underline" -> readArg()
+                name == "not" -> {
+                    skipSpaces()
+                    if (i < src.length && src[i] == '=') { i++; "≠" } else ""
+                }
+                name in TEXT_COMMANDS -> {
+                    if (speech) readRawGroup().replace(' ', ' ') else readRawGroup()
+                }
+                name in FUNCTIONS -> " $name "
+                else -> {
+                    val sym = if (speech) (SPEECH_SYMBOLS[name] ?: SYMBOLS[name]) else SYMBOLS[name]
+                    sym ?: name
+                }
+            }
         }
     }
 }

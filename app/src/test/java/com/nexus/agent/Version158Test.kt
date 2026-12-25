@@ -326,8 +326,8 @@ class Version158Test {
         // runChat: 온라인 모델에는 historyTurns 를 실제 messages 로 넘기고, 로컬 소형 모델은 텍스트 문맥 유지
         val runChat = e.substring(e.indexOf("private suspend fun runChat("), e.indexOf("// ─────────── 1.0.35: 대화형"))
         assertTrue(runChat.contains("val historyTurns = ConversationMemory.toHistoryTurns(prior)"))
-        assertTrue(runChat.contains("val turns = if (isLocal) emptyList() else historyTurns"))
-        assertTrue(runChat.contains("user = buildChatUser(if (isLocal) goal else aiUserGoal, conversation, attachments, pluginData, turns)"))
+        assertTrue(runChat.contains("val turns = if (isLocal) emptyList() else if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns"))
+        assertTrue(runChat.contains("user = buildChatUser(if (isLocal) goal else aiUserGoal, if (voice && quick) \"\" else conversation, attachments, pluginData, turns)"))
         assertTrue(runChat.contains("historyTurns = turns,"))
     }
 
@@ -372,8 +372,8 @@ class Version158Test {
     @Test fun versionIs158() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=72"))
-        assertTrue(props.contains("versionName=1.0.72"))
+        assertTrue(props.contains("versionCode=73"))
+        assertTrue(props.contains("versionName=1.0.73"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.58"))
         assertTrue(readme.contains("Version158Test.kt"))

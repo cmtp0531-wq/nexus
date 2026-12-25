@@ -258,13 +258,18 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(if (cameraActive) Color.Black else NexusColors.Bg)) {
         if (cameraActive) {
-            // 실시간 카메라 프리뷰가 화면 전체를 채운다 — 비추는 대상(책·문제집·화면)이 또렷하게 보이게
+            // 실시간 카메라 프리뷰가 화면 전체(사이드바·시스템 바까지)를 꿉 채운다 — 비추는 대상(책·문제집·화면)이 또렷하게 보이게
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     PreviewView(ctx).apply {
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                         implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        layoutParams = android.view.ViewGroup.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
                         previewView = this
                     }
                 },

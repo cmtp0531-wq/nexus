@@ -45,6 +45,23 @@ object ContinuousVoiceFlow {
     /** 자막에 표시할 NOX 답 요약 최대 글자 수 */
     const val CAPTION_MAX_CHARS = 80
 
+    // ─────────── 1.0.73 — 통화 중 지연 시 자동 추임새(필러 애드립) ───────────
+    /** 사용자가 말을 마치고 이만큼(1초) 안에 AI 답이 안 내려오면 사람처럼 짧은 추임새를 먼저 건넨다 */
+    const val FILLER_DELAY_MS = 1_000L
+    /** 지연 시 무작정 침묵하지 않도록 즉석에서 고르는 짧은 사람 같은 애드립 */
+    val FILLERS: List<String> = listOf(
+        "어… 잠깐만.",
+        "음… 잠만 기다려 봐.",
+        "어… 그거 확인 좀 해 볼게.",
+        "음, 잠깐만 봐 봐.",
+    )
+    /** 필러 중 하나를 무작위로 고른다 */
+    fun pickFiller(random: kotlin.random.Random = kotlin.random.Random.Default): String =
+        FILLERS[random.nextInt(FILLERS.size)]
+    /** 지금 필러를 말해야 하는 시점인가 (답이 아직 없고 · 이미 말하지 않았고 · 스피커가 조용하고 · 1초 이상 지났을 때) */
+    fun shouldSpeakFiller(elapsedMs: Long, answered: Boolean, speaking: Boolean, alreadySpoke: Boolean): Boolean =
+        !answered && !alreadySpoke && !speaking && elapsedMs >= FILLER_DELAY_MS
+
     /** 종료어 목록 (정규화 비교 · "이제 그만"·"그만해줘"·"통화 끊어" 같은 변형 포함) */
     val STOP_WORDS: List<String> = listOf(
         "그만", "그만해", "그만해줘", "그만둬", "그만할래",
@@ -121,6 +138,14 @@ object ContinuousVoiceFlow {
     /** 내 말 확정 — 생각 중으로 전이 */
     fun onFinalUser(state: CaptionState, text: String): CaptionState =
         state.copy(phase = CaptionPhase.THINKING, userText = text.trim(), noxText = "")
+
+    /** 1.0.73 — 답이 늦어 필러(추임새)를 먼저 말하는 동안 자막에 그 애드립을 잠깐 보여 준다 (본 답이 오면 onAnswer 로 교체) */
+    fun onFiller(state: CaptionState, filler: String): CaptionState =
+        state.copy(phase = CaptionPhase.THINKING, noxText = filler)
+
+    /** 1.0.73 — 스트리밍으로 첫 답 조각이 도착한 순간: 자막을 바로 실시간으로 채운다 (답을 기다리는 동안에도 보임) */
+    fun onStreaming(state: CaptionState, partial: String): CaptionState =
+        if (partial.isBlank()) state else state.copy(phase = CaptionPhase.THINKING, noxText = responseSummary(partial))
 
     /** NOX 답 도착 — 자막에 요약 표시 + 말하는 중 */
     fun onAnswer(state: CaptionState, answer: String): CaptionState =

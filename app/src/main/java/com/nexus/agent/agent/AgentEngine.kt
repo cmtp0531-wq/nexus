@@ -804,7 +804,8 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.65 — 로그아웃 상태에서는 플러그인 도구를 실행하지 않는다
         if (app.sync.account.value == null) return ""
         // 1.0.43 — 간단한 일상 대화 초고속 패스트트랙이면 플러그인 호출을 생략한다
-        if (isQuickCandidate(goal, emptyList())) return ""
+        // 1.0.73 — 통화 중에는 문장이 매칭되는 플러그인(날씨·위치·깃허브 등)만 실제 조회하고 일반 대화는 건너뛴다
+        if (isQuickCandidate(goal, emptyList()) && !app.voiceCallActive) return ""
         val states = app.plugins.states.value
         val active = PluginRouter.activeRoute(goal, states) { n -> app.secure.has(n) }
         if (active.isEmpty()) return ""
@@ -1158,7 +1159,11 @@ class AgentEngine(private val app: NexusApp) {
             app.settings.deepThink && !CodingFlow.isCodingRequest(goal) && !WebAnswer.needsSearch(goal) && DeepThink.isQuestion(goal)
         val autoPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre && !codingPre && !deepPre && !openPre &&
             !imageModeOn && !videoModeOn && !learningModeOn && GemPolicy.allowsWebSearch(gem) && (WebAnswer.needsSearch(goal) || researchTurn)
+        // 1.0.73 — 통화 중 초고속 패스트트랙: 통화 중에는 명확한 화면 조작·검색·글쓰기·코딩 요청이 아니면
+        //          모드 토글·애매한 말 분류 LLM(최대 1.2초)·플러그인 사전 조회를 건너뛰고 바로 일반 대화(FAST)로 직행한다
+        val voiceFast = app.voiceCallActive && attachments.isEmpty() && voiceFastCandidate(goal, hasImages = false)
         currentMode = when {
+            voiceFast -> ChatSession.MODE_GENERAL
             imageModeOn -> ChatSession.MODE_IMAGE
             videoModeOn -> ChatSession.MODE_VIDEO
             learningModeOn -> ChatSession.MODE_LEARNING
@@ -1297,6 +1302,18 @@ class AgentEngine(private val app: NexusApp) {
                 chatting = true, stageMood = Mood.THINKING,
             )
             job = launchProcessing { runLearning(goal, attachments, conversation) }
+            return
+        }
+
+        // 1.0.73 — 통화 중 초고속 패스트트랙: 애매한 말 분류 LLM(runUnsure) 호출과 검색·글쓰기·코딩 라우팅을 건너뛰고 바로 대화 경로로
+        if (voiceFast) {
+            lastWasTask = false
+            lastWasDevice = false
+            _state.value = AgentState(
+                running = true, goal = goal, status = "생각 중…",
+                startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING,
+            )
+            job = launchProcessing { runChat(goal, conversation, attachments) }
             return
         }
 
@@ -1562,6 +1579,8 @@ class AgentEngine(private val app: NexusApp) {
         onSwitch: (String) -> Unit,
         /** 1.0.52 — 긴 글·보고서: 출력 한도에 걸려 잘리면 이어 쓰게 해서 끝까지 받는다 */
         long: Boolean = false,
+        /** 1.0.53 — streamText 스트리밍으로 이미 화면에 나간 스트림을 발화 쪽이 받아가는 선택 콜백 (통화 중 초저지연 TTS) */
+        onDeltaVoice: ((String) -> Unit)? = null,
         build: suspend (ChainItem) -> LlmRequest,
     ): StreamedReply {
         val raw = StringBuilder()
@@ -1586,6 +1605,8 @@ class AgentEngine(private val app: NexusApp) {
                 onDelta = { delta ->
                     raw.append(delta)
                     set { it.copy(streamText = raw.toString(), streamModel = it.streamModel.ifBlank { it.activeModel }) }
+                    // 1.0.73 — 통화 중에는 첫 문장이 완성되는 즉시 백그라운드 TTS 프리패치를 시작한다 (말에서 TTS 호출 없음)
+                    onDeltaVoice?.invoke(raw.toString())
                 },
                 build = build,
             )
@@ -1665,6 +1686,44 @@ class AgentEngine(private val app: NexusApp) {
         return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
     }
 
+    /**
+     * 1.0.73 — 통화 중 초고속 패스트트랙 판별 (순수 로직 · 0ms).
+     * 통화 중에는 이미지가 없고, 그래프·웹 검색·기기 조작·코딩·열기·예약·자료조사가 아닌 일반 대화면
+     * 이전 대화가 이어졌거나 문장이 길어도 FAST 모델 + 경량 프롬프트로 즉답한다.
+     * 화면 조작·웹 검색·플러그인 도구 실행이 실제로 필요한 요청은 기존 라우팅을 그대로 탄다.
+     */
+    private fun voiceFastCandidate(goal: String, hasImages: Boolean): Boolean {
+        if (hasImages) return false
+        val s = app.settings
+        // 이미지·동영상·학습 능력을 사용자가 직접 켜 둔 경우는 그 능력 경로를 그대로 존중한다
+        if (s.imageMode || s.videoMode || s.learningMode) return false
+        if (Prompt.isGraphRequest(goal)) return false
+        if (WebAnswer.needsSearch(goal)) return false
+        if (IntentGate.wantsResearch(goal)) return false
+        val gate = IntentGate.decide(goal)
+        if (gate == IntentGate.Gate.DEVICE) return false
+        if (CodingFlow.isCodingRequest(goal)) return false
+        if (ScheduleTools.isScheduleRequest(goal)) return false
+        if (Prompt.isOpenRequest(goal)) return false
+        if (autoWriting(goal, gate)) return false
+        if (BackgroundWebPolicy.shouldUseBackground(goal)) return false
+        return true
+    }
+
+    /**
+     * 1.0.73 — 통화 중 초고속 패스트트랙용 경량 시스템 프롬프트.
+     * 통화 지침(실제 사람 같은 구어체 추임새·1~3문장)을 넣되, `[tts_script]` 대본 블록은 요청하지 않는다 —
+     * 스트리밍으로 도착하는 본문을 그대로 말로 읽어(첫 문장이 완성되는 즉시 TTS 시작) 지연과 토큰을 함께 줄인다.
+     */
+    private fun voiceQuickChatSystem(): String {
+        val name = app.settings.agentNameOr()
+        val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 지금은 실시간 음성 통화 중이라 짧고 빠르게 한국어 구어체로 답한다.\n\n" +
+            Prompt.currentTimeBlock() + "\n\n" +
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.voiceCallInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE
+        val personality = app.settings.personalityInstruction().trim()
+        return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
+    }
+
     private fun buildChatUser(
         goal: String, conversationContext: String, attachments: List<ChatAttachment> = emptyList(),
         pluginData: String = "", historyTurns: List<Pair<String, String>> = emptyList(),
@@ -1727,7 +1786,13 @@ class AgentEngine(private val app: NexusApp) {
         val keepFullContext = Prompt.shouldKeepFullContext(goal, prior.size, lastAssistantReply)
         val historyTurns = ConversationMemory.toHistoryTurns(prior)
         // 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: FAST 모델 + 경량 프롬프트 + 2.5초 헷지 병렬 경주
-        val quick = isQuickCandidate(goal, attachments) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline && !voice
+        // 1.0.73 — 통화 중에는 !voice 제한을 풀고, 이미지·그래프·검색·조작이 아닌 일반 대화면 이전 대화가 이어졌어도
+        //          FAST 모델 + 경량 통화 프롬프트 + 짧은 최근 히스토리로 즉답한다
+        val voiceFast = voice && voiceFastCandidate(goal, images.isNotEmpty())
+        val quick = (isQuickCandidate(goal, attachments) || voiceFast) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline
+        // 1.0.73 — 통화 중 초저지연 스트리밍 TTS: 클라우드 TTS 면 첫 문장이 완성되는 즉시 말을 시작한다
+        val voiceTts = voice && quick && !offline && app.settings.voiceFeedback != "off" &&
+            runCatching { app.speaker.voiceStreamBegin { afterSpeech() } }.getOrDefault(false)
         // 1.0.49 — 프롬프트 보조: 화면엔 원문, AI 요청에는 목적별로 구조화·보강된 요청을 넘긴다
         val aiUserGoal = aiGoal(goal)
         try {
@@ -1754,28 +1819,31 @@ class AgentEngine(private val app: NexusApp) {
                     val isLocal = item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID
                     // 1.0.58 — 온라인 모델에는 최근 대화를 실제 user/assistant 멀티턴 messages(historyTurns)로 넘긴다.
                     //          로컬 소형 모델은 입력 한도가 작아 기존처럼 텍스트 문맥(# 이전 대화)으로 넘긴다.
-                    val turns = if (isLocal) emptyList() else historyTurns
+                    // 1.0.73 — 통화 중 패스트트랙은 최근 6턴만 짧게 싣는다 (입력 토큰·첫 토큰 지연 축소)
+                    val turns = if (isLocal) emptyList() else if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns
                     LlmRequest(
-                        system = if (isLocal) localChatSystem() else if (quick) quickChatSystem() + visionNote else chatSystem(voice) + visionNote,
-                        user = buildChatUser(if (isLocal) goal else aiUserGoal, conversation, attachments, pluginData, turns),
+                        system = if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + visionNote,
+                        user = buildChatUser(if (isLocal) goal else aiUserGoal, if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
                         onPartial = if (offline) ({ t -> set { it.copy(streamText = t, streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = params.temperature,
-                        maxTokens = if (voice) (if (images.isNotEmpty()) 600 else 280) else if (quick) QUICK_MAX_TOKENS else params.maxTokens,
+                        maxTokens = if (voice) (if (images.isNotEmpty()) VOICE_VISION_MAX_TOKENS else VOICE_FAST_MAX_TOKENS) else if (quick) QUICK_MAX_TOKENS else params.maxTokens,
                         json = false,
                     )
                 }
                 // 1.0.47 — 온라인이면 실시간 SSE 스트리밍(+음성 동기화)으로 1500타 수준 즉시 출력
                 val streamed = if (!offline) streamReply(
                     intent = fastIntent, domain = actualDomain, prefer = gemPrefer(), attemptTimeoutMs = 60_000L,
-                    requireVision = images.isNotEmpty(), onPick = chatPick, onSwitch = chatSwitch, build = chatReq,
+                    requireVision = images.isNotEmpty(), onPick = chatPick, onSwitch = chatSwitch,
+                    onDeltaVoice = if (voiceTts) ({ full -> runCatching { app.speaker.voiceStreamUpdate(full) } }) else null,
+                    build = chatReq,
                 ) else null
                 replyStreamed = streamed?.streamed == true
                 val reply = streamed?.reply ?: app.router.complete(
                     requireVision = images.isNotEmpty(),
                     prefer = gemPrefer(),
-                    hedgeAfterMs = when { offline -> -1L; quick -> QUICK_HEDGE_MS; else -> 6_000L },
+                    hedgeAfterMs = when { offline -> -1L; voice -> VOICE_FAST_HEDGE_MS; quick -> QUICK_HEDGE_MS; else -> 6_000L },
                     attemptTimeoutMs = if (offline) 300_000L else 60_000L,
                     domain = actualDomain,
                     localOnly = offline,
@@ -1806,7 +1874,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood, streamed = replyStreamed)
+            finishChat(finalText, status, model, startedAt, mood, streamed = replyStreamed, voiceStream = voiceTts)
         }
     }
 
@@ -2966,6 +3034,8 @@ class AgentEngine(private val app: NexusApp) {
         suppressSpeech: Boolean = false,
         /** 1.0.53 — streamText 스트리밍으로 이미 화면에 나온 답인지 (말풍선 재타이핑 방지) */
         streamed: Boolean = false,
+        /** 1.0.73 — 통화 중 스트리밍 TTS 세션이 이 답변의 발화를 맡았는지 (이미 말을 시작했으면 say() 를 다시 부르지 않는다) */
+        voiceStream: Boolean = false,
     ) {
         // 1.0.52 — 답을 받는 도중 인터넷이 끊겨도 보낸 메시지에 [재전송] 을 남긴다
         val lost = lostConnection(status, text)
@@ -3027,11 +3097,18 @@ class AgentEngine(private val app: NexusApp) {
             )
         }
         if (!isStaleBackgroundCall() && !suppressSpeech && status != "stopped" && speech.isNotBlank() && app.settings.voiceFeedback != "off") {
-            // 1.0.49 — 최종 확정 ttsScript 전체를 쪼개지 않고 통째로 1회 전달.
-            //          (잘게 끊어 읽던 50자·250자 분할을 없앴다: 내용 누락 0 · 1,500자 이하 답변은 TTS 요청 1회)
-            val speechText = VoiceTuning.stripForSpeech(speech)
-            val toSpeak = if (app.voiceCallActive) VoiceTuning.trimForSpeech(speechText, VoiceTuning.VOICE_CALL_MAX_CHARS) else speechText
-            app.speaker.say(toSpeak, flush = true, onDone = { afterSpeech() })
+            // 1.0.73 — 통화 중에는 스트림 발화가 이 답변을 맡았는지 먼저 확인한다 (첫 문장은 이미 말을 시작했을 수 있다)
+            val voiceStreamHandled = if (voiceStream) runCatching { app.speaker.voiceStreamUpdate(text, final = true) }.getOrDefault(false) else false
+            if (!voiceStreamHandled) {
+                // 1.0.49 — 최종 확정 ttsScript 전체를 쪼개지 않고 통째로 1회 전달.
+                //          (잘게 끊어 읽던 50자·250자 분할을 없앴다: 내용 누락 0 · 1,500자 이하 답변은 TTS 요청 1회)
+                val speechText = VoiceTuning.stripForSpeech(speech)
+                val toSpeak = if (app.voiceCallActive) VoiceTuning.trimForSpeech(speechText, VoiceTuning.VOICE_CALL_MAX_CHARS) else speechText
+                app.speaker.say(toSpeak, flush = true, onDone = { afterSpeech() })
+            }
+        } else if (voiceStream && (status == "stopped" || isStaleBackgroundCall() || suppressSpeech)) {
+            // 1.0.73 — 중지·폐기된 통화 답변은 스트림 발화도 함께 멈춘다
+            runCatching { app.speaker.stopVoiceStream() }
         }
         // 1.0.53 — 첫 답변이 끝나면 대화 요지로 AI 제목을 비동기 생성 (응답 속도에 영향 없음)
         if (status == "done" && !onlyReaction) scheduleAiTitle(display)
@@ -3362,6 +3439,11 @@ class AgentEngine(private val app: NexusApp) {
         const val QUICK_HEDGE_MS = 2_500L
         /** 1.0.58 — 짧은 질문이라도 말이 중간에 잘리지 않게 600 → 1,200 */
         const val QUICK_MAX_TOKENS = 1200
+        /** 1.0.73 — 통화 중 초고속 패스트트랙: 빠른 헷지(1.8초) · 짧은 토큰 한도(220 · 이미지 동반 450) · 최근 6턴만 */
+        const val VOICE_FAST_HEDGE_MS = 1_800L
+        const val VOICE_FAST_MAX_TOKENS = 220
+        const val VOICE_VISION_MAX_TOKENS = 450
+        const val VOICE_FAST_HISTORY_TURNS = 6
         /** 1.0.47 — 코딩 코드 작성·수정 호출의 헷지 지연: 6초 → 28초 (진짜 코딩 전문 AI 가 긴 완성본을 끝까지 쓰게 한다) */
         const val CODING_HEDGE_MS = 28_000L
         /** 1.0.52 — 코드 작성 스트리밍: 12초 안에 쓰기 시작하지 않으면 다음 코딩 AI 도 함께 부른다 */

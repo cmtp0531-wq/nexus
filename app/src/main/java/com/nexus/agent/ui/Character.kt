@@ -1,5 +1,8 @@
 package com.nexus.agent.ui
 
+import android.content.Context
+import android.graphics.Canvas
+import android.view.View
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -302,4 +305,78 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
         else -> 0f
     }
     ph.mouth.step(mouthTarget, dt, 420f, 24f)
+}
+
+/**
+ * 1.0.73 — Android View(플로팅 오버레이·잠금화면 패널)에서도 EmoCharacter 와 똑같은 눈 표정을 그리기 위한 구동기.
+ * Compose 없이 Character.kt 의 물리(깜빡임·시선·입 모양·표정 모핑)를 그대로 돌린다 (순수 Kotlin · 단위 테스트 대상).
+ */
+class EmoFaceDriver(startMood: Mood = Mood.IDLE) {
+    private val ph = Physics().also { p -> repeat(90) { update(p, 1f / 60f, startMood, false, 0f, null, false, null, 0f) } }
+    var mood: Mood = startMood
+    var talking: Boolean = false
+    var level: Float = 0f
+    var speechLevel: Float = 0f
+    /** 지금까지 흐른 시간(초) — 말하기·듣기 리듬에 쓴다 */
+    val time: Float get() = ph.t
+
+    /** 다음 프레임 [dt]초 뒤의 눈 표정 상태를 돌려준다 */
+    fun next(dt: Float): EmoFaceState {
+        val d = dt.coerceIn(0f, 0.05f)
+        update(ph, d, mood, talking, level, null, false, null, speechLevel)
+        return EmoFaceState(
+            mood = mood, t = ph.t, talking = talking, level = level,
+            lookX = ph.gx.x, lookY = ph.gy.x, eyeOpen = ph.open,
+            squash = ph.squash.x, speech = ph.mouth.x, dt = ph.dt, morph = ph.morph,
+        )
+    }
+}
+
+/**
+ * 1.0.73 — 작은 플로팅 통화 아이콘용 동적 눈 표정 뷰.
+ * EmoCharacter 와 같은 렌더러(EmoRobotRenderer)로 감정 표정·깜빡임·시선·말하기 입 모양을 실시간으로 그린다.
+ */
+class EmoFaceView(context: Context) : View(context) {
+    private val driver = EmoFaceDriver()
+    private var lastNanos = 0L
+    private var mood: Mood = Mood.IDLE
+    private var speakingLevel: Float = 0f
+    private var listening: Boolean = false
+    private var listenLevel: Float = 0f
+
+    /** 단계에 맞춰 표정을 바꾼다 (말하기는 speechLevel 0 이면 입 모양을 자동으로 움직인다) */
+    fun setExpression(newMood: Mood, speechLevel: Float = 0f, listening: Boolean = false, level: Float = 0f) {
+        mood = newMood
+        speakingLevel = speechLevel
+        this.listening = listening
+        listenLevel = level
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        lastNanos = 0L
+        postInvalidateOnAnimation()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        lastNanos = 0L
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (width <= 0 || height <= 0) return
+        val now = System.nanoTime()
+        val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+        lastNanos = now
+        val t = driver.time
+        val speak = if (mood == Mood.SPEAKING && speakingLevel <= 0f) 0.45f + 0.55f * abs(sin(t * 6.2832f)) else speakingLevel
+        val hear = if (listening && listenLevel <= 0f) 0.30f + 0.35f * abs(sin(t * 4.2f)) else listenLevel
+        driver.mood = mood
+        driver.talking = speak > 0.02f
+        driver.level = if (listening) hear else 0f
+        driver.speechLevel = speak
+        EmoRobotRenderer.draw(canvas, width.toFloat(), height.toFloat(), driver.next(dt))
+        if (isAttachedToWindow) postInvalidateOnAnimation()
+    }
 }

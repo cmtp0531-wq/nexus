@@ -18,6 +18,8 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.nexus.agent.ui.EmoFaceView
+import com.nexus.agent.ui.Mood
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.abs
 
@@ -65,8 +67,38 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
-    private val orb = NoxOrbView(context).apply {
-        layoutParams = LayoutParams(dp(52), dp(52))
+    private val orb = EmoFaceView(context).apply {
+        layoutParams = LayoutParams(dp(58), dp(58))
+    }
+    private var orbPhase: CaptionPhase? = null
+
+    /** 1.0.73 — 통화 단계(CaptionPhase)에 맞는 EmoCharacter 표정으로 바꾸고 상태 링 색을 칠한다 */
+    private fun applyOrbPhase(phase: CaptionPhase) {
+        if (orbPhase == phase) return
+        orbPhase = phase
+        val mood = when (phase) {
+            CaptionPhase.IDLE -> Mood.SLEEPY
+            CaptionPhase.ASKING -> Mood.INTERESTED
+            CaptionPhase.LISTENING -> Mood.LISTENING
+            CaptionPhase.THINKING -> Mood.THINKING
+            CaptionPhase.SPEAKING -> Mood.SPEAKING
+            CaptionPhase.PAUSED -> Mood.PAUSED
+        }
+        orb.setExpression(mood, listening = phase == CaptionPhase.LISTENING)
+        orb.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#F20A0D16"))
+            setStroke(dp(2), ringColor(phase))
+        }
+    }
+
+    private fun ringColor(phase: CaptionPhase): Int = when (phase) {
+        CaptionPhase.IDLE -> Color.parseColor("#7767E8F9")
+        CaptionPhase.ASKING -> Color.parseColor("#22D3EE")
+        CaptionPhase.LISTENING -> Color.parseColor("#34D399")
+        CaptionPhase.THINKING -> Color.parseColor("#F59E0B")
+        CaptionPhase.SPEAKING -> Color.parseColor("#22D3EE")
+        CaptionPhase.PAUSED -> Color.parseColor("#94A3B8")
     }
 
     private val userLine = TextView(context).apply {
@@ -180,7 +212,7 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
 
     /** 자막 상태를 화면에 반영한다 (메인 스레드) */
     fun render(state: CaptionState) {
-        orb.phase = state.phase
+        applyOrbPhase(state.phase)
         if (!state.inCall) {
             // 대기(플로팅 호출 버튼) 모드: 작은 아이콘만
             captionCard.visibility = GONE

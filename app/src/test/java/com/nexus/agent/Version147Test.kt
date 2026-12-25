@@ -347,7 +347,7 @@ $filler
         assertTrue(e.contains("val graphPre = Prompt.isGraphRequest(goal)"))
         assertTrue(e.contains("val codingPre = attachments.isEmpty() && !schedulePre && !openPre && !graphPre"))
         assertTrue(e.contains("val codingRequested = attachments.isEmpty() && !scheduleIntent && !openOrBg && !Prompt.isGraphRequest(goal)"))
-        assertTrue(e.contains("isQuickCandidate(goal, attachments) && !Prompt.isGraphRequest(goal)"))
+        assertTrue(e.contains("(isQuickCandidate(goal, attachments) || voiceFast) && !Prompt.isGraphRequest(goal)"))
         assertTrue(e.contains("isPureChat(goal) || Prompt.isGraphRequest(goal) || attachments.isNotEmpty()"))
         assertTrue(Prompt.GRAPH_KEYWORDS.containsAll(listOf("그래프", "차트", "도표", "시각화", "시뮬레이션", "포물선", "파동", "svg")))
         assertTrue(Prompt.isQuickChat("짧은 잡담") || Prompt.QUICK_MAX_CHARS == 60)

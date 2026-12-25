@@ -353,7 +353,7 @@ class Version132Test {
         assertTrue(engine.contains("runDeepThink(goal, conversation)"))
         assertTrue(engine.contains("run(goal, conversation, maxSteps)"))
         // 1.0.58 — buildChatUser 에 멀티턴 historyTurns(turns) 도 함께 넘긴다
-        assertTrue(engine.contains("goal else aiUserGoal, conversation, attachments, pluginData, turns)"))
+        assertTrue(engine.contains("goal else aiUserGoal, if (voice && quick) \"\" else conversation, attachments, pluginData, turns)"))
         assertTrue(engine.contains("buildChatUser(aiGoal(goal), conversationContext)"))
         assertTrue(engine.contains("Prompt.codingPlanUser(goal, conversationContext, prevCode, prevName)"))
         assertTrue(engine.contains("Prompt.codingCodeUser(goal, plan.analysis + \"\\n\" + plan.design, conversationContext, prevCode, prevName)"))

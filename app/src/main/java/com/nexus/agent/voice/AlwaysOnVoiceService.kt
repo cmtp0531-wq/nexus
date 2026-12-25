@@ -913,8 +913,9 @@ class AlwaysOnVoiceService : Service() {
         var silentStreak = 0
         try {
             // 감시 루프가 잡고 있던 AudioRecord 를 내려놓고 SpeechRecognizer 에게 마이크를 넘긴다
+            // 1.0.73 — 고정 대기 0.22초 → 0.09초로 줄여 통화 시작·다시 듣기 전환을 빠르게
             releaseRecorder()
-            delay(220L)
+            delay(CALL_START_RELEASE_DELAY_MS)
             if (ContinuousVoiceFlow.invokeAction(pendingQuery) == ContinuousVoiceFlow.InvokeAction.ASK_WHY) {
                 // 호출어만 불렀을 때: 먼저 짧게 "왜?" 하고 묻는다
                 FloatingVoiceUi.update(ContinuousVoiceFlow.asking())
@@ -1087,8 +1088,9 @@ class AlwaysOnVoiceService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                // 1.0.73 — 말끝 침묵 종료 대기 단축(0.65초 · 중간 0.5초) → 말 끝나자마자 바로 AI 로 넘긴다
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMMAND_COMPLETE_SILENCE_MS)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, COMMAND_POSSIBLY_COMPLETE_SILENCE_MS)
             }
             val started = runCatching { recognizer.startListening(intent) }.isSuccess
             if (!started) {
@@ -1100,7 +1102,11 @@ class AlwaysOnVoiceService : Service() {
         }
     }
 
-    /** AI 에게 음성 명령을 보내고 답변 말풍선 텍스트가 나올 때까지 기다린다 (TTS 는 AgentEngine 이 app.voiceCallActive 로 직접 말한다) */
+    /**
+     * AI 에게 음성 명령을 보내고 답변 말풍선 텍스트가 나올 때까지 기다린다 (TTS 는 AgentEngine 이 app.voiceCallActive 로 직접 말한다).
+     * 1.0.73 — 대기 중 ① streamText 가 들어오는 즉시 플로팅 자막에 실시간 반영, ② 1초 넘게 답이 안 오면
+     *          사람처럼 짧은 추임새(필러)를 먼저 말한다.
+     */
     private suspend fun askAgentAndWait(app: NexusApp, command: String, timeoutMs: Long = 120_000L): String {
         val startedAt = SystemClock.elapsedRealtime()
         while (app.agent.state.value.running && callActive && SystemClock.elapsedRealtime() - startedAt < 20_000L) delay(120L)
@@ -1108,13 +1114,36 @@ class AlwaysOnVoiceService : Service() {
         val beforeCount = app.agent.chat.value.size
         withContext(Dispatchers.Main) { runCatching { app.agent.submitVoice(command, null) } }
         var sawRunning = false
+        var lastStream = ""
+        var fillerSpoken = false
         while (currentCoroutineContext().isActive && callActive) {
-            val running = app.agent.state.value.running
+            val st = app.agent.state.value
+            val running = st.running
             if (running) sawRunning = true
+            // 1.0.73 — 실시간 스트리밍 자막: streamText 가 도착하는 즉시 자막(noxText)에 바로 보여 준다
+            val stream = st.streamText
+            if (stream.isNotBlank() && stream != lastStream) {
+                lastStream = stream
+                FloatingVoiceUi.update(ContinuousVoiceFlow.onStreaming(FloatingVoiceUi.state, stream))
+            }
+            // 1.0.73 — 1초 넘게 답이 안 오면 사람처럼 짧은 추임새(필러)를 먼저 말한다 (본 답변 오디오는 필러 뒤에 자연스럽게 이어짐)
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            if (ContinuousVoiceFlow.shouldSpeakFiller(
+                    elapsedMs = elapsed,
+                    answered = stream.isNotBlank(),
+                    speaking = app.speaker.speaking.value,
+                    alreadySpoke = fillerSpoken,
+                )
+            ) {
+                fillerSpoken = true
+                val filler = ContinuousVoiceFlow.pickFiller()
+                FloatingVoiceUi.update(ContinuousVoiceFlow.onFiller(FloatingVoiceUi.state, filler))
+                runCatching { app.speaker.sayFiller(filler) }
+            }
             if (sawRunning && !running) break
             if (!sawRunning && SystemClock.elapsedRealtime() - startedAt > 8_000L) break
             if (SystemClock.elapsedRealtime() - startedAt > timeoutMs) break
-            delay(100L)
+            delay(AGENT_POLL_MS)
         }
         if (!sawRunning) return ""
         val items = app.agent.chat.value
@@ -1142,7 +1171,8 @@ class AlwaysOnVoiceService : Service() {
             if (SystemClock.elapsedRealtime() - startedAt > timeoutMs) break
             delay(80L)
         }
-        delay(260L)
+        // 1.0.73 — TTS 가 끝난 뒤 다음 듣기로 돌아가는 고정 여유를 0.26초 → 0.12초로 줄인다
+        delay(CALL_LISTEN_RESUME_DELAY_MS)
     }
 
     // ─────────── 1.0.71 — 플로팅 오버레이 ───────────
@@ -1278,6 +1308,15 @@ class AlwaysOnVoiceService : Service() {
         const val SCREEN_WAKE_MS = 5_000L
         /** 1.0.72 — 감시 루프가 예외·종료로 끊겼을 때 다시 이어 붙이기 전 짧은 숨 고르기 */
         const val WAKE_LOOP_RESTART_DELAY_MS = 600L
+        /** 1.0.73 — 통화 명령 인식의 말끝 침묵 종료 대기(1.0초 → 0.65초) · 중간 쉬는 침묵(0.8초 → 0.5초) */
+        const val COMMAND_COMPLETE_SILENCE_MS = 650L
+        const val COMMAND_POSSIBLY_COMPLETE_SILENCE_MS = 500L
+        /** 1.0.73 — 통화 시작 시 녹음기를 놓고 SpeechRecognizer 에게 마이크를 넘기는 최소 안전 여유 (0.22초 → 0.09초) */
+        const val CALL_START_RELEASE_DELAY_MS = 90L
+        /** 1.0.73 — 필러·본 답변 TTS 후 다시 듣기로 돌아가는 전환 여유 (0.26초 → 0.12초) */
+        const val CALL_LISTEN_RESUME_DELAY_MS = 120L
+        /** 1.0.73 — askAgentAndWait 폴링 간격 (100ms → 60ms · 자막·필러 반응을 빠르게) */
+        const val AGENT_POLL_MS = 60L
 
         /** 1.0.71 — 서비스 내부 연속 음성통화가 진행 중인지 (MainActivity 가 listenRequests 를 무시하는 데 쓴다) */
         fun isContinuousCallActive(): Boolean = runningInstance?.callActive == true

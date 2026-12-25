@@ -474,9 +474,12 @@ class Settings(context: Context) {
         get() = clampOfflineSpeaker(p.getInt("offline_speaker_id", OFFLINE_SPEAKER_DEFAULT))
         set(v) { p.edit().putInt("offline_speaker_id", clampOfflineSpeaker(v)).apply(); bump() }
 
-    /** 1.0.41 — 상시 마이크 대기(무음 절전모드): 조용할 땐 dB 만 확인하다 큰 소리에 화자 분석 후 바로 듣기 */
+    /**
+     * 1.0.41 — 상시 마이크 대기(무음 절전모드): 조용할 땐 dB 만 확인하다 큰 소리에 화자 분석 후 바로 듣기
+     * 1.0.73 — "마이크는 항상 켜 놔. 그래야 부르지" — 기본값을 켬(true)으로 바꿔, 사용자가 직접 끄지 않는 한 항상 켜져 있게 한다
+     */
     var alwaysOnVoice: Boolean
-        get() = p.getBoolean("always_on_voice", false)
+        get() = p.getBoolean("always_on_voice", ALWAYS_ON_VOICE_DEFAULT)
         set(v) { p.edit().putBoolean("always_on_voice", v).apply(); bump() }
 
     /** 1.0.41 — 상시 대기 감지 감도 (dB · 기본 44, 30~85). 1.0.71 — 자동 감도가 꺼져 있을 때의 고정 기준 */
@@ -806,6 +809,8 @@ class Settings(context: Context) {
 
         /** 1.0.71 — 자동 dB 감도 기본 켜짐 */
         const val AUTO_WAKE_DB_DEFAULT = true
+        /** 1.0.73 — 상시 마이크 기본 켜짐 (사용자가 직접 끌 때까지 호출어 대기 마이크를 항상 유지) */
+        const val ALWAYS_ON_VOICE_DEFAULT = true
         /** 1.0.71 — 상시 플로팅 호출 버튼 기본 꺼짐 */
         const val FLOATING_CALL_BUTTON_DEFAULT = false
 
