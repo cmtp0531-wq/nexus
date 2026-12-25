@@ -96,12 +96,13 @@ class EmoFaceTest {
     @Test fun morphStartsFromNeutralAndSettlesSmoothly() {
         val morph = FaceMorph()
         val idle = EmoRobotRenderer.targetShape(Mood.IDLE)
-        val happy = EmoRobotRenderer.targetShape(Mood.HAPPY)
+        // 1.0.74 — HAPPY 는 차분한 기본 눈이 됐으므로 모핑 시험은 뚜렷이 달라지는 PAUSED 로 한다
+        val happy = EmoRobotRenderer.targetShape(Mood.PAUSED)
         // 첫 호출은 목표에 바로 맞춘다 (대기 = 01. 기본)
         val first = morph.step(1f / 60f, idle)
         assertEquals(idle, first)
 
-        // HAPPY 로 바뀐 첫 프레임 — 뚝 끊겨 바로 바뀌지 않고 기본에서 조금씩 늘어난다
+        // PAUSED 로 바뀐 첫 프레임 — 뚝 끊겨 바로 바뀌지 않고 기본에서 조금씩 늘어난다
         val f1 = morph.step(1f / 60f, happy)
         assertTrue(f1.lower > idle.lower)
         assertTrue(f1.lower < happy.lower * 0.5f)
@@ -110,7 +111,7 @@ class EmoFaceTest {
         var t = 1f / 60f
         var cur = f1
         while (t < 0.1f) { cur = morph.step(1f / 60f, happy); t += 1f / 60f }
-        assertTrue("mid lower=${cur.lower}", cur.lower in (idle.lower + 0.05f)..(happy.lower - 0.02f))
+        assertTrue("mid lower=${cur.lower}", cur.lower in (idle.lower + 0.04f)..(happy.lower - 0.02f))
         var after = 0.1f
         var maxLower = cur.lower
         while (after < 0.62f) {
@@ -139,11 +140,12 @@ class EmoFaceTest {
         assertTrue(sad.roll < 0f)
         val work = EmoRobotRenderer.targetShape(Mood.WORKING)
         assertTrue(work.upperTilt > 0f)     // 작업 중: 안쪽 끝이 살짝 아래로
-        // 균형 있는 표정 — THINKING 은 좌우 비대칭 파라미터가 없다
+        // 1.0.74 — THINKING 은 좌우 대칭을 유지하면서 윗눈꺼풀이 안쪽으로 기울어진 찌푸림 표정이 됐다
         val think = EmoRobotRenderer.targetShape(Mood.THINKING)
-        assertEquals(0f, think.upperTilt, 0.0001f)
+        assertTrue("THINKING upperTilt=${think.upperTilt}", think.upperTilt >= 12f)
         assertEquals(0f, think.roll, 0.0001f)
         assertEquals(0f, think.dx, 0.0001f)
+        assertEquals(0f, think.lowerTilt, 0.0001f)
         // 결의·자신감은 안쪽이 아래로, 고민·사과는 부호가 반대
         assertTrue(EmoRobotRenderer.targetShape(Mood.DETERMINED).upperTilt > 10f)
         assertTrue(EmoRobotRenderer.targetShape(Mood.CONFIDENT).upperTilt > 10f)
@@ -229,12 +231,12 @@ class EmoFaceTest {
 
     @Test fun closedExpressionsDoNotBlinkAwkwardly() {
         // 이미 감겨 있는 표정은 blink 가중 0 → 깜빡이지 않는다
-        for (closed in listOf(Mood.SLEEPY, Mood.PAUSED, Mood.HAPPY, Mood.WELCOMING)) {
+        for (closed in listOf(Mood.SLEEPY, Mood.PAUSED)) {
             assertFalse("${closed.name} 는 깜빡이지 않는다", EmoRobotRenderer.blinkable(closed))
             assertEquals(0f, EmoRobotRenderer.targetShape(closed).blink, 1e-4f)
         }
-        // 보통 표정은 깜빡인다
-        for (open in listOf(Mood.IDLE, Mood.THINKING, Mood.WORKING, Mood.SAD, Mood.EXCITED)) {
+        // 보통 표정은 깜빡인다 (1.0.74 — HAPPY·WELCOMING 도 차분한 기본 눈이라 깜빡인다)
+        for (open in listOf(Mood.IDLE, Mood.THINKING, Mood.WORKING, Mood.SAD, Mood.EXCITED, Mood.HAPPY, Mood.WELCOMING)) {
             assertTrue("${open.name} 는 깜빡인다", EmoRobotRenderer.blinkable(open))
         }
         // BlinkClock 은 enabled=false 이면 시간이 지나도 항상 1 (뜸)

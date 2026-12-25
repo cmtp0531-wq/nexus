@@ -43,6 +43,15 @@ object VoiceSpeakerGate {
     fun shouldFilter(filterEnabled: Boolean, hasProfile: Boolean): Boolean = filterEnabled && hasProfile
 
     /**
+     * 1.0.74 — 듣기 전에 별도 AudioRecord 화자 확인 게이트를 다시 열어야 하는가.
+     *  - 설정 ON + 내 목소리 프로필이 있어도 **이미 능동 통화 중**(통화 버튼으로 시작 · 통화 중 재청취 · 연속 통화 턴)이면
+     *    매 턴 마이크를 두 번 열고 닫지 않고 곧바로 SpeechRecognizer 를 켠다.
+     *  - 평소 대기(호출어 감시)에서는 기존 화자 필터를 그대로 유지한다.
+     */
+    fun shouldGateBeforeListen(filterEnabled: Boolean, hasProfile: Boolean, callActive: Boolean): Boolean =
+        !callActive && shouldFilter(filterEnabled, hasProfile)
+
+    /**
      * 화자 필터 정책:
      *  - 설정 OFF 또는 프로필 미등록 → 통과
      *  - 유사도 없음 / 유효 프레임 부족 → 판단 보류(막지 않음)

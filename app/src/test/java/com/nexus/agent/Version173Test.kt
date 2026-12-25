@@ -181,8 +181,8 @@ class Version173Test {
         assertEquals(500L, AlwaysOnVoiceService.COMMAND_POSSIBLY_COMPLETE_SILENCE_MS)
         assertTrue(AlwaysOnVoiceService.COMMAND_POSSIBLY_COMPLETE_SILENCE_MS < AlwaysOnVoiceService.COMMAND_COMPLETE_SILENCE_MS)
         assertTrue(AlwaysOnVoiceService.COMMAND_COMPLETE_SILENCE_MS <= 700L)
-        assertEquals(90L, AlwaysOnVoiceService.CALL_START_RELEASE_DELAY_MS)
-        assertTrue(AlwaysOnVoiceService.CALL_LISTEN_RESUME_DELAY_MS in 80L..120L)
+        assertEquals(35L, AlwaysOnVoiceService.CALL_START_RELEASE_DELAY_MS)
+        assertTrue(AlwaysOnVoiceService.CALL_LISTEN_RESUME_DELAY_MS in 20L..60L)
         assertEquals(60L, AlwaysOnVoiceService.AGENT_POLL_MS)
 
         val svc = src("${voice}AlwaysOnVoiceService.kt")
@@ -415,10 +415,10 @@ class Version173Test {
             "CaptionPhase.ASKING -> Mood.INTERESTED",
             "CaptionPhase.LISTENING -> Mood.LISTENING",
             "CaptionPhase.THINKING -> Mood.THINKING",
-            "CaptionPhase.SPEAKING -> Mood.SPEAKING",
+            "CaptionPhase.SPEAKING -> answerMood ?: Mood.SPEAKING",
             "CaptionPhase.PAUSED -> Mood.PAUSED",
         ).forEach { assertTrue("단계별 표정 매핑 누락: $it", ov.contains(it)) }
-        assertTrue(ov.contains("orb.setExpression(mood, listening = phase == CaptionPhase.LISTENING)"))
+        assertTrue(ov.contains("orb.setExpression(mood, speaking = phase == CaptionPhase.SPEAKING, listening = phase == CaptionPhase.LISTENING)"))
         assertTrue(ov.contains("applyOrbPhase(state.phase)"))
         // 잠금화면 투명 액티비티도 같은 패널을 쓴다
         val act = src("${ui}FloatingVoiceActivity.kt")
@@ -471,9 +471,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=73"))
-        assertTrue(props.contains("versionName=1.0.73"))
-        assertEquals(73, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=74"))
+        assertTrue(props.contains("versionName=1.0.74"))
+        assertEquals(74, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

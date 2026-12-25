@@ -104,6 +104,9 @@ enum class Mood(val color: Color, val label: String) {
             values().firstOrNull { it.label == t }?.let { return it }
             // 1.0.30 — 모델이 성격 이름(시크·츤데레)을 표정 태그처럼 단독으로 붙이는 경우 침착한 표정으로 받는다
             if (key == "TSUNDERE" || key == "TSUN") return COMPOSED
+            // 1.0.74 — 문맥 표정 별칭: 궁금(CURIOUS)·기본/중립(NEUTRAL)도 같은 뜻의 표정으로 받는다
+            if (key == "CURIOUS") return INTERESTED
+            if (key == "NEUTRAL" || key == "CALM" || key == "DEFAULT" || t == "중립" || t == "기본") return IDLE
             return null
         }
 
@@ -301,7 +304,6 @@ private fun update(ph: Physics, dt: Float, mood: Mood, talking: Boolean, level: 
         mood == Mood.SPEAKING -> 0.30f + 0.30f * abs(sin(t * 8f))
         mood == Mood.LISTENING -> 0.16f + level * 0.22f
         mood == Mood.ALERT || mood == Mood.SURPRISED || mood == Mood.SCARED -> 0.22f
-        mood == Mood.EXCITED || mood == Mood.HAPPY || mood == Mood.WELCOMING -> 0.12f
         else -> 0f
     }
     ph.mouth.step(mouthTarget, dt, 420f, 24f)
@@ -341,13 +343,15 @@ class EmoFaceView(context: Context) : View(context) {
     private var lastNanos = 0L
     private var mood: Mood = Mood.IDLE
     private var speakingLevel: Float = 0f
+    private var speaking: Boolean = false
     private var listening: Boolean = false
     private var listenLevel: Float = 0f
 
-    /** 단계에 맞춰 표정을 바꾼다 (말하기는 speechLevel 0 이면 입 모양을 자동으로 움직인다) */
-    fun setExpression(newMood: Mood, speechLevel: Float = 0f, listening: Boolean = false, level: Float = 0f) {
+    /** 단계·맥락 표정을 바꾼다 (말하는 중이면 표정과 관계없이 입 모양이 말 리듬으로 움직인다) */
+    fun setExpression(newMood: Mood, speechLevel: Float = 0f, listening: Boolean = false, level: Float = 0f, speaking: Boolean = false) {
         mood = newMood
         speakingLevel = speechLevel
+        this.speaking = speaking
         this.listening = listening
         listenLevel = level
     }
@@ -370,7 +374,8 @@ class EmoFaceView(context: Context) : View(context) {
         val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastNanos = now
         val t = driver.time
-        val speak = if (mood == Mood.SPEAKING && speakingLevel <= 0f) 0.45f + 0.55f * abs(sin(t * 6.2832f)) else speakingLevel
+        // 1.0.74 — 말하는 중이면 맥락 표정(집중·놀람·사과…)이어도 입 모양은 말 리듬으로 움직인다
+        val speak = if (speaking && speakingLevel <= 0f) 0.45f + 0.55f * abs(sin(t * 6.2832f)) else speakingLevel
         val hear = if (listening && listenLevel <= 0f) 0.30f + 0.35f * abs(sin(t * 4.2f)) else listenLevel
         driver.mood = mood
         driver.talking = speak > 0.02f

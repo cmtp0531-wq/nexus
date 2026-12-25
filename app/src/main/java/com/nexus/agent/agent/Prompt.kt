@@ -1164,8 +1164,9 @@ $RICH_FORMAT_GUIDE
             "- 답변 맨 끝(마지막 줄)에 지금 내용과 말투에 어울리는 표정 태그를 하나만 붙인다. 예: [mood:HAPPY]\n" +
             "- 태그는 화면에서 지워지므로 문장 안에 넣지 말고 맨 끝에만 적는다.\n" +
             "- 태그 이름(하나만): " + Mood.NAMES + "\n" +
-            "- 인사·질문에는 INTERESTED·LISTENING·WELCOMING, 고마움엔 GRATEFUL, 사과엔 APOLOGETIC, 기쁨·완료엔 HAPPY·COMPLETE, " +
-            "농담·신남엔 EXCITED, 위로·공감엔 TOUCHED·SAD, 생각이 필요하면 THINKING, 확신엔 CONFIDENT 를 고른다."
+            "- 문맥에 맞게 고른다: 일반 대화·평소 말하기는 IDLE, 집중·계산·풀이는 FOCUSED·THINKING, " +
+            "놀람·반전은 SURPRISED, 미안·아쉬움은 APOLOGETIC, 궁금·질문은 INTERESTED(CURIOUS), 단호·경고는 SERIOUS·CAUTIOUS, " +
+            "고마움은 GRATEFUL, 완료·기쁨은 COMPLETE·HAPPY, 위로·공감은 TOUCHED·SAD, 확신은 CONFIDENT 를 고른다."
 
     /**
      * 1.0.29 — AI 응답 분리: 화면용 본문 + 숨은 음성 읽기 대본.

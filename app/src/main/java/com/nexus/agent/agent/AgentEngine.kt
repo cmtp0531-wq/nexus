@@ -44,6 +44,7 @@ import com.nexus.agent.ui.MainActivity
 import com.nexus.agent.voice.LiveSpeech
 import com.nexus.agent.voice.VoiceTuning
 import com.nexus.agent.ui.Mood
+import com.nexus.agent.ui.SpeakingMood
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
@@ -1857,7 +1858,8 @@ class AgentEngine(private val app: NexusApp) {
                 // 1.0.30 — 혹시 JSON 껍데기가 남았으면 answer 본문만 꺼낸 뒤 태그를 뗀다
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
-                mood = tagMood
+                // 1.0.74 — 태그가 없으면(통화 FAST 응답 등) 답변 문맥으로 말할 때의 표정을 고른다
+                mood = SpeakingMood.resolve(tagMood, clean)
                 status = "done"
             }
         } catch (e: TimeoutCancellationException) {

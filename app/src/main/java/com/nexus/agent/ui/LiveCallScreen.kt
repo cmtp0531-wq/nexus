@@ -225,7 +225,8 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
     val mood = when {
         listening -> Mood.LISTENING
         state.running -> state.stageMood ?: Mood.THINKING
-        speaking -> Mood.SPEAKING
+        // 1.0.74 — 말하는 중에는 그 답변의 맥락 표정(집중 찌푸림·놀람·사과·궁금·기본 등)을 보여 준다
+        speaking -> state.responseMood ?: Mood.SPEAKING
         else -> Mood.IDLE
     }
     val statusLabel = when {

@@ -328,10 +328,10 @@ class Version143Test {
         val (a2, m2) = Prompt.extractMoodTag("흥. (mood: TSUNDERE)")
         assertEquals("흥.", a2)
         assertEquals(Mood.COMPOSED, m2)
-        // 별도 줄 기분: CURIOUS (Mood 에 없는 이름이어도 제거)
+        // 별도 줄 기분: CURIOUS — 1.0.74 부터 궁금(CURIOUS)은 INTERESTED 별칭으로 받는다 (태그는 그대로 제거)
         val (a3, m3) = Prompt.extractMoodTag("그래\n기분: CURIOUS")
         assertEquals("그래", a3)
-        assertEquals(null, m3)
+        assertEquals(Mood.INTERESTED, m3)
         // <mood>WARM</mood>
         val (a4, m4) = Prompt.extractMoodTag("응 <mood>WARM</mood>")
         assertEquals("응", a4)

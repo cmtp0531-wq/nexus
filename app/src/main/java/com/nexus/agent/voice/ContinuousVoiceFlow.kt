@@ -1,5 +1,8 @@
 package com.nexus.agent.voice
 
+import com.nexus.agent.ui.Mood
+import com.nexus.agent.ui.SpeakingMood
+
 /**
  * 1.0.71 — 화면 밖·잠금화면 플로팅 연속 음성통화(Gemini Live 식) 순수 로직.
  * Android 의존 없음 · 단위 테스트 대상.
@@ -16,6 +19,8 @@ data class CaptionState(
     val phase: CaptionPhase = CaptionPhase.IDLE,
     val userText: String = "",
     val noxText: String = "",
+    /** 1.0.74 — 지금 말하는 답변의 맥락 표정 (SPEAKING 단계에서 플로팅 아이콘·앱 화면이 그대로 쓴다) */
+    val mood: Mood? = null,
 ) {
     /** 통화 중인 단계인가 (IDLE = 대기 또는 플로팅 버튼만) */
     val inCall: Boolean get() = phase != CaptionPhase.IDLE
@@ -129,34 +134,43 @@ object ContinuousVoiceFlow {
         phase = CaptionPhase.LISTENING,
         userText = if (keepTexts) state.userText else "",
         noxText = if (keepTexts) state.noxText else "",
+        mood = null,
     )
 
     /** 내 말을 듣는 중(부분 결과) — "나: ..." 실시간 자막 */
     fun onPartial(state: CaptionState, text: String): CaptionState =
-        state.copy(phase = CaptionPhase.LISTENING, userText = text.trim())
+        state.copy(phase = CaptionPhase.LISTENING, userText = text.trim(), mood = null)
 
     /** 내 말 확정 — 생각 중으로 전이 */
     fun onFinalUser(state: CaptionState, text: String): CaptionState =
-        state.copy(phase = CaptionPhase.THINKING, userText = text.trim(), noxText = "")
+        state.copy(phase = CaptionPhase.THINKING, userText = text.trim(), noxText = "", mood = null)
 
     /** 1.0.73 — 답이 늦어 필러(추임새)를 먼저 말하는 동안 자막에 그 애드립을 잠깐 보여 준다 (본 답이 오면 onAnswer 로 교체) */
     fun onFiller(state: CaptionState, filler: String): CaptionState =
-        state.copy(phase = CaptionPhase.THINKING, noxText = filler)
+        state.copy(phase = CaptionPhase.THINKING, noxText = filler, mood = null)
 
     /** 1.0.73 — 스트리밍으로 첫 답 조각이 도착한 순간: 자막을 바로 실시간으로 채운다 (답을 기다리는 동안에도 보임) */
     fun onStreaming(state: CaptionState, partial: String): CaptionState =
-        if (partial.isBlank()) state else state.copy(phase = CaptionPhase.THINKING, noxText = responseSummary(partial))
+        if (partial.isBlank()) state else state.copy(phase = CaptionPhase.THINKING, noxText = responseSummary(partial), mood = null)
 
-    /** NOX 답 도착 — 자막에 요약 표시 + 말하는 중 */
-    fun onAnswer(state: CaptionState, answer: String): CaptionState =
-        state.copy(phase = CaptionPhase.SPEAKING, noxText = responseSummary(answer))
+    /**
+     * NOX 답 도착 — 자막에 요약 표시 + 말하는 중.
+     * 1.0.74 — [mood] 로 그 답변의 맥락 표정을 넘기면(태그 또는 문맥 추리) 그 표정으로 말하고,
+     *          비어 있으면 이 답변 본문을 읽어 문맥 표정을 고른다 (일반 대화는 기본 표정).
+     */
+    fun onAnswer(state: CaptionState, answer: String, mood: Mood? = null): CaptionState =
+        state.copy(
+            phase = CaptionPhase.SPEAKING,
+            noxText = responseSummary(answer),
+            mood = mood ?: SpeakingMood.infer(answer),
+        )
 
     /** TTS 끝 → 다시 듣기 (직전 대화 자막은 남긴다) */
-    fun onTtsDone(state: CaptionState): CaptionState = state.copy(phase = CaptionPhase.LISTENING)
+    fun onTtsDone(state: CaptionState): CaptionState = state.copy(phase = CaptionPhase.LISTENING, mood = null)
 
-    fun onPaused(state: CaptionState): CaptionState = state.copy(phase = CaptionPhase.PAUSED)
+    fun onPaused(state: CaptionState): CaptionState = state.copy(phase = CaptionPhase.PAUSED, mood = null)
 
-    fun onResumed(state: CaptionState): CaptionState = state.copy(phase = CaptionPhase.LISTENING)
+    fun onResumed(state: CaptionState): CaptionState = state.copy(phase = CaptionPhase.LISTENING, mood = null)
 
     fun onEnded(): CaptionState = CaptionState()
 

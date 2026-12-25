@@ -839,6 +839,59 @@ object SystemVoiceFilter {
  *    ElevenLabs 는 문장별 요청을 미리 받아 두고 이어서 재생).
  *  - 1.0.25: Typecast TTS(POST /v1/text-to-speech, X-API-KEY)를 같은 문장 단위 선재생 파이프라인으로 재생.
  */
+/**
+ * 1.0.74 — "왜?" 같은 짧은 고정 안내음 전용 로컬 파일 캐시 (순수 Kotlin · 단위 테스트 대상).
+ *  - 첫 1회만 클라우드 TTS API 로 받아 `wake_why_{engine}_{voiceId}….mp3` 파일로 저장하고,
+ *    다음부터는 캐시 파일이 있으면 네트워크 요청 없이 **0ms 로 바로 재생**한다.
+ *  - 캐시 이름에 TTS 엔진·목소리 ID·모델·감정(·Typecast 속도)이 들어가므로 설정에서 목소리를 바꾸면
+ *    자동으로 새 목소리로 한 번 더 받아 캐시한다.
+ *  - 재생이 끝나기 [TAIL_LEAD_MS] 전에 완료를 알려 호출어 통화의 마이크가 곧바로 열리게 한다.
+ */
+object ShortPhraseCache {
+    const val PREFIX_WAKE_WHY = "wake_why"
+    const val PREFIX_END_STOP = "end_stop"
+    const val PREFIX_END_SILENT = "end_silent"
+    /** 캐시 재생이 끝나기 이만큼(ms) 전에 다음 단계(마이크 열기)를 시작한다 */
+    const val TAIL_LEAD_MS = 50L
+    /** 이보다 긴 문장은 고정 안내음 캐시 대상이 아니다 */
+    const val MAX_CACHED_CHARS = 16
+
+    /** 고정 안내음 문장 → 캐시 종류. 목록에 없으면 null (일반 TTS 경로) */
+    fun prefixFor(text: String): String? = when (val t = text.trim()) {
+        ContinuousVoiceFlow.WAKE_REPLY, "왜" -> PREFIX_WAKE_WHY
+        ContinuousVoiceFlow.END_REPLY_STOP -> PREFIX_END_STOP
+        ContinuousVoiceFlow.END_REPLY_SILENT -> PREFIX_END_SILENT
+        else -> if (t.length <= 3 && t.all { it == '왜' || it == '?' || it == '!' || it == ' ' }) PREFIX_WAKE_WHY else null
+    }
+
+    private fun safe(raw: String): String =
+        raw.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(48).ifEmpty { "x" }
+
+    /**
+     * 캐시 파일 이름 — `wake_why_{engine}_{voiceId}[_{model}][_{emotion}][_t{tempo}].mp3`
+     * 엔진·목소리·모델·감정·속도가 다르면 이름도 달라져 자동으로 새로 받는다.
+     */
+    fun fileName(
+        prefix: String, engine: String, voiceId: String,
+        model: String = "", emotion: String = "", tempo: Double? = null,
+    ): String {
+        val base = "${safe(prefix)}_${safe(engine)}_${safe(voiceId)}"
+        val extras = mutableListOf<String>()
+        if (model.isNotBlank()) extras += safe(model)
+        if (emotion.isNotBlank()) extras += safe(emotion)
+        if (tempo != null) extras += "t" + String.format(Locale.US, "%.2f", tempo)
+        return if (extras.isEmpty()) "$base.mp3" else "${base}_${extras.joinToString("_")}.mp3"
+    }
+
+    fun file(
+        cacheDir: File, prefix: String, engine: String, voiceId: String,
+        model: String = "", emotion: String = "", tempo: Double? = null,
+    ): File = File(cacheDir, fileName(prefix, engine, voiceId, model, emotion, tempo))
+
+    /** 캐시 히트: 파일이 있고 비어 있지 않다 */
+    fun isHit(f: File): Boolean = f.isFile && f.length() > 0L
+}
+
 class Speaker(private val app: NexusApp) {
 
     private val main = Handler(Looper.getMainLooper())
@@ -1632,6 +1685,149 @@ class Speaker(private val app: NexusApp) {
             },
             fetch = { text -> fetchFish(text, key, voiceId, model) },
         )
+    }
+
+    // ─────────── 1.0.74 — 짧은 고정 안내음(예: "왜?") 로컬 파일 캐시 ───────────
+
+    /**
+     * 1.0.74 — "왜?" 같은 짧은 고정 안내음은 로컬 캐시 파일로 네트워크 없이 바로 재생한다.
+     *  - 캐시 히트: API 를 부르지 않고 파일을 0ms 로 재생, 재생이 끝나기 [ShortPhraseCache.TAIL_LEAD_MS] 전에 onDone.
+     *  - 캐시 미스: 첫 1회만 지금 TTS 엔진으로 받아 캐시 파일로 저장한 뒤 재생.
+     *  - 클라우드 TTS 를 쓸 수 없으면(오프라인·기기 TTS) false 를 돌려주고 기존 say() 경로에 맡긴다.
+     */
+    fun sayShortCached(text: String, prefix: String = ShortPhraseCache.PREFIX_WAKE_WHY, onDone: (() -> Unit)? = null): Boolean {
+        if (text.trim().length > ShortPhraseCache.MAX_CACHED_CHARS) return false
+        val engine = liveCloudEngine() ?: return false
+        val s = app.settings
+        val voice = when (engine) {
+            "fish" -> s.fishVoiceId
+            "typecast" -> s.typecastVoiceId
+            else -> s.elevenVoiceId
+        }
+        val model = when (engine) {
+            "fish" -> FishTuning.effectiveModel(s.fishModel)
+            "typecast" -> s.typecastModel
+            else -> VoiceTuning.effectiveModel(s.elevenModelId)
+        }
+        val emotion = if (engine == "typecast") s.typecastEmotion else ""
+        val tempo = if (engine == "typecast") s.speechRate.toDouble().coerceIn(0.5, 2.0) else null
+        val speed = if (engine == "typecast") 1f else VoiceTuning.clampSpeed(s.speechRate)
+        val file = ShortPhraseCache.file(app.cacheDir, prefix, engine, voice, model, emotion, tempo)
+        stop()
+        requestAudioFocus()
+        cloudJob = app.appScope.launch {
+            try {
+                if (ShortPhraseCache.isHit(file)) {
+                    // ── 캐시 히트: 네트워크 요청 없이 저장된 파일을 바로 재생 ──
+                    playCachedShort(file, speed)
+                } else {
+                    // ── 캐시 미스: 첫 1회만 지금 목소리로 받아 캐시 파일로 저장한 뒤 재생 ──
+                    val bytes = when (engine) {
+                        "fish" -> fetchFish(text, app.secure.get(FishTuning.KEY_NAME).orEmpty(), voice, model)
+                        "typecast" -> fetchTypecast(text, app.secure.get(TypecastTuning.KEY_NAME).orEmpty(), voice, model, emotion, tempo ?: 1.0).first
+                        else -> fetchEleven(text, app.secure.get("key_elevenlabs").orEmpty(), voice, model)
+                    }
+                    if (bytes.isEmpty()) throw IllegalStateException("빈 응답")
+                    val tmp = File(app.cacheDir, file.name + ".tmp")
+                    tmp.writeBytes(bytes)
+                    if (!tmp.renameTo(file)) { file.writeBytes(bytes); runCatching { tmp.delete() } }
+                    playCachedShort(file, speed)
+                }
+                withContext(Dispatchers.Main) { runCatching { onDone?.invoke() } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _lastError.value = "짧은 안내음 캐시 실패: ${e.message?.take(120)}"
+                withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(listOf(text)), onDone) }
+            }
+        }
+        return true
+    }
+
+    /**
+     * 1.0.74 — 캐시된 짧은 안내음 재생. 재생이 끝나기 [ShortPhraseCache.TAIL_LEAD_MS] 전에 반환해
+     * 호출부가 곧바로 SpeechRecognizer(마이크)를 열 수 있게 한다. 오디오는 끝까지 재생된 뒤 스스로 정리된다.
+     */
+    private suspend fun playCachedShort(f: File, speed: Float) = suspendCancellableCoroutine<Unit> { cont ->
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        var early: Runnable? = null
+        var mpRef: MediaPlayer? = null
+        fun resumeOnce() {
+            if (finished.compareAndSet(false, true)) {
+                early?.let { main.removeCallbacks(it) }; early = null
+                if (cont.isActive) cont.resume(Unit)
+            }
+        }
+        main.post {
+            if (!cont.isActive) { resumeOnce(); return@post }
+            runCatching {
+                requestAudioFocus()
+                runCatching { player?.release() }
+                val mp = MediaPlayer()
+                mpRef = mp
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+                )
+                mp.setDataSource(f.absolutePath)
+                mp.setOnCompletionListener {
+                    // 끝까지 재생된 뒤 조용히 정리 (onDone 은 이미 TAIL_LEAD_MS 전에 불렸다)
+                    if (player === mp) {
+                        player = null
+                        _speaking.value = false
+                        resetSpeechProgress()
+                        abandonAudioFocus()
+                    }
+                    runCatching { mp.release() }
+                    resumeOnce()
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    if (player === mp) {
+                        player = null
+                        _speaking.value = false
+                        resetSpeechProgress()
+                        abandonAudioFocus()
+                    }
+                    runCatching { mp.release() }
+                    resumeOnce()
+                    true
+                }
+                mp.prepare()
+                _speaking.value = true
+                mp.start()
+                markSpeechStarted()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(speed - 1f) > 0.01f) {
+                    runCatching { mp.playbackParams = mp.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
+                }
+                // 재생 길이를 알고 있으면 끝나기 TAIL_LEAD_MS 전에 반환해 마이크를 바로 연다
+                val dur = runCatching { mp.duration }.getOrDefault(0)
+                if (dur > ShortPhraseCache.TAIL_LEAD_MS + 20L) {
+                    val lead = Runnable { resumeOnce() }
+                    early = lead
+                    main.postDelayed(lead, (dur - ShortPhraseCache.TAIL_LEAD_MS).toLong())
+                }
+                player = mp
+            }.onFailure {
+                _speaking.value = false
+                resetSpeechProgress()
+                abandonAudioFocus()
+                resumeOnce()
+            }
+        }
+        cont.invokeOnCancellation {
+            main.post {
+                early?.let { main.removeCallbacks(it) }; early = null
+                val mp = mpRef
+                if (mp != null && player === mp) {
+                    runCatching { mp.stop(); mp.release() }
+                    player = null
+                    _speaking.value = false
+                    resetSpeechProgress()
+                    abandonAudioFocus()
+                } else if (mp != null) {
+                    runCatching { mp.release() }
+                }
+            }
+        }
     }
 
     /**

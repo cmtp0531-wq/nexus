@@ -77,6 +77,8 @@ class SpeechInput(
     private var starting = false
     /** 인식 세션이 진행 중 (onReadyForSpeech ~ onResults/onError) */
     private var active = false
+    /** 1.0.74 — 이 인식기로 한 번이라도 startListening 을 했는지 (첫 시작의 불필요한 cancel() 왕복 생략) */
+    private var sessionUsed = false
 
     /** 1.0.28 — 중복 start() 를 막는 상태 가드. 시작 중이거나 듣는 중이면 true */
     val isListeningOrStarting: Boolean get() = starting || active
@@ -126,6 +128,16 @@ class SpeechInput(
             setRecognitionListener(listener)
         }
 
+    /**
+     * 1.0.74 — SpeechRecognizer 를 미리 만들어 둔다 (binder 연결·엔진 초기화 비용을 앱 시작 시로 옮김).
+     * startListening 직후의 지연을 줄인다. 실패해도 다음 start() 가 다시 만든다.
+     */
+    fun prime() {
+        if (sr != null) return
+        if (!runCatching { SpeechRecognizer.isRecognitionAvailable(ctx) }.getOrDefault(false)) return
+        sr = newRecognizer()
+    }
+
     fun start() {
         // 1.0.28 — 시작 중이거나 이미 듣고 있으면 중복 start() 를 무시한다 (ERROR_RECOGNIZER_BUSY 방지)
         if (starting || active) return
@@ -139,7 +151,9 @@ class SpeechInput(
             return
         }
         // 1.0.28 — destroy() 대신 cancel() 로 이전 세션만 정리하고 같은 인스턴스를 재사용한다
-        runCatching { recognizer.cancel() }
+        // 1.0.74 — 아직 한 번도 시작하지 않은 첫 세션에서는 cancel() 왕복을 건너뛰고 바로 startListening 한다
+        if (sessionUsed) runCatching { recognizer.cancel() }
+        sessionUsed = true
         starting = true
         val ok = runCatching { recognizer.startListening(buildIntent()) }.isSuccess
         if (!ok) {
@@ -177,5 +191,6 @@ class SpeechInput(
     private fun destroyRecognizer() {
         runCatching { sr?.destroy() }
         sr = null
+        sessionUsed = false
     }
 }

@@ -71,20 +71,28 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         layoutParams = LayoutParams(dp(58), dp(58))
     }
     private var orbPhase: CaptionPhase? = null
+    private var orbMood: Mood? = null
+    /** 1.0.74 — 지금 말하는 답변의 맥락 표정 (render 가 state.mood 로 채운다) */
+    private var answerMood: Mood? = null
 
-    /** 1.0.73 — 통화 단계(CaptionPhase)에 맞는 EmoCharacter 표정으로 바꾸고 상태 링 색을 칠한다 */
+    /**
+     * 1.0.73 — 통화 단계(CaptionPhase)에 맞는 EmoCharacter 표정으로 바꾸고 상태 링 색을 칠한다.
+     * 1.0.74 — SPEAKING 단계에서는 답변 맥락 표정(answerMood)으로 말한다. THINKING 은 집중 찌푸림 유지, 눈웃음 없음.
+     */
     private fun applyOrbPhase(phase: CaptionPhase) {
-        if (orbPhase == phase) return
-        orbPhase = phase
         val mood = when (phase) {
             CaptionPhase.IDLE -> Mood.SLEEPY
             CaptionPhase.ASKING -> Mood.INTERESTED
             CaptionPhase.LISTENING -> Mood.LISTENING
             CaptionPhase.THINKING -> Mood.THINKING
-            CaptionPhase.SPEAKING -> Mood.SPEAKING
+            CaptionPhase.SPEAKING -> answerMood ?: Mood.SPEAKING
             CaptionPhase.PAUSED -> Mood.PAUSED
         }
-        orb.setExpression(mood, listening = phase == CaptionPhase.LISTENING)
+        if (orbPhase == phase && orbMood == mood) return
+        orbPhase = phase
+        orbMood = mood
+        // 1.0.74 — 맥락 표정이어도 말하는 중이면 입 모양은 말 리듬으로 움직인다
+        orb.setExpression(mood, speaking = phase == CaptionPhase.SPEAKING, listening = phase == CaptionPhase.LISTENING)
         orb.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#F20A0D16"))
@@ -212,6 +220,7 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
 
     /** 자막 상태를 화면에 반영한다 (메인 스레드) */
     fun render(state: CaptionState) {
+        answerMood = state.mood
         applyOrbPhase(state.phase)
         if (!state.inCall) {
             // 대기(플로팅 호출 버튼) 모드: 작은 아이콘만

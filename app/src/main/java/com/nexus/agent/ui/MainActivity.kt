@@ -189,6 +189,8 @@ class MainActivity : FragmentActivity() {
             onListening = { listening.value = it; listeningActive = it },
             onError = { msg, code ->
                 partial.value = ""; level.floatValue = 0f
+                // 1.0.74 — 시작 실패가 동기로 바로 올 때도 "듣는 중" 상태가 남지 않게 한다
+                listening.value = false; listeningActive = false
                 val silence = SpeechTuning.isSilenceError(code)
                 val fatal = SpeechTuning.isFatalBindingError(code)
                 if (callActive.value) {
@@ -207,6 +209,8 @@ class MainActivity : FragmentActivity() {
             },
             onLevel = { level.floatValue = it },
         )
+        // 1.0.74 — 첫 startListening 때 SpeechRecognizer 생성(binder 연결)로 지체되지 않게 미리 만들어 둔다
+        runCatching { speech.prime() }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -417,14 +421,25 @@ class MainActivity : FragmentActivity() {
         app.speaker.stop()
         partial.value = ""
         app.router.prewarm()
+        // 1.0.74 — 상시 감시 루프의 AudioRecord 가 마이크를 쥐고 있지 않게 즉시 양보시킨다
+        //          (listeningActive 선반영 + 서비스 녹음기 즉시 해제 → 200ms 폴링을 기다리지 않는다)
+        listeningActive = true
+        AlwaysOnVoiceService.yieldMicForListen()
+        // 1.0.74 — 능동 통화(통화 버튼 · 통화 중 재청취)에서는 화자 확인 게이트(AudioRecord)를 다시 열지 않고
+        //          곧바로 SpeechRecognizer 를 켠다. 평소 대기에서는 기존 내 목소리 필터를 그대로 유지한다.
+        if (!VoiceSpeakerGate.shouldGateBeforeListen(app.settings.voiceOnlyFilterEnabled, app.voiceProfile.hasProfile(), callActive.value || canAutoRestart())) {
+            listening.value = true
+            speech.start()
+            return
+        }
         // 1.0.65 — "내 목소리만 통화·음성메시지에 들어가게": 등록된 내 목소리 프로필이 있고 설정이 켜져 있으면
         //            SpeechRecognizer 를 열기 전에 짧은 화자 확인 게이트를 먼저 통과한다
         if (!VoiceSpeakerGate.shouldFilter(app.settings.voiceOnlyFilterEnabled, app.voiceProfile.hasProfile())) {
+            listening.value = true
             speech.start()
             return
         }
         listening.value = true
-        listeningActive = true
         gateJob = gateScope.launch {
             val result = runCatching { speakerGate.awaitMyVoice() }.getOrDefault(VoiceSpeakerGate.Result.SILENT)
             gateJob = null

@@ -350,49 +350,76 @@ object EmoRobotRenderer {
 
             // ── 듣기 / 집중 / 작업 ──
             Mood.LISTENING -> mk(1.03f, 1.09f, -0.055f, -0.035f, 0.035f, -0.055f, 3f, 0f, corner = 0.54f, listenW = 1f)  // 32. 경청
-            Mood.FOCUSED -> mk(0.97f, 0.90f, 0.18f, 0.06f, 0.04f, 0.02f, 4f, 0f, dy = 0.004f, corner = 0.50f)  // 17. 집중
-            Mood.WORKING -> mk(0.975f, 0.89f, 0.21f, 0.11f, 0.15f, 0.07f, 9f, 0f, dy = 0.004f, corner = 0.47f) // 17/59. 작업 중
-            Mood.THINKING -> mk(0.97f, 0.965f, 0.15f, 0.03f, 0.10f, 0.03f, dy = -0.012f, corner = 0.52f)      // 21. 고민 순화
+            // 1.0.74 — 집중·생각·작업 중에는 윗눈꺼풀(눈썹 선)이 안쪽으로 뚜렷하게 기울어진 찌푸린 표정
+            Mood.FOCUSED -> mk(0.96f, 0.88f, 0.22f, 0.06f, -0.04f, 0.01f, 18f, 3f, dy = 0.004f, corner = 0.46f)  // 17. 집중(찌푸림)
+            Mood.WORKING -> mk(0.97f, 0.88f, 0.22f, 0.10f, 0.04f, 0.02f, 14f, 2f, dy = 0.004f, corner = 0.47f)  // 17/59. 작업 중(찌푸림)
+            Mood.THINKING -> mk(0.97f, 0.93f, 0.20f, 0.05f, 0.02f, 0.01f, 16f, 0f, dy = 0.004f, corner = 0.48f) // 21. 생각 중(찌푸림)
             Mood.PONDERING -> mk(0.96f, 0.96f, 0.08f, 0.04f, 0.07f, 0.03f, -14f, -4f, dy = -0.008f, corner = 0.66f) // 21. 고민
             Mood.CAUTIOUS -> mk(0.96f, 0.78f, 0.20f, 0.10f, 0.04f, 0.02f, -6f, -3f, dy = 0.008f, corner = 0.55f) // 41. 조심
-            Mood.SERIOUS -> mk(0.98f, 1.00f, 0.26f, 0.05f, 0.02f, 0.01f, 2f, 0f, dy = 0.004f, corner = 0.44f)   // 36. 심각
-            Mood.SCRUTINIZING -> mk(0.985f, 0.84f, 0.20f, 0.10f, 0.03f, 0.02f, dy = 0.004f, corner = 0.52f)   // 59. 유심히 봄
+            Mood.SERIOUS -> mk(0.98f, 1.00f, 0.24f, 0.05f, 0.02f, 0.01f, 12f, 0f, dy = 0.004f, corner = 0.44f)   // 36. 심각(찌푸림)
+            Mood.SCRUTINIZING -> mk(0.985f, 0.84f, 0.20f, 0.10f, 0.03f, 0.02f, 12f, 2f, dy = 0.004f, corner = 0.54f) // 59. 유심히 봄(찌푸림)
 
-            // ── 긍정 / 대화 / 완료 ──
+            // ── 말하기 / 완료 / 밝은 감정 ──
+            // 1.0.74 — 눈웃음·반달 웃는 눈 제거: 기분 좋은 감정도 차분한 기본 눈(평평한 아랫눈꺼풀)으로 보여 준다
             Mood.SPEAKING -> mk(1.00f, 1.005f, -0.035f, 0.045f, 0f, 0.07f, speakW = 1f)                      // 01. 말 리듬
-            Mood.HAPPY -> mk(1.005f, 1.045f, -0.06f, 0.22f, 0.10f, 0.54f, corner = 0.85f, blink = 0f)         // 02. 기쁨
-            Mood.RELIEVED -> mk(1.00f, 1.00f, 0.08f, 0.10f, 0.10f, 0.18f, -10f, -3f, -3.5f, dy = 0.008f, corner = 0.70f) // 18. 안도
-            Mood.EXCITED -> mk(1.00f, 1.10f, -0.06f, 0.15f, 0.12f, 0.20f, -2f, 0f, dy = -0.008f, corner = 0.72f) // 19. 신남
-            Mood.TOUCHED -> mk(0.97f, 1.04f, 0f, 0.16f, 0.06f, 0.32f, -5f, 0f, -2f, dy = 0.002f, corner = 0.92f) // 22. 감동
-            Mood.SHY -> mk(0.90f, 0.86f, 0.06f, 0.08f, 0.08f, 0.14f, -7f, -2f, -3f, dy = 0.014f, corner = 0.72f) // 24. 수줍음
-            Mood.WELCOMING -> mk(1.06f, 1.10f, -0.07f, 0.14f, 0.18f, 0.44f, dy = -0.004f, corner = 0.92f, blink = 0f) // 43. 반가움
-            Mood.GRATEFUL -> mk(1.00f, 1.03f, 0.04f, 0.12f, 0.08f, 0.20f, -3f, 0f, dy = 0.002f, corner = 0.84f) // 44. 고마움
+            Mood.HAPPY -> calm(1.00f, 1.00f, 0.02f, 0.04f, corner = 0.54f, dy = -0.003f)                      // 01. 기본(기쁨은 차분하게)
+            Mood.RELIEVED -> calm(1.00f, 0.99f, 0.00f, 0.03f, corner = 0.57f, dy = 0.002f)                    // 01. 기본(안도)
+            Mood.EXCITED -> calm(1.00f, 1.03f, -0.03f, 0.02f, corner = 0.50f, dy = -0.006f)                   // 01. 기본(신남은 차분하게)
+            Mood.TOUCHED -> calm(0.99f, 1.01f, 0.04f, 0.05f, corner = 0.58f, dy = 0.006f)                     // 01. 기본(감동)
+            Mood.SHY -> calm(0.96f, 0.99f, 0.06f, 0.06f, upperTilt = 3f, corner = 0.56f, dy = 0.005f)        // 01. 기본(수줍음)
+            Mood.WELCOMING -> calm(1.00f, 1.02f, -0.05f, 0.01f, upperBend = 0.04f, corner = 0.52f, dy = -0.004f) // 01. 기본(반가움은 차분하게)
+            Mood.GRATEFUL -> calm(1.00f, 0.98f, 0.10f, 0.02f, corner = 0.57f, dy = 0.003f)                   // 01. 기본(고마움)
             Mood.COMPOSED -> mk(0.96f, 0.90f, 0.05f, 0.03f, 0.03f, 0.01f, dy = 0.005f, corner = 0.43f)        // 49. 침착
-            Mood.SERENE -> mk(0.99f, 0.84f, 0.02f, 0.20f, 0.40f, 0.78f, dy = -0.004f, corner = 0.95f, blink = 0.10f) // 50. 평온
-            Mood.COMPLETE -> mk(1.08f, 1.11f, -0.05f, -0.04f, 0.04f, 0.04f, dy = -0.004f, corner = 0.42f)     // 56. 완료
-            Mood.HARMONIOUS -> mk(0.98f, 1.02f, 0f, -0.02f, 0.08f, 0.10f, 7f, 0f, corner = 0.95f)            // 60. 조화
+            Mood.SERENE -> calm(0.99f, 0.94f, 0.04f, 0.04f, upperBend = 0.03f, corner = 0.60f, dy = 0.000f)   // 01. 기본(평온)
+            Mood.COMPLETE -> calm(1.02f, 1.01f, -0.05f, 0.01f, corner = 0.58f, dy = -0.001f)                 // 01. 기본(완료)
+            Mood.HARMONIOUS -> calm(0.98f, 1.00f, 0.02f, 0.04f, upperTilt = 2f, corner = 0.58f, dy = 0.012f) // 01. 기본(조화)
 
             // ── 감탄 / 자신감 / 의지 ──
             Mood.SURPRISED -> mk(1.00f, 1.13f, -0.06f, -0.05f, 0.06f, 0f, dy = -0.004f, corner = 0.88f)       // 05. 놀람 약화
-            Mood.INTERESTED -> mk(1.00f, 1.04f, 0.04f, 0.01f, 0.08f, 0.04f, 9f, 4f, dy = -0.006f, corner = 0.66f) // 39. 흥미
+            Mood.INTERESTED -> mk(1.00f, 1.04f, 0.04f, 0.01f, 0.08f, 0.04f, 9f, 4f, dy = -0.006f, corner = 0.66f) // 39. 흥미(궁금)
             Mood.AMAZED -> mk(1.00f, 1.50f, -0.04f, -0.03f, corner = 1.00f, dy = -0.006f)                    // 40. 감탄(긴 타원)
             Mood.AWE -> mk(0.95f, 1.36f, -0.02f, 0f, -0.03f, 0f, corner = 0.62f, dy = -0.006f)              // 58. 경이
             Mood.DETERMINED -> mk(0.97f, 0.98f, 0.16f, 0.06f, 0.02f, 0.02f, 16f, 4f, dy = 0.004f, corner = 0.45f) // 20. 결의
-            Mood.CONFIDENT -> mk(1.00f, 1.05f, 0f, -0.03f, 0.22f, 0.04f, 20f, 3f, dy = -0.006f, corner = 1.00f) // 23. 자신감
-            Mood.PROUD -> mk(1.02f, 1.08f, 0.06f, -0.02f, 0.10f, 0.04f, 12f, 0f, 4f, dy = -0.012f, corner = 0.70f) // 46. 당당 순화
+            Mood.CONFIDENT -> calm(1.01f, 1.02f, 0.14f, 0.04f, upperTilt = 12f, corner = 0.50f, dy = -0.005f) // 01. 기본(자신감)
+            Mood.PROUD -> calm(1.02f, 1.03f, 0.10f, 0.02f, upperTilt = 5f, corner = 0.55f, dy = -0.003f)     // 01. 기본(당당)
             Mood.ALERT -> mk(1.03f, 1.02f, 0.15f, 0.03f, 0.03f, 0.01f, -5f, 0f, dy = -0.012f, corner = 0.62f) // 11. 경계
 
             // ── 부정 / 피곤 / 사과 ──
             Mood.SAD -> mk(0.975f, 0.975f, 0.10f, 0.02f, 0.10f, 0.02f, -14f, 0f, -4.5f, dy = 0.016f, corner = 0.58f) // 03. 슬픔
             Mood.TIRED -> mk(0.99f, 0.94f, 0.26f, 0.08f, 0.05f, 0.03f, 10f, 0f, dy = 0.010f, corner = 0.68f)  // 06. 피곤 순화
-            Mood.APOLOGETIC -> mk(0.97f, 0.96f, 0.08f, 0.04f, 0.10f, 0.14f, 12f, 0f, 3f, dy = 0.012f, corner = 0.90f) // 42. 사과
+            Mood.APOLOGETIC -> mk(0.97f, 0.96f, 0.08f, 0.04f, 0.06f, 0.04f, 12f, 0f, 3f, dy = 0.012f, corner = 0.60f) // 42. 사과
             Mood.BORED -> mk(1.00f, 0.92f, 0.32f, 0.08f, -0.03f, 0.02f, -3f, 0f, dy = 0.008f, corner = 0.62f) // 48. 심심
             Mood.CRITICAL -> mk(0.95f, 0.745f, 0.12f, 0.12f, 0.02f, 0f, -10f, -10f, dy = 0.004f, corner = 0.35f) // 57. 비판 순화
             Mood.SCARED -> mk(0.84f, 0.84f, -0.02f, 0.02f, 0.03f, 0.02f, dy = -0.006f, corner = 0.62f, blink = 0.90f) // 37. 깜짝
 
             // ── 쉬는 중 ──
-            Mood.SLEEPY -> mk(0.955f, 0.985f, 0.40f, 0.10f, 0.27f, 0.06f, corner = 0.70f, blink = 0f)         // 28/50. 쉬는 중
+            Mood.SLEEPY -> mk(0.955f, 0.985f, 0.40f, 0.10f, 0.10f, 0.02f, corner = 0.70f, blink = 0f)        // 28/50. 쉬는 중
         }
+    }
+
+    /**
+     * 1.0.74 — 웃는 표정 제거용 "차분한 기본 눈". 기본 눈(01. 기본)과 같은 평평한 아랫눈꺼풀·어두운 톤을 쓰고,
+     * 아랫눈꺼풀 웃음 굽힘(lowerBend)은 항상 0, 눈은 감지 않고(blink=1) 깜빡인다. 감정별로 아주 미세한 위치·모서리만 다르다.
+     */
+    private fun calm(
+        wF: Float = 1f, hF: Float = 1f, upper: Float = -0.02f, lower: Float = 0f,
+        upperBend: Float = 0f, upperTilt: Float = 0f, roll: Float = 0f, dx: Float = 0f, dy: Float = 0f,
+        corner: Float = CORNER_RADIUS,
+    ): EyeShape = mk(wF, hF, upper, lower, upperBend, 0f, upperTilt, 0f, roll, dx, dy, corner, blink = 1f)
+
+    /** 1.0.74 — 아랫눈꺼풀 웃음 굽힘이 이 값을 넘으면 눈웃음(반달)으로 본다. 모든 표정이 이 아래여야 한다 */
+    const val SMILE_FREE_MAX_LOWER_BEND = 0.08f
+
+    /** 1.0.74 — 찌푸린 집중·생각 표정(윗눈꺼풀 윗선이 안쪽으로 기울고 눈꺼풀이 내려온다) */
+    fun isConcentrating(mood: Mood): Boolean = when (mood) {
+        Mood.THINKING, Mood.FOCUSED, Mood.WORKING, Mood.SCRUTINIZING, Mood.SERIOUS -> true
+        else -> false
+    }
+
+    /** 1.0.74 — 찌푸림 강도 0..1: 윗눈꺼풀 윗선(눈썹 라인)을 더 굵고 진하게 그리는 데 쓴다 */
+    fun frownStrength(mood: Mood): Float {
+        if (!isConcentrating(mood)) return 0f
+        return ((targetShape(mood).upperTilt - 6f) / 12f).coerceIn(0f, 1f)
     }
 
     /**
@@ -432,15 +459,16 @@ object EmoRobotRenderer {
         val sh = st.morph?.step(st.dt, target) ?: target
 
         // 움직임(표정별 속도·숨쉬기·통통 튀기) — 색은 바꾸지 않는다
+        // 1.0.74 — 웃는 표정 제거: 기쁨·신남·반가움도 들뜨지 않고 차분한 기본 리듬으로 움직인다
         val speed = when (mood) {
             Mood.THINKING, Mood.PONDERING -> 1.5f
             Mood.SLEEPY, Mood.PAUSED -> 0.8f
             Mood.SERENE -> 0.9f
-            Mood.HAPPY, Mood.WELCOMING, Mood.EXCITED -> 3.2f
             else -> 1.9f
         }
         var bob = sin(t * speed) * m * 0.007f
-        if (mood == Mood.HAPPY || mood == Mood.WELCOMING || mood == Mood.EXCITED) bob -= abs(sin(t * 7f)) * m * 0.020f
+        // 1.0.74 — 집중·생각 중에는 윗눈꺼풀 윗선(눈썹 라인)을 더 굵고 진하게 그려 찌푸린 표정을 또렷하게
+        val brow = frownStrength(mood)
         val breath = 1f + sin(t * speed) * 0.014f
         // 듣기 중에는 소리 크기(level)에 맞춰 아주 살짝 더 커진다
         val live = 1f + sh.listenW * st.level.coerceIn(0f, 1f) * 0.045f
@@ -524,8 +552,8 @@ object EmoRobotRenderer {
         val rx = cx + dx + eyeXShift
         val ey = eyeYBase + eyeYShift
 
-        drawEye(canvas, lx, ey, hw, hh, sh.roll, l, m, gx, gy, sh.corner, dim)
-        drawEye(canvas, rx, ey, hw, hh, -sh.roll, r, m, gx, gy, sh.corner, dim)
+        drawEye(canvas, lx, ey, hw, hh, sh.roll, l, m, gx, gy, sh.corner, dim, brow)
+        drawEye(canvas, rx, ey, hw, hh, -sh.roll, r, m, gx, gy, sh.corner, dim, brow)
     }
 
     /**
@@ -602,6 +630,7 @@ object EmoRobotRenderer {
         gy: Float,
         corner: Float,
         dim: Float,
+        brow: Float = 0f,
     ) {
         // 눈꺼풀 곡선: y = base + tan(각도)·x − 굽힘·hh·(1 − (x/hw)²)
         val upBase = -hh + 2f * hh * lids.upper
@@ -669,10 +698,13 @@ object EmoRobotRenderer {
         c.drawPaint(fill)
 
         // 4) 눈꺼풀 경계의 옅은 선 (Vector "a line is drawn along the outer path")
+        //    1.0.74 — 집중·생각 중(brow>0)에는 윗선(눈썹 라인)을 더 굵고 진하게 그려 찌푸림을 또렷하게 보여 준다
         val rim = P(stroke = true)
+        rim.strokeWidth = m * (0.006f + 0.005f * brow)
+        rim.color = withAlpha(shade(EYE_RIM, dim), (78 + 130 * brow).toInt().coerceIn(0, 255))
+        c.drawPath(upEdge, rim)
         rim.strokeWidth = m * 0.006f
         rim.color = withAlpha(shade(EYE_RIM, dim), 78)
-        c.drawPath(upEdge, rim)
         c.drawPath(loEdge, rim)
 
         c.restore()
