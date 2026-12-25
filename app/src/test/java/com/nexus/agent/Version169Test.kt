@@ -547,13 +547,13 @@ class Version169Test {
         assertTrue(gradle.contains("noCompress += \"tflite\""))
 
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=78"))
-        assertTrue(props.contains("versionName=1.0.78"))
+        assertTrue(props.contains("versionCode=79"))
+        assertTrue(props.contains("versionName=1.0.79"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.69"))
         assertTrue(readme.contains("Version169Test.kt"))
         assertTrue(readme.contains("## NOX 1.0.68"))
         assertTrue(readme.contains("mobilefacenet.tflite"))
-        assertEquals(78, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertEquals(79, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
     }
 }

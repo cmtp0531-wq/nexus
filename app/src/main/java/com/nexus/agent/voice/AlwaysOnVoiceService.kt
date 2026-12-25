@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Bundle
@@ -71,6 +72,10 @@ object WakeGate {
     const val WAKE_WORD_LISTEN_TIMEOUT_MS = 4_200L
     /** 1.0.56 — 호출어가 아니었을 때 잠깐 쉬었다가 절전 감시로 돌아가는 간격 */
     const val NON_WAKE_COOLDOWN_MS = 900L
+    /** 1.0.79 — 미디어(영상·음악) 재생 중(isMusicActive) 목소리 프로필이 없을 때 문턱 가산 dB (영상 소리 자체 오작동 방지) */
+    const val MEDIA_DB_MARGIN = 10.0
+    /** 1.0.79 — 미디어 재생 중 호출어 템플릿이 맞지 않았을 때 다음 감지까지 잠깐 쉬는 간격 */
+    const val MEDIA_NON_WAKE_COOLDOWN_MS = 400L
     /** 1.0.65 — 호출어 경로에서 1.2초를 다 녹음하지 않고 지속음만 짧게 확인하는 시간 (0.25~0.35초) */
     const val SHORT_CONFIRM_MS = 300L
     /** 1.0.65 — 짧은 조각에서 화자 비교에 유효(발화) 프레임이 이만큼은 있어야 판단한다 */
@@ -81,13 +86,13 @@ object WakeGate {
     // ─────────── 1.0.71 — 자동 dB 감도 (주변 소음 적응형) ───────────
     /** 조용한 200ms 샘플의 주변 소음 EMA 대비 이만큼 커지면 깨운다 */
     const val AUTO_DB_OFFSET = 4.0
-    /** 자동 기준 최소·최대 (작은 목소리에도 반응하되 속삭임·숨소리 오탐은 막는다) */
-    const val AUTO_DB_MIN = 30.0
-    const val AUTO_DB_MAX = 52.0
+    /** 자동 기준 최소·최대 (작은 목소리에도 반응하되 속삭임·숨소리 오탐은 막는다 · 1.0.79 — 32~54dB) */
+    const val AUTO_DB_MIN = 32.0
+    const val AUTO_DB_MAX = 54.0
     /** 주변 소음 지수이동평균 가중치 */
     const val NOISE_FLOOR_ALPHA = 0.2
-    /** 첫 샘플 전 기본 주변 소음 */
-    const val NOISE_FLOOR_DEFAULT = 32.0
+    /** 첫 샘플 전 기본 주변 소음 (1.0.79 — 32 → 34dB: 자동 감도 첫 기준 34+4=38dB = WAKE_DB_DEFAULT) */
+    const val NOISE_FLOOR_DEFAULT = 34.0
 
     /** 조용한 샘플로 주변 소음(EMA)을 갱신한다 */
     fun updateNoiseFloor(current: Double?, db: Double, alpha: Double = NOISE_FLOOR_ALPHA): Double =
@@ -98,12 +103,34 @@ object WakeGate {
      * 1.0.71 — 실제 깨우기 기준 dB.
      *  - 자동 감도가 켜져 있으면 주변 소음 + [AUTO_DB_OFFSET] dB 를 [AUTO_DB_MIN]~[AUTO_DB_MAX] 로 클램프해 쓴다.
      *  - 꺼져 있으면 사용자가 고른 고정 [fixedDb] 를 그대로 쓴다.
+     * 1.0.79 — 자동 감도 범위 30~52 → 32~54dB (평소 말투 38dB 기준에 맞춤).
      */
     fun effectiveThresholdDb(noiseFloorDb: Double?, fixedDb: Int, auto: Boolean): Int {
         if (!auto) return fixedDb
         val floor = noiseFloorDb ?: NOISE_FLOOR_DEFAULT
         return (floor + AUTO_DB_OFFSET).coerceIn(AUTO_DB_MIN, AUTO_DB_MAX).toInt()
     }
+
+    /**
+     * 1.0.79 — 미디어(영상·음악) 재생 중 보호.
+     *  - 영상/음악이 재생 중(isMusicActive)일 때는 스피커에서 나오는 영상 소리 때문에 SpeechRecognizer 확인 창을
+     *    절대 열지 않는다 (열 때마다 영상이 멈춤).
+     *  - 화자 프로필·호출어 템플릿이 있고 화자 유사도 + 호출어 템플릿([fastWakeAllowed])이 모두 충족될 때만 깨운다.
+     *  - 재생 중이 아니면 기존 경로를 그대로 허용한다.
+     */
+    fun mediaWakeAllowed(mediaActive: Boolean, hasProfile: Boolean, hasWakeTemplate: Boolean, fastWake: Boolean): Boolean =
+        !mediaActive || (hasProfile && hasWakeTemplate && fastWake)
+
+    /**
+     * 1.0.79 — 미디어 재생 중이고 목소리 프로필이 없으면 문턱을 [MEDIA_DB_MARGIN] dB 올려
+     *          영상 소리 자체에 반응하지 않게 한다.
+     */
+    fun applyMediaMargin(thresholdDb: Int, mediaActive: Boolean, hasProfile: Boolean): Int =
+        if (mediaActive && !hasProfile) (thresholdDb + MEDIA_DB_MARGIN.toInt()).coerceAtMost(DB_SCALE_MAX.toInt()) else thresholdDb
+
+    /** 1.0.79 — 실제 문턱 dB (미디어 재생 중 · 프로필 없음이면 +10dB 가산) */
+    fun effectiveThresholdDb(noiseFloorDb: Double?, fixedDb: Int, auto: Boolean, mediaActive: Boolean, hasProfile: Boolean): Int =
+        applyMediaMargin(effectiveThresholdDb(noiseFloorDb, fixedDb, auto), mediaActive, hasProfile)
 
     /** 1.0.56 — 상시 대기 알림 문구 (호출어 설정 반영) */
     fun notificationText(thresholdDb: Int, wakeWordEnabled: Boolean, wakeWord: String): String {
@@ -432,8 +459,9 @@ class AlwaysOnVoiceService : Service() {
         var noiseFloorDb: Double? = null
         // 1.0.72 — 마이크가 응답하지 않는 연속 실패 횟수 (이만큼 쌓이면 녹음기를 놓고 다시 연다)
         var deadReads = 0
-        // 1.0.78 — 화면 켜짐 연속 리스닝 인식기가 OS 에 막혔을 때 AudioRecord 폴백으로 내려가 있는 시각
-        var recognizerDownUntil = 0L
+        // 1.0.79 — 대기 중 SpeechRecognizer 연속 리스닝 완전 제거: 이제 대기 감시는 오디오 포커스를 건드리지 않는
+        //          AudioRecord + 1.8초 RingBuffer 만 돌고, SpeechRecognizer 는 호출어가 확정되어 통화(wakeApp)가
+        //          시작된 뒤(listenForCommand)에만 연다.
         while (currentCoroutineContext().isActive) {
             val settings = app.settings
             // 1.0.71 — 상시 마이크가 꺼져 있어도 플로팅 호출 버튼만 켜져 있으면 서비스는 유지한다
@@ -466,48 +494,6 @@ class AlwaysOnVoiceService : Service() {
                 delay(1500L)
                 continue
             }
-            // 1.0.78 — 화면이 켜져 있을 때는 SpeechRecognizer 연속 리스닝을 우선 사용한다:
-            //          큰 소리 없이 평소 목소리로 "헤이 녹스"만 말해도 바로 깨우고, 무음/오류 시 150ms 안에 스스로 다시 듣는다
-            val interactive = runCatching { getSystemService(PowerManager::class.java)?.isInteractive ?: true }.getOrDefault(true)
-            val busy = app.speaker.speaking.value || app.agent.state.value.running || MainActivity.listeningActive
-            if (ContinuousVoiceFlow.shouldUseContinuousRecognizer(
-                    interactive = interactive,
-                    wakeWordEnabled = settings.wakeWordEnabled,
-                    recognizerAvailable = SystemClock.elapsedRealtime() >= recognizerDownUntil,
-                    inCall = callActive,
-                    speakerBusy = busy,
-                )
-            ) {
-                // 깨울 때 AudioRecord 와 충돌하지 않도록 녹음기를 먼저 놓고 인식기에 마이크를 넘긴다
-                releaseRecorder()
-                val word = settings.wakeWord
-                val check = listenForWakeWord(word)
-                if (check != null && !check.unavailable) {
-                    if (app.settings.alwaysOnVoice) wakeApp(check.query)
-                    WakeDiag.record(
-                        WakeDiagnostics(
-                            atMillis = System.currentTimeMillis(), db = 0.0,
-                            result = WakeDiag.RESULT_WOKE_RECOGNIZER, heard = check.heard, reason = "화면 켜짐 연속 리스닝",
-                        )
-                    )
-                    delay(WakeGate.COOLDOWN_MS)
-                } else if (check != null && check.unavailable) {
-                    // 인식기가 OS 에 막히면 잠깐은 AudioRecord 링버퍼·템플릿 폴백으로 내려가고 10초 뒤 다시 시도한다
-                    recognizerDownUntil = SystemClock.elapsedRealtime() + RECOGNIZER_RETRY_MS
-                    WakeDiag.record(
-                        WakeDiagnostics(
-                            atMillis = System.currentTimeMillis(), db = 0.0,
-                            result = WakeDiag.RESULT_RECOGNIZER_FAIL,
-                            reason = "연속 리스닝 인식기 사용 불가 · ${RECOGNIZER_RETRY_MS / 1000}초 뒤 재시도",
-                        )
-                    )
-                    delay(RECOGNIZER_RESTART_DELAY_MS)
-                } else {
-                    // 무음(ERROR_NO_MATCH/SPEECH_TIMEOUT) · 호출어 아님 → 150ms 안에 바로 다시 듣는다
-                    delay(RECOGNIZER_RESTART_DELAY_MS)
-                }
-                continue
-            }
             val rec = ensureRecorder()
             if (rec == null) {
                 delay(1500L)
@@ -535,8 +521,17 @@ class AlwaysOnVoiceService : Service() {
             deadReads = 0
             ring.write(poll, 0, n)
             val db = WakeGate.dbOf(poll, 0, n)
-            // 1.0.78 — 자동 dB 감도: 주변 소음(조용한 샘플 EMA) + 4dB 기준 (30~52dB), 끄면 고정 설정값(기본 36dB)
-            val thresholdDb = WakeGate.effectiveThresholdDb(noiseFloorDb, settings.wakeDbThreshold, settings.autoWakeDb)
+            // 1.0.79 — 미디어/영상 재생 중(isMusicActive) 보호: 영상·음악이 스피커로 나오는 동안에는
+            //          SpeechRecognizer 확인 창을 절대 열지 않고(영상 멈춤 원인), 목소리 프로필이 없으면
+            //          문턱을 +10dB 올려 영상 소리 자체에 반응하지 않는다.
+            val mediaActive = runCatching { getSystemService(AudioManager::class.java)?.isMusicActive == true }.getOrDefault(false)
+            val hasProfile = app.voiceProfile.hasProfile()
+            // 1.0.78 — 자동 dB 감도: 주변 소음(조용한 샘플 EMA) + 4dB 기준 (1.0.79 — 32~54dB, 기본 38dB), 끄면 고정 설정값
+            val thresholdDb = WakeGate.applyMediaMargin(
+                WakeGate.effectiveThresholdDb(noiseFloorDb, settings.wakeDbThreshold, settings.autoWakeDb),
+                mediaActive = mediaActive,
+                hasProfile = hasProfile,
+            )
             if (!WakeGate.isWake(db, thresholdDb)) {
                 noiseFloorDb = WakeGate.updateNoiseFloor(noiseFloorDb, db)
                 continue
@@ -544,9 +539,25 @@ class AlwaysOnVoiceService : Service() {
 
             if (settings.wakeWordEnabled) {
                 val profile = app.voiceProfile.load()
-                // 1.0.71 — 템플릿 일치(templateOk)는 이제 '제한적 폴백 후보'일 뿐이다.
+                // 1.0.79 — 미디어(영상·음악) 재생 중 보호:
+                //   · 프로필/호출어 템플릿이 없으면 영상 소리만으로 깨우지 않고 SpeechRecognizer 도 열지 않는다.
+                //   · 프로필·템플릿이 있으면 1.8초 RingBuffer 에서 화자 유사도 + 호출어 템플릿(fastWakeAllowed)이
+                //     모두 충족될 때만 깨운다 (단순 dB 초과로 인식기 확인 창을 띄우지 않는다).
+                if (mediaActive && (profile == null || profile.wakeTemplates.isEmpty())) {
+                    WakeDiag.record(
+                        WakeDiagnostics(
+                            atMillis = System.currentTimeMillis(), db = db,
+                            result = WakeDiag.RESULT_OTHER_SPEAKER,
+                            reason = "미디어 재생 중 · 목소리 프로필/호출어 템플릿 없음 · 음성인식기 열지 않음",
+                        )
+                    )
+                    delay(WakeGate.MEDIA_NON_WAKE_COOLDOWN_MS)
+                    continue
+                }
+                // 1.0.71 — 평소(미디어 아님)에는 템플릿 일치(templateOk)가 '제한적 폴백 후보'이고,
                 //  기본 경로는 반드시 SpeechRecognizer 가 실제로 호출어 텍스트("헤이 녹스")를 들었을 때만 깨운다.
                 //  (예전에는 소리만 나면 템플릿만으로 바로 깨워 잡음·기침·주변 말소리에도 켜졌다)
+                // 1.0.79 — 미디어 재생 중에는 반대로 templateOk(fastWakeAllowed)일 때만 바로 깨운다.
                 var templateOk = false
                 var lastSpeaker: Float? = null
                 var lastTemplate: Float? = null
@@ -555,21 +566,37 @@ class AlwaysOnVoiceService : Service() {
                     val postLen = WakeGate.postTriggerSamples()
                     val chunk = ShortArray(pollLen)
                     var post = 0
-                    // 1.0.71 — 템플릿은 '후보'만 계산한다 (바로 깨우지 않음). 호출어 인식기를 빨리 열기 위해 후속 오디오는 200ms 한 조각만 더 모은다
-                    val analysisPost = minOf(postLen, pollLen)
-                    while (post < analysisPost && currentCoroutineContext().isActive) {
-                        val got = runCatching { rec.read(chunk, 0, minOf(pollLen, analysisPost - post)) }.getOrDefault(0)
-                        if (got <= 0) break
-                        ring.write(chunk, 0, got)
-                        post += got
-                        val window = ring.snapshotLast(pre + post)
+                    if (mediaActive) {
+                        // 1.0.79 — 미디어 재생 중: "헤이 녹스" 전체 구간이 1.8초 RingBuffer 에 모이도록 후속 1.0초를
+                        //          모아 한 번에 템플릿·화자를 본다 (영상 소리로 자주 분석하지 않아 CPU 도 아낀다).
+                        while (post < postLen && currentCoroutineContext().isActive) {
+                            val got = runCatching { rec.read(chunk, 0, minOf(pollLen, postLen - post)) }.getOrDefault(0)
+                            if (got <= 0) break
+                            ring.write(chunk, 0, got)
+                            post += got
+                        }
+                        val window = ring.snapshotLast(minOf(pre + post, WakeGate.ringSamples()))
                         val sample = VoiceProfileCalc.extract(window, WakeGate.SAMPLE_RATE)
-                        val speaker = if (sample.frames > 0) VoiceProfileCalc.similarity(sample, profile) else null
-                        val template = VoiceProfileCalc.templateSimilarity(window, profile)
-                        lastSpeaker = speaker
-                        lastTemplate = template
-                        // 1.0.71 — 폴백 판정은 대폭 엄격해진 기준(템플릿 0.88 · 화자 0.68 · 유성 프레임 6+)으로만 통과
-                        if (WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)) templateOk = true
+                        lastSpeaker = if (sample.frames > 0) VoiceProfileCalc.similarity(sample, profile) else null
+                        lastTemplate = VoiceProfileCalc.templateSimilarity(window, profile)
+                        if (WakeGate.fastWakeAllowed(lastSpeaker, lastTemplate, hasProfile = true, validFrames = sample.frames)) templateOk = true
+                    } else {
+                        // 1.0.71/1.0.78 — 평소: 호출어 인식기를 빨리 열기 위해 후속 오디오는 200ms 한 조각만 더 모은다
+                        val analysisPost = minOf(postLen, pollLen)
+                        while (post < analysisPost && currentCoroutineContext().isActive) {
+                            val got = runCatching { rec.read(chunk, 0, minOf(pollLen, analysisPost - post)) }.getOrDefault(0)
+                            if (got <= 0) break
+                            ring.write(chunk, 0, got)
+                            post += got
+                            val window = ring.snapshotLast(pre + post)
+                            val sample = VoiceProfileCalc.extract(window, WakeGate.SAMPLE_RATE)
+                            val speaker = if (sample.frames > 0) VoiceProfileCalc.similarity(sample, profile) else null
+                            val template = VoiceProfileCalc.templateSimilarity(window, profile)
+                            lastSpeaker = speaker
+                            lastTemplate = template
+                            // 1.0.71/1.0.78 — 온디바이스 기준(템플릿 0.78 · 화자 0.55 · 유성 프레임 3+)을 모두 통과해야 templateOk
+                            if (WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)) templateOk = true
+                        }
                     }
                     // 왜 안 깨웠는지 진단을 남긴다. 다른 목소리로 확실하면(템플릿 후보도 없음) 호출어 인식도 하지 않는다
                     val reason = WakeGate.fastWakeReason(lastSpeaker, lastTemplate, hasProfile = true)
@@ -581,7 +608,7 @@ class AlwaysOnVoiceService : Service() {
                                 result = WakeDiag.RESULT_OTHER_SPEAKER, reason = reason,
                             )
                         )
-                        delay(WakeGate.NON_WAKE_COOLDOWN_MS)
+                        delay(if (mediaActive) WakeGate.MEDIA_NON_WAKE_COOLDOWN_MS else WakeGate.NON_WAKE_COOLDOWN_MS)
                         continue
                     }
                     WakeDiag.record(
@@ -591,6 +618,33 @@ class AlwaysOnVoiceService : Service() {
                             result = WakeDiag.RESULT_PENDING, reason = reason,
                         )
                     )
+                }
+
+                // 1.0.79 — 미디어(영상·음악) 재생 중에는 SpeechRecognizer 확인 창을 절대 열지 않는다:
+                //          온디바이스 호출어 템플릿(fastWakeAllowed)이 확정됐을 때만 바로 깨우고, 아니면 조용히 넘긴다.
+                if (mediaActive) {
+                    if (templateOk) {
+                        releaseRecorder()
+                        if (app.settings.alwaysOnVoice) wakeApp("")
+                        WakeDiag.record(
+                            WakeDiagnostics(
+                                atMillis = System.currentTimeMillis(), db = db,
+                                speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                                result = WakeDiag.RESULT_WOKE_TEMPLATE, reason = "미디어 재생 중 · 온디바이스 호출어 템플릿 일치",
+                            )
+                        )
+                        delay(WakeGate.COOLDOWN_MS)
+                    } else {
+                        WakeDiag.record(
+                            WakeDiagnostics(
+                                atMillis = System.currentTimeMillis(), db = db,
+                                speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                                result = WakeDiag.RESULT_PENDING, reason = "미디어 재생 중 · 호출어 템플릿 미일치 · 음성인식기 열지 않음",
+                            )
+                        )
+                        delay(WakeGate.MEDIA_NON_WAKE_COOLDOWN_MS)
+                    }
+                    continue
                 }
 
                 // ── 1.0.65/1.0.67 — 호출어 경로: 1.2초를 다 녹음하지 않고 0.3초만 지속음을 확인한 뒤
@@ -689,6 +743,39 @@ class AlwaysOnVoiceService : Service() {
             val sample = VoiceProfileCalc.extract(window, WakeGate.SAMPLE_RATE)
             val similarity = if (profile != null) VoiceProfileCalc.similarity(sample, profile) else null
             val template = VoiceProfileCalc.templateSimilarity(window, profile)
+            // 1.0.79 — 미디어(영상·음악) 재생 중 보호: 화자 유사도 + 호출어 템플릿(fastWakeAllowed)이 모두 맞을 때만 깨우고,
+            //          영상 소리로 SpeechRecognizer 확인 창을 열지 않는다.
+            if (mediaActive) {
+                val fastWake = WakeGate.fastWakeAllowed(similarity, template, hasProfile = profile != null, validFrames = sample.frames)
+                if (WakeGate.mediaWakeAllowed(
+                        mediaActive = true,
+                        hasProfile = profile != null,
+                        hasWakeTemplate = profile?.wakeTemplates?.isNotEmpty() == true,
+                        fastWake = fastWake,
+                    )
+                ) {
+                    releaseRecorder()
+                    if (app.settings.alwaysOnVoice) wakeApp("")
+                    WakeDiag.record(
+                        WakeDiagnostics(
+                            atMillis = System.currentTimeMillis(), db = db,
+                            speakerSimilarity = similarity, templateSimilarity = template,
+                            result = WakeDiag.RESULT_WOKE_TEMPLATE, reason = "호출어 꺼짐 · 미디어 재생 중 · 화자·호출어 템플릿 일치",
+                        )
+                    )
+                    delay(WakeGate.COOLDOWN_MS)
+                } else {
+                    WakeDiag.record(
+                        WakeDiagnostics(
+                            atMillis = System.currentTimeMillis(), db = db,
+                            speakerSimilarity = similarity, templateSimilarity = template,
+                            result = WakeDiag.RESULT_OTHER_SPEAKER, reason = "호출어 꺼짐 · 미디어 재생 중 · 화자·템플릿 미일치 · 음성인식기 열지 않음",
+                        )
+                    )
+                    delay(WakeGate.MEDIA_NON_WAKE_COOLDOWN_MS)
+                }
+                continue
+            }
             if (WakeGate.speakerMatches(similarity, hasProfile = profile != null) && profile != null) {
                 // 내 목소리 프로필이 있고 일치하면 바로 깨운다 (호출어 확인을 끈 경우의 기존 동작)
                 releaseRecorder()
@@ -1426,10 +1513,8 @@ class AlwaysOnVoiceService : Service() {
         const val RETRY_DELAY_CALL_FAILED_MS = 120L
         /** 1.0.73 — askAgentAndWait 폴링 간격 (100ms → 60ms · 자막·필러 반응을 빠르게) */
         const val AGENT_POLL_MS = 60L
-        /** 1.0.78 — 화면 켜짐 연속 리스닝: 무음/오류 뒤 이 시간(150ms) 안에 바로 다시 듣는다 */
-        const val RECOGNIZER_RESTART_DELAY_MS = 150L
-        /** 1.0.78 — 연속 리스닝 인식기가 OS 에 막히면 이 시간(10초) 동안은 AudioRecord 링버퍼 폴백으로 내려간 뒤 다시 시도한다 */
-        const val RECOGNIZER_RETRY_MS = 10_000L
+        // 1.0.79 — 대기 중 SpeechRecognizer 연속 리스닝(1.0.78 RECOGNIZER_RESTART_DELAY_MS · RECOGNIZER_RETRY_MS) 완전 제거:
+        //          영상·음악 재생이 멈추지 않도록 대기 중에는 SpeechRecognizer 를 절대 열지 않는다.
 
         /** 1.0.71 — 서비스 내부 연속 음성통화가 진행 중인지 (MainActivity 가 listenRequests 를 무시하는 데 쓴다) */
         fun isContinuousCallActive(): Boolean = runningInstance?.callActive == true

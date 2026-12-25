@@ -7,6 +7,24 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.79 — 영상 멈춤 제거(대기 중 `SpeechRecognizer` 연속 리스닝 완전 삭제 · 미디어 재생 중 보호 · 1.8초 RingBuffer 호출어 템플릿 강화)
+
+- **요구 (사용자·1.0.78 직후 제보)**: **"지금 마이크가 시도 때도 없이 작동해서 영상같은걸 못봐. 자꾸 멈췄다가해서. 마이크가 켜질때 멈추거든? 근데 진짜 마이크 말고 그 저전력 마이크 그걸로 하면 안됨?"**
+- **원인**: 1.0.78 의 화면 켜짐 연속 리스닝(`ContinuousVoiceFlow.shouldUseContinuousRecognizer`)이 150ms 마다 `SpeechRecognizer` 를 열고 닫아 매번 오디오 포커스·마이크 독점(및 비프음)을 발생시켜 유튜브·영상 재생이 계속 일시정지됐다. 또 `AudioRecord` 가 작은 소리·영상 소리에도 `SpeechRecognizer` 를 열어 확인할 때마다 영상이 멈췄다.
+- **① 대기 중 `SpeechRecognizer` 연속 리스닝 완전 제거 (`voice/ContinuousVoiceFlow.kt` · `voice/AlwaysOnVoiceService.kt`)**:
+  - `shouldUseContinuousRecognizer(...)` 는 **항상 `false`**. `runLoop` 의 연속 리스닝 블록과 `RECOGNIZER_RESTART_DELAY_MS` · `RECOGNIZER_RETRY_MS` 를 삭제했다.
+  - 대기 상태에서는 오디오 포커스를 전혀 건드리지 않는 **`AudioRecord` + 1.8초 `RingBuffer`** 만 조용히 돈다. `SpeechRecognizer` 는 호출어가 확정되어 통화(`wakeApp`)가 시작된 뒤(`listenForCommand`)에만 연다.
+- **② 미디어/영상 재생 중(`AudioManager.isMusicActive`) 보호 (`WakeGate` · `runLoop`)**:
+  - `WakeGate.mediaWakeAllowed(mediaActive, hasProfile, hasWakeTemplate, fastWake)` — 재생 중에는 화자 유사도 + 호출어 템플릿(`fastWakeAllowed`)이 **모두** 맞을 때만 깨운다.
+  - 영상·음악이 재생 중(`isMusicActive == true`)이면 프로필이 있어도 **단순 dB 초과로 `SpeechRecognizer` 확인 창을 절대 열지 않는다**. 템플릿이 확정(`templateOk`)되면 바로 `wakeApp`, 아니면 조용히 넘긴다(진단: "미디어 재생 중 · 호출어 템플릿 미일치 · 음성인식기 열지 않음").
+  - 목소리 프로필이 없으면 `WakeGate.applyMediaMargin` 으로 문턱을 **+10dB (`MEDIA_DB_MARGIN = 10.0`)** 올려 영상 소리 자체에 반응하지 않는다(재생 중 `MEDIA_NON_WAKE_COOLDOWN_MS = 400L`).
+  - 호출어 OFF 경로도 재생 중에는 `mediaWakeAllowed` 로만 깨우고 `listenForWakeWord` 를 열지 않는다.
+- **③ 큰 소리 없이 깨우는 온디바이스 호출어/화자 판정 최적화 (`WakeGate` · `VoiceProfileCalc` · `data/Settings.kt`)**:
+  - `WAKE_DB_DEFAULT = 38`(36 → 38) · 자동 감도 `AUTO_DB_OFFSET = 4.0` · `AUTO_DB_MIN = 32.0` · `AUTO_DB_MAX = 54.0` · `NOISE_FLOOR_DEFAULT = 34.0`(첫 자동 기준 34+4=38dB) · `TEMPLATE_MATCH_THRESHOLD = 0.78f` · `FAST_SPEAKER_THRESHOLD = 0.55f` · `FAST_WAKE_MIN_FRAMES = 3` 유지.
+  - 미디어 재생 중에는 호출어 전체 구간이 모이도록 후속 오디오 **1.0초(`POST_TRIGGER_MS`)** 를 1.8초 `RingBuffer` 에 모은 뒤 `ring.snapshotLast(minOf(pre + post, WakeGate.ringSamples()))` 에서 템플릿·화자를 한 번에 판정한다(영상 소리로 자주 분석하지 않아 CPU 도 아낀다).
+  - `SpeechRecognizer` 오픈은 호출어 확정 뒤 통화 시작(`wakeApp`) 이후뿐이며, 평소(미디어 아님)에는 1.0.78 처럼 200ms 조각 뒤 1회 확인 경로를 유지한다.
+- **테스트**: `Version179Test.kt` 추가 — `shouldUseContinuousRecognizer` 전 조합 `false` · 연속 리스닝 블록/상수 제거 · `mediaWakeAllowed` · `applyMediaMargin`(+10dB) · 38dB/32~54dB 자동 감도 · 미디어 재생 중 `listenForWakeWord` 미호출(소스 순서 검증) · 1.8초 RingBuffer 1.0초 후속 수집 · 버전 79 / 1.0.79. `Version178Test` 의 연속 리스닝·dB 단언과 `Version141Test` · `Version171Test` 의 dB·버전 단언을 1.0.79 기준으로 갱신하고 기존 버전 단언 테스트를 1.0.79 로 올렸다.
+
 ## NOX 1.0.78 — TTS 10초 지연 완전 수리(첫 조각 3.5초 타임아웃 즉시 기기 TTS 폴백 · 스트리밍 첫 조각 15자 즉시 발화 · 필러 뒤 0ms 이어 재생) · 상황 맞춤 필러(인사·단문 제외 · 1.8초+ 검색·조작·복잡한 질문만) · 상시 마이크·작은 목소리 즉시 깨우기(화면 켜짐 SpeechRecognizer 연속 리스닝 150ms 재개 · 화면 꺼짐 온디바이스 템플릿 폴백 0.78/0.55/3) · 다른 기기 원격 조작 잠금화면 PIN 자동 해제(`key_device_unlock_pin` · `enterPinOrPassword`)
 
 - **요구 (사용자 제보)**: "글이 다 나온 뒤 10초 뒤에 말하는 TTS 지연" · "인사·짧은 대화에도 무조건 나오는 '어… 잠깐만.' 필러" · "시끄러운 소리 낸 다음에 불러야 됨 / 마이크 걍 항상 켜놔 / 화면 꺼져도 되게 해" · "다른 기기 조작할 때 잠금해제 가능하게 해줘".

@@ -30,29 +30,29 @@ class Version171Test {
 
     @Test
     fun effectiveThresholdDbAdaptsToNoiseFloorAndClamps() {
-        // 기본값: 자동 감도 켜짐 · 고정 기본 36dB (1.0.78 에서 작은 목소리도 반응하도록 44 → 36)
+        // 기본값: 자동 감도 켜짐 · 고정 기본 38dB (1.0.78: 36 → 1.0.79: 38)
         assertTrue(Settings.AUTO_WAKE_DB_DEFAULT)
-        assertEquals(36, Settings.WAKE_DB_DEFAULT)
+        assertEquals(38, Settings.WAKE_DB_DEFAULT)
         assertFalse(Settings.FLOATING_CALL_BUTTON_DEFAULT)
 
-        // 주변 소음이 없을 때(첫 샘플 전) 기본 32 + 4 = 36dB
-        assertEquals(36, WakeGate.effectiveThresholdDb(null, 36, auto = true))
-        // 조용한 방(20dB) → 24 이지만 최소 30dB 로 클램프 (1.0.78 완화)
-        assertEquals(30, WakeGate.effectiveThresholdDb(20.0, 36, auto = true))
-        assertEquals(33, WakeGate.effectiveThresholdDb(29.0, 36, auto = true))
-        // 보통 방(40dB) → 44dB · 작은 목소리에도 반응
-        assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 36, auto = true))
-        // 어느 정도 소음(50dB) → 54 이지만 최대 52dB 로 클램프
-        assertEquals(52, WakeGate.effectiveThresholdDb(50.0, 36, auto = true))
-        // 시끄러운 곳(70dB) → 74 이지만 최대 52dB 로 클램프
-        assertEquals(52, WakeGate.effectiveThresholdDb(70.0, 36, auto = true))
+        // 주변 소음이 없을 때(첫 샘플 전) 기본 34 + 4 = 38dB
+        assertEquals(38, WakeGate.effectiveThresholdDb(null, 38, auto = true))
+        // 조용한 방(20dB) → 24 이지만 최소 32dB 로 클램프 (1.0.79: 32~54)
+        assertEquals(32, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
+        assertEquals(33, WakeGate.effectiveThresholdDb(29.0, 38, auto = true))
+        // 보통 방(40dB) → 44dB · 평소 말투에 반응
+        assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
+        // 어느 정도 소음(50dB) → 54dB · 최대 54dB 로 클램프
+        assertEquals(54, WakeGate.effectiveThresholdDb(50.0, 38, auto = true))
+        // 시끄러운 곳(70dB) → 74 이지만 최대 54dB 로 클램프
+        assertEquals(54, WakeGate.effectiveThresholdDb(70.0, 38, auto = true))
         // 자동 감도 OFF → 사용자가 고른 고정값 그대로
         assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 44, auto = false))
         assertEquals(52, WakeGate.effectiveThresholdDb(20.0, 52, auto = false))
         assertEquals(67, WakeGate.effectiveThresholdDb(70.0, 67, auto = false))
-        // 범위 안에 딱 걸치는 경계
-        assertEquals(34, WakeGate.effectiveThresholdDb(30.0, 36, auto = true))
-        assertEquals(52, WakeGate.effectiveThresholdDb(54.0, 36, auto = true))
+        // 범위 안에 딱 걸치는 경계 (1.0.79 — 32~54dB)
+        assertEquals(34, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
+        assertEquals(54, WakeGate.effectiveThresholdDb(54.0, 38, auto = true))
     }
 
     @Test
@@ -123,7 +123,11 @@ class Version171Test {
 
         // 예전처럼 템플릿 루프 안에서 바로 깨우지 않는다 (fastWoke / break 즉시 wakeApp 제거)
         assertFalse("템플릿 루프에서 즉시 깨우면 안 된다", svc.contains("if (fastWoke) {"))
-        val analysisBlock = svc.substring(svc.indexOf("if (profile != null && profile.wakeTemplates.isNotEmpty())"), recIdx)
+        // 1.0.79 — 템플릿 분석 루프(미디어 재생 중 직접 깨우는 분기 앞까지)에는 wakeApp 호출이 없어야 한다
+        val templateAt = svc.indexOf("if (profile != null && profile.wakeTemplates.isNotEmpty())", wakeBranchAt)
+        val mediaDirectAt = svc.indexOf("// 1.0.79 — 미디어(영상·음악) 재생 중에는 SpeechRecognizer", templateAt)
+        assertTrue(templateAt > 0 && mediaDirectAt > templateAt)
+        val analysisBlock = svc.substring(templateAt, mediaDirectAt)
         assertFalse("템플릿 분석 블록 안에 wakeApp 호출이 없어야 한다", analysisBlock.contains("wakeApp("))
         assertTrue("템플릿은 후보(templateOk)로만 기록", svc.contains("templateOk = true"))
 
@@ -403,7 +407,7 @@ class Version171Test {
         assertTrue(st.contains("putBoolean(\"auto_wake_db\""))
         assertTrue(st.contains("var floatingCallButton: Boolean"))
         assertTrue(st.contains("putBoolean(\"floating_call_button\""))
-        assertTrue(st.contains("const val WAKE_DB_DEFAULT = 36"))
+        assertTrue(st.contains("const val WAKE_DB_DEFAULT = 38"))
         assertTrue(st.contains("const val AUTO_WAKE_DB_DEFAULT = true"))
         assertTrue(st.contains("const val FLOATING_CALL_BUTTON_DEFAULT = false"))
         assertTrue(st.contains("autoWakeDb = autoWakeDb"))
@@ -441,9 +445,9 @@ class Version171Test {
     @Test
     fun version71AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=78"))
-        assertTrue(props.contains("versionName=1.0.78"))
-        assertEquals(78, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=79"))
+        assertTrue(props.contains("versionName=1.0.79"))
+        assertEquals(79, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.71"))
         assertTrue(readme.contains("Version171Test.kt"))

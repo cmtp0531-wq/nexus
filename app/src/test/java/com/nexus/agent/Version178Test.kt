@@ -16,8 +16,8 @@ import org.junit.Test
  * ① TTS 10초 지연 완전 수리 — 첫 조각 3.5초 타임아웃 즉시 기기 TTS 폴백(`FIRST_CHUNK_TIMEOUT_MS` · `speakCloudPipeline` · `runLiveFetcher`),
  *    통화 스트리밍 첫 조각 15자 즉시 발화(`streamFirstChunkEnd`), `finishChat`/`finish` 발화를 후처리보다 먼저, 필러 뒤 8ms 폴링으로 0ms 이어 재생
  * ② 상황 맞춤 필러 — 인사·호응·6자 이하 단문에는 절대 말하지 않고, 검색·조작·복잡한 질문이 1.8초 넘게 지연될 때만
- * ③ 상시 마이크 · 작은 목소리 즉시 깨우기 — WAKE_DB_DEFAULT 36 · 4dB · 30~52dB · shortSpeaker 0.35 ·
- *    화면 켜짐 SpeechRecognizer 연속 리스닝(150ms 재개) · 화면 꺼짐 온디바이스 템플릿 폴백(0.78 / 0.55 / 3)
+ * ③ 상시 마이크 · 작은 목소리 즉시 깨우기 — WAKE_DB_DEFAULT 38 · 4dB · 32~54dB · shortSpeaker 0.35 (1.0.79 에서 36/30~52 → 38/32~54 로 조정) ·
+ *    화면 켜짐 SpeechRecognizer 연속 리스닝은 1.0.79 에서 완전 제거(항상 false) · 화면 꺼짐 온디바이스 템플릿 폴백(0.78 / 0.55 / 3)
  * ④ 다른 기기 원격 조작 잠금화면 자동 해제 — SecureStore `key_device_unlock_pin`(동기화 제외) · `enterPinOrPassword` · `prepareScreen(... unlockPin)`
  * ⑤ 버전 78 / 1.0.78
  */
@@ -186,20 +186,21 @@ class Version178Test {
 
     @Test
     fun wakeGateLoweredForSmallVoiceAndShortFirstWord() {
-        assertEquals(36, Settings.WAKE_DB_DEFAULT)
+        // 1.0.79 — 평소 말투 기준 38dB · 자동 감도 32~54dB (1.0.78: 36 · 30~52)
+        assertEquals(38, Settings.WAKE_DB_DEFAULT)
         assertTrue(Settings.ALWAYS_ON_VOICE_DEFAULT)
         assertEquals(4.0, WakeGate.AUTO_DB_OFFSET, 0.0001)
-        assertEquals(30.0, WakeGate.AUTO_DB_MIN, 0.0001)
-        assertEquals(52.0, WakeGate.AUTO_DB_MAX, 0.0001)
+        assertEquals(32.0, WakeGate.AUTO_DB_MIN, 0.0001)
+        assertEquals(54.0, WakeGate.AUTO_DB_MAX, 0.0001)
         assertEquals(0.35f, WakeGate.SHORT_SPEAKER_THRESHOLD, 0.0001f)
 
-        // 자동 감도: 주변 소음 + 4dB, 30~52dB 클램프
-        assertEquals(36, WakeGate.effectiveThresholdDb(null, 36, auto = true))
-        assertEquals(30, WakeGate.effectiveThresholdDb(20.0, 36, auto = true))
-        assertEquals(34, WakeGate.effectiveThresholdDb(30.0, 36, auto = true))
-        assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 36, auto = true))
-        assertEquals(52, WakeGate.effectiveThresholdDb(60.0, 36, auto = true))
-        assertEquals(36, WakeGate.effectiveThresholdDb(40.0, 36, auto = false))
+        // 자동 감도: 주변 소음 + 4dB, 32~54dB 클램프 (첫 자동 기준 34+4=38dB)
+        assertEquals(38, WakeGate.effectiveThresholdDb(null, 38, auto = true))
+        assertEquals(32, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
+        assertEquals(34, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
+        assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
+        assertEquals(54, WakeGate.effectiveThresholdDb(60.0, 38, auto = true))
+        assertEquals(38, WakeGate.effectiveThresholdDb(40.0, 38, auto = false))
 
         // 짧은 첫 마디(0.3초) 화자 판정: 0.35 이상이면 내 목소리로 통과, 유효 프레임이 모자라면 막지 않는다
         assertTrue(WakeGate.shortSpeakerMatches(0.40f, hasProfile = true, validFrames = 3))
@@ -221,15 +222,15 @@ class Version178Test {
 
         // Settings.kt 원문
         val st = mainSrc("data/Settings.kt")
-        assertTrue(st.contains("const val WAKE_DB_DEFAULT = 36"))
+        assertTrue(st.contains("const val WAKE_DB_DEFAULT = 38"))
         assertTrue(st.contains("const val ALWAYS_ON_VOICE_DEFAULT = true"))
         assertTrue(st.contains("if (p.contains(\"always_on_voice_v2\")) p.getBoolean(\"always_on_voice_v2\", ALWAYS_ON_VOICE_DEFAULT) else ALWAYS_ON_VOICE_DEFAULT"))
     }
 
     @Test
     fun screenOnUsesContinuousRecognizerAndScreenOffUsesOnDeviceRingBufferFallback() {
-        // 순수 판정: 화면 켜짐 + 호출어 + 인식기 가용 + 통화 아님 + 스피커/작업 안 바쁨
-        assertTrue(ContinuousVoiceFlow.shouldUseContinuousRecognizer(interactive = true, wakeWordEnabled = true, recognizerAvailable = true, inCall = false, speakerBusy = false))
+        // 1.0.79 — 대기 중 연속 리스닝 완전 제거: 화면 켜짐·인식기 가용이어도 항상 false
+        assertFalse(ContinuousVoiceFlow.shouldUseContinuousRecognizer(interactive = true, wakeWordEnabled = true, recognizerAvailable = true, inCall = false, speakerBusy = false))
         assertFalse(ContinuousVoiceFlow.shouldUseContinuousRecognizer(interactive = false, wakeWordEnabled = true, recognizerAvailable = true, inCall = false, speakerBusy = false))
         assertFalse(ContinuousVoiceFlow.shouldUseContinuousRecognizer(interactive = true, wakeWordEnabled = false, recognizerAvailable = true, inCall = false, speakerBusy = false))
         assertFalse(ContinuousVoiceFlow.shouldUseContinuousRecognizer(interactive = true, wakeWordEnabled = true, recognizerAvailable = false, inCall = false, speakerBusy = false))
@@ -237,20 +238,11 @@ class Version178Test {
         assertFalse(ContinuousVoiceFlow.shouldUseContinuousRecognizer(interactive = true, wakeWordEnabled = true, recognizerAvailable = true, inCall = false, speakerBusy = true))
 
         val svc = serviceSrc()
-        // 150ms 안에 자동 재개 · 10초 뒤 인식기 재시도
-        assertEquals(150L, AlwaysOnVoiceServiceConst.RESTART_DELAY_MS)
-        assertTrue(svc.contains("const val RECOGNIZER_RESTART_DELAY_MS = 150L"))
-        assertTrue(svc.contains("const val RECOGNIZER_RETRY_MS = 10_000L"))
-        // 화면 켜짐 연속 리스닝 블록: 녹음기를 먼저 놓고 인식기에 마이크를 넘긴다
-        val loop = svc.substring(svc.indexOf("private suspend fun runLoop()"), svc.indexOf("private data class WakeWordCheck"))
-        val contAt = loop.indexOf("ContinuousVoiceFlow.shouldUseContinuousRecognizer(")
-        val relAt = loop.indexOf("releaseRecorder()", contAt)
-        val listenAt = loop.indexOf("listenForWakeWord(word)", contAt)
-        assertTrue("연속 리스닝 블록이 있어야 한다", contAt > 0)
-        assertTrue("인식 전에 녹음기를 먼저 놓는다", relAt in contAt until listenAt)
-        assertTrue("깨울 때 AudioRecord 없이 바로 인식기로", listenAt > relAt)
-        assertTrue(loop.contains("delay(RECOGNIZER_RESTART_DELAY_MS)"))
-        assertTrue(loop.contains("recognizerDownUntil = SystemClock.elapsedRealtime() + RECOGNIZER_RETRY_MS"))
+        // 1.0.79 — 연속 리스닝 블록·상수는 더 이상 없다
+        assertFalse(svc.contains("ContinuousVoiceFlow.shouldUseContinuousRecognizer("))
+        assertFalse(svc.contains("const val RECOGNIZER_RESTART_DELAY_MS"))
+        assertFalse(svc.contains("const val RECOGNIZER_RETRY_MS"))
+        assertTrue(svc.contains("val ring = RingBuffer(WakeGate.ringSamples())"))
 
         // 화면 꺼짐(!isInteractive) + 인식기 실패·무응답: 온디바이스 링버퍼·템플릿 매칭으로 즉시 깨운다
         assertTrue(svc.contains("val screenOff = runCatching { getSystemService(PowerManager::class.java)?.isInteractive != true }.getOrDefault(false)"))
@@ -332,8 +324,8 @@ class Version178Test {
     @Test
     fun versionBumpedTo178() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=78"))
-        assertTrue(props.contains("versionName=1.0.78"))
+        assertTrue(props.contains("versionCode=79"))
+        assertTrue(props.contains("versionName=1.0.79"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.78"))
         assertTrue(readme.contains("Version178Test.kt"))
@@ -341,9 +333,4 @@ class Version178Test {
         assertTrue(readme.contains("key_device_unlock_pin"))
         assertTrue(readme.indexOf("## NOX 1.0.78") < readme.indexOf("## NOX 1.0.77"))
     }
-}
-
-/** 서비스 상수 확인용 (소스 문자열과 같은 값인지) */
-private object AlwaysOnVoiceServiceConst {
-    const val RESTART_DELAY_MS = 150L
 }

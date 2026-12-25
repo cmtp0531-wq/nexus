@@ -484,12 +484,12 @@ class Settings(context: Context) {
         get() = if (p.contains("always_on_voice_v2")) p.getBoolean("always_on_voice_v2", ALWAYS_ON_VOICE_DEFAULT) else ALWAYS_ON_VOICE_DEFAULT
         set(v) { p.edit().putBoolean("always_on_voice", v).putBoolean("always_on_voice_v2", v).apply(); bump() }
 
-    /** 1.0.41 — 상시 대기 감지 감도 (dB · 1.0.78 기본 36, 30~85). 자동 감도가 꺼져 있을 때의 고정 기준 */
+    /** 1.0.41 — 상시 대기 감지 감도 (dB · 1.0.79 기본 38, 30~85). 자동 감도가 꺼져 있을 때의 고정 기준 */
     var wakeDbThreshold: Int
         get() = clampWakeDb(p.getInt("wake_db_threshold", WAKE_DB_DEFAULT))
         set(v) { p.edit().putInt("wake_db_threshold", clampWakeDb(v)).apply(); bump() }
 
-    /** 1.0.71 — 자동 dB 감도: 주변 소음(조용한 200ms 샘플 EMA)보다 4dB만 커도 반응 (30~52dB 클램프) · 기본 켜짐 */
+    /** 1.0.71 — 자동 dB 감도: 주변 소음(조용한 200ms 샘플 EMA)보다 4dB만 커도 반응 (1.0.79 — 32~54dB 클램프) · 기본 켜짐 */
     var autoWakeDb: Boolean
         get() = p.getBoolean("auto_wake_db", AUTO_WAKE_DB_DEFAULT)
         set(v) { p.edit().putBoolean("auto_wake_db", v).apply(); bump() }
@@ -804,8 +804,8 @@ class Settings(context: Context) {
         const val OFFLINE_SPEAKER_MAX = 9
         fun clampOfflineSpeaker(v: Int): Int = v.coerceIn(OFFLINE_SPEAKER_MIN, OFFLINE_SPEAKER_MAX)
 
-        /** 1.0.41 — 상시 마이크 대기 감지 dB (1.0.78 — 기본 44 → 36 으로 낮춰 평소 목소리·작은 소리에도 반응 · 자동 감도가 기본) */
-        const val WAKE_DB_DEFAULT = 36
+        /** 1.0.41 — 상시 마이크 대기 감지 dB (1.0.78 — 44 → 36, 1.0.79 — 평소 말투 38dB · 자동 감도가 기본) */
+        const val WAKE_DB_DEFAULT = 38
         const val WAKE_DB_MIN = 30
         const val WAKE_DB_MAX = 85
         fun clampWakeDb(v: Int): Int = v.coerceIn(WAKE_DB_MIN, WAKE_DB_MAX)

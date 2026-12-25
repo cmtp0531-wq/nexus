@@ -193,17 +193,20 @@ object ContinuousVoiceFlow {
     fun shouldOpenMicAtRest(alwaysOnVoice: Boolean, floatingCallButton: Boolean): Boolean = alwaysOnVoice
 
     /**
-     * 1.0.78 — 화면이 켜져 있고 대기 중일 때는 SpeechRecognizer 연속 리스닝을 우선 사용한다.
-     *  - 큰 소리 없이 평소 목소리로 호출어만 말해도 바로 깨운다.
-     *  - 화면 꺼짐·통화 중·스피커/작업 중·인식기 장애 때는 false → AudioRecord 링버퍼 폴백 경로로 내려간다.
+     * 1.0.79 — 대기 중 SpeechRecognizer 연속 리스닝 완전 제거 (항상 false).
+     *  - 1.0.78 의 150ms 연속 재개는 SpeechRecognizer 를 열고 닫을 때마다 오디오 포커스·마이크 독점(및 비프음)을
+     *    일으켜 유튜브·영상 재생이 계속 멈췄다.
+     *  - 이제 대기 중에는 오디오 포커스를 전혀 건드리지 않는 AudioRecord + 1.8초 RingBuffer 만 조용히 돌고,
+     *    SpeechRecognizer 는 호출어가 확정되어 통화(wakeApp)가 시작된 뒤에만 연다.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun shouldUseContinuousRecognizer(
         interactive: Boolean,
         wakeWordEnabled: Boolean,
         recognizerAvailable: Boolean,
         inCall: Boolean,
         speakerBusy: Boolean,
-    ): Boolean = interactive && wakeWordEnabled && recognizerAvailable && !inCall && !speakerBusy
+    ): Boolean = false
 
     /** 대기 중 작은 플로팅 호출 버튼을 보여 줄지 — 1.0.76 부터 평소 대기에는 어떤 아이콘도 띄우지 않는다 (항상 false) */
     fun shouldShowRestingButton(floatingCallButton: Boolean, inCall: Boolean): Boolean = false
