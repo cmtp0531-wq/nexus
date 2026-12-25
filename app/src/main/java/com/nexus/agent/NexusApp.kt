@@ -210,6 +210,8 @@ class NexusApp : Application() {
             override fun onActivityStopped(activity: Activity) {
                 val left = startedActivities.updateAndGet { (it - 1).coerceAtLeast(0) }
                 isAppInForeground = left > 0
+                // 1.0.77 — 앱이 완전히 백그라운드로 가면 대기 중인 설정·API 키 업로드를 지금 바로 올린다
+                if (left == 0) runCatching { if (::sync.isInitialized) sync.onBackground() }
             }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}

@@ -128,6 +128,10 @@ class FirebaseSync(private val app: NexusApp) {
 
     @Volatile private var applyingRemote = false
     private var uploadJob: Job? = null
+    /** 1.0.77 — 아직 올리지 못한 로컬 설정·API 키 변경이 있는지 (백그라운드 진입 시 즉시 flush 판단) */
+    @Volatile private var pendingUpload = false
+    /** 1.0.77 — 업로드 세대 번호 (업로드 중 새 변경이 들어오면 pendingUpload 를 지우지 않기 위함) */
+    @Volatile private var uploadGeneration = 0L
     private var heartbeatJob: Job? = null
     private var settingsListener: ListenerRegistration? = null
     private var devicesListener: ListenerRegistration? = null
@@ -152,9 +156,9 @@ class FirebaseSync(private val app: NexusApp) {
                 val u = fa.currentUser
                 if (u == null) {
                     val wasSignedIn = _account.value != null
+                    // 1.0.77 — 세션 만료(Auth 초기화 지연 포함)로 계정이 없어지면 연결만 끊는다(clearUserState).
+                    //          로컬 설정·API 키·금고·기억·얼굴·목소리 프로필은 절대 지우지 않는다.
                     if (wasSignedIn) clearUserState()
-                    // 1.0.66 — 세션 만료 등으로 계정이 없어지면(로그인 중이었더라도) 게스트 상태로 완전 격리한다
-                    if (wasSignedIn) purgeLocalAccountData() else ensureGuestIsolated()
                 } else {
                     if (suppressAuthListener) return@addAuthStateListener
                     val acc = AccountInfo(u.uid, u.email.orEmpty(), u.displayName.orEmpty())
@@ -164,24 +168,8 @@ class FirebaseSync(private val app: NexusApp) {
         }.onFailure {
             _syncStatus.value = "Firebase 초기화 실패: ${it.message?.take(120)}"
         }
-        // 1.0.66 — 앱 시작 시 로그인 계정이 없으면(1.0.65 이하에서 남은 잔여 데이터 포함) 즉시 게스트 상태로 정리한다
-        runCatching {
-            if (auth.currentUser == null) ensureGuestIsolated()
-        }
-    }
-
-    /**
-     * 1.0.66 — 앱 시작 시 `auth.currentUser == null` 일 때 로컬 잔여 개인 데이터를 격리한다.
-     *  - 1.0.66 이전에서 업데이트한 기기(마이그레이션 전)이거나, 이전에 로그인했던 계정 흔적이 남아 있으면
-     *    API 키 · 설정 · 기기 이름 · 금고 · 기억 · 대화방 · 얼굴/목소리 프로필 · 플러그인을 모두 비운다.
-     *  - 한 번 정리한 뒤에는 플래그를 남겨 게스트가 새로 만든 데이터는 건드리지 않는다.
-     */
-    private fun ensureGuestIsolated() {
-        val legacyUnmigrated = !prefs.getBoolean(GuestIsolation.KEY_PURGED_V66, false)
-        val lastUid = prefs.getString(GuestIsolation.KEY_LAST_ACCOUNT_UID, null)
-        if (GuestIsolation.shouldPurgeOnStart(auth.currentUser == null, legacyUnmigrated, lastUid)) {
-            purgeLocalAccountData()
-        }
+        // 1.0.77 — 앱 시작 시 자동 정리(ensureGuestIsolated → purgeLocalAccountData)를 완전히 제거했다.
+        //          미로그인·세션 만료 상태로 시작해도 로컬 설정·API 키는 그대로 보존된다.
     }
 
     /** 접근성 서비스가 켜질 때도 리스너가 살아 있는지 확인한다 (백그라운드 수신) */
@@ -216,6 +204,8 @@ class FirebaseSync(private val app: NexusApp) {
 
     private fun clearUserState() {
         _account.value = null
+        pendingUpload = false
+        uploadGeneration++
         settingsListener?.remove(); settingsListener = null
         devicesListener?.remove(); devicesListener = null
         commandListener?.remove(); commandListener = null
@@ -394,7 +384,12 @@ class FirebaseSync(private val app: NexusApp) {
         runCatching { app.faceProfile.clear() }
         runCatching { app.secure.clearAll() }
         runCatching { app.settings.resetToDefaults() }
+        // 1.0.77 — resetToDefaults 의 bump() 가 scheduleUpload 를 타면서 localUpdatedAt 이 '지금'으로 찍힐 수 있다.
+        //          로그아웃 직후 빈 로컬이 다른 계정의 클라우드보다 최신으로 보이지 않도록 0 으로 되돌린다.
+        runCatching { app.settings.localUpdatedAt = 0L }
         runCatching { app.agent.clearChat() }
+        pendingUpload = false
+        uploadGeneration++
         prefs.edit()
             .remove("oauth_expiry").remove("google_plugins_linked").remove("google_plugins_email")
             .remove("plugins_at").remove("vault_at").remove("history_at")
@@ -579,19 +574,53 @@ class FirebaseSync(private val app: NexusApp) {
         return CloudExtras.fromJson(raw)
     }
 
-    /** 설정 화면에서 값이 바뀔 때마다 호출된다 (Settings/SecureStore 의 onChange). 잠깐 모아서 한 번 올린다. */
+    /**
+     * 설정 화면에서 값이 바뀔 때마다 호출된다 (Settings/SecureStore 의 onChange). 잠깐 모아서 한 번 올린다.
+     * 1.0.77 —
+     *  - 로그인 여부와 무관하게 무조건 `localUpdatedAt` 을 먼저 기록한다. (미로그인 중 저장한 설정·API 키가
+     *    나중에 로그인했을 때 예전/빈 클라우드 스냅샷에 덮여 날아가지 않게 한다)
+     *  - 로그인 상태면 250ms 디바운스 뒤 올린다. 앱이 백그라운드로 가면 [onBackground] 가 즉시 flush 한다.
+     */
     fun scheduleUpload() {
         if (applyingRemote) return
-        // 로그인 전에는 로컬 타임스탬프를 올리지 않는다 — 새 기기에서 로그인했을 때 클라우드 설정이 이기도록
-        if (_account.value == null) return
         app.settings.localUpdatedAt = System.currentTimeMillis()
+        if (_account.value == null) return
+        pendingUpload = true
+        val gen = ++uploadGeneration
         uploadJob?.cancel()
         uploadJob = ui.launch {
-            delay(1200)
-            if (applyingRemote) return@launch
-            // 1.0.41 — 오프라인일 때는 동기화 실패를 내지 않고 조용히 건너뛴다 (인터넷이 돌아오면 다음에 올린다)
-            if (!runCatching { app.router.isOnline() }.getOrDefault(true)) return@launch
-            runCatching { pushSettings(localSnapshot()) }.onFailure { _syncStatus.value = "동기화 실패: ${it.message?.take(120)}" }
+            delay(UPLOAD_DEBOUNCE_MS)
+            runPendingUpload(gen)
+        }
+    }
+
+    /** 1.0.77 — 앱이 백그라운드로 들어가기 전에 대기 중인 업로드를 지금 바로 실행한다 */
+    fun onBackground() {
+        flushPendingUpload()
+    }
+
+    /** 1.0.77 — 대기 중인 설정 업로드가 있으면 디바운스를 기다리지 않고 즉시 올린다 */
+    fun flushPendingUpload() {
+        if (applyingRemote) return
+        if (_account.value == null) { pendingUpload = false; return }
+        if (!pendingUpload) return
+        val gen = uploadGeneration
+        uploadJob?.cancel()
+        uploadJob = ui.launch { runPendingUpload(gen) }
+    }
+
+    private suspend fun runPendingUpload(gen: Long) {
+        if (applyingRemote) return
+        if (_account.value == null) return
+        // 1.0.41 — 오프라인일 때는 동기화 실패를 내지 않고 조용히 건너뛴다 (인터넷이 돌아오면 다음에 올린다)
+        if (!runCatching { app.router.isOnline() }.getOrDefault(true)) return
+        try {
+            pushSettings(localSnapshot())
+            if (uploadGeneration == gen) pendingUpload = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _syncStatus.value = "동기화 실패: ${e.message?.take(120)}"
         }
     }
 
@@ -1170,6 +1199,9 @@ class FirebaseSync(private val app: NexusApp) {
 
         /** 1.0.66 — 로그인/가입 직후 첫 클라우드 동기화를 기다리는 최대 시간 */
         const val INITIAL_SYNC_WAIT_MS = 15_000L
+
+        /** 1.0.77 — 설정·API 키 변경 업로드 디바운스 (1.2초 → 250ms) */
+        const val UPLOAD_DEBOUNCE_MS = 250L
 
         /**
          * 1.0.65 — 구글 로그인에 붙는 추가 OAuth 파라미터.

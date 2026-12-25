@@ -44,15 +44,12 @@ class Version167Test {
     // ─────────── ① GuestIsolation 업데이트 보존 ───────────
 
     @Test fun updateNeverWipesLocalDataWithoutPreviousLogin() {
-        // 1.0.66 버그: legacyUnmigrated(1.0.65 이하에서 업데이트) 하나만으로 로컬 API 키·설정을 전부 날렸다
+        // 1.0.77 — 영구 보존 정책: 1.0.66/1.0.67 에 남아 있던 시작 시 자동 삭제 판단은 이제 어떤 경우에도 true 가 아니다
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = null))
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = "   "))
-        // 한 번도 로그인한 적 없는(흔적 없음) 기기는 마이그레이션 여부와 무관하게 보존
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = false, lastAccountUid = null))
-        // 이전에 로그인했던 계정 흔적이 남아 있는데 현재 로그아웃 상태일 때만 정리
-        assertTrue(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = false, lastAccountUid = "uid-1"))
-        assertTrue(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = "uid-1"))
-        // 로그인 계정이 있으면 절대 게스트 정리하지 않는다
+        assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = false, lastAccountUid = "uid-1"))
+        assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = "uid-1"))
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = true, legacyUnmigrated = true, lastAccountUid = null))
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = true, legacyUnmigrated = true, lastAccountUid = "uid-1"))
 
@@ -86,9 +83,9 @@ class Version167Test {
         assertTrue(sync.contains("doc.getString(\"enc_payload\").isNullOrBlank() && doc.getString(\"settings\").isNullOrBlank()"))
         // 빈 계정(cloud == null)이면 첫 동기화가 로컬 스냅샷을 그대로 올린다
         assertTrue(sync.contains("if (cloud == null) {\n                pushSettings(local)"))
-        // 시작 시 격리 진입점과 명시적 로그아웃 정리는 유지
-        assertTrue(sync.contains("if (auth.currentUser == null) ensureGuestIsolated()"))
-        assertTrue(sync.contains("GuestIsolation.shouldPurgeOnStart(auth.currentUser == null, legacyUnmigrated, lastUid)"))
+        // 1.0.77 — 시작 시 자동 정리 경로 제거 · 명시적 signOut 정리는 유지
+        assertFalse(sync.contains("ensureGuestIsolated()"))
+        assertFalse(sync.contains("GuestIsolation.shouldPurgeOnStart(auth.currentUser == null, legacyUnmigrated, lastUid)"))
         val signOutIdx = sync.indexOf("suspend fun signOut()")
         val purgeIdx = sync.indexOf("private fun purgeLocalAccountData()")
         assertTrue(signOutIdx in 1 until purgeIdx)
@@ -96,7 +93,7 @@ class Version167Test {
         // GuestIsolation 정책 문서화 주석
         val cloud = dataSrc("CloudLogic.kt")
         assertTrue(cloud.contains("fun signInAction(lastAccountUid: String?, newAccountUid: String, cloudEmpty: Boolean): SignInLocalAction"))
-        assertTrue(cloud.contains("!hasAuthUser && !lastAccountUid.isNullOrBlank()"))
+        assertTrue("1.0.77 — shouldPurgeOnStart 는 항상 false", cloud.contains("fun shouldPurgeOnStart(hasAuthUser: Boolean, legacyUnmigrated: Boolean, lastAccountUid: String?): Boolean = false"))
     }
 
     // ─────────── ③ 목소리 특징 고도화 ───────────
@@ -508,8 +505,8 @@ class Version167Test {
 
     @Test fun versionBumpedTo167() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=76"))
-        assertTrue(props.contains("versionName=1.0.76"))
+        assertTrue(props.contains("versionCode=77"))
+        assertTrue(props.contains("versionName=1.0.77"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.67"))
         assertTrue(readme.contains("## NOX 1.0.66"))

@@ -34,41 +34,36 @@ class Version166Test {
     // ─────────── ① 게스트 완전 격리 ───────────
 
     @Test fun guestIsolationPolicyPurgesLegacyAndPreviousAccountResidue() {
-        // 로그인 계정이 있으면 절대 게스트 정리하지 않는다
+        // 1.0.77 — 앱 시작 시 자동 삭제 영구 폐지: 어떤 조합에서도 shouldPurgeOnStart 는 true 가 아니다
+        //           (세션 만료 · Auth 초기화 지연 · 재시작 순간에 로컬 설정·API 키를 지우지 않는다)
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = true, legacyUnmigrated = true, lastAccountUid = null))
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = true, legacyUnmigrated = false, lastAccountUid = "uid-1"))
-        // 1.0.67 — 1.0.66 이전에서 업데이트한 기기(legacyUnmigrated)라도 로그인한 적이 없으면(lastAccountUid 없음)
-        //           로컬 API 키·설정을 절대 지우지 않는다 (업데이트 직후 설정 증발 버그 수리)
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = null))
-        // 이전에 로그인했던 계정 흔적(lastAccountUid)이 있을 때만 정리한다
-        assertTrue(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = "uid-1"))
-        // 마이그레이션 후라도 이전에 로그인했던 계정 흔적이 남아 있으면 정리 (세션 만료 등)
-        assertTrue(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = false, lastAccountUid = "uid-1"))
-        // 이미 정리됐고 계정 흔적도 없으면 게스트가 새로 만든 데이터는 건드리지 않는다
+        assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = true, lastAccountUid = "uid-1"))
+        assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = false, lastAccountUid = "uid-1"))
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = false, lastAccountUid = null))
         assertFalse(GuestIsolation.shouldPurgeOnStart(hasAuthUser = false, legacyUnmigrated = false, lastAccountUid = "   "))
         assertEquals("guest_purged_v66", GuestIsolation.KEY_PURGED_V66)
         assertEquals("last_account_uid", GuestIsolation.KEY_LAST_ACCOUNT_UID)
 
-        // FirebaseSync: 시작 시 auth.currentUser == null 이면 즉시 격리
+        // FirebaseSync: 1.0.77 — 시작 시 자동 정리 경로 완전 제거
         val sync = syncSrc()
-        assertTrue(sync.contains("if (auth.currentUser == null) ensureGuestIsolated()"))
-        assertTrue(sync.contains("private fun ensureGuestIsolated()"))
-        assertTrue(sync.contains("GuestIsolation.shouldPurgeOnStart(auth.currentUser == null, legacyUnmigrated, lastUid)"))
-        assertTrue(sync.contains("GuestIsolation.KEY_PURGED_V66"))
+        assertFalse("시작 시 게스트 자동 격리 호출이 없어야 한다", sync.contains("ensureGuestIsolated()"))
+        assertFalse("자동 삭제 함수가 없어야 한다", sync.contains("private fun ensureGuestIsolated()"))
+        assertFalse("시작 시 shouldPurgeOnStart 로 purge 하는 경로가 없어야 한다", sync.contains("GuestIsolation.shouldPurgeOnStart(auth.currentUser == null, legacyUnmigrated, lastUid)"))
         assertTrue(sync.contains("GuestIsolation.KEY_LAST_ACCOUNT_UID"))
-        // 로그인 계정이 없어지는 순간(세션 만료 포함)과 로그아웃 시에도 정리
+        // 로그인 계정이 사라지는 순간(세션 만료 포함)에는 연결만 끊는다 (로컬 데이터는 보존)
         val listenerIdx = sync.indexOf("auth.addAuthStateListener")
-        val listenerBlock = sync.substring(listenerIdx, (listenerIdx + 700).coerceAtMost(sync.length))
+        val listenerBlock = sync.substring(listenerIdx, (listenerIdx + 900).coerceAtMost(sync.length))
         assertTrue(listenerBlock.contains("if (wasSignedIn) clearUserState()"))
-        assertTrue(listenerBlock.contains("if (wasSignedIn) purgeLocalAccountData() else ensureGuestIsolated()"))
+        assertFalse("세션 만료 시 purgeLocalAccountData 를 호출하면 안 된다", listenerBlock.contains("purgeLocalAccountData()"))
         val signOutIdx = sync.indexOf("suspend fun signOut()")
         val purgeIdx = sync.indexOf("private fun purgeLocalAccountData()")
         assertTrue(signOutIdx in 1 until purgeIdx)
-        assertTrue(sync.substring(signOutIdx, purgeIdx).contains("purgeLocalAccountData()"))
+        assertTrue("명시적 signOut 에서만 purgeLocalAccountData 를 호출한다", sync.substring(signOutIdx, purgeIdx).contains("purgeLocalAccountData()"))
 
         // 정리 대상: API 키 · 설정 · 금고 · 기억 · 대화방 · 얼굴/목소리 프로필 · 플러그인 · 에이전트 채팅
-        val purgeBlock = sync.substring(purgeIdx, (purgeIdx + 1600).coerceAtMost(sync.length))
+        val purgeBlock = sync.substring(purgeIdx, (purgeIdx + 2400).coerceAtMost(sync.length))
         for (call in listOf(
             "app.secure.clearAll()", "app.settings.resetToDefaults()", "app.sessionStore.clear()",
             "app.memory.clear()", "app.voiceProfile.clear()", "app.faceProfile.clear()",
@@ -345,8 +340,8 @@ class Version166Test {
 
     @Test fun versionBumpedTo166() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=76"))
-        assertTrue(props.contains("versionName=1.0.76"))
+        assertTrue(props.contains("versionCode=77"))
+        assertTrue(props.contains("versionName=1.0.77"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.66"))
         assertTrue(readme.contains("## NOX 1.0.65"))

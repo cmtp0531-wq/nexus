@@ -256,6 +256,8 @@ class MainActivity : FragmentActivity() {
     override fun onPause() {
         resumed = false
         backgroundedAt = System.currentTimeMillis()
+        // 1.0.77 — 화면을 벗어나기 직전에 대기 중인 설정·API 키 업로드를 즉시 flush
+        runCatching { app.sync.flushPendingUpload() }
         super.onPause()
     }
 

@@ -7,6 +7,25 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.77 — 설정·API 키 증발 영구 차단 (자동 `purgeLocalAccountData` 완전 제거 · `localUpdatedAt` 선기록 · 250ms 업로드 · 백그라운드 즉시 flush · 빈 클라우드가 로컬 API 키를 덮지 않는 안전 병합)
+
+- **요구 (사용자·1.0.76 설치 직후 제보)**: **"야 설정 저장안돼서 또 날라갔잖아!!!!!!"** — 로그인/세션 상태에 따라 앱 시작 순간에 로컬 설정·API 키가 통째로 지워지고, 미로그인 상태에서 저장한 설정이 로그인 직후 예전 클라우드 스냅샷에 덮이던 두 가지 원인을 수리했다.
+- **① 자동 `purgeLocalAccountData()` 완전 제거 (`sync/FirebaseSync.kt` · `data/CloudLogic.kt` · `GuestIsolation`)**:
+  - **원인**: `FirebaseSync.start()`의 `auth.addAuthStateListener`(세션 만료 순간)와 `ensureGuestIsolated()`(앱 시작)가 `auth.currentUser == null` 이면서 `last_account_uid` 가 남아 있으면(`GuestIsolation.shouldPurgeOnStart`) `purgeLocalAccountData()` 를 실행해 **로컬 설정 · API 키 · 금고 · 기억 · 대화방 · 얼굴/목소리 프로필 · 플러그인을 통째로 지웠다.**
+  - `start()` 리스너의 `if (wasSignedIn) purgeLocalAccountData() else ensureGuestIsolated()` 와 시작 시 `ensureGuestIsolated()` 호출을 **삭제**했다. 세션 만료(`wasSignedIn && u == null`)에는 `clearUserState()` 로 연결만 끊고 로컬 데이터는 절대 지우지 않는다. `ensureGuestIsolated()` 함수 자체도 제거.
+  - `GuestIsolation.shouldPurgeOnStart(...)` 는 **항상 `false`** — 미로그인 · 세션 만료 · Auth 초기화 지연 · 재시작 어느 경우에도 자동 삭제가 없다.
+  - 계정 데이터 정리는 **오직 명시적 `signOut()`** 또는 **다른 계정(`lastAccountUid != newAccountUid`) 로그인으로 `PURGE_PREVIOUS` 가 확정될 때만** 한다. `purgeLocalAccountData()` 호출은 이 두 곳뿐(정의 포함 3회).
+  - `purgeLocalAccountData()` 는 `resetToDefaults()` 의 `bump()` → `scheduleUpload()` 가 찍는 시각을 덮어쓰지 않도록 정리 끝에 `localUpdatedAt = 0L` 로 되돌리고 `pendingUpload = false` · `uploadGeneration++` 로 대기 업로드를 무효화한다. `clearUserState()` 도 대기 업로드를 비운다.
+- **② 설정 변경 시 `localUpdatedAt` 선기록 · 250ms 디바운스 · 백그라운드 즉시 flush (`sync/FirebaseSync.kt` · `NexusApp.kt` · `ui/MainActivity.kt`)**:
+  - **원인**: `scheduleUpload()` 가 `if (_account.value == null) return` 을 `localUpdatedAt = now` **보다 먼저** 실행해 미로그인 상태에서 저장한 설정·API 키의 `localUpdatedAt` 이 `0` 으로 남았다 → 이후 로그인 시 `pullAndMerge()` 에서 `cloudAt >= localAt` 이 참이 되어 예전 클라우드 스냅샷이 방금 저장한 로컬 설정을 덮어 날렸다. 또 `delay(1200)` 때문에 1.2초 안에 앱을 닫으면 업로드가 취소됐다.
+  - `scheduleUpload()` 진입 맨 위에서 **로그인 여부와 무관하게 무조건 `app.settings.localUpdatedAt = System.currentTimeMillis()` 를 먼저 기록**한다. 로그인 상태면 `UPLOAD_DEBOUNCE_MS = 250L` 로 올린다.
+  - `pendingUpload` · `uploadGeneration` · `runPendingUpload(gen)` 를 추가하고 **`onBackground()` / `flushPendingUpload()`** 를 신설 — 앱이 완전히 백그라운드로 가면(`NexusApp` `onActivityStopped` 에서 `startedActivities == 0`) 그리고 `MainActivity.onPause()` 에서 대기 중인 업로드를 디바운스 없이 즉시 올린다. 업로드 중 새 변경이 들어오면 세대 번호가 달라 `pendingUpload` 를 잘못 지우지 않는다.
+  - Settings.kt 전수 검사: `resetToDefaults()` 는 `purgeLocalAccountData()` 한 곳에서만 호출되며 `applySnapshot()`(정상 클라우드 복원) 경로에는 없다. 일반 설정 변경은 각 setter 가 SharedPreferences 에 즉시 `apply()` 하고 `bump()` 로 동기화를 알린다.
+- **③ 빈 클라우드가 로컬 API 키를 덮지 않는 안전 병합 (`data/CloudLogic.kt` · `SettingsSync.mergeKeys`)**:
+  - `merged.keys` 병합을 `SettingsSync.mergeKeys(local, cloud, cloudNewer, localUpdatedAt)` 로 분리: newer(최신 스냅샷)의 **유효한 키 값은 항상 이기고**, 빈 값 `""` 는 명시적 삭제 표시로 본다.
+  - 단, **`cloudNewer` 이고 클라우드 `keys` 에 유효한 키가 하나도 없으며(빈 클라우드) 로컬에 유효한 키가 있고 `localUpdatedAt > 0`** 인 경우 그 빈 값들은 빈 스냅샷이므로 로컬의 유효한 API 키를 보존한다. 클라우드에 유효한 키가 하나라도 있으면 명시적 삭제 `""` 는 그대로 반영한다.
+- **테스트**: `Version177Test.kt` 추가 — `shouldPurgeOnStart` 전 조합 false · 자동 purge 경로 제거 · `purgeLocalAccountData` 호출 2곳뿐 · `scheduleUpload` 의 `localUpdatedAt` 선기록이 로그인 검사보다 앞 · `UPLOAD_DEBOUNCE_MS == 250L` · `onBackground`/`flushPendingUpload` 와 NexusApp·MainActivity 연결 · 미로그인 저장 후 더 오래된 클라우드가 덮지 않음 · 빈 클라우드 키가 로컬 유효 키를 보존하고 명시적 `""` 만 삭제로 반영 · `resetToDefaults()` 호출 경로 1곳 · 버전 77 / 1.0.77. `Version166Test` · `Version167Test` 의 1.0.66/1.0.67 자동 삭제 단언을 1.0.77 영구 보존 정책으로 갱신하고 기존 버전 단언 테스트를 1.0.77 로 올렸다.
+
 ## NOX 1.0.76 — 시리식 상단 중앙 플로팅 통화 배지(호출 시에만 표시) · 110개 실동작 스킬 대확장(10개 영역 학술 리서치·시각화 위젯·3D 영상 렌더링·병렬 워커·코딩 스튜디오)
 
 - **요구 (사용자·1.0.74 실기기 피드백)**: **"플로팅 아이콘 걍 그 카메라 상단 왼쪽에 있는거랑 완전히 똑같이 넣으라고 새로 만들지 말고"**, **"그리고 부르면 아이콘이 뜨게하는거임. 계속있는게 아니라"**, **"화면 작업할때처럼 상단 가운데에 고정해서 시리처럼 만들라고"** + `/workspace/nox-1.0.76-skill-plan.md` 의 10개 영역 · 110개 기능을 **가짜 껍데기가 아닌 실제 작동하는 스킬/API/위젯/도구**로 구현.

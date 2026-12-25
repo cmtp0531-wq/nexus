@@ -276,11 +276,44 @@ object SettingsSync {
         val cloudNewer = cloudUpdatedAt >= localUpdatedAt
         val newer = if (cloudNewer) cloud else local
         val older = if (cloudNewer) local else cloud
-        val keys = older.keys.toMutableMap()
-        newer.keys.forEach { (k, v) -> keys[k] = v }
+        // 1.0.77 — API 키 안전 병합: newer 의 유효한 값은 항상 이기고, 빈 값("")은 명시적 삭제 표시로 본다.
+        //          단, 클라우드에 유효한 키가 하나도 없는데(빈 클라우드) 로컬에 유효한 키가 있고 localUpdatedAt > 0 이면
+        //          그 빈 값들은 삭제가 아니라 빈 스냅샷이므로 로컬의 유효한 키를 그대로 보존한다.
+        val keys = mergeKeys(local.keys, cloud.keys, cloudNewer, localUpdatedAt)
         val catalogs = older.catalogs.toMutableMap()
         newer.catalogs.forEach { (k, v) -> catalogs[k] = v }
         return newer.copy(keys = keys, catalogs = catalogs).sanitized()
+    }
+
+    /**
+     * 1.0.77 — API 키 병합 순수 로직.
+     *  - newer(최신 스냅샷)의 유효한 값(공백 아님)은 항상 이긴다.
+     *  - newer 의 빈 값("")은 명시적 삭제 표시이므로 원칙적으로 이긴다 — 단, 아래 경우에만 로컬 유효 키를 보존한다:
+     *    `cloudNewer` 이고 클라우드 키가 전부 비어 있으며(빈 클라우드) 로컬에 유효한 키가 하나 이상 있고 `localUpdatedAt > 0`.
+     *    (예전 빈 클라우드 스냅샷이 방금 저장한 로컬 API 키를 덮어쓰는 사고 방지)
+     */
+    fun mergeKeys(
+        local: Map<String, String>,
+        cloud: Map<String, String>,
+        cloudNewer: Boolean,
+        localUpdatedAt: Long,
+    ): Map<String, String> {
+        val older = if (cloudNewer) local else cloud
+        val newer = if (cloudNewer) cloud else local
+        val out = older.toMutableMap()
+        val cloudHasValidKey = cloud.values.any { it.isNotBlank() }
+        val localHasValidKey = local.values.any { it.isNotBlank() }
+        val protectLocalKeys = cloudNewer && !cloudHasValidKey && localHasValidKey && localUpdatedAt > 0L
+        newer.forEach { (k, v) ->
+            if (v.isNotBlank()) {
+                out[k] = v
+            } else if (protectLocalKeys && !local[k].isNullOrBlank()) {
+                out[k] = local[k]!!
+            } else {
+                out[k] = v
+            }
+        }
+        return out
     }
 
     /** 클라우드 문서의 필드(settings 문자열 + keys map)를 스냅샷으로 되돌린다. */
@@ -738,7 +771,14 @@ data class SyncSummary(
  *  - 이제 `legacyUnmigrated` 만으로는 절대 지우지 않는다. **이전에 로그인했던 계정 흔적(`last_account_uid`)이
  *    남아 있는데 현재 로그아웃된 상태**일 때만 정리하고, 로그인해 본 적 없는 사용자는 업데이트해도
  *    기존 로컬 API 키·설정을 그대로 보존한다(UI 만 로그인 전 화면 유지).
- *  - 명시적 `signOut()` · 세션 만료(`wasSignedIn`) · 계정 전환은 지금처럼 [FirebaseSync] 가 직접 정리한다.
+ *  - 명시적 `signOut()` · 계정 전환은 [FirebaseSync] 가 직접 정리한다.
+ *
+ * 1.0.77 — 자동 삭제 영구 폐지:
+ *  - 세션 만료(`wasSignedIn && currentUser == null`) · Auth 초기화 지연 순간에도 `purgeLocalAccountData()` 를 돌려
+ *    로컬 설정·API 키·금고·기억·얼굴·목소리 프로필을 통째로 지우던 경로를 완전히 제거했다.
+ *  - 이제 앱 시작 시 자동 정리는 절대 일어나지 않는다(`shouldPurgeOnStart` 는 항상 false).
+ *  - 계정 데이터 정리는 오직 사용자가 명시적으로 `signOut()` 을 호출하거나, **다른 계정**(`lastAccountUid != newAccountUid`)으로
+ *    로그인해 `PURGE_PREVIOUS` 가 확정될 때만 일어난다.
  */
 object GuestIsolation {
     /** 1회 잔여 데이터 정리 마이그레이션 완료 표시 */
@@ -747,15 +787,15 @@ object GuestIsolation {
     const val KEY_LAST_ACCOUNT_UID = "last_account_uid"
 
     /**
-     * 앱 시작 시(`auth.currentUser == null`) 로컬 데이터를 비워야 하는가.
-     *  - 로그인 계정이 있으면 절대 아니다.
-     *  - 이전에 로그인했던 다른/같은 계정 흔적(`lastAccountUid`)이 남아 있을 때만 비운다.
-     *  - `legacyUnmigrated` 는 1.0.66 의 1회 마이그레이션 표시일 뿐이며, 1.0.67 부터는 정리 사유가 아니다
-     *    (파라미터 호환용으로 남겨 둔다).
+     * 1.0.77 — 앱 시작 시(`auth.currentUser == null`) 자동 정리 여부. **항상 false** (영구 보존 정책).
+     *  - 세션 만료 · Auth 초기화 지연 · 재시작 순간에 `lastAccountUid` 만 보고 로컬 설정·API 키를 지우던
+     *    1.0.66~76 의 자동 삭제를 완전히 폐지했다.
+     *  - 시작 시 자동 삭제는 어떤 조합에서도 일어나지 않는다. 정리는 명시적 `signOut()` 또는
+     *    다른 계정 로그인(`SignInLocalAction.PURGE_PREVIOUS`)에서만 한다.
+     *  - 파라미터는 기존 호출·테스트 호환용으로 유지한다.
      */
     @Suppress("UNUSED_PARAMETER")
-    fun shouldPurgeOnStart(hasAuthUser: Boolean, legacyUnmigrated: Boolean, lastAccountUid: String?): Boolean =
-        !hasAuthUser && !lastAccountUid.isNullOrBlank()
+    fun shouldPurgeOnStart(hasAuthUser: Boolean, legacyUnmigrated: Boolean, lastAccountUid: String?): Boolean = false
 
     /** 1.0.67 — 로그인/가입 직후 로컬 데이터 처리 방식 */
     enum class SignInLocalAction {
