@@ -39,6 +39,13 @@ class TapIndicatorOverlay(private val ctx: Context) {
         const val WINDOW_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
+        // 1.0.81 — 둥글둥글한 클릭 커서 색상: 푸른빛 → 깔끔한 진회색(#3F3F46 · #27272A) + 은은한 회색 테두리·리플(#A1A1AA · #D4D4D8)
+        val FILL_COLOR = 0xFF3F3F46.toInt()       // 진회색 원·박스 채우기
+        val DEEP_COLOR = 0xFF27272A.toInt()       // 더 진한 회색 라벨 알약 배경
+        val RING_COLOR = 0xFFA1A1AA.toInt()       // 은은한 테두리 링
+        val RIPPLE_COLOR = 0xFFD4D4D8.toInt()     // 바깥 리플 링·가운데 점
+        val TEXT_COLOR = 0xFFF4F4F5.toInt()       // 라벨 글자
     }
 
     private val wm = ctx.getSystemService(WindowManager::class.java)
@@ -101,35 +108,42 @@ private class IndicatorView(ctx: Context) : View(ctx) {
     private var kind = "click"
     private var box: Rect? = null
 
+    // 1.0.81 — 진회색 둥근 커서 팔레트 (#3F3F46 채우기 · #A1A1AA·#D4D4D8 테두리·리플 · #27272A 알약)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.rgb(86, 224, 255)
+        color = TapIndicatorOverlay.RING_COLOR
         strokeWidth = 2.6f * density
         alpha = 235
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.rgb(86, 224, 255)
-        alpha = 52
+        color = TapIndicatorOverlay.FILL_COLOR
+        alpha = 108
+    }
+    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = TapIndicatorOverlay.RIPPLE_COLOR
+        strokeWidth = 1.4f * density
+        alpha = 120
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.WHITE
-        alpha = 235
+        color = TapIndicatorOverlay.RIPPLE_COLOR
+        alpha = 240
     }
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.rgb(8, 14, 24)
-        alpha = 215
+        color = TapIndicatorOverlay.DEEP_COLOR
+        alpha = 226
     }
     private val pillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.2f * density
-        color = Color.rgb(86, 224, 255)
+        color = TapIndicatorOverlay.RING_COLOR
         alpha = 190
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(232, 247, 255)
+        color = TapIndicatorOverlay.TEXT_COLOR
         textSize = 12.5f * resources.displayMetrics.scaledDensity
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
@@ -154,7 +168,8 @@ private class IndicatorView(ctx: Context) : View(ctx) {
                 canvas.drawRoundRect(rf, rad, rad, ringPaint)
             }
         }
-        // 누르는 지점 원 + 가운데 점
+        // 누르는 지점 — 둥글둥글한 진회색 원 + 은은한 리플 링 + 가운데 점
+        canvas.drawCircle(px, py, r * 1.28f, ripplePaint)
         canvas.drawCircle(px, py, r, fillPaint)
         canvas.drawCircle(px, py, r, ringPaint)
         canvas.drawCircle(px, py, 4.5f * density, dotPaint)

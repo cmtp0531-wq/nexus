@@ -250,7 +250,8 @@ class Overlay(private val svc: AccessibilityService) {
         val app = NexusApp.instance
         val base = app.settings.showOverlay && !s.chatting
         val showRun = base && s.running
-        val showResult = base && !s.running && s.overlayResult != null
+        // 1.0.81 — "녹스 완료" 결과 배지/패널 제거: 화면 조작 후 화면 위에 완료 배지가 남지 않는다
+        val showResult = false
 
         if (showRun) {
             ensureEdge()
@@ -274,7 +275,7 @@ class Overlay(private val svc: AccessibilityService) {
             ensurePanel()
             val result = s.overlayResult.orEmpty()
             val key = "result:$result"
-            panelTitle?.text = if (s.lastStatus == "done") "${agentNameNow()} 완료" else "${agentNameNow()} 종료"
+            panelTitle?.text = ""
             panelBody?.text = result
             if (key != panelKey) {
                 panelKey = key

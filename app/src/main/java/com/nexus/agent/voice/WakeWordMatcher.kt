@@ -16,7 +16,9 @@ object WakeWordMatcher {
     const val DEFAULT_WAKE_WORD = "녹스"
 
     /** 호출어 앞에 붙을 수 있는 인사말·추임새 (정규화된 소문자·공백 없음). 맨 끝의 "" 는 인사말 없이 바로 부르는 경우 */
-    private val PREFIXES = listOf("헤이", "오케이", "에이", "야", "하이", "hey", "okay", "ok", "hi", "")
+    private val PREFIXES = listOf(
+        "헤이", "해이", "헤", "오케이", "에이", "야", "하이", "hey", "okay", "ok", "hi", "",
+    )
 
     /**
      * 1.0.65 — 호출어 앞에 흔히 딸려 오는 추임새·머뭇거림 ("어 녹스야" · "음… 녹스" · "저기 녹스").
@@ -31,10 +33,15 @@ object WakeWordMatcher {
     /** 호출어 뒤에 공백 없이 붙는 호칭 조사 (녹스야 · 녹스아 · 자비스야 …) */
     private const val VOCATIVE_SUFFIXES = "야아이여요씨"
 
-    /** 기본 호출어 "녹스" / "nox" 로 들렸을 때 음성인식 오인식까지 포함한 변형들 */
+    /**
+     * 기본 호출어 "녹스" / "nox" 로 들렸을 때 음성인식 오인식까지 포함한 변형들.
+     * 1.0.81 — "헤이 녹스"만 부르고 멈출 때 SpeechRecognizer 가 흔히 놓치는 변형("헤이 록스"·"헤이 눅스"·"헤이 넉스"·
+     *          "해이 녹스"·"에이 녹스"·"hey nox"·"hey knox"·"hey knocks"·"a nox" 등)을 모두 허용한다.
+     *          ("헤이/해이/에이" 접두어 + 아래 변형들의 조합으로 매칭된다)
+     */
     private val DEFAULT_VARIANTS = listOf(
-        "녹스", "녹쓰", "녹수", "녹서", "녹소", "록스", "노스", "넥서스", "넥스",
-        "nox", "noks", "knox", "nokseu",
+        "녹스", "녹쓰", "녹수", "녹서", "녹소", "록스", "노스", "넥서스", "넥스", "눅스", "넉스", "놕스", "녹쓰",
+        "nox", "noks", "knox", "knocks", "nocks", "anox", "nokseu", "noxt",
     )
 
     /** 표시·저장용 호출어 정리: 비어 있으면 기본 "녹스" */

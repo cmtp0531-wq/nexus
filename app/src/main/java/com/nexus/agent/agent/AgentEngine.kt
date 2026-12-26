@@ -10,6 +10,9 @@ import com.nexus.agent.ai.IntentGate
 import com.nexus.agent.ai.IntentKind
 import com.nexus.agent.ai.IntentRouter
 import com.nexus.agent.ai.AiRoute
+import com.nexus.agent.ai.ExportFormat
+import com.nexus.agent.ai.FileExportIntent
+import com.nexus.agent.ai.FileExportPlan
 import com.nexus.agent.ai.PromptPurpose
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
@@ -45,6 +48,7 @@ import com.nexus.agent.device.NoxNotificationListener
 import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.ui.MainActivity
 import com.nexus.agent.voice.LiveSpeech
+import com.nexus.agent.voice.VoiceContextCorrector
 import com.nexus.agent.voice.VoiceTuning
 import com.nexus.agent.ui.Mood
 import com.nexus.agent.ui.SpeakingMood
@@ -379,6 +383,8 @@ class AgentEngine(private val app: NexusApp) {
     private var recentActions by PerRoom("")
     /** 1.0.36 — 지금 대화방의 모드 (ChatSession.mode 로 저장되어 사이드바 배지·복원에 쓰인다) */
     private var currentMode: String by PerRoom(ChatSession.MODE_GENERAL)
+    /** 1.0.81 — 이번 요청이 음성인식(STT)으로 들어왔는지 (음성인식 맥락 교정 프롬프트 지침용) */
+    private var voiceInputTurn: Boolean = false
     /** 1.0.45 — 지금 대화방이 로컬 AI 전용(오프라인) 대화방인지 */
     private var currentLocalOnly: Boolean by PerRoom(false)
     /** 1.0.36 — 클로드 코드식: 현재 활성/직전 아티팩트 이름·전체 코드 (후속 수정 시 기존 코드를 컨텍스트로 넘긴다) */
@@ -1145,15 +1151,20 @@ class AgentEngine(private val app: NexusApp) {
      * 1.0.24 — 카메라가 켜져 있으면 그 순간의 고해상도 카메라 프레임(JPEG Base64)을 함께 보내 비전 모델이 책·문제를 읽게 한다.
      */
     fun submitVoice(text: String, frameJpegB64: String? = null) {
-        val t = text.trim()
-        if (t.isEmpty()) return
+        val raw = text.trim()
+        if (raw.isEmpty()) return
         if (_state.value.running) return
         cancelProactive()
         consecutiveProactiveCount = 0
         val atts = if (!frameJpegB64.isNullOrBlank()) {
             listOf(ChatAttachment("카메라 화면", "image/jpeg", imageJpegB64 = frameJpegB64))
         } else emptyList()
-        start(t, atts)
+        // 1.0.81 — 음성인식 맥락 자동 교정(설정 토글 voiceContextCorrection):
+        //          직전 대화 맥락·고유명사·앱 이름으로 발음 유사 오인식을 먼저 바로잘는다 (꺼져 있으면 원문 그대로)
+        val t = if (app.settings.voiceContextCorrection) {
+            runCatching { VoiceContextCorrector.correct(raw, priorConversationTurns().takeLast(6), enabled = true) }.getOrDefault(raw)
+        } else raw
+        start(t, atts, voiceInput = true)
     }
 
     /** 1.0.22 — 같은 요청을 다시 생성: 마지막 사용자 메시지 이후 답변을 지우고 다시 보낸다 */
@@ -1223,10 +1234,10 @@ class AgentEngine(private val app: NexusApp) {
         if (app.settings.continuousVoice || app.voiceCallActive) app.speaker.requestListen()
     }
 
-    private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
+    private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "", voiceInput: Boolean = false) {
         // 1.0.57 — 전송 시 자동 치환(✨ 프롬프트 자동수정 토글) 제거.
         //          입력창의 자동수정 버튼을 누를 때만 rewritePromptNow() 로 다듬어 입력창에 채워 준다.
-        startInternal(goal, attachments, echoUser, replyToId, replyToSender, replyToText)
+        startInternal(goal, attachments, echoUser, replyToId, replyToSender, replyToText, voiceInput)
     }
 
     /**
@@ -1262,7 +1273,9 @@ class AgentEngine(private val app: NexusApp) {
         return Prompt.cleanAutoRewrite(t, out)
     }
 
-    private fun startInternal(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "") {
+    private fun startInternal(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "", voiceInput: Boolean = false) {
+        // 1.0.81 — 음성인식(STT)으로 들어온 요청이면 맥락 교정 지침을 프롬프트에 함께 넣는다 (토글 voiceContextCorrection)
+        voiceInputTurn = voiceInput
         // 1.0.75 — 자동화 대화방이 활성으로 남아 있으면 일반 채팅이 그 방을 덮지 않도록 새 일반 대화방으로 옮긴다
         if (currentSession()?.mode == ChatSession.MODE_TEAM) newSession()
         // 1.0.47 — 초고속 의도 분류(규칙 0ms): ① 일반 소통 → 가장 빠른 AI ② 업무·검색·학습 → Gemini ③ 코딩 → Claude·GPT ④ 글쓰기 → GPT·Claude
@@ -1295,6 +1308,9 @@ class AgentEngine(private val app: NexusApp) {
         val schedulePre = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
         // 1.0.52 — 대화인지 태블릿 조작인지 먼저 가른다 (0ms). 애매한 말만 가장 빠른 AI 에게 물어본다
         val gate = IntentGate.decide(goal)
+        // 1.0.81 — 실제 파일(.pdf/.docx/.txt/.html) 생성·변환 요청("11장 pdf 만들어" · "이거 pdf로 만들어" · "워드 파일로 뽑아줘")은
+        //          글쓰기·심층리서치(웹 검색)보다 먼저 전용 파일 생성 파이프라인으로 보낸다 — "PDF 만드는 법" 웹 검색으로 새지 않는다
+        val fileExportPlan: FileExportPlan? = if (attachments.isEmpty()) FileExportIntent.detect(goal) else null
         val openPre = attachments.isEmpty() && !schedulePre && Prompt.isOpenRequest(goal) && gate != IntentGate.Gate.CHAT
         val researchTurn = turnPurpose == PromptPurpose.RESEARCH && IntentGate.wantsResearch(goal)
         val hasArtifactContext = lastArtifactCode.isNotBlank()
@@ -1308,10 +1324,11 @@ class AgentEngine(private val app: NexusApp) {
         val codingPre = attachments.isEmpty() && !schedulePre && !openPre && !graphPre &&
             !imageModeOn && !videoModeOn && !learningModeOn &&
             (CodingFlow.isCodingRequest(goal) || heavyWebCoding || gemCodingAsk || (app.settings.codingMode && (!isPureChat(goal) || hasArtifactContext || CodingFlow.looksLikeArtifactEdit(goal))))
-        val gemResearchAsk = attachments.isEmpty() && gemSpec == GemSpecialty.RESEARCH && GemPolicy.allowsWebSearch(gem) && !schedulePre && !openPre && !graphPre && !codingPre && !isPureChat(goal)
+        val gemResearchAsk = attachments.isEmpty() && gemSpec == GemSpecialty.RESEARCH && GemPolicy.allowsWebSearch(gem) && gate != IntentGate.Gate.DEVICE && !schedulePre && !openPre && !graphPre && !codingPre && !isPureChat(goal)
         val writingPre = attachments.isEmpty() && !schedulePre && !codingPre && !openPre && (app.settings.writingMode || autoWriting(goal, gate) || gemWritingAsk)
         val searchPre = app.settings.searchMode
         val explicitPre = attachments.isEmpty() && !schedulePre && !writingPre && !codingPre && !openPre &&
+            gate != IntentGate.Gate.DEVICE &&
             (searchPre == Settings.SEARCH_QUICK || searchPre == Settings.SEARCH_DEEP) && GemPolicy.allowsWebSearch(gem)
         val deepPre = attachments.isEmpty() && !schedulePre && !writingPre && !explicitPre && !codingPre && !openPre &&
             !imageModeOn && !videoModeOn && !learningModeOn && turnPurpose != PromptPurpose.RESEARCH &&
@@ -1320,8 +1337,9 @@ class AgentEngine(private val app: NexusApp) {
             !imageModeOn && !videoModeOn && !learningModeOn && GemPolicy.allowsWebSearch(gem) && (WebAnswer.needsSearch(goal) || researchTurn)
         // 1.0.73 — 통화 중 초고속 패스트트랙: 통화 중에는 명확한 화면 조작·검색·글쓰기·코딩 요청이 아니면
         //          모드 토글·애매한 말 분류 LLM(최대 1.2초)·플러그인 사전 조회를 건너뛰고 바로 일반 대화(FAST)로 직행한다
-        val voiceFast = app.voiceCallActive && attachments.isEmpty() && voiceFastCandidate(goal, hasImages = false)
+        val voiceFast = app.voiceCallActive && attachments.isEmpty() && fileExportPlan == null && voiceFastCandidate(goal, hasImages = false)
         currentMode = when {
+            fileExportPlan != null -> ChatSession.MODE_WRITING
             voiceFast -> ChatSession.MODE_GENERAL
             imageModeOn -> ChatSession.MODE_IMAGE
             videoModeOn -> ChatSession.MODE_VIDEO
@@ -1394,7 +1412,7 @@ class AgentEngine(private val app: NexusApp) {
         //    {CHAT|DEVICE|REMOTE|CODING|SEARCH|OPEN|SCHEDULE} 를 직접 판단한다.
         val explicitAbility = imageModeOn || videoModeOn || learningModeOn || app.settings.codingMode || app.settings.writingMode ||
             app.settings.searchMode == Settings.SEARCH_QUICK || app.settings.searchMode == Settings.SEARCH_DEEP || app.settings.deepThink
-        if (attachments.isEmpty() && !explicitAbility && !voiceFast && gem == null && IntentRouter.needsAiRouting(goal)) {
+        if (attachments.isEmpty() && !explicitAbility && !voiceFast && gem == null && fileExportPlan == null && IntentRouter.needsAiRouting(goal)) {
             lastWasTask = true
             val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
             _state.value = AgentState(
@@ -1511,6 +1529,20 @@ class AgentEngine(private val app: NexusApp) {
             return
         }
 
+        // 1.0.81 — 실제 파일 생성/변환 요청: 글쓰기·심층리서치·코딩·열기보다 먼저 전용 파일 생성기(PdfBuilder/DocxBuilder)로 바로 만든다
+        if (fileExportPlan != null) {
+            lastWasTask = true
+            lastWasDevice = false
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "문서를 만드는 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = false, stageMood = Mood.WORKING,
+            )
+            job = launchProcessing { runFileExport(goal, fileExportPlan, conversation) }
+            return
+        }
+
         // 1.0.24 — 채팅 안 예약 능력: "매일 밤 9시 반에…", "예약 목록 보여줘", "아까 예약 취소해" → 에이전트 도구
         val scheduleIntent = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
 
@@ -1536,6 +1568,7 @@ class AgentEngine(private val app: NexusApp) {
         val selectedSearch = app.settings.searchMode
         // 1.0.42 — 검색 주 능력: 글쓰기·코딩이 함께 켜지지 않았고 사용자가 직접 켠 검색(빠른/심층)일 때
         val explicitSearch = attachments.isEmpty() && !scheduleIntent && !writingIntent && !codingRequested && !openIntent && !backgroundWeb &&
+            gate != IntentGate.Gate.DEVICE &&
             (selectedSearch == Settings.SEARCH_QUICK || selectedSearch == Settings.SEARCH_DEEP) &&
             GemPolicy.allowsWebSearch(gem)
 
@@ -1677,7 +1710,9 @@ class AgentEngine(private val app: NexusApp) {
                 }.text
             }.getOrElse { if (it is CancellationException) throw it; null }
         }
-        val route = letter?.let { IntentRouter.parseRoute(it) } ?: IntentRouter.fallbackRoute(goal)
+        // 1.0.81 — 현재 화면·문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐")은 라우터 응답과 무관하게 기기 조작(DEVICE)
+        val route = if (IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
+        else letter?.let { IntentRouter.parseRoute(it) } ?: IntentRouter.fallbackRoute(goal)
         think(IntentRouter.thoughtFor(route, goal))
         when (route) {
             AiRoute.CHAT -> {
@@ -1699,6 +1734,19 @@ class AgentEngine(private val app: NexusApp) {
                 think("코드를 만들거나 고쳐 달라는 말로 판단 → 코딩 파이프라인으로 실행한다")
                 set { it.copy(coding = true, codingSteps = CodingFlow.productionSteps(), chatting = false, status = "1. 아키텍처 설계 중…", stageMood = Mood.THINKING) }
                 runCoding(goal, conversation)
+            }
+            AiRoute.FILE -> {
+                // 1.0.81 — 실제 파일(PDF·문서) 생성 의도: 웹 검색·가이드 글로 보내지 않고 파일 생성기로 바로 만든다
+                val plan = FileExportIntent.detect(goal)
+                if (plan != null) {
+                    lastWasTask = true
+                    think("PDF·문서 같은 실제 파일을 만들어 달라는 말로 판단 → 파일 생성기로 바로 만든다")
+                    set { it.copy(chatting = false, status = "문서를 만드는 중…", stageMood = Mood.WORKING) }
+                    runFileExport(goal, plan, conversation)
+                } else {
+                    set { it.copy(chatting = true, status = "생각 중…", stageMood = Mood.THINKING) }
+                    runChat(goal, conversation)
+                }
             }
             AiRoute.SCHEDULE, AiRoute.OPEN, AiRoute.DEVICE, AiRoute.REMOTE -> {
                 val routeR = app.sync.routeRemote(goal)
@@ -2193,7 +2241,7 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.73 — 통화 중 패스트트랙은 최근 6턴만 짧게 싣는다 (입력 토큰·첫 토큰 지연 축소)
                     val turns = if (isLocal) emptyList() else if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns
                     LlmRequest(
-                        system = if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote,
+                        system = (if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote) + voiceContextNote(),
                         user = buildChatUser(if (isLocal) goal else aiUserGoal, if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
                         onPartial = if (offline) ({ t -> set { it.copy(streamText = InlineCommandParser.stripTags(t), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
@@ -2589,6 +2637,239 @@ class AgentEngine(private val app: NexusApp) {
         } finally {
             finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), streamed = replyStreamed)
         }
+    }
+
+    // ─────────── 1.0.81: 실제 파일(PDF·DOCX·TXT·HTML) 생성 파이프라인 ───────────
+
+    /** 1.0.81 — 음성인식(STT)으로 들어온 요청이면 맥락 교정 프롬프트 지침을 붙인다 (토글 voiceContextCorrection) */
+    private fun voiceContextNote(): String =
+        if (voiceInputTurn && app.settings.voiceContextCorrection) "\n\n" + VoiceContextCorrector.promptInstruction() else ""
+
+    /** 본문에서 지금까지 쓴 제목·절 목차를 뽑는다 (이어쓰기 프롬프트에서 반복 방지) */
+    private fun exportHeadings(body: String): String =
+        body.lineSequence().map { it.trim() }.filter { it.startsWith("#") }.toList()
+            .takeLast(40).joinToString("\n") { it.take(90) }.take(1_600)
+
+    /**
+     * 1.0.81 — “11장 pdf 만들어” · “이거 pdf로 만들어” · “워드 파일로 뽑아줘” 처럼 실제 파일을 요구하는 요청을
+     * 웹 검색·가이드 글로 새지 않고 실제 .pdf/.docx/.txt/.html 파일로 만들어 다운로드 카드(+Download/NOX 바로 저장)로 전달한다.
+     *  - 직전 대화·리서치 결과가 있으면 그 내용을 원본으로 쓰고, 목표 장수만큼 부족하면 AI 로 이어서 채운다.
+     *  - “PDF 만드는 법” 같은 엉뚱한 가이드나 맥락과 무관한 내용이 나오면 버리고 원본 맥락으로 다시 쓴다.
+     */
+    private suspend fun runFileExport(goal: String, plan: FileExportPlan, conversationContext: String) {
+        val startedAt = System.currentTimeMillis()
+        val voice = app.voiceCallActive
+        val turns = priorConversationTurns().map { FileExportText.Turn(it.first == "사용자", it.second) }
+        val prior = FileExportText.findPrior(goal, plan, turns)
+        val ctxBlock = FileExportText.contextBlock(turns)
+        val wantPages = plan.wantPages
+        var title = prior?.title?.takeIf { it.isNotBlank() } ?: ""
+        var body = prior?.body.orEmpty()
+        val priorSource = prior?.body.orEmpty()
+        var modelLabel = ""
+        var finalText = ""
+        var status = "failed"
+        var attachment: GeneratedFileAttachment? = null
+        var pageCount = 0
+        var mood: Mood? = null
+        try {
+            withTimeout(14 * 60_000L) {
+                app.router.prewarm()
+                set { it.copy(chatting = false, status = "문서 내용을 준비하는 중…", stageMood = Mood.WORKING) }
+                val pagesHint = FileExportIntent.pagesHint(plan)
+                val sys = Prompt.fileExportSystem(app.settings.agentNameOr()) +
+                    if (voice) "\n\n" + Prompt.voiceCallInstruction() else ""
+                var rounds = 0
+                var rejects = 0
+                var strict = false
+                while (rounds < 14) {
+                    val curPages = if (body.isBlank()) 0 else PdfBuilder.pageCount(title, body)
+                    val enough = when {
+                        body.isBlank() -> false
+                        wantPages != null -> curPages >= wantPages
+                        else -> curPages >= 1 && body.length >= 200
+                    }
+                    if (enough) break
+                    rounds++
+                    val need = if (wantPages != null) (wantPages - curPages).coerceAtLeast(1) else 1
+                    val chunkPages = minOf(need, MAX_EXPORT_PAGES_PER_CALL)
+                    val chunkChars = PdfLayout.targetChars(chunkPages)
+                    set {
+                        it.copy(
+                            status = if (body.isBlank()) "문서를 쓰는 중…"
+                            else if (wantPages != null) "분량을 채우는 중… (${curPages}/${wantPages}장)"
+                            else "문서를 쓰는 중…",
+                            stageMood = Mood.WORKING,
+                        )
+                    }
+                    val first = body.isBlank()
+                    val strictNote = if (strict) "\n\n# 반드시 지킬 것\n직전 대화와 같은 주제로 이어 써야 한다. 'PDF 만드는 법'·변환 사이트·프로그램 안내 같은 일반 가이드를 쓰지 마라." else ""
+                    val userPrompt = (if (first) {
+                        Prompt.fileExportUser(
+                            goal = goal, pagesHint = pagesHint, pagesThisPart = chunkPages, charsThisPart = chunkChars,
+                            priorContext = priorSource.take(9_000), conversationContext = ctxBlock,
+                        )
+                    } else {
+                        Prompt.fileExportContinueUser(
+                            goal = goal, title = title, headings = exportHeadings(body), tail = body.takeLast(1_200),
+                            writtenPages = curPages, targetPages = wantPages ?: (curPages + chunkPages),
+                            pagesThisPart = chunkPages, charsThisPart = chunkChars, priorContext = priorSource.take(3_000),
+                        )
+                    }) + strictNote
+                    val raw = runCatching {
+                        app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 120_000L, domain = TaskDomain.WRITING, intent = IntentKind.WRITING) { item ->
+                            set { it.copy(activeModel = item.modelId) }
+                            LlmRequest(system = sys, user = userPrompt, temperature = 0.42, maxTokens = 8_192, json = false, fast = false)
+                        }
+                    }.getOrElse { if (it is CancellationException) throw it; null }
+                    if (raw == null) break
+                    modelLabel = app.catalog.labelFor(raw.item)
+                    val cleaned = FileExportText.clean(raw.text)
+                    if (cleaned.isBlank()) continue
+                    val beforeBody = body
+                    var added = ""
+                    if (first) {
+                        val (t, b) = FileExportText.extractTitleAndBody(cleaned)
+                        if (t.isNotBlank() && title.isBlank()) title = t
+                        added = b.ifBlank { cleaned }
+                        body = added
+                    } else {
+                        added = FileExportText.extractTitleAndBody(cleaned).second.ifBlank { cleaned }
+                        if (added.length >= 120) body = (beforeBody.trimEnd() + "\n\n" + added.trim()).trim() else continue
+                    }
+                    // 1.0.81 — 맥락 검증: 엉뚱한 가이드 글 또는 직전 맥락과 무관한 내용이면 버리고 다시 쓴다
+                    val guideLeak = FileExportText.looksLikePdfGuide(added)
+                    val offTopic = guideLeak || (priorSource.isNotBlank() && FileExportText.isOffTopic(added, goal, priorSource))
+                    if (offTopic) {
+                        rejects++
+                        body = beforeBody
+                        strict = true
+                        if (rejects >= 3) break
+                        continue
+                    }
+                    if (title.isBlank()) title = FileExportText.titleFromGoal(goal)
+                }
+                if (body.isBlank()) {
+                    finalText = "만들 내용을 충분히 쓰지 못했어요. 다시 한 번 요청해 줘."
+                    mood = Mood.APOLOGETIC
+                    return@withTimeout
+                }
+                // 정확한 장수 요청(예: 11장)이면 넘친 부분을 잘라 정확히 목표 장수에 맞춘다
+                if (plan.exactPages && wantPages != null) {
+                    val over = PdfBuilder.pageCount(title, body)
+                    if (over > wantPages) body = PdfBuilder.fitToPages(title, body, wantPages)
+                }
+                pageCount = PdfBuilder.pageCount(title, body)
+                val stem = FileExportText.safeFileStem(title, plan)
+                val out = when (plan.format) {
+                    ExportFormat.PDF -> DeviceTools.savePdfToOutbox(app, stem, title, body)
+                    ExportFormat.DOCX -> DeviceTools.saveDocxToOutbox(app, stem, title, body)
+                    ExportFormat.TXT -> DeviceTools.saveTextToOutbox(app, "$stem.txt", body)
+                    ExportFormat.HTML -> DeviceTools.saveTextToOutbox(app, "$stem.html", FileExportText.toHtml(title, body))
+                }
+                attachment = out.attachment
+                if (out.ok && attachment != null) {
+                    status = "done"
+                    mood = Mood.COMPLETE
+                    val a = attachment!!
+                    val pageNote = if (plan.format == ExportFormat.PDF) " · ${pageCount}장" else ""
+                    finalText = buildString {
+                        append("${plan.format.label} 파일을 만들었어요 — ${a.name} (${a.sizeLabel()}$pageNote).")
+                        if (a.savedToDownloads) append(" Download/NOX 에 바로 저장됐어. 아래 카드의 [열기]로 바로 보거나 [다운로드]로 다시 받을 수 있어.")
+                        else append(" 아래 카드의 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있어.")
+                        if (wantPages != null && plan.format == ExportFormat.PDF && pageCount != wantPages) {
+                            append(" (요청한 ${wantPages}장에 맞추려 했는데 ${pageCount}장 분량이 됐어 — 더 채워 달라고 하면 이어서 늘려 줄게.)")
+                        }
+                    }
+                } else {
+                    finalText = out.message
+                    mood = Mood.APOLOGETIC
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            finalText = "문서를 만들다 시간이 너무 오래 걸려 멈췄어요."
+            mood = Mood.APOLOGETIC
+        } catch (e: CancellationException) {
+            status = "stopped"
+            finalText = "문서 만들기를 멈췄어요."
+            mood = Mood.PAUSED
+        } catch (e: Exception) {
+            finalText = "문서를 만들지 못했어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
+            mood = Mood.APOLOGETIC
+        }
+        val end = System.currentTimeMillis()
+        addChat(
+            ChatItem(
+                if (status == "done") Role.NEXUS else Role.SYSTEM,
+                finalText,
+                model = modelLabel,
+                generatedFiles = listOfNotNull(attachment),
+            )
+        )
+        completeRemote(RemoteOutcome(status == "done", finalText))
+        set {
+            it.copy(
+                running = false, chatting = false, activeModel = "",
+                status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
+                lastStatus = status, finishedAt = end,
+                stageMood = null,
+                responseMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC, responseMoodAt = end,
+            )
+        }
+        if (status != "stopped" && finalText.isNotBlank() && app.settings.voiceFeedback != "off" && !app.voiceWorkerTrack) {
+            val spoken = VoiceTuning.stripForSpeech(finalText)
+            app.speaker.say(if (app.voiceCallActive) VoiceTuning.trimForSpeech(spoken, VoiceTuning.VOICE_CALL_MAX_CHARS) else spoken, flush = true, onDone = { afterSpeech() })
+        }
+    }
+
+    /**
+     * 1.0.81 — `save_pdf` 도구가 요청한 최소/목표 장수(minPages·targetPages)를 채울 때 본문이 부족하면
+     * "PDF 만드는 법" 이 아닌 같은 문서의 이어지는 내용을 AI 로 써서 덧붙인다 (도구 루프 안에서 호출).
+     */
+    private suspend fun expandPdfContent(titleIn: String, contentIn: String, targetPages: Int?, minPages: Int?, goal: String): Pair<String, Int> {
+        var title = titleIn.trim().ifBlank { FileExportText.titleFromGoal(goal) }
+        var body = FileExportText.extractTitleAndBody(FileExportText.clean(contentIn)).let { (t, b) ->
+            if (t.isNotBlank() && titleIn.isBlank()) title = t
+            b.ifBlank { FileExportText.clean(contentIn) }
+        }
+        val want = targetPages ?: minPages ?: return body to (if (body.isBlank()) 0 else PdfBuilder.pageCount(title, body))
+        var rounds = 0
+        while (rounds < 10) {
+            val cur = if (body.isBlank()) 0 else PdfBuilder.pageCount(title, body)
+            if (cur >= want) break
+            rounds++
+            val chunkPages = minOf(want - cur, MAX_EXPORT_PAGES_PER_CALL)
+            val chunkChars = PdfLayout.targetChars(chunkPages)
+            set { it.copy(status = if (body.isBlank()) "PDF 내용을 쓰는 중…" else "PDF 분량을 채우는 중… (${cur}/${want}장)", stageMood = Mood.WORKING) }
+            val userPrompt = if (body.isBlank()) {
+                Prompt.fileExportUser(goal, "정확히 ${want}장", chunkPages, chunkChars, priorContext = "", conversationContext = "")
+            } else {
+                Prompt.fileExportContinueUser(goal, title, exportHeadings(body), body.takeLast(1_200), cur, want, chunkPages, chunkChars)
+            }
+            val raw = runCatching {
+                app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 120_000L, domain = TaskDomain.WRITING, intent = IntentKind.WRITING) { item ->
+                    set { it.copy(activeModel = item.modelId) }
+                    LlmRequest(system = Prompt.fileExportSystem(app.settings.agentNameOr()), user = userPrompt, temperature = 0.42, maxTokens = 8_192, json = false, fast = false)
+                }
+            }.getOrElse { if (it is CancellationException) throw it; null } ?: break
+            val cleaned = FileExportText.clean(raw.text)
+            if (cleaned.isBlank()) continue
+            if (body.isBlank()) {
+                val (t, b) = FileExportText.extractTitleAndBody(cleaned)
+                if (t.isNotBlank() && titleIn.isBlank()) title = t
+                body = b.ifBlank { cleaned }
+            } else {
+                val add = FileExportText.extractTitleAndBody(cleaned).second.ifBlank { cleaned }
+                if (add.length < 120) continue
+                if (FileExportText.looksLikePdfGuide(add)) continue
+                body = (body.trimEnd() + "\n\n" + add.trim()).trim()
+            }
+        }
+        if (targetPages != null) {
+            val over = PdfBuilder.pageCount(title, body)
+            if (over > targetPages) body = PdfBuilder.fitToPages(title, body, targetPages)
+        }
+        return body to (if (body.isBlank()) 0 else PdfBuilder.pageCount(title, body))
     }
 
     /** 1.0.24 — 라이브 통화 카메라: 사진 프레임이 함께 오면 책·문제집·화면을 읽고 풀이한다는 지침 */
@@ -4065,6 +4346,7 @@ class AgentEngine(private val app: NexusApp) {
             "set_timer" -> "timer|" + f("seconds") + "|" + f("minutes")
             "save_file" -> "save|" + f("name") + "|" + g.optString("content").hashCode()
             "save_docx" -> "docx|" + f("name") + "|" + f("title") + "|" + g.optString("content").hashCode()
+            "save_pdf" -> "pdf|" + f("name") + "|" + f("title") + "|" + g.optString("content").hashCode() + "|" + f("minpages") + f("targetpages")
             "remember" -> "remember|" + f("text")
             "get_weather" -> "weather|" + f("place") + "|" + f("city")
             "github" -> "github|" + f("query") + "|" + f("repo")
@@ -4074,6 +4356,9 @@ class AgentEngine(private val app: NexusApp) {
             else -> null
         }
     }
+
+    /** 1.0.81 — 한 번에 이어 쓸 최대 장수 (모델 출력 한도 안에서 안정적으로) */
+    private val MAX_EXPORT_PAGES_PER_CALL = 2
 
     private val readOnlyTools = setOf("search_web", "fetch_page", "read_file", "list_files", "read_calendar", "get_weather", "github", "search_contacts", "get_location", "read_clipboard", "list_schedules")
 
@@ -4169,6 +4454,9 @@ class AgentEngine(private val app: NexusApp) {
         var planTotal = 0
         var planDone = 0
         var planNoChange = 0
+        // 1.0.81 — 불필요한 중복 터치(연타) 방지: 직전 탭과 그 뒤 화면이 바뀌었는지 기억한다
+        var lastTapAction: AgentAction? = null
+        var lastTapChanged = true
         var replanning = false
         /** 1.0.54 — 계획을 세운 화면의 signature ([번호]가 무효해졌는지 판단) */
         var planBaseSig: Int? = null
@@ -4462,7 +4750,23 @@ class AgentEngine(private val app: NexusApp) {
                     // 4) 실행 — 묶음이면 순서대로. 실패·종료·큰 화면 변화가 있으면 남은 묶음은 멈추고 새 화면을 다시 묻는다.
                     var curSnap = snap
                     var executed = 0
+                    // 1.0.81 — 이번 동작 뒤 화면이 실제로 바뀌었는지 (트리·패키지·포커스·픽셀·국소 변화 종합)
+                    var changedAfterAction = false
                     for ((i, action) in actions.withIndex()) {
+                        // 1.0.81 — 불필요한 중복 터치 가드: 직전 탭과 같은 요소/좌표(24px 이내)이고 화면이 그대로면
+                        //          (또는 카메라 촬영·전송·확인 같은 1회성 단발 액션이 성공했으면) 같은 터치를 반복하지 않고 다음 단계로 넘어간다
+                        if (fromPlan && PlanFirst.blockDuplicateTap(lastTapAction, action, lastTapChanged, curSnap?.screenW ?: 1080, curSnap?.screenH ?: 1920)) {
+                            val oneShot = PlanFirst.isOneShotAction(lastTapAction)
+                            warnings += if (oneShot) {
+                                "직전 1회성 동작(촬영·전송·확인 등)을 성공적으로 실행했다. 화면 변화가 작아도 같은 버튼·좌표를 다시 누르지 말고 다음 단계나 완료로 넘어간다."
+                            } else {
+                                "직전 탭과 같은 대상·좌표이고 화면이 바뀌지 않아 같은 터치를 반복하지 않고 다음 단계로 넘어간다."
+                            }
+                            pendingPlan.removeFirst()
+                            planDone++
+                            planNoChange = 0
+                            break
+                        }
                         val logN = n + i
                         if (logN > maxSteps) break
                         executed++
@@ -4493,7 +4797,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 바뀐 내용을 다시 확인할 수 있도록, 관련된 읽기 결과는 버린다
                             when (action.name) {
                                 "add_event" -> doneCache.keys.removeAll { it.startsWith("cal|") }
-                                "save_file", "save_docx" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
+                                "save_file", "save_docx", "save_pdf" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
                                 "create_schedule", "delete_schedule" -> doneCache.keys.removeAll { it.startsWith("schedlist|") }
                             }
                         }
@@ -4505,13 +4809,21 @@ class AgentEngine(private val app: NexusApp) {
                         if (result.uiAction && svc != null) {
                             // 앱 열기·주소 열기는 최소 대기만 두고, 화면이 실제로 바뀔 때까지 짧게 더 기다린다
                             val fastSwitch = action.name == "open_app" || action.name == "open_url"
-                            // 1.0.36 — 아스트라 스카이다이브급 고속 클릭: 연속 배치 대기 최소화 + 화면 전환 폴링 350ms/60ms
-                            val minWait = if (fastSwitch) minOf(app.settings.settleMs.toLong(), 120L) else minOf(app.settings.settleMs.toLong(), FAST_BATCH_SETTLE_MAX_MS)
-                            // 1.0.52 — 묶음 중간에는 짧게만 기다린다 (영상·광고처럼 계속 바뀌는 화면에서 1.5초씩 묶이지 않게)
-                            // 1.0.54 — 스텝당 고정 대기 절반 수준으로 단축 (묶음 중간 350ms→220ms · 스텝 뒤 900ms→450ms)
-                            // 1.0.62 — quietMs 도 40/60ms 로 단축해 반응이 끝난 화면에서 바로 다음 동작으로 넘어간다
-                            if (!fastSwitch && i < actions.lastIndex) svc.awaitIdle(minWait, quietMs = 40, maxMs = SCREEN_MID_IDLE_MAX_MS)
-                            else svc.awaitIdle(minWait, quietMs = 60, maxMs = SCREEN_STEP_IDLE_MAX_MS)
+                            // 1.0.81 — 탭 직후 최소 안정화 대기: 렌더링·애니메이션 시작 전에 스냅샷을 떠 '변화 없음'으로 오판하지 않는다
+                            //          (접근성 창·콘텐츠 이벤트가 먼저 오면 잠잠해지는 대로 바로 진행)
+                            val isTapAction = action.name in PlanFirst.TAP_ACTIONS
+                            val minWait = when {
+                                fastSwitch -> minOf(app.settings.settleMs.toLong(), 120L)
+                                isTapAction -> NexusAccessibilityService.TAP_SETTLE_MIN_MS
+                                else -> minOf(app.settings.settleMs.toLong(), FAST_BATCH_SETTLE_MAX_MS)
+                            }
+                            if (!fastSwitch && isTapAction) {
+                                svc.awaitTapSettle(minWait)
+                            } else if (!fastSwitch && i < actions.lastIndex) {
+                                svc.awaitIdle(minWait, quietMs = 40, maxMs = SCREEN_MID_IDLE_MAX_MS)
+                            } else {
+                                svc.awaitIdle(minWait, quietMs = 60, maxMs = SCREEN_STEP_IDLE_MAX_MS)
+                            }
                             after = runCatching { svc.snapshot() }.getOrNull()
                             if (fastSwitch && after != null && curSnap != null &&
                                 after.packageName == curSnap.packageName && after.signature == curSnap.signature) {
@@ -4524,8 +4836,31 @@ class AgentEngine(private val app: NexusApp) {
                                 if (waited > 0L) svc.awaitIdle(SCREEN_IDLE_WAIT_MS)
                             }
                             if (after != null) {
-                                if (curSnap != null && after.signature == curSnap.signature) obs += " (화면 변화 없음)"
+                                // 1.0.81 — 화면 변화 종합 판정: 트리 signature · 패키지명 · 포커스 · 전체 픽셀 · 국소 영역 변화를 함께 본다
+                                var changedNow = curSnap == null || after.packageName != curSnap.packageName || after.signature != curSnap.signature
+                                if (!changedNow && result.ok && svc != null) {
+                                    val afterGrid = runCatching { svc.thumbnailGrid() }.getOrNull()
+                                    val delta = PixelChange.assess(false, false, false, beforePixelGrid, afterGrid)
+                                    if (delta.pixelChanged) {
+                                        changedNow = true
+                                        obs += " (트리 동일 · 픽셀 변화 감지)"
+                                    } else if (delta.localChanged) {
+                                        changedNow = true
+                                        obs += " (트리 동일 · 국소 영역 변화 감지)"
+                                    }
+                                }
+                                if (!changedNow) obs += " (화면 변화 없음)"
+                                changedAfterAction = changedNow
+                                if (action.name in PlanFirst.TAP_ACTIONS) {
+                                    lastTapAction = action
+                                    lastTapChanged = changedNow
+                                } else if (changedNow) {
+                                    lastTapChanged = true
+                                }
                                 preSnap = after
+                            } else if (action.name in PlanFirst.TAP_ACTIONS) {
+                                lastTapAction = action
+                                lastTapChanged = false
                             }
                             // 1.0.36 — 캐시 실행 후 화면 변화가 없거나 실패하면 즉시 캐시를 무효화하고 다음 턴에 모델 호출로 전환
                             if (cachedRun && cacheKey != null && (!result.ok || after == null || curSnap == null || after.signature == curSnap.signature)) {
@@ -4599,16 +4934,8 @@ class AgentEngine(private val app: NexusApp) {
 
                         // 1.0.54 — 선계획 실행 판정: 성공하면 다음 계획 단계를 AI 재호출 없이 이어서, 실패·미발견·반복 무변화면 AI 재계획
                         if (fromPlan) {
-                            var noChange = result.uiAction && after != null && curSnap != null && after.signature == curSnap.signature
-                            // 1.0.62 — UI 트리 signature 는 그대로여도 직전 캡처와 지금 화면의 픽셀이 유의미하게 다르면
-                            //          (웹뷰·캔버스·영상·애니메이션) 화면이 바뀐 것으로 인정해 다음 단계로 진행한다
-                            if (noChange && result.ok && beforePixelGrid != null && svc != null) {
-                                val afterGrid = runCatching { svc.thumbnailGrid() }.getOrNull()
-                                if (afterGrid != null && PixelChange.changed(beforePixelGrid, afterGrid)) {
-                                    noChange = false
-                                    obs += " (트리 동일 · 픽셀 변화 감지)"
-                                }
-                            }
+                            // 1.0.81 — 위에서 종합 판정한 changedAfterAction(트리·포커스·패키지·픽셀·국소 변화)을 그대로 쓴다
+                            var noChange = result.uiAction && after != null && curSnap != null && !changedAfterAction
                             if (noChange) planNoChange++ else if (result.uiAction) planNoChange = 0
                             val outcome = PlanFirst.StepOutcome(result.ok, result.targetMissing, noChange, result.uiAction)
                             val nextPlanAction = pendingPlan.elementAtOrNull(1)
@@ -4765,7 +5092,8 @@ class AgentEngine(private val app: NexusApp) {
                 lastStatus = status,
                 finishedAt = end,
                 stageMood = null, responseMood = endMood, responseMoodAt = end,
-                overlayResult = if (!ownFront && status != "stopped" && !leftApp) answer else null,
+                // 1.0.81 — 화면 위 "녹스 완료" 결과 배지/패널 제거 (화면 조작 후 불필요한 완료 배지가 남지 않게)
+                overlayResult = null,
             )
         }
         // 1.0.78 — 발화는 위에서 답이 정해지자마자 이미 시작했다 (후처리 뒤로 밀리지 않게)
@@ -4884,6 +5212,21 @@ class AgentEngine(private val app: NexusApp) {
                         open = args.optBoolean("open"),
                     )
                     ExecResult(r.ok, r.message, file = r.attachment)
+                }
+                "save_pdf" -> {
+                    // 1.0.81 — 실제 A4 .pdf 파일 생성 (PdfDocument) + 요청 장수(minPages·targetPages)만큼 부족하면 AI 로 이어 채운다
+                    set { it.copy(status = "PDF 만드는 중…") }
+                    val name = strArg("name", "filename", "file")
+                    val titleIn = strArg("title")
+                    val target = intArg("targetPages", "pages", "pageCount")?.takeIf { it in 1..FileExportIntent.MAX_PAGES }
+                    val minP = intArg("minPages", "min_pages")?.takeIf { it in 1..FileExportIntent.MAX_PAGES }
+                    val (body, pages) = expandPdfContent(titleIn, args.optString("content"), target, minP, _state.value.goal)
+                    val title = titleIn.ifBlank { FileExportText.titleFromGoal(_state.value.goal) }
+                    if (body.isBlank()) return ExecResult(false, "PDF로 만들 내용이 비어 있어요. content 에 문서 본문을 넣어 다시 호출하라.")
+                    val r = DeviceTools.savePdfToOutbox(app, name, title, body, open = args.optBoolean("open"))
+                    val want = target ?: minP
+                    val note = if (want != null && pages < want) " (요청한 ${want}장보다 ${pages}장 분량으로 부족함 — 내용을 더 늘려 다시 저장하라)" else ""
+                    ExecResult(r.ok, r.message + (if (pages > 0) " · 실제 ${pages}장" else "") + note, file = r.attachment)
                 }
                 "open_file" -> {
                     val (ok, msg) = DeviceTools.openFile(ctx, strArg("path", "file", "name"))

@@ -85,16 +85,78 @@ object WakeGate {
     /** 16-bit PCM 조각의 음압 dB (0~96 스케일 · 조용한 방 ~35, 보통 말소리 ~65~75) */
     const val DB_SCALE_MAX = 96.0
 
-    // ─────────── 1.0.71 — 자동 dB 감도 (주변 소음 적응형) ───────────
-    /** 조용한 200ms 샘플의 주변 소음 EMA 대비 이만큼 커지면 깨운다 */
-    const val AUTO_DB_OFFSET = 4.0
-    /** 자동 기준 최소·최대 (작은 목소리에도 반응하되 속삭임·숨소리 오탐은 막는다 · 1.0.79 — 32~54dB) */
-    const val AUTO_DB_MIN = 32.0
+    // ─────────── 1.0.71 — 자동 dB 감도 (주변 소음 적응형 · 1.0.81 평소 목소리 민감화) ───────────
+    /**
+     * 1.0.81 — 자동 감도 마진: 주변 소음 EMA 보다 이만큼 커지면 깨운다 (4.0 → 6.5 로 재조정 · 기본 34dB 유지).
+     * 기본 주변 소음(NOISE_FLOOR_DEFAULT 27.5) + 6.5 = 34 = WAKE_DB_DEFAULT 로 조용한 방에서 평소 말투로 바로 깨운다.
+     */
+    const val AUTO_MARGIN_DB = 6.5f
+    /** [AUTO_MARGIN_DB] 의 Double 별칭 (기존 코드·테스트 호환) */
+    const val AUTO_DB_OFFSET = 6.5
+    /** 자동 기준 최소·최대 (1.0.81 — 하한 32 → 28dB: 작은 목소리·속삭임 직전까지 반응) */
+    const val MIN_WAKE_DB = 28.0
+    const val AUTO_DB_MIN = MIN_WAKE_DB
     const val AUTO_DB_MAX = 54.0
     /** 주변 소음 지수이동평균 가중치 */
     const val NOISE_FLOOR_ALPHA = 0.2
-    /** 첫 샘플 전 기본 주변 소음 (1.0.79 — 32 → 34dB: 자동 감도 첫 기준 34+4=38dB = WAKE_DB_DEFAULT) */
-    const val NOISE_FLOOR_DEFAULT = 34.0
+    /** 첫 샘플 전 기본 주변 소음 (1.0.81 — 34 → 27.5dB: 자동 감도 첫 기준 27.5+6.5=34dB = WAKE_DB_DEFAULT) */
+    const val NOISE_FLOOR_DEFAULT = 27.5
+
+    // ─────────── 1.0.81 — 호출어 감도 자동 보정 (성공/오작동 피드백) ───────────
+    /** 보정 오프셋 안전 범위 (dB): 이 범위를 벗어나지 않는다 */
+    const val CALIBRATION_OFFSET_MIN = -6f
+    const val CALIBRATION_OFFSET_MAX = 8f
+    /** 보정 후 최종 문턱 안전 범위 (dB) */
+    const val CALIBRATED_DB_MIN = 30
+    const val CALIBRATED_DB_MAX = 58
+    /** 호출어가 SpeechRecognizer 로 확인됐을 때 내리는 폭 (문턱 근처 −1.0 · 여유 있을 때 −0.5) */
+    const val CALIBRATION_SUCCESS_STEP = -1.0f
+    const val CALIBRATION_SUCCESS_FAR_STEP = -0.5f
+    /** 문턱을 넘어 인식기를 열었는데 NO_MATCH·비호출어가 연속 [CALIBRATION_MISFIRE_STREAK]회 이상일 때 올리는 폭 */
+    const val CALIBRATION_MISFIRE_STEP = 1.5f
+    const val CALIBRATION_MISFIRE_STREAK = 3
+    /** "문턱 근처" 로 보는 여유 (dB) */
+    const val CALIBRATION_NEAR_DB = 8.0
+
+    /** 자동 보정 피드백 종류 */
+    enum class WakeCalibration { NONE, CONFIRMED, MISS }
+
+    fun clampCalibrationOffset(v: Float): Float =
+        if (v.isNaN()) 0f else v.coerceIn(CALIBRATION_OFFSET_MIN, CALIBRATION_OFFSET_MAX)
+
+    /**
+     * 1.0.81 — 호출어 인식 성공/오작동 피드백으로 dB 문턱 오프셋을 자동 보정한다.
+     *  - [WakeCalibration.CONFIRMED]: SpeechRecognizer 가 실제 호출어를 확인함 → 문턱 근처(−1.0) / 여유 있을 때(−0.5) 낮춰 다음엔 더 잘 깨운다.
+     *  - [WakeCalibration.MISS]: 문턱을 넘어 인식기를 열었는데 NO_MATCH·비호출어가 연속 3회 이상 → +1.5 올려 잡음 오작동을 줄인다.
+     *  - 결과는 항상 [CALIBRATION_OFFSET_MIN]..[CALIBRATION_OFFSET_MAX] 로 클램프한다.
+     */
+    fun autoCalibrateThreshold(
+        offsetDb: Float,
+        event: WakeCalibration,
+        misfireStreak: Int = 0,
+        db: Double = 0.0,
+        thresholdDb: Int = 0,
+    ): Float {
+        val cur = clampCalibrationOffset(offsetDb)
+        return when (event) {
+            WakeCalibration.NONE -> cur
+            WakeCalibration.CONFIRMED ->
+                clampCalibrationOffset(cur + if (db <= thresholdDb + CALIBRATION_NEAR_DB) CALIBRATION_SUCCESS_STEP else CALIBRATION_SUCCESS_FAR_STEP)
+            WakeCalibration.MISS ->
+                if (misfireStreak >= CALIBRATION_MISFIRE_STREAK) clampCalibrationOffset(cur + CALIBRATION_MISFIRE_STEP) else cur
+        }
+    }
+
+    /** 보정 오프셋을 최종 문턱에 반영 (안전 범위 30..58dB) */
+    fun applyCalibration(thresholdDb: Int, calibrationOffsetDb: Float): Int =
+        if (calibrationOffsetDb == 0f) thresholdDb
+        else (thresholdDb + calibrationOffsetDb.toDouble().let { kotlin.math.round(it).toInt() }).coerceIn(CALIBRATED_DB_MIN, CALIBRATED_DB_MAX)
+
+    /** 1.0.81 — 보정 오프셋까지 반영한 실제 문턱 dB (자동 감도 + 미디어 마진 + 자동 보정) */
+    fun effectiveThresholdDb(
+        noiseFloorDb: Double?, fixedDb: Int, auto: Boolean, mediaActive: Boolean, hasProfile: Boolean,
+        calibrationOffsetDb: Float = 0f,
+    ): Int = applyCalibration(applyMediaMargin(effectiveThresholdDb(noiseFloorDb, fixedDb, auto), mediaActive, hasProfile), calibrationOffsetDb)
 
     /** 조용한 샘플로 주변 소음(EMA)을 갱신한다 */
     fun updateNoiseFloor(current: Double?, db: Double, alpha: Double = NOISE_FLOOR_ALPHA): Double =
@@ -190,8 +252,11 @@ object WakeGate {
     const val PRE_TRIGGER_MS = 500L
     /** 큰 소리 감지 후 이어서 모으는 오디오 (1.0초) */
     const val POST_TRIGGER_MS = 1000L
-    /** 1.0.67 — 호출어 음향 템플릿 매칭 기준 (1.0.71 — 0.72 → 0.88 로 대폭 엄격화 · SpeechRecognizer 폴백 전용) */
-    const val TEMPLATE_MATCH_THRESHOLD = 0.78f
+    /**
+     * 1.0.67 — 호출어 음향 템플릿 매칭 기준 (1.0.71 — 0.88 엄격화 · 1.0.81 — 0.78 → 0.76 으로 현실화).
+     * 화자 유사도(0.55) + 유성 프레임(3+) 가드는 유지해 잡음 오작동은 막는다.
+     */
+    const val TEMPLATE_MATCH_THRESHOLD = 0.76f
     /** 1.0.71 — 폴백 빠른 깨우기의 화자 기준 (일반 MIN_SIMILARITY 보다 엄격) */
     const val FAST_SPEAKER_THRESHOLD = 0.55f
     /** 1.0.71 — 폴백 빠른 깨우기에 필요한 최소 유효 유성음 프레임 수 (단발성 충격음·잡음 차단) */
@@ -467,6 +532,8 @@ class AlwaysOnVoiceService : Service() {
         var noiseFloorDb: Double? = null
         // 1.0.72 — 마이크가 응답하지 않는 연속 실패 횟수 (이만큼 쌓이면 녹음기를 놓고 다시 연다)
         var deadReads = 0
+        // 1.0.81 — 호출어 감도 자동 보정: 인식기를 열었는데 NO_MATCH·비호출어가 연속으로 난 횟수
+        var misfireStreak = 0
         // 1.0.79 — 대기 중 SpeechRecognizer 연속 리스닝 완전 제거: 이제 대기 감시는 오디오 포커스를 건드리지 않는
         //          AudioRecord + 1.8초 RingBuffer 만 돌고, SpeechRecognizer 는 호출어가 확정되어 통화(wakeApp)가
         //          시작된 뒤(listenForCommand)에만 연다.
@@ -492,10 +559,12 @@ class AlwaysOnVoiceService : Service() {
             }
             if (settings.floatingCallButton) ensureRestingOverlay()
             else if (FloatingVoiceUi.state.phase == CaptionPhase.IDLE) hideOverlay()
-            // 앱이 말하는 중 · 에이전트 작업 중 · 이미 듣는 중이면 마이크를 겹치지 않고 쉰다
-            if (app.speaker.speaking.value || app.agent.state.value.running || MainActivity.listeningActive || app.voiceCallActive) {
+            // 1.0.81 — 마이크 꺼짐·켜짐 깜빡임 제거:
+            //   SpeechRecognizer 가 마이크를 쓰는 동안(앱이 듣는 중·통화 중)에만 AudioRecord 를 놓는다.
+            //   AI 가 말하는 중 / 에이전트 작업 중에는 녹음기를 그대로 유지하고, 들어오는 소리만 읽어 버린다.
+            if (MainActivity.listeningActive || app.voiceCallActive) {
                 releaseRecorder()
-                delay(300L)
+                delay(150L)
                 continue
             }
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -511,6 +580,14 @@ class AlwaysOnVoiceService : Service() {
                 // 새로 연 마이크 — 이전 마이크 시절의 낡은 오디오가 섞이지 않게 링버퍼를 비운다
                 ring.clear()
                 lastRecorder = rec
+            }
+            // 1.0.81 — AI 가 말하는 중 · 에이전트 작업 중: 마이크는 켜 둔 채 소리만 읽어 버린다 (자기 목소리로 깨우지 않게)
+            if (app.speaker.speaking.value || app.agent.state.value.running) {
+                val drain = ShortArray(pollLen)
+                runCatching { rec.read(drain, 0, pollLen) }
+                ring.clear()
+                delay(60L)
+                continue
             }
             // ── 절전 대기: 200ms 음압(dB)만 확인하면서 링버퍼에는 항상 최근 1.8초를 보관 ──
             val poll = ShortArray(pollLen)
@@ -534,11 +611,14 @@ class AlwaysOnVoiceService : Service() {
             //          문턱을 +10dB 올려 영상 소리 자체에 반응하지 않는다.
             val mediaActive = runCatching { getSystemService(AudioManager::class.java)?.isMusicActive == true }.getOrDefault(false)
             val hasProfile = app.voiceProfile.hasProfile()
-            // 1.0.78 — 자동 dB 감도: 주변 소음(조용한 샘플 EMA) + 4dB 기준 (1.0.79 — 32~54dB, 기본 38dB), 끄면 고정 설정값
-            val thresholdDb = WakeGate.applyMediaMargin(
-                WakeGate.effectiveThresholdDb(noiseFloorDb, settings.wakeDbThreshold, settings.autoWakeDb),
+            // 1.0.78 — 자동 dB 감도: 주변 소음(조용한 샘플 EMA) + 마진 기준 (1.0.81 — 28~54dB · 기본 34dB), 끄면 고정 설정값
+            // 1.0.81 — 호출어 감도 자동 보정 오프셋(성공 −1.0 / 연속 3회 실패 +1.5)을 함께 반영한다 (토글 voiceAutoCalibrate)
+            val calibrationOffsetDb = if (settings.voiceAutoCalibrate) settings.wakeCalibrationOffsetDb else 0f
+            val thresholdDb = WakeGate.effectiveThresholdDb(
+                noiseFloorDb, settings.wakeDbThreshold, settings.autoWakeDb,
                 mediaActive = mediaActive,
                 hasProfile = hasProfile,
+                calibrationOffsetDb = calibrationOffsetDb,
             )
             if (!WakeGate.isWake(db, thresholdDb)) {
                 noiseFloorDb = WakeGate.updateNoiseFloor(noiseFloorDb, db)
@@ -569,6 +649,7 @@ class AlwaysOnVoiceService : Service() {
                 var templateOk = false
                 var lastSpeaker: Float? = null
                 var lastTemplate: Float? = null
+                var postSamples = 0
                 if (profile != null && profile.wakeTemplates.isNotEmpty()) {
                     val pre = WakeGate.preTriggerSamples()
                     val postLen = WakeGate.postTriggerSamples()
@@ -583,6 +664,7 @@ class AlwaysOnVoiceService : Service() {
                             ring.write(chunk, 0, got)
                             post += got
                         }
+                        postSamples = post
                         val window = ring.snapshotLast(minOf(pre + post, WakeGate.ringSamples()))
                         val sample = VoiceProfileCalc.extract(window, WakeGate.SAMPLE_RATE)
                         lastSpeaker = if (sample.frames > 0) VoiceProfileCalc.similarity(sample, profile) else null
@@ -602,9 +684,10 @@ class AlwaysOnVoiceService : Service() {
                             val template = VoiceProfileCalc.templateSimilarity(window, profile)
                             lastSpeaker = speaker
                             lastTemplate = template
-                            // 1.0.71/1.0.78 — 온디바이스 기준(템플릿 0.78 · 화자 0.55 · 유성 프레임 3+)을 모두 통과해야 templateOk
+                            // 1.0.71/1.0.78 — 온디바이스 기준(템플릿 0.76 · 화자 0.55 · 유성 프레임 3+)을 모두 통과해야 templateOk
                             if (WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)) templateOk = true
                         }
+                        postSamples = post
                     }
                     // 왜 안 깨웠는지 진단을 남긴다. 다른 목소리로 확실하면(템플릿 후보도 없음) 호출어 인식도 하지 않는다
                     val reason = WakeGate.fastWakeReason(lastSpeaker, lastTemplate, hasProfile = true)
@@ -634,6 +717,9 @@ class AlwaysOnVoiceService : Service() {
                     if (templateOk) {
                         releaseRecorder()
                         if (app.settings.alwaysOnVoice) wakeApp("")
+                        // 1.0.81 — 템플릿으로 확정된 깨우기도 성공 피드백으로 감도를 보정하고 템플릿을 점진 갱신
+                        calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
+                        misfireStreak = 0
                         WakeDiag.record(
                             WakeDiagnostics(
                                 atMillis = System.currentTimeMillis(), db = db,
@@ -664,7 +750,19 @@ class AlwaysOnVoiceService : Service() {
                     val want = minOf(pollLen, shortLen - filled)
                     val got = runCatching { rec.read(confirm, filled, want) }.getOrDefault(0)
                     if (got <= 0) break
+                    // 1.0.81 — 확인용 0.3초도 링버퍼에 넣어 "헤이 녹스" 전체 구간으로 템플릿을 다시 본다
+                    ring.write(confirm, filled, got)
                     filled += got
+                }
+                // 1.0.81 — 짧은 후속 200ms 에서 못 넘은 템플릿 기준을 1.8초 링버퍼 전체(직전 0.5초 + 호출어 0.5~1초)로 재평가
+                if (profile != null && profile.wakeTemplates.isNotEmpty() && !templateOk) {
+                    val fullWindow = ring.snapshotLast(minOf(WakeGate.preTriggerSamples() + postSamples + filled, WakeGate.ringSamples()))
+                    val fullSample = VoiceProfileCalc.extract(fullWindow, WakeGate.SAMPLE_RATE)
+                    val fullSpeaker = if (fullSample.frames > 0) VoiceProfileCalc.similarity(fullSample, profile) else lastSpeaker
+                    val fullTemplate = VoiceProfileCalc.templateSimilarity(fullWindow, profile)
+                    if (fullSpeaker != null) lastSpeaker = fullSpeaker
+                    if (fullTemplate != null) lastTemplate = fullTemplate
+                    if (WakeGate.fastWakeAllowed(fullSpeaker, fullTemplate, hasProfile = true, validFrames = fullSample.frames)) templateOk = true
                 }
                 releaseRecorder()
                 // 짧은 조각 화자 확인: 유효 프레임이 잡혔는데 유사도가 낮으면 타인으로 보고 호출어 인식도 하지 않는다
@@ -679,49 +777,68 @@ class AlwaysOnVoiceService : Service() {
                 if (allowed) {
                     // 마이크 충돌을 막기 위해 AudioRecord 를 먼저 놓은 뒤 메인 스레드에서 짧게 1회 인식한다
                     val check = listenForWakeWord(settings.wakeWord)
-                    if (check != null && !check.unavailable) {
+                    val confirmedByRecognizer = check != null && !check.unavailable
+                    if (confirmedByRecognizer) {
                         // 1.0.71 — 기본 깨우기 경로: SpeechRecognizer 가 실제로 호출어 텍스트("헤이 녹스")를 들었을 때만 깨운다
-                        if (app.settings.alwaysOnVoice) wakeApp(check.query)
+                        if (app.settings.alwaysOnVoice) wakeApp(check!!.query)
                         WakeDiag.record(
                             WakeDiagnostics(
                                 atMillis = System.currentTimeMillis(), db = db,
                                 result = WakeDiag.RESULT_WOKE_RECOGNIZER, heard = check.heard,
                             )
                         )
+                        calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
+                        misfireStreak = 0
                         woke = true
-                    } else if (check != null && check.unavailable && templateOk) {
-                        // 1.0.71 — 제한적 폴백: SpeechRecognizer 를 쓸 수 없거나 실패했을 때만,
-                        //          1.0.78 — 완화된 온디바이스 기준(템플릿 0.78 · 화자 0.55 · 유성 프레임 3+)을 통과한 경우에만 깨운다
+                    } else if (templateOk) {
+                        // 1.0.81 — "헤이 녹스"만 딱 부르고 멈춰 인식기가 이미 발화를 놓친(NO_MATCH) 경우에도,
+                        //          화자 유사도 + 호출어 템플릿(0.76) + 유성 프레임으로 확정된 소리라면 화면 상태와 무관하게 바로 깨운다.
+                        //          (발화가 끝난 뒤 인식기가 열려 ERROR_NO_MATCH 가 나도 온디바이스 링버퍼가 깨워 준다)
                         if (app.settings.alwaysOnVoice) wakeApp("")
                         WakeDiag.record(
                             WakeDiagnostics(
                                 atMillis = System.currentTimeMillis(), db = db,
                                 speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
-                                result = WakeDiag.RESULT_WOKE_TEMPLATE, reason = "호출어 인식기 사용 불가 · 온디바이스 템플릿 일치",
+                                result = WakeDiag.RESULT_WOKE_TEMPLATE,
+                                reason = when {
+                                    check?.unavailable == true -> "호출어 인식기 사용 불가 · 온디바이스 템플릿 일치"
+                                    else -> "호출어 인식이 놓침(NO_MATCH) · 온디바이스 템플릿 일치"
+                                },
                             )
                         )
+                        calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
+                        misfireStreak = 0
                         woke = true
-                    } else if (screenOff && templateOk) {
-                        // 1.0.78 — 화면 꺼짐에서 인식기가 아예 응답하지 못하거나(NO_MATCH·타임아웃) 실패해도
-                        //          온디바이스 링버퍼·호출어 템플릿 매칭으로 즉시 깨운다 (작은 목소리도 통과)
-                        if (app.settings.alwaysOnVoice) wakeApp("")
-                        WakeDiag.record(
-                            WakeDiagnostics(
-                                atMillis = System.currentTimeMillis(), db = db,
-                                speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
-                                result = WakeDiag.RESULT_WOKE_TEMPLATE, reason = "화면 꺼짐 · 온디바이스 호출어 템플릿 일치",
-                            )
-                        )
-                        woke = true
-                    } else if (profile != null && profile.wakeTemplates.isNotEmpty()) {
-                        WakeDiag.record(
-                            WakeDiagnostics(
-                                atMillis = System.currentTimeMillis(), db = db,
-                                speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
-                                result = WakeDiag.RESULT_RECOGNIZER_FAIL,
-                                reason = if (check?.unavailable == true) "음성인식기를 쓸 수 없고 템플릿 기준도 못 넘음" else "음성인식이 호출어를 알아듣지 못했어요",
-                            )
-                        )
+                    } else {
+                        // 1.0.81 — 문턱을 넘어 인식기를 열었는데 NO_MATCH·비호출어(check == null)가 연속 3회 이상이면
+                        //          감도 오프셋을 +1.5 올려 주변 잡음 오작동을 줄인다 (인식기 사용 불가 unavailable 는 제외)
+                        if (check == null) {
+                            misfireStreak++
+                            if (app.settings.voiceAutoCalibrate && misfireStreak >= WakeGate.CALIBRATION_MISFIRE_STREAK) {
+                                val prev = app.settings.wakeCalibrationOffsetDb
+                                val next = WakeGate.autoCalibrateThreshold(prev, WakeGate.WakeCalibration.MISS, misfireStreak, db, thresholdDb)
+                                if (next != prev) app.settings.wakeCalibrationOffsetDb = next
+                                WakeDiag.record(
+                                    WakeDiagnostics(
+                                        atMillis = System.currentTimeMillis(), db = db,
+                                        speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                                        result = WakeDiag.RESULT_PENDING,
+                                        reason = "감도 자동 보정 · 연속 ${misfireStreak}회 오작동으로 문턱 +${WakeGate.CALIBRATION_MISFIRE_STEP}dB (오프셋 ${next}dB)",
+                                    )
+                                )
+                                misfireStreak = 0
+                            }
+                            if (profile != null && profile.wakeTemplates.isNotEmpty()) {
+                                WakeDiag.record(
+                                    WakeDiagnostics(
+                                        atMillis = System.currentTimeMillis(), db = db,
+                                        speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                                        result = WakeDiag.RESULT_RECOGNIZER_FAIL,
+                                        reason = "음성인식이 호출어를 알아듣지 못했어요 (${misfireStreak}/${WakeGate.CALIBRATION_MISFIRE_STREAK})",
+                                    )
+                                )
+                            }
+                        }
                     }
                 } else if (profile == null || profile.wakeTemplates.isEmpty()) {
                     WakeDiag.record(
@@ -831,6 +948,30 @@ class AlwaysOnVoiceService : Service() {
                     )
                 )
                 delay(WakeGate.NON_WAKE_COOLDOWN_MS)
+            }
+        }
+    }
+
+    /**
+     * 1.0.81 — 호출어가 확정됐을 때의 자동 보정:
+     *  ① dB 문턱 오프셋: 성공 피드백으로 −1.0(문턱 근처) / −0.5(여유 있을 때) 낮춰 다음엔 더 잘 깨운다.
+     *  ② 호출어 음향 템플릿: 1.8초 링버퍼에 유효한 화자/유성음 샘플이 있으면 기존 85% + 새 샘플 15% 가중 평균으로 점진 갱신.
+     * 설정 토글 `voiceAutoCalibrate` 가 꺼져 있으면 아무것도 바꾸지 않는다.
+     */
+    private fun calibrateOnWakeSuccess(app: NexusApp, db: Double, thresholdDb: Int, ring: RingBuffer, profile: VoiceProfile?) {
+        if (!app.settings.voiceAutoCalibrate) return
+        runCatching {
+            val prev = app.settings.wakeCalibrationOffsetDb
+            val next = WakeGate.autoCalibrateThreshold(prev, WakeGate.WakeCalibration.CONFIRMED, 0, db, thresholdDb)
+            if (next != prev) app.settings.wakeCalibrationOffsetDb = next
+        }
+        if (profile != null && profile.wakeTemplates.isNotEmpty()) {
+            runCatching {
+                val window = ring.snapshotLast(minOf(WakeGate.preTriggerSamples() + WakeGate.postTriggerSamples(), WakeGate.ringSamples()))
+                val sample = VoiceProfileCalc.extract(window, WakeGate.SAMPLE_RATE)
+                if (sample.frames >= WakeGate.FAST_WAKE_MIN_FRAMES) {
+                    app.voiceProfile.calibrateWakeTemplate(window, WakeGate.SAMPLE_RATE, 0.15f)
+                }
             }
         }
     }
@@ -1734,7 +1875,8 @@ class AlwaysOnVoiceService : Service() {
         /** 1.0.80 — 통화 시작 시 녹음기를 놓고 SpeechRecognizer 에게 마이크를 넘기는 최소 안전 여유 (0.035초 → 0.065초) */
         const val CALL_START_RELEASE_DELAY_MS = 65L
         /** 1.0.80 — Barge-in 으로 발화를 자른 뒤 SpeechRecognizer 에게 마이크를 넘기기 전 여유 */
-        const val BARGE_IN_RELEASE_DELAY_MS = 140L
+        /** 1.0.81 — 말 중간 끊기 후 바로 듣기 진입: 마이크 해제 지연 140 → 60ms (재시도 없이 즉시 듣기) */
+        const val BARGE_IN_RELEASE_DELAY_MS = 60L
         /** 1.0.80 — 음성-대본 동기화 폴링 간격(ms) */
         const val SPEECH_SYNC_POLL_MS = 40L
         /** 1.0.80 — TTS 소리가 이 시간 안에 시작되지 않으면 대본 전체를 보여 주고 넘어간다 */

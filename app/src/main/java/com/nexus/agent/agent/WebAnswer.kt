@@ -37,6 +37,10 @@ object WebAnswer {
     fun needsSearch(goal: String): Boolean {
         val t = goal.lowercase().trim()
         if (t.isEmpty()) return false
+        // 1.0.81 — 실제 PDF·문서 파일 생성/변환 요청("11장 pdf 만들어" · "이거 pdf로 만들어")은 웹 검색으로 새지 않는다
+        if (com.nexus.agent.ai.FileExportIntent.isFileExportRequest(goal)) return false
+        // 1.0.81 — "67페이지로 이동" · "30쪽으로 가" · "지금 파일 열려있는데" · "이 화면 봐봐" 는 현재 화면/문서 맥락 조작이다 (웹 검색 금지)
+        if (com.nexus.agent.ai.IntentGate.isScreenContextRequest(goal)) return false
         // 1.0.80 — 잠금해제·원격 기기 조작(예: "휴대폰 잠금해제 해줘")은 절대 웹 검색으로 새지 않는다
         if (LockUnlockCommand.isUnlockCommand(t)) return false
         if (com.nexus.agent.data.RemoteRouter.isDeviceControlRequest(t)) return false

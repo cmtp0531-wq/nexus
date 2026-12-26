@@ -84,7 +84,7 @@ class Version173Test {
         val e = src("src/main/java/com/nexus/agent/agent/AgentEngine.kt")
         // startInternal: 통화 중 일반 대화는 분류 LLM(runUnsure)·모드 토글·검색 라우팅을 건너뛰고 바로 runChat
         val startIdx = e.indexOf("private fun startInternal(")
-        val voiceFastIdx = e.indexOf("val voiceFast = app.voiceCallActive && attachments.isEmpty() && voiceFastCandidate(goal, hasImages = false)", startIdx)
+        val voiceFastIdx = e.indexOf("val voiceFast = app.voiceCallActive && attachments.isEmpty() && fileExportPlan == null && voiceFastCandidate(goal, hasImages = false)", startIdx)
         val earlyChatIdx = e.indexOf("if (voiceFast) {", startIdx)
         val runUnsureIdx = e.indexOf("runUnsure(goal, conversation)", startIdx)
         assertTrue("startInternal 에 voiceFast 판정이 있어야 한다", voiceFastIdx > startIdx)
@@ -474,9 +474,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=80"))
-        assertTrue(props.contains("versionName=1.0.80"))
-        assertEquals(80, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=81"))
+        assertTrue(props.contains("versionName=1.0.81"))
+        assertEquals(81, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

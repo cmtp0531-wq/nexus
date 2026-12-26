@@ -518,6 +518,29 @@ class Settings(context: Context) {
         set(v) { p.edit().putString("wake_word", cleanWakeWord(v)).apply(); bump() }
 
     /**
+     * 1.0.81 — 음성인식 맥락 자동 교정 토글 (기본 켜짐).
+     * 켜면 음성 통화·호출어로 들어온 STT 발화를 직전 대화 맥락·고유명사·앱 이름으로 발음 유사 오인식을 교정하고,
+     * AI 프롬프트에도 "STT 결과이므로 맥락으로 의도를 복원하라" 지침을 함께 넣는다.
+     */
+    var voiceContextCorrection: Boolean
+        get() = p.getBoolean("voice_context_correction", VOICE_CONTEXT_CORRECTION_DEFAULT)
+        set(v) { p.edit().putBoolean("voice_context_correction", v).apply(); bump() }
+
+    /**
+     * 1.0.81 — 호출어 감도 자동 보정 토글 (기본 켜짐).
+     * 켜면 호출어 인식 성공/오작동 피드백으로 dB 문턱 오프셋을 자동 보정하고(성공 −1.0 / 연속 3회 실패 +1.5),
+     * 인식에 성공한 발화 샘플로 호출어 음향 템플릿을 85% + 15% 가중 평균으로 점진 업데이트한다.
+     */
+    var voiceAutoCalibrate: Boolean
+        get() = p.getBoolean("voice_auto_calibrate", VOICE_AUTO_CALIBRATE_DEFAULT)
+        set(v) { p.edit().putBoolean("voice_auto_calibrate", v).apply(); bump() }
+
+    /** 1.0.81 — 호출어 감도 자동 보정 오프셋 (dB · -6 ~ +8). 성공하면 살짝 낮추고 연속 오작동이면 살짝 올린다 */
+    var wakeCalibrationOffsetDb: Float
+        get() = clampWakeCalibrationOffset(p.getFloat("wake_calibration_offset_db", WAKE_CALIBRATION_OFFSET_DEFAULT))
+        set(v) { p.edit().putFloat("wake_calibration_offset_db", clampWakeCalibrationOffset(v)).apply(); bump() }
+
+    /**
      * 1.0.65 — 전화 통화 · 음성 메시지에 내 목소리만 전달.
      * 켜져 있고 등록된 내 목소리 프로필(voice_profile.json)이 있을 때만 동작하고,
      * 미등록이면 누구 목소리든 그대로 들려준다.
@@ -639,6 +662,9 @@ class Settings(context: Context) {
             floatingCallButton = floatingCallButton,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
+            voiceContextCorrection = voiceContextCorrection,
+            voiceAutoCalibrate = voiceAutoCalibrate,
+            wakeCalibrationOffsetDb = wakeCalibrationOffsetDb,
             voiceOnlyFilterEnabled = voiceOnlyFilterEnabled,
             freeTeamRolesJson = freeTeamRolesJson,
         )
@@ -706,6 +732,9 @@ class Settings(context: Context) {
         e.putBoolean("floating_call_button", c.floatingCallButton)
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
+        e.putBoolean("voice_context_correction", c.voiceContextCorrection)
+        e.putBoolean("voice_auto_calibrate", c.voiceAutoCalibrate)
+        e.putFloat("wake_calibration_offset_db", clampWakeCalibrationOffset(c.wakeCalibrationOffsetDb))
         e.putBoolean("voice_only_filter_enabled", c.voiceOnlyFilterEnabled)
         e.putString("free_team_roles", c.freeTeamRolesJson.trim())
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
@@ -804,11 +833,21 @@ class Settings(context: Context) {
         const val OFFLINE_SPEAKER_MAX = 9
         fun clampOfflineSpeaker(v: Int): Int = v.coerceIn(OFFLINE_SPEAKER_MIN, OFFLINE_SPEAKER_MAX)
 
-        /** 1.0.41 — 상시 마이크 대기 감지 dB (1.0.78 — 44 → 36, 1.0.79 — 평소 말투 38dB · 자동 감도가 기본) */
-        const val WAKE_DB_DEFAULT = 38
-        const val WAKE_DB_MIN = 30
+        /** 1.0.41 — 상시 마이크 대기 감지 dB (1.0.78 — 44 → 36, 1.0.79 — 38, 1.0.81 — 평소 말투로도 바로 깨우도록 34) */
+        const val WAKE_DB_DEFAULT = 34
+        const val WAKE_DB_MIN = 24
         const val WAKE_DB_MAX = 85
         fun clampWakeDb(v: Int): Int = v.coerceIn(WAKE_DB_MIN, WAKE_DB_MAX)
+
+        /** 1.0.81 — 음성인식 맥락 자동 교정 토글 기본값 (켜짐) */
+        const val VOICE_CONTEXT_CORRECTION_DEFAULT = true
+        /** 1.0.81 — 호출어 감도 자동 보정 토글 기본값 (켜짐) */
+        const val VOICE_AUTO_CALIBRATE_DEFAULT = true
+        /** 1.0.81 — 호출어 감도 자동 보정 오프셋 범위 (dB) */
+        const val WAKE_CALIBRATION_OFFSET_DEFAULT = 0f
+        const val WAKE_CALIBRATION_OFFSET_MIN = -6f
+        const val WAKE_CALIBRATION_OFFSET_MAX = 8f
+        fun clampWakeCalibrationOffset(v: Float): Float = if (v.isNaN()) 0f else v.coerceIn(WAKE_CALIBRATION_OFFSET_MIN, WAKE_CALIBRATION_OFFSET_MAX)
 
         /** 1.0.71 — 자동 dB 감도 기본 켜짐 */
         const val AUTO_WAKE_DB_DEFAULT = true

@@ -481,19 +481,32 @@ object DeviceTools {
         OutboxResult(false, "파일을 만들지 못했어요: ${e.message}")
     }
 
-    /** 텍스트 문서를 아웃박스에 만들고 채팅 다운로드 카드로 전달할 결과를 돌려준다. */
+    /**
+     * 1.0.81 — 파일을 만들자마자 Download/NOX/ 공용 다운로드 폴더에도 바로 저장한다 ("파일 생성하고 바로 다운로드").
+     * 성공하면 attachment.savedToDownloads = true 로 표시해 채팅 카드에 "저장됨 · Download/NOX/파일명" 을 보여 준다.
+     */
+    private fun autoDownloadToPublic(ctx: Context, att: GeneratedFileAttachment): GeneratedFileAttachment {
+        val msg = runCatching { downloadOutbox(ctx, att) }.getOrDefault("")
+        return if (msg.startsWith("다운로드")) att.copy(savedToDownloads = true) else att
+    }
+
+    /** 텍스트 문서를 아웃박스 + Download/NOX 에 만들고 채팅 다운로드 카드로 전달할 결과를 돌려준다. */
     fun saveTextToOutbox(ctx: Context, name: String, content: String): OutboxResult {
         val safe = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "nexus_${System.currentTimeMillis()}.txt" }
             .let { if (it.contains('.')) it else "$it.txt" }
         val r = saveBytesToOutbox(ctx, safe, content.toByteArray(Charsets.UTF_8), mimeOf(safe.substringAfterLast('.', "txt").lowercase()))
-        val a = r.attachment ?: return r
-        return r.copy(message = "파일을 만들었어요: ${a.name} (${a.sizeLabel()}). 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다.")
+        val savedRaw = r.attachment ?: return r
+        // 1.0.81 — 만들자마자 Download/NOX 에도 저장
+        val a = autoDownloadToPublic(ctx, savedRaw)
+        val where = if (a.savedToDownloads) " · Download/NOX 에 바로 저장됨" else ""
+        return r.copy(attachment = a, message = "파일을 만들었어요: ${a.name} (${a.sizeLabel()}). 채팅 다운로드 카드로 전달했다 — 사용자는 [열기]로 바로 보거나 [다운로드]로 다시 저장할 수 있다.$where")
     }
 
     /**
      * 표준 OOXML(.docx) 문서를 만들어 아웃박스에 둔다.
      * 외부 라이브러리 없이 [DocxBuilder] 가 만든 바이트를 그대로 쓴다.
      * 1.0.25 — 보관함 탭에 자동 저장하지 않는다(사용자가 카드에서 [보관함에 저장]을 누를 때만).
+     * 1.0.81 — 만들자마자 Download/NOX/ 공용 다운로드 폴더에도 바로 저장한다.
      */
     fun saveDocxToOutbox(ctx: Context, name: String, title: String, content: String, open: Boolean = false): OutboxResult {
         val base = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "nexus_${System.currentTimeMillis()}" }
@@ -505,13 +518,42 @@ object DeviceTools {
             return OutboxResult(false, "DOCX 생성 실패: ${e.message}")
         }
         val r = saveBytesToOutbox(ctx, "$stem.docx", bytes, DocxBuilder.MIME)
-        val a = r.attachment ?: return r
-        var msg = "문서를 만들었어요: ${a.name} (${a.sizeLabel()}). 채팅 다운로드 카드로 전달했다 — 사용자는 [다운로드]로 Download/NOX 에 저장하거나 [열기]로 바로 볼 수 있다."
+        val savedRaw = r.attachment ?: return r
+        val a = autoDownloadToPublic(ctx, savedRaw)
+        var msg = "문서를 만들었어요: ${a.name} (${a.sizeLabel()}). 채팅 다운로드 카드로 전달했다 — 사용자는 [열기]로 바로 보거나 [다운로드]로 다시 저장할 수 있다." +
+            (if (a.savedToDownloads) " · Download/NOX 에 바로 저장됨" else "")
         if (open) {
             val (ok, om) = openOutbox(ctx, a)
             msg += " · " + om + (if (ok) "" else " (파일 경로: ${a.path})")
         }
-        return r.copy(message = msg)
+        return r.copy(attachment = a, message = msg)
+    }
+
+    /**
+     * 1.0.81 — 안드로이드 기본 [PdfBuilder] 로 실제 A4 .pdf 파일을 만들어 아웃박스에 두고,
+     * 만들자마자 Download/NOX/ 공용 다운로드 폴더에도 저장한다.
+     * 결과는 [GeneratedFileAttachment] (kind=document, mime=application/pdf) 로 채팅 다운로드 카드에 붙는다.
+     */
+    fun savePdfToOutbox(ctx: Context, name: String, title: String, content: String, open: Boolean = false): OutboxResult {
+        val base = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "nexus_${System.currentTimeMillis()}" }
+        val stem = base.substringBeforeLast('.', base).ifBlank { "nexus" }
+        val docTitle = title.trim().ifBlank { stem }
+        val bytes = try {
+            PdfBuilder.build(docTitle, content)
+        } catch (e: Exception) {
+            return OutboxResult(false, "PDF 생성 실패: ${e.message}")
+        }
+        val pages = runCatching { PdfBuilder.pageCount(docTitle, content) }.getOrDefault(0)
+        val r = saveBytesToOutbox(ctx, "$stem.pdf", bytes, PdfBuilder.MIME)
+        val savedRaw = r.attachment ?: return r
+        val a = autoDownloadToPublic(ctx, savedRaw)
+        var msg = "PDF를 만들었어요: ${a.name} (${pages}장, ${a.sizeLabel()}). 채팅 다운로드 카드로 전달했다 — [열기]로 바로 보거나 [다운로드]로 다시 저장할 수 있다." +
+            (if (a.savedToDownloads) " · Download/NOX 에 바로 저장됨" else "")
+        if (open) {
+            val (ok, om) = openOutbox(ctx, a)
+            msg += " · " + om + (if (ok) "" else " (파일 경로: ${a.path})")
+        }
+        return r.copy(attachment = a, message = msg)
     }
 
     /** 다운로드 버튼: Android MediaStore.Downloads 의 Download/NOX/ 에 실제로 저장한다. */

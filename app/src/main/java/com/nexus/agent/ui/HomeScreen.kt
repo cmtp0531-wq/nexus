@@ -1679,7 +1679,8 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
     val context = LocalContext.current
     val app = context.applicationContext as? NexusApp
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var savedToDownloads by remember(att.path) { mutableStateOf(false) }
+    // 1.0.81 — 파일 생성 시 Download/NOX 에 바로 저장되므로(savedToDownloads) 카드가 처음부터 "저장됨" 상태로 뜬다
+    var savedToDownloads by remember(att.path) { mutableStateOf(att.savedToDownloads) }
     var savedToLibrary by remember(att.path) { mutableStateOf(false) }
     val glyph = when (att.kind) {
         "image" -> Glyph.PHOTO
@@ -1702,6 +1703,10 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
             Column(Modifier.weight(1f)) {
                 Text(att.name, color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(att.metaLine(), color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 1.dp))
+                // 1.0.81 — 자동 저장된 공용 다운로드 경로 표시 (바로 열 수 있게)
+                if (savedToDownloads) {
+                    Text("저장 위치 · " + att.savedLocation(), color = NexusColors.Green, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                }
             }
             if (savedToDownloads) Badge("저장됨", NexusColors.Green)
             else if (savedToLibrary) Badge("보관함 저장됨", NexusColors.Mist)
@@ -1726,7 +1731,7 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
         }
         Spacer(Modifier.height(9.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-            CardAction("다운로드", glyph = Glyph.DOWNLOAD, primary = true) {
+            CardAction(if (savedToDownloads) "다시 다운로드" else "다운로드", glyph = Glyph.DOWNLOAD, primary = true) {
                 scope.launch {
                     val msg = withContext(Dispatchers.IO) { DeviceTools.downloadOutbox(context, att) }
                     if (msg.startsWith("다운로드")) savedToDownloads = true

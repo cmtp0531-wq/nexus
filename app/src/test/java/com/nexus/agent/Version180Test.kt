@@ -352,20 +352,21 @@ class Version180Test {
 
     @Test
     fun bargeInGateAndStateTransition() {
-        assertEquals(4, BargeInGate.requiredFrames(hasProfile = false))
-        assertEquals(3, BargeInGate.requiredFrames(hasProfile = true))
-        assertEquals(62.0, BargeInGate.thresholdDb(null), 0.001)
-        assertEquals(64.0, BargeInGate.thresholdDb(50.0), 0.001)
-        assertEquals(78.0, BargeInGate.thresholdDb(80.0), 0.001)
+        // 1.0.81 — 평소 목소리로도 끊기도록 현실화: 50~66dB · 주변소음+9dB · 2프레임
+        assertEquals(2, BargeInGate.requiredFrames(hasProfile = false))
+        assertEquals(2, BargeInGate.requiredFrames(hasProfile = true))
+        assertEquals(50.0, BargeInGate.thresholdDb(null), 0.001)
+        assertEquals(59.0, BargeInGate.thresholdDb(50.0), 0.001)
+        assertEquals(66.0, BargeInGate.thresholdDb(80.0), 0.001)
         // 소리가 작으면(TTS 잔향) 절대 끊지 않는다
-        assertFalse(BargeInGate.shouldInterrupt(10, 50.0, 62.0, hasProfile = false, speakerSimilarity = null))
+        assertFalse(BargeInGate.shouldInterrupt(10, 40.0, 50.0, hasProfile = false, speakerSimilarity = null))
         // 프레임이 부족하면 끊지 않는다
-        assertFalse(BargeInGate.shouldInterrupt(3, 70.0, 62.0, hasProfile = false, speakerSimilarity = null))
-        assertTrue(BargeInGate.shouldInterrupt(4, 70.0, 62.0, hasProfile = false, speakerSimilarity = null))
+        assertFalse(BargeInGate.shouldInterrupt(1, 60.0, 50.0, hasProfile = false, speakerSimilarity = null))
+        assertTrue(BargeInGate.shouldInterrupt(2, 60.0, 50.0, hasProfile = false, speakerSimilarity = null))
         // 프로필이 있으면 화자 유사도까지 통과해야 한다
-        assertFalse(BargeInGate.shouldInterrupt(5, 72.0, 62.0, hasProfile = true, speakerSimilarity = 0.1f))
-        assertFalse(BargeInGate.shouldInterrupt(5, 72.0, 62.0, hasProfile = true, speakerSimilarity = null))
-        assertTrue(BargeInGate.shouldInterrupt(3, 72.0, 62.0, hasProfile = true, speakerSimilarity = 0.6f))
+        assertFalse(BargeInGate.shouldInterrupt(5, 60.0, 50.0, hasProfile = true, speakerSimilarity = 0.1f))
+        assertFalse(BargeInGate.shouldInterrupt(5, 60.0, 50.0, hasProfile = true, speakerSimilarity = null))
+        assertTrue(BargeInGate.shouldInterrupt(2, 60.0, 50.0, hasProfile = true, speakerSimilarity = 0.6f))
 
         // SPEAKING 중 사용자 발화 → 즉시 LISTENING (말 중간 끊기)
         val speakingState = CaptionState(phase = CaptionPhase.SPEAKING, userText = "오늘 날씨 어때", noxText = "오늘은 맑아요")
@@ -538,9 +539,9 @@ class Version180Test {
     @Test
     fun version80AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=80"))
-        assertTrue(props.contains("versionName=1.0.80"))
-        assertEquals(80, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=81"))
+        assertTrue(props.contains("versionName=1.0.81"))
+        assertEquals(81, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.80"))
         assertTrue(readme.indexOf("## NOX 1.0.80") < readme.indexOf("## NOX 1.0.79"))

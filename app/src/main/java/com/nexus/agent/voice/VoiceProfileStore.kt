@@ -484,6 +484,39 @@ object VoiceProfileCalc {
         return if (denom <= 1e-12) 0f else (dot / denom).coerceIn(0.0, 1.0).toFloat()
     }
 
+    /**
+     * 1.0.81 — 호출어 템플릿 점진 자동 보정: 기존 템플릿 85% + 새로 인식에 성공한 샘플 15% 가중 평균.
+     * 쓸수록 사용자의 실제 발음·마이크 특성에 맞춰진다.
+     */
+    fun blendWakeTemplate(existing: WakeTemplate, fresh: WakeTemplate, freshWeight: Float = 0.15f): WakeTemplate {
+        val n = WakeTemplate.DEFAULT_ZONES * BAND_COUNT
+        val a = resample(existing.seq, n)
+        val b = resample(fresh.seq, n)
+        val w = freshWeight.coerceIn(0f, 0.5f).toDouble()
+        val out = List(n) { i -> ((1.0 - w) * a[i] + w * b[i]).toFloat() }
+        val dur = ((1.0 - w) * existing.durationMs + w * fresh.durationMs).toInt()
+        return WakeTemplate(WakeTemplate.DEFAULT_ZONES, BAND_COUNT, out, dur)
+    }
+
+    /**
+     * 1.0.81 — SpeechRecognizer 가 실제 호출어를 인식했을 때의 샘플로 프로필의 호출어 템플릿을 점진 보정한다.
+     *  - 등록 템플릿이 없거나, 발화가 너무 짧거나(템플릿 추출 실패), 기존과 너무 동떨어진(유사도 0.55 미만) 잡음이면 null.
+     */
+    fun autoCalibrateWakeTemplate(
+        profile: VoiceProfile,
+        samples: ShortArray,
+        sampleRate: Int = SAMPLE_RATE,
+        freshWeight: Float = 0.15f,
+    ): VoiceProfile? {
+        if (profile.wakeTemplates.isEmpty()) return null
+        val fresh = extractWakeTemplate(samples, sampleRate) ?: return null
+        val existing = profile.wakeTemplates.maxByOrNull { templateCosine(it, fresh) } ?: return null
+        if (templateCosine(existing, fresh) < 0.55f) return null
+        val blended = blendWakeTemplate(existing, fresh, freshWeight)
+        val rest = profile.wakeTemplates.filter { it !== existing }
+        return profile.copy(wakeTemplates = (listOf(blended) + rest).take(MAX_WAKE_TEMPLATES))
+    }
+
     /** 샘플에서 뽑은 호출어 템플릿과 프로필의 등록 템플릿들 중 가장 비슷한 값 (템플릿 없으면 null) */
     fun templateSimilarity(template: WakeTemplate?, profile: VoiceProfile?): Float? {
         if (template == null || profile == null || profile.wakeTemplates.isEmpty()) return null
@@ -571,6 +604,17 @@ class VoiceProfileStore(context: Context) {
         runCatching { file.writeText(p.toJson().toString()) }
         _profile.value = p
         if (!suppressOnChange) onChange?.invoke()
+    }
+
+    /**
+     * 1.0.81 — 호출어 인식 성공 시 모인 1.8초 링버퍼 샘플로 호출어 템플릿을 점진 보정해 저장한다.
+     * 보정할 수 있는 샘플이 아니면 아무것도 바꾸지 않고 false.
+     */
+    fun calibrateWakeTemplate(samples: ShortArray, sampleRate: Int = VoiceProfileCalc.SAMPLE_RATE, freshWeight: Float = 0.15f): Boolean {
+        val cur = _profile.value ?: load() ?: return false
+        val next = VoiceProfileCalc.autoCalibrateWakeTemplate(cur, samples, sampleRate, freshWeight) ?: return false
+        save(next)
+        return true
     }
 
     fun clear() {

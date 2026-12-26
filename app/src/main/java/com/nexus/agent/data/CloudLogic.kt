@@ -87,6 +87,12 @@ data class SettingsSnapshot(
     val floatingCallButton: Boolean = Settings.FLOATING_CALL_BUTTON_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
     val wakeWord: String = Settings.WAKE_WORD_DEFAULT,
+    /** 1.0.81 — 음성인식 맥락 자동 교정 토글 */
+    val voiceContextCorrection: Boolean = Settings.VOICE_CONTEXT_CORRECTION_DEFAULT,
+    /** 1.0.81 — 호출어 감도 자동 보정 토글 */
+    val voiceAutoCalibrate: Boolean = Settings.VOICE_AUTO_CALIBRATE_DEFAULT,
+    /** 1.0.81 — 호출어 감도 자동 보정 오프셋 (dB) */
+    val wakeCalibrationOffsetDb: Float = Settings.WAKE_CALIBRATION_OFFSET_DEFAULT,
     val voiceOnlyFilterEnabled: Boolean = Settings.VOICE_ONLY_FILTER_DEFAULT,
     val freeTeamRolesJson: String = "",
 ) {
@@ -152,6 +158,9 @@ data class SettingsSnapshot(
             .put("floatingCallButton", floatingCallButton)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
+            .put("voiceContextCorrection", voiceContextCorrection)
+            .put("voiceAutoCalibrate", voiceAutoCalibrate)
+            .put("wakeCalibrationOffsetDb", wakeCalibrationOffsetDb.toDouble())
             .put("voiceOnlyFilterEnabled", voiceOnlyFilterEnabled)
             .put("freeTeamRolesJson", freeTeamRolesJson)
             .toString()
@@ -186,6 +195,7 @@ data class SettingsSnapshot(
         offlineSpeakerId = Settings.clampOfflineSpeaker(offlineSpeakerId),
         wakeDbThreshold = Settings.clampWakeDb(wakeDbThreshold),
         wakeWord = Settings.cleanWakeWord(wakeWord),
+        wakeCalibrationOffsetDb = Settings.clampWakeCalibrationOffset(wakeCalibrationOffsetDb),
     )
 
     companion object {
@@ -258,6 +268,9 @@ data class SettingsSnapshot(
                 floatingCallButton = o.optBoolean("floatingCallButton", Settings.FLOATING_CALL_BUTTON_DEFAULT),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),
+                voiceContextCorrection = o.optBoolean("voiceContextCorrection", Settings.VOICE_CONTEXT_CORRECTION_DEFAULT),
+                voiceAutoCalibrate = o.optBoolean("voiceAutoCalibrate", Settings.VOICE_AUTO_CALIBRATE_DEFAULT),
+                wakeCalibrationOffsetDb = Settings.clampWakeCalibrationOffset(o.optDouble("wakeCalibrationOffsetDb", Settings.WAKE_CALIBRATION_OFFSET_DEFAULT.toDouble()).toFloat()),
                 voiceOnlyFilterEnabled = o.optBoolean("voiceOnlyFilterEnabled", Settings.VOICE_ONLY_FILTER_DEFAULT),
                 freeTeamRolesJson = o.optString("freeTeamRolesJson", ""),
             ).sanitized()

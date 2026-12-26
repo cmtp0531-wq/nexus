@@ -19,7 +19,12 @@ data class GeneratedFileAttachment(
     val path: String,
     /** document | image | video | file */
     val kind: String = "file",
+    /** 1.0.81 — 만들자마자 Download/NOX/ 공용 다운로드 폴더에도 저장됐는지 (카드에 "저장됨" 배지·경로 표시) */
+    val savedToDownloads: Boolean = false,
 ) {
+    /** 1.0.81 — 공용 다운로드 폴더에 저장된 위치 안내 (저장 전이면 빈 문자열) */
+    fun savedLocation(): String = if (savedToDownloads) "Download/NOX/$name" else ""
+
     fun typeLabel(): String = when (kind) {
         "document" -> "문서"
         "image" -> "이미지"
@@ -36,15 +41,15 @@ data class GeneratedFileAttachment(
 
     fun toJson(): JSONObject = JSONObject()
         .put("name", name).put("ext", ext).put("mime", mime).put("size", sizeBytes)
-        .put("path", path).put("kind", kind)
+        .put("path", path).put("kind", kind).put("savedToDownloads", savedToDownloads)
 
     companion object {
-        fun create(name: String, mime: String, sizeBytes: Long, path: String): GeneratedFileAttachment {
+        fun create(name: String, mime: String, sizeBytes: Long, path: String, savedToDownloads: Boolean = false): GeneratedFileAttachment {
             val fileName = name.trim().substringAfterLast('/').substringAfterLast('\\')
             val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
             val m = mime.ifBlank { LibraryCodec.mimeFromExt(ext) }
             val kind = LibraryCodec.kindOf(fileName, m).name.lowercase(Locale.US)
-            return GeneratedFileAttachment(fileName, ext, m, sizeBytes, path, kind)
+            return GeneratedFileAttachment(fileName, ext, m, sizeBytes, path, kind, savedToDownloads)
         }
 
         fun fromJson(o: JSONObject?): GeneratedFileAttachment? {
@@ -59,6 +64,7 @@ data class GeneratedFileAttachment(
                 sizeBytes = o.optLong("size"),
                 path = path,
                 kind = o.optString("kind").ifBlank { "file" },
+                savedToDownloads = o.optBoolean("savedToDownloads", false),
             )
         }
 

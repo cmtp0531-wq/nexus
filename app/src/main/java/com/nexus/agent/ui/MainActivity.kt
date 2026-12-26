@@ -188,7 +188,8 @@ class MainActivity : FragmentActivity() {
                 cancelRestartListen()
                 // 1.0.22 — 라이브 통화 중에는 짧은 구어체 답변 경로로 보낸다
                 // 1.0.24 — 통화 중 카메라가 켜져 있으면 그 순간의 고해상도 프레임을 함께 보내 비전 모델이 책·문제를 읽게 한다
-                if (callActive.value) app.agent.submitVoice(text, if (callCameraOn.value) callFrameJpegB64 else null) else app.agent.submit(text)
+                // 1.0.81 — 음성인식(STT)으로 들어온 발화는 통화 중이 아니어도 submitVoice 로 보내 맥락 교정(토글)을 적용한다
+                if (callActive.value) app.agent.submitVoice(text, if (callCameraOn.value) callFrameJpegB64 else null) else app.agent.submitVoice(text)
             },
             onListening = { listening.value = it; listeningActive = it },
             onError = { msg, code ->
@@ -485,13 +486,13 @@ class MainActivity : FragmentActivity() {
         if (bargeInMonitor?.isRunning == true) return
         val m = bargeInMonitor ?: com.nexus.agent.voice.BargeInMonitor(this, app.voiceProfile).also { bargeInMonitor = it }
         m.start(gateScope) {
-            // 말 중간 끊기: AI 발화 즉시 정지 + 대본 타이핑 멈춤 → 바로 사용자 말을 듣는다
+            // 말 중간 끊기: AI 발화 즉시 정지 + 대본 타이핑 멈춤 → 지연·재시도 없이 바로 사용자 말을 듣는다
             runCatching { app.speaker.stop() }
             cancelRestartListen()
             callNotice.value = ""
-            mainHandler.postDelayed({
+            mainHandler.post {
                 if (callActive.value && !callMuted.value && !speech.isListeningOrStarting) startListening()
-            }, 160L)
+            }
         }
     }
 

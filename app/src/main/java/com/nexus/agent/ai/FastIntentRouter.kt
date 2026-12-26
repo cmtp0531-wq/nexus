@@ -134,6 +134,9 @@ object FastIntentRouter {
         val g = text.trim()
         if (g.isEmpty()) return PromptPurpose.CHAT
         val low = g.lowercase()
+        // 1.0.81 — "11장 pdf 만들어" · "이거 pdf로 만들어" 같은 실제 파일 생성·변환 요청은
+        //          심층리서치(검색) 능력이 켜져 있어도 웹 검색 목적이 아니라 문서 작성(파일 생성)이다
+        if (FileExportIntent.isFileExportRequest(g)) return PromptPurpose.WRITING
         val ab = abilities.map { it.trim().lowercase() }.toSet()
         if (ab.any { it in setOf("research", "deep", "search", "심층리서치", "검색") }) return PromptPurpose.RESEARCH
         if (ab.any { it in setOf("coding", "code", "코딩") }) return PromptPurpose.CODING

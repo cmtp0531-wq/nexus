@@ -607,7 +607,7 @@ class Version136Test {
 
     @Test fun generatedFileCardShowsVideoPreview() {
         val home = homeSrc()
-        val card = home.substring(home.indexOf("fun GeneratedFileCard("), home.indexOf("fun GeneratedFileCard(") + 2500)
+        val card = home.substring(home.indexOf("fun GeneratedFileCard("), home.indexOf("fun GeneratedFileCard(") + 3600)
         assertTrue(card.contains("att.kind == \"video\""))
         assertTrue(card.contains("VideoPlayer("))
     }

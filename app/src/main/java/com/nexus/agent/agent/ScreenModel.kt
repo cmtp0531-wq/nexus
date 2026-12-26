@@ -97,7 +97,8 @@ object ScreenReader {
         }
         if (elements.size >= MAX_ELEMENTS) sb.append("(요소가 많아 일부만 표시)\n")
 
-        val sig = elements.joinToString("|") { "${it.role}${it.text}${it.viewId}${it.bounds.top / 8}${it.bounds.left / 8}${it.checked}" }.hashCode()
+        // 1.0.81 — 포커스 이동도 화면 변화로 본다 (입력창 포커스·선택된 버튼 변경을 놓치지 않게)
+        val sig = elements.joinToString("|") { "${it.role}${it.text}${it.viewId}${it.bounds.top / 8}${it.bounds.left / 8}${it.checked}${it.focused}" }.hashCode()
         return ScreenSnapshot(elements, sb.toString(), frontPkg, sig, screenW, screenH, ownFront)
     }
 

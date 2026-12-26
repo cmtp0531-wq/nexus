@@ -58,6 +58,11 @@ class NexusAccessibilityService : AccessibilityService() {
 
         private val _connected = MutableStateFlow(false)
         val connected: StateFlow<Boolean> = _connected
+
+        /** 1.0.81 — 탭 직후 최소 안정화 대기 (180~240ms 범위) · 이벤트가 먼저 오면 잠잠해지는 대로 바로 진행 */
+        const val TAP_SETTLE_MIN_MS = 200L
+        const val TAP_SETTLE_QUIET_MS = 90L
+        const val TAP_SETTLE_MAX_MS = 900L
     }
 
     @Volatile
@@ -160,6 +165,30 @@ class NexusAccessibilityService : AccessibilityService() {
             val sinceEvent = SystemClock.uptimeMillis() - lastEventAt
             if (sinceEvent >= quietMs) return
             delay(40)
+        }
+    }
+
+    /**
+     * 1.0.81 — 탭 직후 최소 안정화 대기.
+     * 애니메이션·렌더링이 시작되기도 전에 바로 스냅샷을 떠 "화면 변화 없음"으로 오판하지 않도록
+     * 최소 [minMs](180~240ms) 를 기다린다. 단 탭 이후 접근성 창·콘텐츠 변경 이벤트가 먼저 들어오면
+     * (화면이 실제로 반응했다는 뜻) 그 이벤트가 잠잠해지면 바로 진행한다.
+     */
+    suspend fun awaitTapSettle(minMs: Long = TAP_SETTLE_MIN_MS, quietMs: Long = TAP_SETTLE_QUIET_MS, maxMs: Long = TAP_SETTLE_MAX_MS) {
+        val start = SystemClock.uptimeMillis()
+        val eventMark = lastEventAt
+        while (SystemClock.uptimeMillis() - start < minMs) {
+            // 이벤트가 먼저 오면 최소 대기를 다 채우지 않고 잠잠해지는 대로 진행한다
+            if (lastEventAt > eventMark) {
+                val since = SystemClock.uptimeMillis() - lastEventAt
+                if (since >= quietMs) return
+            }
+            delay(25)
+        }
+        while (SystemClock.uptimeMillis() - start < maxMs) {
+            val since = SystemClock.uptimeMillis() - lastEventAt
+            if (since >= quietMs) return
+            delay(30)
         }
     }
 

@@ -83,4 +83,86 @@ object PixelChange {
         if (before.isEmpty() || before.size != after.size) return false
         return changedRatio(before, after) >= CHANGED_CELL_RATIO || meanDelta(before, after) >= MEAN_DELTA
     }
+
+    // ─────────── 1.0.81 — 국소 영역 변화 + 트리·포커스·패키지 변화 통합 판정 ───────────
+
+    /** 국소 영역 변화 기준: 셀 하나라도 채널 차이가 이 값 이상이면 '강한 변화 셀' */
+    const val LOCAL_CELL_DELTA = 26
+
+    /** 각 셀의 최대 채널 차이 (0~255) 배열 */
+    fun cellDeltas(before: IntArray, after: IntArray): IntArray {
+        val cells = minOf(before.size, after.size) / 3
+        if (cells <= 0) return IntArray(0)
+        return IntArray(cells) { c ->
+            val i = c * 3
+            maxOf(
+                abs(before[i] - after[i]),
+                abs(before[i + 1] - after[i + 1]),
+                abs(before[i + 2] - after[i + 2]),
+            )
+        }
+    }
+
+    /** 가장 크게 변한 셀의 채널 최대 차이 (0~255) */
+    fun peakCellDelta(before: IntArray, after: IntArray): Int = cellDeltas(before, after).maxOrNull() ?: 0
+
+    /**
+     * 1.0.81 — 국소 영역 변화 감지.
+     * 전체 평균은 거의 그대로여도 버튼 하나·체크 표시·포커스 링·작은 팝업이 바뀐 경우처럼
+     * 강한 변화 셀의 3×3 이웃 평균이 기준 이상이면 화면이 바뀐 것으로 본다.
+     */
+    fun localChanged(before: IntArray, after: IntArray, grid: Int = GRID, threshold: Int = LOCAL_CELL_DELTA): Boolean {
+        val d = cellDeltas(before, after)
+        if (d.isEmpty()) return false
+        if (d.none { it >= threshold }) return false
+        val g = kotlin.math.sqrt(d.size.toDouble()).toInt().coerceAtLeast(1)
+        val need = (threshold * 0.8).toInt()
+        for (y in 0 until g) for (x in 0 until g) {
+            var sum = 0
+            var n = 0
+            for (dy in -1..1) for (dx in -1..1) {
+                val yy = y + dy
+                val xx = x + dx
+                if (yy in 0 until g && xx in 0 until g) { sum += d[yy * g + xx]; n++ }
+            }
+            if (n > 0 && sum / n >= need) return true
+        }
+        return false
+    }
+
+    /** 화면 변화 종합 판정 (접근성 트리 signature · 패키지명 · 포커스 · 전체 픽셀 · 국소 픽셀) */
+    data class ScreenDelta(
+        val signatureChanged: Boolean = false,
+        val packageChanged: Boolean = false,
+        val focusChanged: Boolean = false,
+        val pixelChanged: Boolean = false,
+        val localChanged: Boolean = false,
+    ) {
+        val changed: Boolean get() = signatureChanged || packageChanged || focusChanged || pixelChanged || localChanged
+        /** 무엇이 바뀌었는지 한 줄 설명 (관찰 문구용) */
+        fun label(): String = when {
+            packageChanged -> "앱 전환"
+            signatureChanged || focusChanged -> "트리·포커스 변화"
+            pixelChanged -> "픽셀 변화"
+            localChanged -> "국소 영역 변화"
+            else -> "변화 없음"
+        }
+    }
+
+    fun assess(
+        signatureChanged: Boolean = false,
+        packageChanged: Boolean = false,
+        focusChanged: Boolean = false,
+        beforeGrid: IntArray? = null,
+        afterGrid: IntArray? = null,
+    ): ScreenDelta {
+        val comparable = beforeGrid != null && afterGrid != null && beforeGrid.isNotEmpty() && beforeGrid.size == afterGrid.size
+        return ScreenDelta(
+            signatureChanged = signatureChanged,
+            packageChanged = packageChanged,
+            focusChanged = focusChanged,
+            pixelChanged = comparable && changed(beforeGrid!!, afterGrid!!),
+            localChanged = comparable && localChanged(beforeGrid!!, afterGrid!!),
+        )
+    }
 }

@@ -20,6 +20,18 @@ object PlanFirst {
     /** 화면 변화 없음이 이만큼 이어지면 AI 재계획 */
     const val NO_CHANGE_REPLAN = 2
 
+    /** 1.0.81 — 탭 계열 동작 (같은 대상·좌표를 반복 터치하지 않게 지킨다) */
+    val TAP_ACTIONS: Set<String> = setOf("click", "tap", "long_click")
+
+    /** 1.0.81 — 직전 탭과 같은 좌표로 보는 반경 (px) */
+    const val DUPLICATE_TAP_RADIUS_PX = 24f
+
+    /** 1.0.81 — 카메라 셔터·전송·확인 같은 1회성 단발 액션을 나타내는 말 */
+    private val ONE_SHOT_WORDS: List<String> = listOf(
+        "촬영", "사진 찍", "사진찍", "사진 찰", "셔터", "shutter", "capture", "take photo", "take picture", "snapshot",
+        "전송", "보내기", "전송하기", "공유", "send", "submit", "확인", "confirm", "찍기", "스냅샷",
+    )
+
     /** 계획 한 단계를 실행한 뒤의 판단 */
     enum class Verdict { CONTINUE, REPLAN, CONFIRM }
 
@@ -45,10 +57,64 @@ object PlanFirst {
         next: AgentAction? = null,
     ): Verdict = when {
         !outcome.ok || outcome.targetMissing -> Verdict.REPLAN
-        outcome.uiAction && outcome.noChange && noChangeStreak >= NO_CHANGE_REPLAN ->
+        // 1.0.81 — 카메라 촬영·전송·확인 같은 1회성 단발 액션은 화면 변화가 작아도 다시 누르게 하지 않는다
+        !outcome.uiAction -> if (hasNext) Verdict.CONTINUE else Verdict.CONFIRM
+        outcome.noChange && noChangeStreak >= NO_CHANGE_REPLAN && !isOneShotAction(current) ->
             if (hasNext && isDifferentStep(current, next)) Verdict.CONTINUE else Verdict.REPLAN
         hasNext -> Verdict.CONTINUE
         else -> Verdict.CONFIRM
+    }
+
+    /** 1.0.81 — 카메라 셔터·촬영·전송·확인 같은 1회성 단발 액션인가 */
+    fun isOneShotAction(a: AgentAction?): Boolean {
+        if (a == null) return false
+        if (a.name !in TAP_ACTIONS) return false
+        val label = (targetLabel(a) ?: "").lowercase()
+        val args = a.args.toString().lowercase()
+        return ONE_SHOT_WORDS.any { label.contains(it) || args.contains(it) }
+    }
+
+    /** `tap` 액션의 0~1000 비율 좌표를 화면 픽셀 좌표로 바꿔 준다 (아니면 null) */
+    fun tapPointPx(a: AgentAction?, screenW: Int, screenH: Int): Pair<Float, Float>? {
+        if (a == null || a.name != "tap") return null
+        val x = a.args.optString("x").trim().toDoubleOrNull() ?: return null
+        val y = a.args.optString("y").trim().toDoubleOrNull() ?: return null
+        return (x / 1000f * screenW).toFloat() to (y / 1000f * screenH).toFloat()
+    }
+
+    /** 직전 탭과 같은 대상(같은 요소 id · 같은 라벨 · 24px 이내 좌표)인가 */
+    fun sameTapTarget(prev: AgentAction?, next: AgentAction?, screenW: Int = 1080, screenH: Int = 1920): Boolean {
+        if (prev == null || next == null) return false
+        if (prev.name !in TAP_ACTIONS || next.name !in TAP_ACTIONS) return false
+        val prevId = prev.args.optString("id").trim().takeIf { it.isNotEmpty() && it != "null" }
+        val nextId = next.args.optString("id").trim().takeIf { it.isNotEmpty() && it != "null" }
+        if (prevId != null && nextId != null && prevId == nextId) return true
+        val pl = targetLabel(prev)?.trim()?.lowercase()
+        val nl = targetLabel(next)?.trim()?.lowercase()
+        if (pl != null && nl != null && pl == nl) return true
+        val pp = tapPointPx(prev, screenW, screenH)
+        val qp = tapPointPx(next, screenW, screenH)
+        if (pp != null && qp != null) {
+            val dx = pp.first - qp.first
+            val dy = pp.second - qp.second
+            return dx * dx + dy * dy <= DUPLICATE_TAP_RADIUS_PX * DUPLICATE_TAP_RADIUS_PX
+        }
+        return false
+    }
+
+    /**
+     * 1.0.81 — 불필요한 반복 터치 가드.
+     *  - 직전 탭과 같은 대상/좌표이고 그 뒤 화면이 실제로 바뀌지 않았으면 같은 터치를 반복하지 않는다.
+     *  - 카메라 촬영·전송·확인 같은 1회성 단발 액션은 화면 변화가 작아도 절대 재탭하지 않는다.
+     */
+    fun blockDuplicateTap(
+        prev: AgentAction?, next: AgentAction?, screenChangedSincePrev: Boolean,
+        screenW: Int = 1080, screenH: Int = 1920,
+    ): Boolean {
+        if (prev == null || next == null) return false
+        if (!sameTapTarget(prev, next, screenW, screenH)) return false
+        if (isOneShotAction(prev)) return true
+        return !screenChangedSincePrev
     }
 
     /** 단계의 동작 이름 + 타겟(라벨·id) + 핵심 인자를 한 문자열로 요약한다. 무변화 반복 판정용 */
@@ -163,7 +229,8 @@ object PlanFirst {
         val rem = if (remaining.isEmpty()) "(없음)" else describePlan(remaining)
         // 1.0.62 — 실행은 성공했는데 트리가 그대로일 수 있으니 같은 버튼·좌표를 무한 재클릭하지 않게 명시한다
         val succeededHint = if (actionSucceeded) {
-            " 직전 동작 실행은 성공했으나 화면 트리가 그대로일 수 있음 — 같은 버튼·같은 좌표를 다시 누르지 말고 화면을 다시 확인하라."
+            if (isOneShotAction(failed)) " 방금 실행한 1회성 동작(촬영·전송·확인 등)은 이미 성공했다 — 화면 변화가 작아도 같은 버튼·좌표를 다시 누르지 말고 다음 단계나 완료로 넘어가라."
+            else " 직전 동작 실행은 성공했으나 화면 트리가 그대로일 수 있음 — 같은 버튼·같은 좌표를 다시 누르지 말고 화면을 다시 확인하라."
         } else ""
         return "계획 $step/$total 단계(${describe(failed)})가 예상과 달랐다: ${why.take(120)}.$succeededHint " +
             "지금 화면을 보고 남은 계획을 고쳐 새 plan 을 내라. 남은 계획: $rem"

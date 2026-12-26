@@ -34,14 +34,16 @@ object BargeInGate {
     const val SAMPLE_RATE = 16000
     const val FRAME_MS = 100L
     /** 기본 최소 음압 (TTS 잔향은 보통 이보다 낮다) */
-    const val MIN_DB = 62.0
-    const val NOISE_OFFSET = 14.0
-    const val MAX_DB = 78.0
+    // 1.0.81 — 평소 목소리로도 말 중간에 끊을 수 있게 현실화: 50~66dB · 주변소음+9dB · 2프레임(≈0.2초)
+    //          (1.0.80 은 62~78dB · +14dB · 3/4프레임이라 평소 말투로는 잘 안 끊기었다)
+    const val MIN_DB = 50.0
+    const val NOISE_OFFSET = 9.0
+    const val MAX_DB = 66.0
     const val NOISE_FLOOR_ALPHA = 0.15
     /** 내 목소리 프로필이 없을 때: 더 오래(4프레임 ≈ 0.4초) 이어지는 발화만 끊는다 */
-    const val REQUIRED_FRAMES_NO_PROFILE = 4
+    const val REQUIRED_FRAMES_NO_PROFILE = 2
     /** 내 목소리 프로필이 있을 때: 3프레임(≈0.3초) + 화자 유사도 보조 */
-    const val REQUIRED_FRAMES_PROFILE = 3
+    const val REQUIRED_FRAMES_PROFILE = 2
     const val MIN_SPEAKER_SIMILARITY = 0.42f
     /** 말이 시작된 직후의 에코 폭주를 무시하는 여유 시간 */
     const val START_GRACE_MS = 180L
@@ -54,7 +56,7 @@ object BargeInGate {
     fun speakerWindowSamples(sampleRate: Int = SAMPLE_RATE, windowMs: Long = SPEAKER_WINDOW_MS): Int =
         (sampleRate * windowMs / 1000L).toInt().coerceAtLeast(1600)
 
-    /** 지금 바지인 판정 문턱 dB (주변 소음 + 14dB, 62~78dB) */
+    /** 1.0.81 — 지금 말 중간 끊기 판정 문턱 dB (주변 소음 + 9dB, 50~66dB) */
     fun thresholdDb(noiseFloorDb: Double?): Double =
         max(MIN_DB, (noiseFloorDb ?: 40.0) + NOISE_OFFSET).coerceAtMost(MAX_DB)
 

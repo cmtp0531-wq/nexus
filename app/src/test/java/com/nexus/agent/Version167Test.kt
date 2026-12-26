@@ -310,7 +310,7 @@ class Version167Test {
 
     @Test fun fastWakeAndDiagnosticsPolicy() {
         // 1.0.78 — 온디바이스 폴백 완화: 템플릿 0.78 · 화자 0.55 · 유성 프레임 3+ (화면 꺼짐·인식기 실패 시 바로 동작)
-        assertEquals(0.78f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
+        assertEquals(0.76f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
         assertEquals(0.55f, WakeGate.FAST_SPEAKER_THRESHOLD, 0.0001f)
         assertTrue(WakeGate.fastWakeAllowed(0.75f, 0.92f, hasProfile = true))
         assertTrue(WakeGate.fastWakeAllowed(0.55f, 0.80f, hasProfile = true, validFrames = 3))
@@ -506,8 +506,8 @@ class Version167Test {
 
     @Test fun versionBumpedTo167() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=80"))
-        assertTrue(props.contains("versionName=1.0.80"))
+        assertTrue(props.contains("versionCode=81"))
+        assertTrue(props.contains("versionName=1.0.81"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.67"))
         assertTrue(readme.contains("## NOX 1.0.66"))

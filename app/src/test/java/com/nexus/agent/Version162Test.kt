@@ -213,10 +213,11 @@ class Version162Test {
         assertTrue(e.contains("var shotTaken = false"))
         assertTrue(e.contains("if (shot != null) shotTaken = true"))
         assertTrue(e.contains("val beforePixelGrid = if (shotTaken) svc?.lastShotGridCopy() else null"))
-        assertTrue(e.contains("var noChange = result.uiAction && after != null && curSnap != null && after.signature == curSnap.signature"))
+        // 1.0.81 — 트리·포커스·패키지·전체 픽셀·국소 영역 변화를 종합 판정한 changedAfterAction 을 쓴다
+        assertTrue(e.contains("var noChange = result.uiAction && after != null && curSnap != null && !changedAfterAction"))
         assertTrue(e.contains("val afterGrid = runCatching { svc.thumbnailGrid() }.getOrNull()"))
-        assertTrue(e.contains("if (afterGrid != null && PixelChange.changed(beforePixelGrid, afterGrid)) {"))
-        assertTrue(e.contains("noChange = false"))
+        assertTrue(e.contains("val delta = PixelChange.assess(false, false, false, beforePixelGrid, afterGrid)"))
+        assertTrue(e.contains("changedNow = true"))
         assertTrue(e.contains("(트리 동일 · 픽셀 변화 감지)"))
 
         val a = a11ySrc()
@@ -236,8 +237,8 @@ class Version162Test {
     @Test fun versionIs162() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=80"))
-        assertTrue(props.contains("versionName=1.0.80"))
+        assertTrue(props.contains("versionCode=81"))
+        assertTrue(props.contains("versionName=1.0.81"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.62"))
         assertTrue(readme.contains("Version162Test.kt"))

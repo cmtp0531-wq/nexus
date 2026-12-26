@@ -65,9 +65,39 @@ object IntentGate {
         return backgroundMarkers.any { t.contains(it) } && backgroundTaskVerbs.containsMatchIn(t)
     }
 
+    // 1.0.81 — 현재 화면·문서 맥락 요청: "67페이지로 이동" · "30쪽으로 가" · "지금 파일 열려있는데" · "이 화면 봐봐"
+    private val pageNavRe = Regex(
+        "(?:\\d{1,4}\\s*(?:페이지|쪽|장)|(?:페이지|쪽))\\s*(?:로|으로)?\\s*(?:이동|가|가봐|가줘|가 ?줘|넘겨|넘기|넘겨줘|열어|보여|보여줘|점프|이동해)" +
+            "|(?:이동|넘겨|넘기|점프|가)\\s*(?:해|해줘|줘)?\\s*\\d{1,4}\\s*(?:페이지|쪽|장)"
+    )
+    private val screenContextWords = listOf(
+        "이 화면", "지금 화면", "현재 화면", "지금 보고", "지금 보이는", "화면 봐", "화면봐", "봐봐",
+        "지금 파일", "파일 열려", "파일열려", "열려있", "열려 있", "현재 문서", "이 문서", "지금 켜져", "지금 열려",
+        "현재 페이지", "이 페이지", "지금 페이지",
+    )
+
+    /**
+     * 1.0.81 — 지금 화면에 열린 파일·문서를 보고 조작해 달라는 요청인가.
+     * 이런 요청은 절대 웹 검색(WebAnswer.needsSearch)으로 새지 않고 DEVICE(화면 읽기·조작)로 보낸다.
+     */
+    fun isScreenContextRequest(text: String): Boolean {
+        val t = text.trim().lowercase()
+        if (t.isEmpty()) return false
+        // 웹페이지·인터넷 검색을 명시한 말은 화면 맥락이 아니다
+        if (t.contains("웹페이지") || t.contains("인터넷") || t.contains("웹에서") || t.contains("검색해")) return false
+        if (pageNavRe.containsMatchIn(t)) return true
+        if (t.contains("파일") && (t.contains("열려") || t.contains("지금") || t.contains("보여") || t.contains("봐") || t.contains("읽"))) return true
+        if (t.contains("문서") && (t.contains("열려") || t.contains("지금") || t.contains("봐") || t.contains("읽") || t.contains("이동"))) return true
+        return screenContextWords.any { t.contains(it) }
+    }
+
     fun decide(text: String): Gate {
         val t = text.trim().lowercase()
         if (t.isEmpty()) return Gate.CHAT
+        // 1.0.81 — "11장 pdf 만들어" 같은 실제 파일 생성·변환 요청은 기기 조작이 아니라 파일 생성 경로로 보낸다
+        if (FileExportIntent.isFileExportRequest(text)) return Gate.CHAT
+        // 1.0.81 — "67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐" 는 현재 화면/문서 조작(DEVICE)이다
+        if (isScreenContextRequest(text)) return Gate.DEVICE
         if (urlOrPath.containsMatchIn(t)) return Gate.DEVICE
         if (isBackgroundCommand(t)) return Gate.DEVICE
         val asks = answerEnd.containsMatchIn(t)

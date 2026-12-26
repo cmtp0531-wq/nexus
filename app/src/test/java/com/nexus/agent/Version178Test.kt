@@ -187,19 +187,19 @@ class Version178Test {
 
     @Test
     fun wakeGateLoweredForSmallVoiceAndShortFirstWord() {
-        // 1.0.79 — 평소 말투 기준 38dB · 자동 감도 32~54dB (1.0.78: 36 · 30~52)
-        assertEquals(38, Settings.WAKE_DB_DEFAULT)
+        // 1.0.81 — 평소 말투 기준 34dB · 자동 감도 28~54dB · 마진 6.5dB (1.0.79: 38 · 32~54 · 4dB)
+        assertEquals(34, Settings.WAKE_DB_DEFAULT)
         assertTrue(Settings.ALWAYS_ON_VOICE_DEFAULT)
-        assertEquals(4.0, WakeGate.AUTO_DB_OFFSET, 0.0001)
-        assertEquals(32.0, WakeGate.AUTO_DB_MIN, 0.0001)
+        assertEquals(6.5, WakeGate.AUTO_DB_OFFSET, 0.0001)
+        assertEquals(28.0, WakeGate.AUTO_DB_MIN, 0.0001)
         assertEquals(54.0, WakeGate.AUTO_DB_MAX, 0.0001)
         assertEquals(0.35f, WakeGate.SHORT_SPEAKER_THRESHOLD, 0.0001f)
 
-        // 자동 감도: 주변 소음 + 4dB, 32~54dB 클램프 (첫 자동 기준 34+4=38dB)
-        assertEquals(38, WakeGate.effectiveThresholdDb(null, 38, auto = true))
-        assertEquals(32, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
-        assertEquals(34, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
-        assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
+        // 자동 감도: 주변 소음 + 6.5dB, 28~54dB 클램프 (첫 자동 기준 27.5+6.5=34dB)
+        assertEquals(34, WakeGate.effectiveThresholdDb(null, 38, auto = true))
+        assertEquals(28, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
+        assertEquals(36, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
+        assertEquals(46, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
         assertEquals(54, WakeGate.effectiveThresholdDb(60.0, 38, auto = true))
         assertEquals(38, WakeGate.effectiveThresholdDb(40.0, 38, auto = false))
 
@@ -211,7 +211,7 @@ class Version178Test {
         assertTrue(WakeGate.shortSpeakerMatches(null, hasProfile = false, validFrames = 0))
 
         // 온디바이스 폴백: 템플릿 0.78 · 화자 0.55 · 프레임 3
-        assertEquals(0.78f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
+        assertEquals(0.76f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
         assertEquals(0.55f, WakeGate.FAST_SPEAKER_THRESHOLD, 0.0001f)
         assertEquals(3, WakeGate.FAST_WAKE_MIN_FRAMES)
         assertTrue(WakeGate.fastWakeAllowed(0.55f, 0.78f, hasProfile = true, validFrames = 3))
@@ -223,7 +223,7 @@ class Version178Test {
 
         // Settings.kt 원문
         val st = mainSrc("data/Settings.kt")
-        assertTrue(st.contains("const val WAKE_DB_DEFAULT = 38"))
+        assertTrue(st.contains("const val WAKE_DB_DEFAULT = 34"))
         assertTrue(st.contains("const val ALWAYS_ON_VOICE_DEFAULT = true"))
         assertTrue(st.contains("if (p.contains(\"always_on_voice_v2\")) p.getBoolean(\"always_on_voice_v2\", ALWAYS_ON_VOICE_DEFAULT) else ALWAYS_ON_VOICE_DEFAULT"))
     }
@@ -248,8 +248,8 @@ class Version178Test {
         // 화면 꺼짐(!isInteractive) + 인식기 실패·무응답: 온디바이스 링버퍼·템플릿 매칭으로 즉시 깨운다
         assertTrue(svc.contains("val screenOff = runCatching { getSystemService(PowerManager::class.java)?.isInteractive != true }.getOrDefault(false)"))
         val wakeBranch = svc.substring(svc.indexOf("if (settings.wakeWordEnabled) {"), svc.indexOf("// ── 호출어 OFF"))
-        assertTrue(wakeBranch.contains("else if (screenOff && templateOk) {"))
-        assertTrue(wakeBranch.contains("화면 꺼짐 · 온디바이스 호출어 템플릿 일치"))
+        assertTrue(wakeBranch.contains("else if (templateOk) {"))
+        assertTrue(wakeBranch.contains("호출어 인식이 놓침(NO_MATCH) · 온디바이스 템플릿 일치"))
         assertTrue(wakeBranch.contains("ring.snapshotLast(pre + post)"))
         assertTrue(wakeBranch.contains("WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)"))
 
@@ -325,8 +325,8 @@ class Version178Test {
     @Test
     fun versionBumpedTo178() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=80"))
-        assertTrue(props.contains("versionName=1.0.80"))
+        assertTrue(props.contains("versionCode=81"))
+        assertTrue(props.contains("versionName=1.0.81"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.78"))
         assertTrue(readme.contains("Version178Test.kt"))

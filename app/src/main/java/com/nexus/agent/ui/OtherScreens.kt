@@ -9,9 +9,15 @@ import android.os.Environment
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
@@ -441,6 +448,16 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
     var wakeWordDraft by remember { mutableStateOf(s.wakeWord) }
+    // 1.0.81 — 음성인식 맥락 자동 교정 · 호출어 감도 자동 보정 토글
+    var voiceContextDraft by remember { mutableStateOf(s.voiceContextCorrection) }
+    var voiceAutoCalibrateDraft by remember { mutableStateOf(s.voiceAutoCalibrate) }
+    // 1.0.81 — 설정창 정리: 6개 대분류 접기/펼치기 + 상단 검색·필터
+    var openGroups by remember { mutableStateOf(SettingsGroups.defaultOpen()) }
+    var groupFilter by remember { mutableStateOf("all") }
+    var groupQuery by remember { mutableStateOf("") }
+    val visibleGroupIds = remember(groupFilter, groupQuery) { SettingsGroups.visibleIds(groupFilter, groupQuery) }
+    LaunchedEffect(groupQuery, groupFilter) { openGroups = SettingsGroups.autoOpenOnSearch(openGroups, groupQuery, groupFilter) }
+    fun toggleGroup(id: String) { openGroups = if (id in openGroups) openGroups - id else openGroups + id }
     // 1.0.56 — 화면 밖·잠금 화면 호출 권한 상태 (설정 화면으로 다녀오면 resumeTick 으로 다시 읽는다)
     val resumeTick by activity.resumeTick
     val overlayAllowed = remember(resumeTick) { runCatching { Settings.canDrawOverlays(activity) }.getOrDefault(false) }
@@ -460,6 +477,30 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("성격·음성·동작", "에이전트 이름, 성격·말투, 움직이는 방식과 목소리")
 
+        // 1.0.81 — 설정창 정리: 상단 검색 + 대분류 필터 칩 (한 화면에 모든 카드가 쏟아지지 않고 그룹으로 접힌다)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+            OutlinedTextField(
+                value = groupQuery,
+                onValueChange = { groupQuery = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("설정 검색 — 예: 호출어, 얼굴, 음성, API 키, 글씨") },
+                leadingIcon = { Text("🔍", fontSize = 14.sp) },
+                trailingIcon = {
+                    if (groupQuery.isNotBlank()) TextButton(onClick = { groupQuery = "" }) { Text("지우기") }
+                },
+            )
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("all" to "전체").plus(SettingsGroups.ALL.map { it.id to it.title }).forEach { (id, title) ->
+                    FilterChip(selected = groupFilter == id, onClick = { groupFilter = id }, label = { Text(title, fontSize = 11.5.sp) })
+                }
+            }
+            if (visibleGroupIds.isEmpty()) {
+                Text("\"$groupQuery\" 에 맞는 설정이 없어요. 다른 낱말로 검색해 보세요.", color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
+
+        SettingsGroupCard(SettingsGroups.BASIC, visible = SettingsGroups.isVisible(visibleGroupIds, SettingsGroups.BASIC.id), open = SettingsGroups.BASIC.id in openGroups, onToggle = { toggleGroup(SettingsGroups.BASIC.id) }) {
         SectionCard("에이전트 이름", "앱·채팅·오버레이에서 불리는 이름입니다. 기본값은 NOX이며 비우면 NOX로 돌아갑니다.") {
             AgentNameField(s)
         }
@@ -505,7 +546,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = { app.agent.clearChat() }) { Text("새 대화 시작") }
         }
+        }
 
+        SettingsGroupCard(SettingsGroups.VOICE, visible = SettingsGroups.isVisible(visibleGroupIds, SettingsGroups.VOICE.id), open = SettingsGroups.VOICE.id in openGroups, onToggle = { toggleGroup(SettingsGroups.VOICE.id) }) {
         SectionCard("음성 안내") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("off" to "끔", "final" to "결과만 (실행 모드)", "progress" to "진행 상황도 (대화 모드)").forEach { (k, label) ->
@@ -708,7 +751,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }
+        }
 
+        SettingsGroupCard(SettingsGroups.SECURITY, visible = SettingsGroups.isVisible(visibleGroupIds, SettingsGroups.SECURITY.id), open = SettingsGroups.SECURITY.id in openGroups, onToggle = { toggleGroup(SettingsGroups.SECURITY.id) }) {
         // 1.0.41 — 얼굴인식 · 생체인증 앱 잠금
         SectionCard(
             "앱 잠금 (얼굴인식 · 생체인증)",
@@ -780,7 +825,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }
+        }
 
+        SettingsGroupCard(SettingsGroups.WAKE, visible = SettingsGroups.isVisible(visibleGroupIds, SettingsGroups.WAKE.id), open = SettingsGroups.WAKE.id in openGroups, onToggle = { toggleGroup(SettingsGroups.WAKE.id) }) {
         // 1.0.41 — 내 목소리 등록(3초) + 상시 마이크 대기(무음 절전모드)
         SectionCard(
             "상시 마이크 대기 (무음 절전모드)",
@@ -837,7 +884,10 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             // 1.0.56 — 호출어("헤이 녹스" · "녹스야" · "녹스")로 깨우기
             ToggleRow("호출어로 깨우기", "끄면 예전처럼 내 목소리로 큰 소리가 나면 바로 깨워요", wakeWordEnabledDraft) { wakeWordEnabledDraft = it }
             // 1.0.71 — 자동 dB 감도: 주변 소음 + 8dB (38~62dB)
-            ToggleRow("자동 dB 감도 (주변 소음 적응)", "조용한 200ms 샘플의 주변 소음 평균보다 8dB만 커도 반응해 작은 목소리에도 깨워요. 38~62dB 범위로 자동 조절해요", autoWakeDbDraft) { autoWakeDbDraft = it }
+            ToggleRow("자동 dB 감도 (주변 소음 적응)", "조용한 200ms 샘플의 주변 소음 평균보다 6.5dB만 커도 반응해 작은 목소리에도 깨워요. 28~54dB 범위로 자동 조절해요", autoWakeDbDraft) { autoWakeDbDraft = it }
+            // 1.0.81 — 음성인식 맥락 자동 교정 · 호출어 감도 자동 보정 토글
+            ToggleRow("음성인식 맥락 자동 교정", "음성 통화·호출어로 들어온 STT 발화를 직전 대화 맥락·고유명사·앱 이름으로 바로잡아 해석해요", voiceContextDraft) { voiceContextDraft = it }
+            ToggleRow("호출어 감도 자동 보정", "호출어 인식 성공/오작동 피드백으로 dB 문턱과 호출어 음향 템플릿을 스스로 맞춰요", voiceAutoCalibrateDraft) { voiceAutoCalibrateDraft = it }
             OutlinedTextField(
                 value = wakeWordDraft,
                 onValueChange = { wakeWordDraft = it.take(AgentSettings.WAKE_WORD_MAX_LEN) },
@@ -900,6 +950,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                     s.alwaysOnVoice = alwaysOnDraft
                     s.wakeWordEnabled = wakeWordEnabledDraft
                     s.wakeWord = wakeWordDraft
+                    s.voiceContextCorrection = voiceContextDraft
+                    s.voiceAutoCalibrate = voiceAutoCalibrateDraft
                     runCatching { AlwaysOnVoiceService.sync(activity) }
                     alwaysSaved = true
                     activity.toast("저장됐어요")
@@ -914,7 +966,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }
+        }
 
+        SettingsGroupCard(SettingsGroups.VOICE_API, visible = SettingsGroups.isVisible(visibleGroupIds, SettingsGroups.VOICE_API.id), open = SettingsGroups.VOICE_API.id in openGroups, onToggle = { toggleGroup(SettingsGroups.VOICE_API.id) }) {
         SectionCard(
             "ElevenLabs 음성 (선택)",
             "보고서의 'Apollo v2' 라는 이름은 ElevenLabs 공개 모델 목록에서 확인되지 않았습니다. 아래 '모델 목록'으로 내 계정에서 쓸 수 있는 모델 ID 를 고르세요. 무료 계정은 월 1만 크레딧입니다."
@@ -1098,7 +1152,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             }
             if (fishErr.isNotBlank()) Text(fishErr, color = NexusColors.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
+        }
 
+        SettingsGroupCard(SettingsGroups.INFO, visible = SettingsGroups.isVisible(visibleGroupIds, SettingsGroups.INFO.id), open = SettingsGroups.INFO.id in openGroups, onToggle = { toggleGroup(SettingsGroups.INFO.id) }) {
         SectionCard("정보") {
             Text(
                 "NOX · ${app.settings.agentNameOr()} ${BuildConfig.VERSION_NAME}\n" +
@@ -1147,6 +1203,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                     )
                 }
             }
+        }
         }
         Spacer(Modifier.height(40.dp))
     }
@@ -1509,5 +1566,32 @@ private fun ToggleRow(title: String, sub: String?, value: Boolean, onChange: (Bo
             if (sub != null) Text(sub, fontSize = 12.sp, color = NexusColors.Dim)
         }
         Switch(checked = value, onCheckedChange = onChange)
+    }
+}
+
+/**
+ * 1.0.81 — 설정창 정리: 대분류 아코디언 카드.
+ * 헤더(제목 + 한 줄 요약 + 항목 수)를 누르면 부드럽게 펼쳐지고, 검색어에 걸리는 그룹만 보인다.
+ */
+@Composable
+private fun SettingsGroupCard(group: SettingsGroup, visible: Boolean, open: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+    if (!visible) return
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
+                .border(0.6.dp, NexusColors.Hairline.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
+                .clickable { onToggle() }.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(group.title, color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
+                Text(group.summary, color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(if (open) "접기 ▴" else "${group.count}개 항목 ▾", color = if (open) NexusColors.Mist else NexusColors.Dim, fontSize = 11.5.sp)
+        }
+        AnimatedVisibility(visible = open, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(160))) {
+            Column(Modifier.fillMaxWidth().padding(top = 2.dp)) { content() }
+        }
     }
 }

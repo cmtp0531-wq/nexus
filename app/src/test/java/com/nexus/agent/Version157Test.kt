@@ -356,7 +356,7 @@ class Version157Test {
         assertFalse(e.contains("markRefinedPrompt("))
         // 전송은 항상 원문 그대로 startInternal 로 들어간다
         assertTrue(e.contains("private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true"))
-        assertTrue(e.contains("startInternal(goal, attachments, echoUser, replyToId, replyToSender, replyToText)"))
+        assertTrue(e.contains("startInternal(goal, attachments, echoUser, replyToId, replyToSender, replyToText, voiceInput)"))
 
         // rewritePromptNow: 오프라인·빈 입력·실패면 원문 그대로, 기존 다듬기 로직 재사용
         assertTrue(e.contains("suspend fun rewritePromptNow(input: String): String"))
@@ -394,8 +394,8 @@ class Version157Test {
     @Test fun versionIs157() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=80"))
-        assertTrue(props.contains("versionName=1.0.80"))
+        assertTrue(props.contains("versionCode=81"))
+        assertTrue(props.contains("versionName=1.0.81"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.57"))
         assertTrue(readme.contains("Version157Test.kt"))

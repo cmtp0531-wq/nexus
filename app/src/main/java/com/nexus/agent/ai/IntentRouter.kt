@@ -20,6 +20,8 @@ enum class AiRoute(val label: String) {
     SEARCH("웹 검색"),
     OPEN("앱·화면 열기"),
     SCHEDULE("예약·일정"),
+    /** 1.0.81 — 실제 파일(.pdf/.docx/.txt/.html) 생성·변환 ("11장 pdf 만들어" 등) — 절대 웹 검색으로 보내지 않는다 */
+    FILE("파일 생성"),
 }
 
 object IntentRouter {
@@ -86,7 +88,7 @@ object IntentRouter {
         "You are the intent router of NOX, an Android tablet AI assistant.\n" +
             "Read the user's current message together with the previous conversation turns (context only).\n" +
             "Decide what the user actually wants DONE right now and reply with exactly ONE word:\n" +
-            "CHAT, DEVICE, REMOTE, CODING, SEARCH, OPEN, or SCHEDULE.\n" +
+            "CHAT, DEVICE, REMOTE, CODING, SEARCH, OPEN, SCHEDULE, or FILE.\n" +
             "\n" +
             "Definitions:\n" +
             "- CHAT: talk, answer a question, explain, translate, simple advice or small talk. Never code or web-search.\n" +
@@ -96,8 +98,11 @@ object IntentRouter {
             "- SEARCH: needs fresh information from the web (news, weather, prices, latest facts).\n" +
             "- CODING: the user clearly asks to BUILD or FIX code (an app, game, website, script) right now.\n" +
             "- SCHEDULE: recurring schedule, reminder, or appointment.\n" +
+            "- FILE: the user asks to CREATE or CONVERT an actual file (.pdf, .docx, .txt, .html) right now — e.g. \"11장 pdf 만들어\", \"이거 pdf로 만들어\", \"워드 파일로 뽑아줘\", \"make a 11-page PDF\". This is NEVER SEARCH even when the word PDF appears; questions about HOW to make a PDF (\"pdf 만드는 법\") are CHAT or SEARCH, not FILE.\n" +
             "\n" +
             "Important rules:\n" +
+            "- A request to make or convert a PDF/Word file must be routed to FILE, never to SEARCH.\n" +
+            "- A request about the CURRENT screen or open document — e.g. \"67페이지로 이동\", \"30쪽으로 가\", \"지금 파일 열려있는데\", \"이 화면 봐봐\" — is DEVICE (read/operate this tablet's current screen), NEVER SEARCH.\n" +
             "- Complaints, corrections, questions and refusals such as \"왜 ~ 여는데\", \"~하라고 했잖아\", \"하지 마\", \"아니 ~\" describe a WRONG action the assistant just took. Route to what the user actually wanted (often REMOTE or DEVICE), never to the wrong pipeline.\n" +
             "- A noun like \"웹페이지\", \"앱\", \"사이트\", \"게임\" alone is NEVER CODING. Only choose CODING when the user clearly asks to create or fix code.\n" +
             "- Choose CHAT when the message is just a question, complaint, or conversation with no action to perform.\n" +
@@ -122,8 +127,11 @@ object IntentRouter {
         if (words.isEmpty()) return null
         // 구체적인 경로부터 확인 (CHAT 은 마지막)
         if ("REMOTE" in words || "원격" in words || "원격조작" in words) return AiRoute.REMOTE
+        if ("FILE" in words || "PDF" in words || "DOCX" in words || "파일" in words || "파일생성" in words) return AiRoute.FILE
         if ("SCHEDULE" in words || "예약" in words || "일정" in words) return AiRoute.SCHEDULE
         if ("CODING" in words || "CODE" in words || "코딩" in words || "코드" in words) return AiRoute.CODING
+        // 1.0.81 — 현재 화면·문서 맥락(화면/SCREEN/현재/문서)은 검색보다 기기 조작 우선
+        if ("SCREEN" in words || "화면" in words || "현재" in words || "문서" in words) return AiRoute.DEVICE
         if ("SEARCH" in words || "검색" in words || "웹검색" in words) return AiRoute.SEARCH
         if ("OPEN" in words || "열기" in words) return AiRoute.OPEN
         if ("DEVICE" in words || "디바이스" in words || "기기" in words || "기기조작" in words) return AiRoute.DEVICE
@@ -138,6 +146,10 @@ object IntentRouter {
      */
     fun fallbackRoute(goal: String): AiRoute {
         val t = goal.lowercase().trim()
+        // 1.0.81 — 파일 생성·변환 요청은 라우터가 답하지 못해도 웹 검색·글쓰기로 새지 않고 파일 생성 경로로 보낸다
+        if (FileExportIntent.isFileExportRequest(goal)) return AiRoute.FILE
+        // 1.0.81 — 현재 화면/문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐")은 기기 조작으로 보낸다
+        if (IntentGate.isScreenContextRequest(goal)) return AiRoute.DEVICE
         val unlock = t.contains("잠금해제") || t.contains("잠금 해제") || t.contains("unlock") || t.contains("화면 열어") || t.contains("화면열어")
         if (unlock) {
             val device = listOf("휴대폰", "핸드폰", "스마트폰", "폰", "태블릿", "tablet").any { t.contains(it) }
@@ -160,6 +172,7 @@ object IntentRouter {
             AiRoute.SEARCH -> "최신 정보를 웹에서 찾아야 하는 말"
             AiRoute.OPEN -> "특정 앱이나 화면을 열어 달라는 말"
             AiRoute.SCHEDULE -> "예약·일정을 등록해 달라는 말"
+            AiRoute.FILE -> "PDF·문서 같은 실제 파일을 만들어 달라는 말"
         }
         return "사용자 말(\"$g\")과 직전 대화를 함께 읽고 판단: $what → ${route.label} 경로 선택"
     }
