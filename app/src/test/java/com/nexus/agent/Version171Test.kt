@@ -140,7 +140,7 @@ class Version171Test {
         // 인식기 실패는 별도 표시(unavailable) — 무음·못 알아들음(NO_MATCH/SPEECH_TIMEOUT)은 폴백 대상이 아니다
         assertTrue(svc.contains("var unavailable = false"))
         assertTrue(svc.contains("if (!silence) unavailable = true"))
-        assertTrue(svc.contains("unavailable = true\n                finish(null)"))
+        assertTrue(svc.contains("unavailable = true\n                    finish(null)"))
 
         // 호출어 OFF 경로 + 내 목소리 프로필 없음: dB 초과만으로 깨우지 않고 호출어 텍스트 확인을 거친다
         val offIdx = svc.indexOf("WakeGate.speakerMatches(similarity, hasProfile = profile != null) && profile != null")
@@ -448,9 +448,9 @@ class Version171Test {
     @Test
     fun version71AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=81"))
-        assertTrue(props.contains("versionName=1.0.81"))
-        assertEquals(81, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=82"))
+        assertTrue(props.contains("versionName=1.0.82"))
+        assertEquals(82, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.71"))
         assertTrue(readme.contains("Version171Test.kt"))

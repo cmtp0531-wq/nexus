@@ -240,6 +240,25 @@ object VoiceProfileCalc {
     }
 
     /**
+     * 1.0.82 — 유성음(피치 있는 발화) 프레임 수. 배경 음악·소음 속에서 음정 없는 반주·타악기·스치는 잡음을 걸러낸다.
+     *  - 프레임 RMS ≥ [MIN_RMS] 이고 estimatePitch 가 0 이 아닌(70~400Hz 주기) 프레임만 센다.
+     */
+    fun voicedFrameCount(samples: ShortArray, sampleRate: Int = SAMPLE_RATE): Int {
+        val frameLen = (sampleRate * FRAME_MS / 1000).coerceAtLeast(64)
+        val hop = frameLen / 2
+        var voiced = 0
+        var i = 0
+        while (i + frameLen <= samples.size) {
+            val frame = DoubleArray(frameLen) { samples[i + it].toDouble() }
+            var sumSq = 0.0
+            for (v in frame) sumSq += v * v
+            if (sqrt(sumSq / frameLen) >= MIN_RMS && estimatePitch(frame, sampleRate) > 0f) voiced++
+            i += hop
+        }
+        return voiced
+    }
+
+    /**
      * 1.0.67 — 호출어 발화 구간에서 음향 시그니처(시간축 8구간 × 12밴드)를 뽑는다.
      *  - 유효 발화 구간의 시작부터 최대 [WAKE_TEMPLATE_MAX_MS] 까지를 8등분하고 각 구간의 정규화 밴드 분포를 기록.
      *  - 발화 프레임이 [MIN_WAKE_TEMPLATE_FRAMES] 미만이면 null.

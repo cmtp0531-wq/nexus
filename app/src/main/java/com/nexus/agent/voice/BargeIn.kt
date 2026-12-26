@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
@@ -76,13 +78,19 @@ object BargeInGate {
      *  - [loudStreak] 가 필요 프레임 수 이상이어야 한다.
      *  - 내 목소리 프로필이 있으면 화자 유사도가 기준 이상이어야 한다.
      */
+    /**
+     * 1.0.82 — 배경 음악 재생 중에는 내 목소리 프로필이 없으면 음악 소리만으로 말을 끊지 않는다.
+     *  - 재생 중 + 프로필 없음: 어디까지가 음악이고 어디부터 사용자 목소리인지 구분할 수 없어 절대 끊지 않는다.
+     */
     fun shouldInterrupt(
         loudStreak: Int,
         db: Double,
         thresholdDb: Double,
         hasProfile: Boolean,
         speakerSimilarity: Float?,
+        mediaActive: Boolean = false,
     ): Boolean {
+        if (mediaActive && !hasProfile) return false
         if (db < thresholdDb) return false
         if (loudStreak < requiredFrames(hasProfile)) return false
         return speakerAllows(speakerSimilarity, hasProfile)
@@ -127,6 +135,8 @@ class BargeInMonitor(
             }
             val aec = runCatching { AcousticEchoCanceler.create(rec.audioSessionId)?.also { it.enabled = true } }.getOrNull()
             val ns = runCatching { NoiseSuppressor.create(rec.audioSessionId)?.also { it.enabled = true } }.getOrNull()
+            // 1.0.82 — 배경 음악·에코가 남아 있는 동안에도 사용자 목소리를 인식하도록 자동 게인까지 붙인다
+            val agc = runCatching { AutomaticGainControl.create(rec.audioSessionId)?.also { it.enabled = true } }.getOrNull()
             val ring = RingBuffer(WakeGate.ringSamples())
             val frame = ShortArray(frameLen)
             var noiseFloor: Double? = null
@@ -145,6 +155,7 @@ class BargeInMonitor(
                     ring.write(frame, 0, n)
                     val db = WakeGate.dbOf(frame, 0, n)
                     val th = BargeInGate.thresholdDb(noiseFloor)
+                    val mediaActive = runCatching { context.getSystemService(AudioManager::class.java)?.isMusicActive == true }.getOrDefault(false)
                     if (db < th) {
                         streak = 0
                         noiseFloor = BargeInGate.updateNoiseFloor(noiseFloor, db)
@@ -157,7 +168,7 @@ class BargeInMonitor(
                         val sample = VoiceProfileCalc.extract(win, sr)
                         if (sample.frames > 0) sim = VoiceProfileCalc.similarity(sample, profile)
                     }
-                    if (BargeInGate.shouldInterrupt(streak, db, th, hasProfile = profile != null, speakerSimilarity = sim)) {
+                    if (BargeInGate.shouldInterrupt(streak, db, th, hasProfile = profile != null, speakerSimilarity = sim, mediaActive = mediaActive)) {
                         running = false
                         withContext(Dispatchers.Main) { runCatching { onBargeIn() } }
                         break
@@ -166,6 +177,7 @@ class BargeInMonitor(
             } finally {
                 runCatching { aec?.release() }
                 runCatching { ns?.release() }
+                runCatching { agc?.release() }
                 runCatching { rec.stop() }
                 runCatching { rec.release() }
                 running = false

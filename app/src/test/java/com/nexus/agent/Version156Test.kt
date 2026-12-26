@@ -150,7 +150,7 @@ class Version156Test {
         assertTrue(svc.contains("WakeWordMatcher.stripWakeWord(text, word)"))
         assertTrue(svc.contains("WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS"))
         assertTrue(svc.contains("mainHandler.postDelayed(timeout, WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS)"))
-        assertTrue(svc.contains("recognizer.destroy()"))
+        assertTrue(svc.contains("current.destroy()"))
         assertTrue(svc.contains("override fun onError(error: Int)"))
         assertTrue(svc.contains("cont.invokeOnCancellation"))
         // 호출어가 아니면 깨우지 않고 조용히 복귀
@@ -183,7 +183,7 @@ class Version156Test {
         assertTrue(svc.contains("PowerManager.PARTIAL_WAKE_LOCK"))
         assertTrue(svc.contains("acquirePartialWakeLock()"))
         assertTrue(svc.contains("releasePartialWakeLock()"))
-        assertTrue(svc.contains("lock.acquire()"))
+        assertTrue(svc.contains("lock.acquire(AlwaysOnKeep.WAKE_LOCK_TIMEOUT_MS)"))
         assertTrue(svc.contains("it.release()"))
         // 화면 꺼짐/잠금이면 잠깐 화면을 밝힌다
         assertTrue(svc.contains("PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP"))
@@ -252,7 +252,7 @@ class Version156Test {
         assertTrue(svc.contains("return START_STICKY"))
         assertTrue(svc.contains("override fun onTaskRemoved(rootIntent: Intent?)"))
         assertTrue(svc.contains("startService(Intent(this, AlwaysOnVoiceService::class.java))"))
-        assertTrue(svc.contains("settings.alwaysOnVoice && micGranted(this)"))
+        assertTrue(svc.contains("AlwaysOnKeep.shouldKeepAfterTaskRemoved(settings.alwaysOnVoice, settings.floatingCallButton, micGranted(this))"))
     }
 
     // ─────────── ⑥-3 보안: 평문 차단 · E2E 암호화 · 크래시 로그 마스킹 ───────────
@@ -422,8 +422,8 @@ class Version156Test {
     @Test fun versionIs156() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=81"))
-        assertTrue(props.contains("versionName=1.0.81"))
+        assertTrue(props.contains("versionCode=82"))
+        assertTrue(props.contains("versionName=1.0.82"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.56"))
         assertTrue(readme.contains("Version156Test.kt"))

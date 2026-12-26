@@ -880,7 +880,18 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             if (enrolling) LinearProgressIndicator(progress = { enrollProgress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
             if (enrollErr.isNotBlank()) Text(enrollErr, color = NexusColors.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(8.dp))
-            ToggleRow("상시 마이크 대기 사용", "끄면 마이크 감시를 멈춰요 (플로팅 호출 버튼을 켜면 버튼만 유지)", alwaysOnDraft) { alwaysOnDraft = it }
+            // 1.0.82 — "마이크 상시말고 영원히 켜": 화면 꺼짐·절전·백그라운드·최근 앱 스와이프·재부팅에서도 영구 유지
+            ToggleRow(
+                "상시 마이크 대기 사용",
+                "기본 켜짐 — 화면 꺼짐·절전·백그라운드·최근 앱 목록에서 닫기(스와이프)·재부팅 뒤에도 마이크를 영구 유지해요. 끄면 마이크 감시를 멈춰요 (플로팅 호출 버튼을 켜면 버튼만 유지)",
+                alwaysOnDraft,
+            ) { alwaysOnDraft = it }
+            Text(
+                "마이크 영구 유지: " + if (batteryIgnored) "켜짐 — 배터리 최적화 예외가 설정돼 화면이 꺼져도 계속 들어요"
+                else "아래 [배터리 최적화 끄기]로 예외를 설정하면 잠자기·절전 중에도 더 확실하게 유지돼요",
+                fontSize = 12.sp, color = if (batteryIgnored) NexusColors.Green else NexusColors.Amber,
+                modifier = Modifier.padding(top = 4.dp),
+            )
             // 1.0.56 — 호출어("헤이 녹스" · "녹스야" · "녹스")로 깨우기
             ToggleRow("호출어로 깨우기", "끄면 예전처럼 내 목소리로 큰 소리가 나면 바로 깨워요", wakeWordEnabledDraft) { wakeWordEnabledDraft = it }
             // 1.0.71 — 자동 dB 감도: 주변 소음 + 8dB (38~62dB)

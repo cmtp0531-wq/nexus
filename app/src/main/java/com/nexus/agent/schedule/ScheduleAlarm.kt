@@ -15,6 +15,7 @@ import com.nexus.agent.data.PluginRegistry
 import com.nexus.agent.data.Schedule
 import com.nexus.agent.data.ScheduleMath
 import com.nexus.agent.data.ScheduleStore
+import com.nexus.agent.voice.AlwaysOnVoiceService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
@@ -151,5 +152,7 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val app = context.applicationContext as? NexusApp ?: return
         runCatching { ScheduleAlarm.rescheduleAll(context, app.schedules) }
+        // 1.0.82 — 재부팅·업데이트 뒤에도 상시 마이크 서비스를 자동 복구한다 (화면 없이도 영구 유지)
+        runCatching { AlwaysOnVoiceService.restoreFromBackground(context) }
     }
 }

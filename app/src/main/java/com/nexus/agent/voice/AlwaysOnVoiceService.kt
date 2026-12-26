@@ -15,6 +15,10 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -156,7 +160,7 @@ object WakeGate {
     fun effectiveThresholdDb(
         noiseFloorDb: Double?, fixedDb: Int, auto: Boolean, mediaActive: Boolean, hasProfile: Boolean,
         calibrationOffsetDb: Float = 0f,
-    ): Int = applyCalibration(applyMediaMargin(effectiveThresholdDb(noiseFloorDb, fixedDb, auto), mediaActive, hasProfile), calibrationOffsetDb)
+    ): Int = applyCalibration(mediaThresholdDb(effectiveThresholdDb(noiseFloorDb, fixedDb, auto), mediaActive, hasProfile), calibrationOffsetDb)
 
     /** 조용한 샘플로 주변 소음(EMA)을 갱신한다 */
     fun updateNoiseFloor(current: Double?, db: Double, alpha: Double = NOISE_FLOOR_ALPHA): Double =
@@ -195,6 +199,55 @@ object WakeGate {
     /** 1.0.79 — 실제 문턱 dB (미디어 재생 중 · 프로필 없음이면 +10dB 가산) */
     fun effectiveThresholdDb(noiseFloorDb: Double?, fixedDb: Int, auto: Boolean, mediaActive: Boolean, hasProfile: Boolean): Int =
         applyMediaMargin(effectiveThresholdDb(noiseFloorDb, fixedDb, auto), mediaActive, hasProfile)
+
+    // ─────────── 1.0.82 — 배경 음악·소음 속 목소리 보호 (isMusicActive + 화자 프로필) ───────────
+    /**
+     * 1.0.82 — 배경 음악 재생 중 내 목소리 프로필이 있을 때 문턱에서 빼 주는 여유(dB).
+     * 음악에 덮여 평소보다 4dB쯤 작게 들리는 목소리 피크도 분석 대상에 넣는다(하한 [MIN_WAKE_DB]).
+     */
+    const val MEDIA_PROFILE_DB_RELIEF = 4.0
+    /** 1.0.82 — 배경 음악 중 화자 매칭 완화 마진: 통과 기준 0.55 → 0.51 */
+    const val MEDIA_SPEAKER_MARGIN = 0.04f
+    /** 1.0.82 — 배경 음악 중 호출어 템플릿 매칭 완화 마진: 통과 기준 0.76 → 0.70 */
+    const val MEDIA_TEMPLATE_MARGIN = 0.06f
+    /** 1.0.82 — 배경 음악 중에는 유성음(피치 있는 발화) 프레임을 5개 이상 요구해 음악·타악기 오작동을 막는다 */
+    const val MEDIA_VOICED_MIN_FRAMES = 5
+
+    /** 1.0.82 — 배경 음악 재생 중 화자·호출어 템플릿·유성음 판정 기준 */
+    data class MediaMatchPolicy(val speakerThreshold: Float, val templateThreshold: Float, val minVoicedFrames: Int)
+
+    /** 1.0.82 — 배경 음악 재생 중 완화된 매칭 기준(템플릿 −0.06 · 화자 −0.04 · 유성음 5프레임), 평소엔 기존 기준 그대로 */
+    fun mediaMatchPolicy(mediaActive: Boolean): MediaMatchPolicy =
+        if (mediaActive) MediaMatchPolicy(
+            speakerThreshold = FAST_SPEAKER_THRESHOLD - MEDIA_SPEAKER_MARGIN,
+            templateThreshold = TEMPLATE_MATCH_THRESHOLD - MEDIA_TEMPLATE_MARGIN,
+            minVoicedFrames = MEDIA_VOICED_MIN_FRAMES,
+        ) else MediaMatchPolicy(FAST_SPEAKER_THRESHOLD, TEMPLATE_MATCH_THRESHOLD, FAST_WAKE_MIN_FRAMES)
+
+    /**
+     * 1.0.82 — 배경 음악 재생 중 문턱.
+     *  - 프로필이 있으면 문턱을 [MEDIA_PROFILE_DB_RELIEF] dB 낮춰(하한 [MIN_WAKE_DB]) 음악에 덮인 목소리 피크도 분석한다.
+     *    오작동은 유성음 5프레임 + 완화된 화자·템플릿 마진([mediaMatchPolicy])으로 막는다.
+     *  - 프로필이 없으면 기존 1.0.79 그대로 [applyMediaMargin] (+10dB) — 음악 소리 자체에 반응하지 않는다.
+     */
+    fun mediaThresholdDb(thresholdDb: Int, mediaActive: Boolean, hasProfile: Boolean): Int =
+        when {
+            !mediaActive -> thresholdDb
+            hasProfile -> (thresholdDb - MEDIA_PROFILE_DB_RELIEF.toInt()).coerceAtLeast(MIN_WAKE_DB.toInt())
+            else -> applyMediaMargin(thresholdDb, mediaActive, hasProfile)
+        }
+
+    /**
+     * 1.0.82 — 배경 음악 재생 중 유효 유성음 프레임 수 = 발화 프레임과 피치 있는 유성음 프레임 중 작은 값.
+     * 음악 반주·타악기처럼 음정 없는 소리만으로는 호출어 템플릿 판정에 이르지 못하게 한다.
+     */
+    fun mediaVoicedFrames(speechFrames: Int, voicedFrames: Int): Int = minOf(speechFrames, voicedFrames)
+
+    /**
+     * 1.0.82 — 배경 음악 재생 중에도 주변 소음(음악 크기) 바닥을 학습해 문턱을 음악에 맞춘다.
+     * 노래가 60dB로 깔려도 noiseFloor 가 그 높이까지 올라가야 목소리 피크(70dB+)만 분석 대상이 된다.
+     */
+    fun learnMediaNoiseFloor(noiseFloorDb: Double?, db: Double): Double = updateNoiseFloor(noiseFloorDb, db)
 
     /** 1.0.56 — 상시 대기 알림 문구 (호출어 설정 반영) */
     fun notificationText(thresholdDb: Int, wakeWordEnabled: Boolean, wakeWord: String): String {
@@ -287,8 +340,9 @@ object WakeGate {
         validFrames: Int = FAST_WAKE_MIN_FRAMES,
         speakerThreshold: Float = FAST_SPEAKER_THRESHOLD,
         templateThreshold: Float = TEMPLATE_MATCH_THRESHOLD,
+        minFrames: Int = FAST_WAKE_MIN_FRAMES,
     ): Boolean =
-        hasProfile && validFrames >= FAST_WAKE_MIN_FRAMES &&
+        hasProfile && validFrames >= minFrames &&
             speakerSimilarity != null && speakerSimilarity >= speakerThreshold &&
             templateSimilarity != null && templateSimilarity >= templateThreshold
 
@@ -311,6 +365,82 @@ object WakeGate {
         templateSimilarity < TEMPLATE_MATCH_THRESHOLD -> "호출어 유사도 부족 (${(templateSimilarity * 100).toInt()}%) / 기준 ${(TEMPLATE_MATCH_THRESHOLD * 100).toInt()}%"
         else -> "호출어 템플릿 일치"
     }
+}
+
+/**
+ * 1.0.82 — 배경 음악·주변 소음·스피커 에코 억제를 위한 AudioRecord 소스·하드웨어 이펙트 선택 (순수 로직 · 단위 테스트 대상).
+ *
+ *  - 기기에서 가능한 NoiseSuppressor(노이즈 억제) · AcousticEchoCanceler(에코 제거) · AutomaticGainControl(자동 게인)을
+ *    AudioRecord 세션에 붙여 배경 음악·주변 소음·기기 스피커 소리를 깎는다.
+ *  - 에코 제거·노이즈 억제가 가능한 기기는 통화용 음성처리가 붙는 VOICE_COMMUNICATION 을 먼저 열고, 아니면
+ *    VOICE_RECOGNITION 을 먼저 연다. 통화 소스에서 이펙트가 하나도 안 붙으면 음성인식 소스로 다시 시도한다.
+ */
+object VoiceAudioPolicy {
+    const val EFFECT_NOISE_SUPPRESSOR = "NoiseSuppressor"
+    const val EFFECT_ECHO_CANCELER = "AcousticEchoCanceler"
+    const val EFFECT_AUTO_GAIN = "AutomaticGainControl"
+
+    /** 열어 볼 AudioRecord 소스 종류 */
+    enum class Source { VOICE_COMMUNICATION, VOICE_RECOGNITION }
+
+    /** 기기에서 가능한 이펙트를 켤 순서: 노이즈 억제 → 에코 제거 → 자동 게인 */
+    fun effectsToEnable(nsAvailable: Boolean, aecAvailable: Boolean, agcAvailable: Boolean): List<String> = buildList {
+        if (nsAvailable) add(EFFECT_NOISE_SUPPRESSOR)
+        if (aecAvailable) add(EFFECT_ECHO_CANCELER)
+        if (agcAvailable) add(EFFECT_AUTO_GAIN)
+    }
+
+    /** 소스 우선순위: AEC+NS 모두 가능하면 VOICE_COMMUNICATION 우선, 아니면 VOICE_RECOGNITION 우선 (실패 시 두 번째로 폴백) */
+    fun sourceOrder(aecAvailable: Boolean, nsAvailable: Boolean): List<Source> =
+        if (aecAvailable && nsAvailable) listOf(Source.VOICE_COMMUNICATION, Source.VOICE_RECOGNITION)
+        else listOf(Source.VOICE_RECOGNITION, Source.VOICE_COMMUNICATION)
+
+    /** 세션에 실제로 켜진 이펙트가 하나라도 있으면 음성처리가 붙은 것으로 본다 */
+    fun voiceProcessingAttached(attached: List<String>): Boolean = attached.isNotEmpty()
+
+    /** 진단용 요약 */
+    fun describe(attached: List<String>): String = if (attached.isEmpty()) "이펙트 없음" else attached.joinToString("+")
+}
+
+/**
+ * 1.0.82 — "마이크 상시말고 영원히 켜": 화면 꺼짐·절전·백그라운드·최근 앱 스와이프(onTaskRemoved)·재부팅에서도
+ * 상시 마이크 서비스를 끊김 없이 유지하기 위한 순수 판정 로직 (단위 테스트 대상).
+ */
+object AlwaysOnKeep {
+    /** 부분 wake lock 1회 타임아웃(30분) — 루프가 15분마다 갱신해 OS 배터리 보호와 공존하며 영구 유지 */
+    const val WAKE_LOCK_TIMEOUT_MS = 30 * 60_000L
+    const val WAKE_LOCK_REFRESH_MS = 15 * 60_000L
+    /** 서비스 감시(watchdog) 주기와 대기 루프 정지 판정 시간 */
+    const val WATCHDOG_INTERVAL_MS = 15_000L
+    const val WATCHDOG_STALL_MS = 20_000L
+
+    /** 최근 앱 스와이프(onTaskRemoved) 뒤에도 서비스를 유지해야 하는지 (상시 마이크+권한 또는 플로팅 버튼) */
+    fun shouldKeepAfterTaskRemoved(alwaysOnVoice: Boolean, floatingCallButton: Boolean, micGranted: Boolean): Boolean =
+        (alwaysOnVoice && micGranted) || floatingCallButton
+
+    /** 부팅·업데이트(BootReceiver) 뒤 서비스를 자동 복구해야 하는지 */
+    fun shouldRestoreOnBoot(alwaysOnVoice: Boolean, floatingCallButton: Boolean, micGranted: Boolean): Boolean =
+        (alwaysOnVoice && micGranted) || floatingCallButton
+
+    /** 부분 wake lock 갱신이 필요한지 (미획득 또는 갱신 주기 경과) */
+    fun wakeLockNeedsRenewal(held: Boolean, sinceAcquireMs: Long, refreshMs: Long = WAKE_LOCK_REFRESH_MS): Boolean =
+        !held || sinceAcquireMs >= refreshMs
+
+    /**
+     * 대기 루프가 AudioRecord 를 놓아야(마이크를 SpeechRecognizer 에게 양보해야) 하는지.
+     *  - SpeechRecognizer 가 듣는 중(MainActivity.listeningActive · 앱 통화 voiceCallActive) 또는 서비스 연속 통화 중(callActive) 일 때만.
+     *  - AI 가 말하는 중·에이전트 작업 중·평소 대기에서는 녹음기를 그대로 유지한다(마이크 꺼짐 깜빡임 없음).
+     */
+    fun shouldYieldMicrophone(listeningActive: Boolean, voiceCallActive: Boolean, callActive: Boolean): Boolean =
+        listeningActive || voiceCallActive || callActive
+
+    /** 대기 루프가 [stallMs] 이상 폴링을 못 했으면 멈춘 것으로 본다 */
+    fun loopStalled(loopActive: Boolean, sinceLastTickMs: Long, stallMs: Long = WATCHDOG_STALL_MS): Boolean =
+        loopActive && sinceLastTickMs >= stallMs
+
+    /** 워치독이 루프를 다시 켜야 하는지 (꺼졌거나 멈췄거나) */
+    fun shouldRestartLoop(loopActive: Boolean, sinceLastTickMs: Long): Boolean =
+        !loopActive || loopStalled(loopActive, sinceLastTickMs)
 }
 
 /**
@@ -337,6 +467,14 @@ class AlwaysOnVoiceService : Service() {
     @Volatile private var recorder: AudioRecord? = null
     /** 1.0.56 — 화면이 꺼져도 호출어 감시 루프가 멈추지 않게 하는 부분 wake lock */
     private var partialWakeLock: PowerManager.WakeLock? = null
+    /** 1.0.82 — 최근 부분 wake lock 획득 시각 (15분마다 갱신해 영구 유지) */
+    private var lastWakeLockAt: Long = 0L
+    /** 1.0.82 — 대기 루프가 마지막으로 폴링한 시각 (워치독이 멈춤을 판정) */
+    @Volatile private var lastLoopTickAt: Long = 0L
+    /** 1.0.82 — 배경 음악·소음·에코 억제 하드웨어 이펙트 (releaseRecorder 에서 함께 해제) */
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+    private var autoGainControl: AutomaticGainControl? = null
 
     // ─────────── 1.0.71 — 화면 밖·잠금화면 플로팅 연속 음성통화 ───────────
     /** 진행 중인 연속 음성통화 코루틴 (마이크는 SpeechRecognizer 가 쓰고 runLoop 는 쉰다) */
@@ -385,21 +523,35 @@ class AlwaysOnVoiceService : Service() {
         if (settings.alwaysOnVoice) acquirePartialWakeLock()
         // 1.0.72 — 상시 마이크 루프는 예외가 나도 스스로 다시 이어 달린다 (통화·오류 뒤에도 계속 켜 둔다)
         startWakeLoop()
+        // 1.0.82 — 영구 유지 워치독: 루프가 꺼지거나 20초 넘게 멈추면 즉시 다시 켜고 wake lock 도 갱신한다
+        restartWatchdog()
         // 1.0.56 — 앱을 꺼도(최근 앱 목록에서 스와이프) 상시 대기가 살아 있게 START_STICKY
         return START_STICKY
     }
 
-    /** 1.0.56 — 앱을 최근 앱 목록에서 꺼내도 상시 대기 설정이 켜져 있고 마이크 권한이 있으면 서비스를 유지·재연결한다 */
+    /**
+     * 1.0.52 — 외부 stopService() 없이 스스로만 내려가고, 1.0.56 부터 최근 앱 목록에서 스와이프해도 유지를 시도한다.
+     * 1.0.82 — 최근 앱 스와이프(onTaskRemoved)에서도 상시 마이크 서비스·감시 루프·부분 wake lock·워치독을 즉시 복구한다.
+     */
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         val keep = runCatching {
             val settings = (application as NexusApp).settings
-            val keepAlways = settings.alwaysOnVoice && micGranted(this)
-            keepAlways || settings.floatingCallButton
+            AlwaysOnKeep.shouldKeepAfterTaskRemoved(settings.alwaysOnVoice, settings.floatingCallButton, micGranted(this))
         }.getOrDefault(false)
         if (keep) {
+            // 1.0.82 — 앱 화면이 최근 목록에서 사라져도 절대 멈추지 않게: wake lock 재획득 + 서비스 재시작 요청 + 루프·워치독 복구
+            runCatching { (application as NexusApp).settings }.getOrNull()?.let { if (it.alwaysOnVoice) acquirePartialWakeLock() }
             mainHandler.post {
-                runCatching { startService(Intent(this, AlwaysOnVoiceService::class.java)) }
+                val started = runCatching { startService(Intent(this, AlwaysOnVoiceService::class.java)) }.isSuccess
+                if (!started) {
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(Intent(this, AlwaysOnVoiceService::class.java))
+                        else startService(Intent(this, AlwaysOnVoiceService::class.java))
+                    }
+                }
+                startWakeLoop()
+                restartWatchdog()
             }
         }
     }
@@ -412,6 +564,7 @@ class AlwaysOnVoiceService : Service() {
         callJob = null
         loopJob?.cancel()
         loopJob = null
+        mainHandler.removeCallbacks(watchdog)
         releasePartialWakeLock()
         mainHandler.post {
             runCatching { (application as NexusApp).speaker.stop() }
@@ -424,15 +577,21 @@ class AlwaysOnVoiceService : Service() {
         stopSelfResult(lastStartId)
     }
 
-    /** 1.0.56 — 화면 꺼짐 상태에서도 200ms 절전 감시·음성인식이 잠들지 않게 한다 */
+    /**
+     * 1.0.56 — 화면 꺼짐 상태에서도 200ms 절전 감시·음성인식이 잠들지 않게 한다.
+     * 1.0.82 — 30분 타임아웃으로 잡고 루프가 15분마다 갱신한다 (OS 배터리 보호와 공존하며 영구 유지).
+     */
     private fun acquirePartialWakeLock() {
-        if (partialWakeLock?.isHeld == true) return
+        val now = SystemClock.elapsedRealtime()
+        if (!AlwaysOnKeep.wakeLockNeedsRenewal(partialWakeLock?.isHeld == true, now - lastWakeLockAt)) return
         runCatching {
+            partialWakeLock?.let { if (it.isHeld) it.release() }
             val pm = getSystemService(PowerManager::class.java)
             val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NOX:alwaysOnVoice")
             lock.setReferenceCounted(false)
-            lock.acquire()
+            lock.acquire(AlwaysOnKeep.WAKE_LOCK_TIMEOUT_MS)
             partialWakeLock = lock
+            lastWakeLockAt = now
         }
     }
 
@@ -449,6 +608,7 @@ class AlwaysOnVoiceService : Service() {
     private fun startWakeLoop() {
         if (loopJob?.isActive == true) return
         loopJob = scope.launch {
+            lastLoopTickAt = SystemClock.elapsedRealtime()
             while (currentCoroutineContext().isActive) {
                 try {
                     runLoop()
@@ -465,6 +625,37 @@ class AlwaysOnVoiceService : Service() {
                 delay(WAKE_LOOP_RESTART_DELAY_MS)
             }
         }
+    }
+
+    /**
+     * 1.0.82 — 영구 유지 워치독. 15초마다 깨어나 ① 상시 마이크면 부분 wake lock 을 갱신하고
+     *          ② 대기 루프가 꺼졌거나 20초 넘게 폴링하지 못했으면 놓친 녹음기를 정리한 뒤 루프를 즉시 다시 켠다.
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            val s = runCatching { (application as NexusApp).settings }.getOrNull() ?: return
+            if (!ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton)) return
+            if (s.alwaysOnVoice && micGranted(this@AlwaysOnVoiceService)) {
+                acquirePartialWakeLock()
+                val loopActive = loopJob?.isActive == true
+                val sinceTick = SystemClock.elapsedRealtime() - lastLoopTickAt
+                if (AlwaysOnKeep.shouldRestartLoop(loopActive, sinceTick)) {
+                    runCatching { loopJob?.cancel() }
+                    loopJob = null
+                    releaseRecorder()
+                    startWakeLoop()
+                }
+            } else if (loopJob?.isActive != true) {
+                // 플로팅 호출 버튼만 켜 둔 모드(마이크 OFF)에서도 감시 루프가 꺼졌으면 다시 켜 둔다
+                startWakeLoop()
+            }
+            mainHandler.postDelayed(this, AlwaysOnKeep.WATCHDOG_INTERVAL_MS)
+        }
+    }
+
+    private fun restartWatchdog() {
+        mainHandler.removeCallbacks(watchdog)
+        mainHandler.postDelayed(watchdog, AlwaysOnKeep.WATCHDOG_INTERVAL_MS)
     }
 
     /** 1.0.56 — 잠금화면·화면 꺼짐 상태에서 호출어가 감지되면 잠깐(5초) 화면을 밝힌다 */
@@ -491,13 +682,28 @@ class AlwaysOnVoiceService : Service() {
         }
     }
 
-    /** 다른 기능(음성 인식·통화)이 마이크를 쓰는 동안에는 녹음기를 놓아 준다 */
+    /** 다른 기능(음성 인식·통화)이 마이크를 쓰는 동안에는 녹음기를 놓아 준다 (이펙트도 함께 해제) */
     @Synchronized
     private fun releaseRecorder() {
+        releaseVoiceEffects()
         val r = recorder ?: return
         recorder = null
         runCatching { r.stop() }
         runCatching { r.release() }
+    }
+
+    /** 1.0.82 — 세션에 붙인 NoiseSuppressor · AcousticEchoCanceler · AutomaticGainControl 을 끄고 해제한다 */
+    @Synchronized
+    private fun releaseVoiceEffects() {
+        runCatching { noiseSuppressor?.enabled = false }
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
+        runCatching { echoCanceler?.enabled = false }
+        runCatching { echoCanceler?.release() }
+        echoCanceler = null
+        runCatching { autoGainControl?.enabled = false }
+        runCatching { autoGainControl?.release() }
+        autoGainControl = null
     }
 
     /** 1.0.74 — 앱이 듣기를 시작할 때 감시 루프의 200ms 폴링을 기다리지 않고 상시 AudioRecord 를 즉시 놓는다 */
@@ -510,6 +716,7 @@ class AlwaysOnVoiceService : Service() {
         callActive = false
         callJob?.cancel()
         loopJob?.cancel()
+        mainHandler.removeCallbacks(watchdog)
         scope.cancel()
         releaseRecorder()
         releasePartialWakeLock()
@@ -539,6 +746,9 @@ class AlwaysOnVoiceService : Service() {
         //          시작된 뒤(listenForCommand)에만 연다.
         while (currentCoroutineContext().isActive) {
             val settings = app.settings
+            lastLoopTickAt = SystemClock.elapsedRealtime()
+            // 1.0.82 — 영구 유지: 30분 wake lock 이 만료되기 전(15분마다) 루프에서 갱신한다
+            if (settings.alwaysOnVoice && AlwaysOnKeep.wakeLockNeedsRenewal(partialWakeLock?.isHeld == true, lastLoopTickAt - lastWakeLockAt)) acquirePartialWakeLock()
             // 1.0.71 — 상시 마이크가 꺼져 있어도 플로팅 호출 버튼만 켜져 있으면 서비스는 유지한다
             if (!ContinuousVoiceFlow.shouldKeepService(settings.alwaysOnVoice, settings.floatingCallButton)) {
                 requestStopIfOff()
@@ -632,6 +842,8 @@ class AlwaysOnVoiceService : Service() {
                 //   · 프로필·템플릿이 있으면 1.8초 RingBuffer 에서 화자 유사도 + 호출어 템플릿(fastWakeAllowed)이
                 //     모두 충족될 때만 깨운다 (단순 dB 초과로 인식기 확인 창을 띄우지 않는다).
                 if (mediaActive && (profile == null || profile.wakeTemplates.isEmpty())) {
+                    // 1.0.82 — 깨우지 못한 배경 음악 소리도 주변 소음 바닥에 반영해 음악 크기에 맞춘 문턱을 유지한다
+                    noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)
                     WakeDiag.record(
                         WakeDiagnostics(
                             atMillis = System.currentTimeMillis(), db = db,
@@ -667,9 +879,20 @@ class AlwaysOnVoiceService : Service() {
                         postSamples = post
                         val window = ring.snapshotLast(minOf(pre + post, WakeGate.ringSamples()))
                         val sample = VoiceProfileCalc.extract(window, WakeGate.SAMPLE_RATE)
+                        // 1.0.82 — 배경 음악 속에서는 피치 있는 유성음(발화) 프레임만 세고, 템플릿 −0.06 · 화자 −0.04 완화 +
+                        //          유성음 5프레임 기준으로 판정해 음악에 덜인 목소리도 놓치지 않고 반주·타악기 오작동은 막는다
+                        val mediaPolicy = WakeGate.mediaMatchPolicy(mediaActive = true)
+                        val voicedFrames = VoiceProfileCalc.voicedFrameCount(window, WakeGate.SAMPLE_RATE)
+                        val mediaFrames = WakeGate.mediaVoicedFrames(sample.frames, voicedFrames)
                         lastSpeaker = if (sample.frames > 0) VoiceProfileCalc.similarity(sample, profile) else null
                         lastTemplate = VoiceProfileCalc.templateSimilarity(window, profile)
-                        if (WakeGate.fastWakeAllowed(lastSpeaker, lastTemplate, hasProfile = true, validFrames = sample.frames)) templateOk = true
+                        if (WakeGate.fastWakeAllowed(
+                                lastSpeaker, lastTemplate, hasProfile = true, validFrames = mediaFrames,
+                                speakerThreshold = mediaPolicy.speakerThreshold,
+                                templateThreshold = mediaPolicy.templateThreshold,
+                                minFrames = mediaPolicy.minVoicedFrames,
+                            )
+                        ) templateOk = true
                     } else {
                         // 1.0.71/1.0.78 — 평소: 호출어 인식기를 빨리 열기 위해 후속 오디오는 200ms 한 조각만 더 모은다
                         val analysisPost = minOf(postLen, pollLen)
@@ -729,6 +952,8 @@ class AlwaysOnVoiceService : Service() {
                         )
                         delay(WakeGate.COOLDOWN_MS)
                     } else {
+                        // 1.0.82 — 깨우지 못한 배경 음악 소리도 주변 소음 바닥에 반영해 음악에 맞춘 문턱을 유지한다
+                        noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)
                         WakeDiag.record(
                             WakeDiagnostics(
                                 atMillis = System.currentTimeMillis(), db = db,
@@ -764,13 +989,14 @@ class AlwaysOnVoiceService : Service() {
                     if (fullTemplate != null) lastTemplate = fullTemplate
                     if (WakeGate.fastWakeAllowed(fullSpeaker, fullTemplate, hasProfile = true, validFrames = fullSample.frames)) templateOk = true
                 }
-                releaseRecorder()
-                // 짧은 조각 화자 확인: 유효 프레임이 잡혔는데 유사도가 낮으면 타인으로 보고 호출어 인식도 하지 않는다
+                // 1.0.82 — 짧은 조각 화자 확인을 먼저 하고, SpeechRecognizer·통화로 마이크를 실제로 넘길 때만 녹음기를 놓는다
+                //          (타인 목소리로 거절된 경우에는 AudioRecord 를 그대로 유지해 불필요한 마이크 꺼짐·재오픈을 없앤다)
                 val allowed = if (profile != null) {
                     val sample = VoiceProfileCalc.extract(confirm.copyOf(filled), WakeGate.SAMPLE_RATE)
                     val similarity = VoiceProfileCalc.similarity(sample, profile)
                     WakeGate.shortSpeakerMatches(similarity, hasProfile = true, validFrames = sample.frames)
                 } else true
+                if (allowed) releaseRecorder()
                 var woke = false
                 // 1.0.78 — 화면 꺼짐(!isInteractive): 인식기가 막히거나 실패해도 온디바이스 링버퍼·템플릿 매칭으로 바로 깨운다
                 val screenOff = runCatching { getSystemService(PowerManager::class.java)?.isInteractive != true }.getOrDefault(false)
@@ -871,7 +1097,16 @@ class AlwaysOnVoiceService : Service() {
             // 1.0.79 — 미디어(영상·음악) 재생 중 보호: 화자 유사도 + 호출어 템플릿(fastWakeAllowed)이 모두 맞을 때만 깨우고,
             //          영상 소리로 SpeechRecognizer 확인 창을 열지 않는다.
             if (mediaActive) {
-                val fastWake = WakeGate.fastWakeAllowed(similarity, template, hasProfile = profile != null, validFrames = sample.frames)
+                // 1.0.82 — 배경 음악 속에서도 유성음(피치 있는 발화)만 세고 완화된 마진으로 화자·호출어 템플릿을 본다
+                val mediaPolicy = WakeGate.mediaMatchPolicy(mediaActive = true)
+                val voicedOff = VoiceProfileCalc.voicedFrameCount(window, WakeGate.SAMPLE_RATE)
+                val mediaFramesOff = WakeGate.mediaVoicedFrames(sample.frames, voicedOff)
+                val fastWake = WakeGate.fastWakeAllowed(
+                    similarity, template, hasProfile = profile != null, validFrames = mediaFramesOff,
+                    speakerThreshold = mediaPolicy.speakerThreshold,
+                    templateThreshold = mediaPolicy.templateThreshold,
+                    minFrames = mediaPolicy.minVoicedFrames,
+                )
                 if (WakeGate.mediaWakeAllowed(
                         mediaActive = true,
                         hasProfile = profile != null,
@@ -890,6 +1125,8 @@ class AlwaysOnVoiceService : Service() {
                     )
                     delay(WakeGate.COOLDOWN_MS)
                 } else {
+                    // 1.0.82 — 깨우지 못한 배경 음악 소리도 주변 소음 바닥에 반영한다
+                    noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)
                     WakeDiag.record(
                         WakeDiagnostics(
                             atMillis = System.currentTimeMillis(), db = db,
@@ -992,90 +1229,183 @@ class AlwaysOnVoiceService : Service() {
             return@withContext WakeWordCheck("", "", unavailable = true)
         }
         suspendCancellableCoroutine<WakeWordCheck?> { cont ->
-            val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(this@AlwaysOnVoiceService) }.getOrNull()
-            if (recognizer == null) {
-                if (cont.isActive) cont.resume(WakeWordCheck("", "", unavailable = true))
-                return@suspendCancellableCoroutine
-            }
             val finished = AtomicBoolean(false)
             var unavailable = false
+            // 1.0.82 — 배경 음악·일시적 인식기 오류로 호출어 확인이 끊기면 140ms 뒤 한 번 더 짧게 듣는다
+            var retried = false
+            var recognizer: SpeechRecognizer? = null
             lateinit var timeout: Runnable
             fun finish(result: WakeWordCheck?) {
                 if (!finished.compareAndSet(false, true)) return
                 mainHandler.removeCallbacks(timeout)
-                runCatching { recognizer.cancel() }
-                runCatching { recognizer.destroy() }
+                val current = recognizer
+                if (current != null) {
+                    runCatching { current.cancel() }
+                    runCatching { current.destroy() }
+                    recognizer = null
+                }
                 val out = result ?: if (unavailable) WakeWordCheck("", "", unavailable = true) else null
                 if (cont.isActive) cont.resume(out)
             }
             timeout = Runnable { finish(null) }
-            recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) {
-                    val silence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                    // 1.0.71 — 무음·못 알아들음이 아닌 오류(네트워크·바인딩 등)만 '인식기 실패'로 표시
-                    if (!silence) unavailable = true
-                    finish(null)
+
+            fun startOnce() {
+                if (finished.get() || !cont.isActive) return
+                val r = runCatching { SpeechRecognizer.createSpeechRecognizer(this@AlwaysOnVoiceService) }.getOrNull()
+                if (r == null) {
+                    finish(WakeWordCheck("", "", unavailable = true))
+                    return
                 }
-                override fun onResults(results: Bundle?) {
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    finish(
-                        if (WakeWordMatcher.matches(text, word)) WakeWordCheck(text, WakeWordMatcher.stripWakeWord(text, word))
-                        else null,
-                    )
-                }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (WakeWordMatcher.matches(text, word)) {
-                        finish(WakeWordCheck(text, WakeWordMatcher.stripWakeWord(text, word)))
+                recognizer = r
+                r.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        val silence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        // 1.0.82 — 배경 음악·일시적 인식기 오류(BUSY·CLIENT·AUDIO)면 140ms 뒤 한 번 더 짧게 다시 듣는다
+                        if (SpeechTuning.isRetryableError(error) && !retried && !finished.get()) {
+                            retried = true
+                            mainHandler.removeCallbacks(timeout)
+                            runCatching { r.cancel() }
+                            runCatching { r.destroy() }
+                            recognizer = null
+                            mainHandler.postDelayed({ startOnce() }, SPEECH_RETRY_DELAY_MS)
+                            return
+                        }
+                        // 1.0.71 — 무음·못 알아들음이 아닌 오류(네트워크·바인딩 등)만 '인식기 실패'로 표시
+                        if (!silence) unavailable = true
+                        finish(null)
                     }
+                    override fun onResults(results: Bundle?) {
+                        // 1.0.82 — 후보 여러 개(EXTRA_MAX_RESULTS=3) 중 호출어가 든 후보를 살린다 (배경 음악으로 1순위가 흔들릴 때)
+                        val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val hit = WakeWordMatcher.firstMatching(candidates, word)
+                        finish(
+                            if (hit != null) WakeWordCheck(hit, WakeWordMatcher.stripWakeWord(hit, word))
+                            else null,
+                        )
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        if (WakeWordMatcher.matches(text, word)) {
+                            finish(WakeWordCheck(text, WakeWordMatcher.stripWakeWord(text, word)))
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, SpeechTuning.MAX_RESULTS)
+                    putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, true)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_100L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
                 }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_100L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                val started = runCatching { r.startListening(intent) }.isSuccess
+                if (!started) {
+                    if (!retried && !finished.get()) {
+                        retried = true
+                        runCatching { r.destroy() }
+                        recognizer = null
+                        mainHandler.postDelayed({ startOnce() }, SPEECH_RETRY_DELAY_MS)
+                        return
+                    }
+                    unavailable = true
+                    finish(null)
+                    return
+                }
+                mainHandler.postDelayed(timeout, WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS)
             }
-            val started = runCatching { recognizer.startListening(intent) }.isSuccess
-            if (!started) {
-                unavailable = true
-                finish(null)
-                return@suspendCancellableCoroutine
-            }
-            mainHandler.postDelayed(timeout, WakeGate.WAKE_WORD_LISTEN_TIMEOUT_MS)
+            startOnce()
             cont.invokeOnCancellation { mainHandler.post { finish(null) } }
         }
     }
 
+    /**
+     * 1.0.82 — 배경 음악·주변 소음·스피커 에코 억제:
+     *  - 기기에서 가능한 NoiseSuppressor(노이즈 억제) · AcousticEchoCanceler(에코 제거) · AutomaticGainControl(자동 게인)을
+     *    AudioRecord 세션에 붙여 켜고, 녹음기를 놓을 때 함께 해제한다.
+     *  - AEC+NS 가 모두 가능한 기기는 통화용 음성처리가 붙는 VOICE_COMMUNICATION 소스를 먼저 열고, 아니면 VOICE_RECOGNITION 을 연다.
+     *  - 통화 소스에서 이펙트를 하나도 못 붙이면 녹음기를 닫고 두 번째 소스(VOICE_RECOGNITION)로 다시 시도한다.
+     */
+    @Synchronized
     private fun ensureRecorder(): AudioRecord? {
         recorder?.let { r -> if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) return r }
-        runCatching { recorder?.release() }
-        recorder = null
+        releaseRecorder()
         val sr = WakeGate.SAMPLE_RATE
         val minBuf = runCatching {
             AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         }.getOrDefault(sr * 2).coerceAtLeast(sr * 2)
-        val r = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION, sr,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2,
-            )
-        }.getOrNull() ?: return null
-        if (r.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { r.release() }
-            return null
+        val aecAvailable = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
+        val nsAvailable = runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)
+        val agcAvailable = runCatching { AutomaticGainControl.isAvailable() }.getOrDefault(false)
+        for (source in VoiceAudioPolicy.sourceOrder(aecAvailable, nsAvailable)) {
+            val src = when (source) {
+                VoiceAudioPolicy.Source.VOICE_COMMUNICATION -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                VoiceAudioPolicy.Source.VOICE_RECOGNITION -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            }
+            val r = runCatching {
+                AudioRecord(
+                    src, sr,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2,
+                )
+            }.getOrNull() ?: continue
+            if (r.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { r.release() }
+                continue
+            }
+            val attached = attachVoiceEffects(r.audioSessionId)
+            if (source == VoiceAudioPolicy.Source.VOICE_COMMUNICATION && !VoiceAudioPolicy.voiceProcessingAttached(attached)) {
+                // 통화 소스인데 에코·소음 억제가 하나도 안 붙으면 음성인식 소스로 다시 시도한다
+                releaseVoiceEffects()
+                runCatching { r.release() }
+                continue
+            }
+            runCatching { r.startRecording() }
+            recorder = r
+            return r
         }
-        runCatching { r.startRecording() }
-        recorder = r
-        return r
+        return null
+    }
+
+    /** 1.0.82 — 기기에서 가능한 하드웨어 이펙트를 세션에 붙이고 실제로 켜진 이름 목록을 돌려준다 */
+    @Synchronized
+    private fun attachVoiceEffects(sessionId: Int): List<String> {
+        val attached = ArrayList<String>(3)
+        if (sessionId == 0) return attached
+        releaseVoiceEffects()
+        if (runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)) {
+            runCatching {
+                val fx = NoiseSuppressor.create(sessionId)
+                if (fx != null) {
+                    fx.enabled = true
+                    if (fx.enabled) { noiseSuppressor = fx; attached.add(VoiceAudioPolicy.EFFECT_NOISE_SUPPRESSOR) } else fx.release()
+                }
+            }
+        }
+        if (runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)) {
+            runCatching {
+                val fx = AcousticEchoCanceler.create(sessionId)
+                if (fx != null) {
+                    fx.enabled = true
+                    if (fx.enabled) { echoCanceler = fx; attached.add(VoiceAudioPolicy.EFFECT_ECHO_CANCELER) } else fx.release()
+                }
+            }
+        }
+        if (runCatching { AutomaticGainControl.isAvailable() }.getOrDefault(false)) {
+            runCatching {
+                val fx = AutomaticGainControl.create(sessionId)
+                if (fx != null) {
+                    fx.enabled = true
+                    if (fx.enabled) { autoGainControl = fx; attached.add(VoiceAudioPolicy.EFFECT_AUTO_GAIN) } else fx.release()
+                }
+            }
+        }
+        return attached
     }
 
     private fun wakeApp(initialQuery: String = "") {
@@ -1468,7 +1798,9 @@ class AlwaysOnVoiceService : Service() {
                         FloatingVoiceUi.update(ContinuousVoiceFlow.onPartial(FloatingVoiceUi.state, text))
                     }
                     override fun onResults(results: Bundle?) {
-                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().ifBlank { lastPartial }
+                        // 1.0.82 — 후보 3개 중 첫 번째 비어 있지 않은 결과를 쓰고, 전부 비어 있으면 마지막 부분 결과로 살린다
+                        val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val text = candidates.firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { lastPartial }
                         finish(if (text.isBlank()) ListenOutcome.Silence else ListenOutcome.Text(text.trim()))
                     }
                 })
@@ -1476,7 +1808,9 @@ class AlwaysOnVoiceService : Service() {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    // 1.0.82 — 배경 음악·소음 속 음성인식: 후보 3개 · 형식 보정을 켜 문장을 끝까지 잡는다
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, SpeechTuning.MAX_RESULTS)
+                    putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, SpeechTuning.ENABLE_FORMATTING)
                     // 1.0.80 — 말 중간에 숨 쉴 때 문장이 뚝 끊기지 않도록 침묵 대기를 1.25초 · 중간 0.9초 · 최소 발화 1.2초로 늘린다
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMMAND_COMPLETE_SILENCE_MS)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, COMMAND_POSSIBLY_COMPLETE_SILENCE_MS)
@@ -1924,8 +2258,26 @@ class AlwaysOnVoiceService : Service() {
             val canRun = if (s.alwaysOnVoice) micGranted(context) else s.floatingCallButton
             if (keep && canRun) {
                 start(context)
+                // 1.0.82 — 앱으로 돌아오면(MainActivity.onResume) 워치독과 알림을 바로 갱신해 영구 유지 상태를 확인한다
+                runningInstance?.restartWatchdog()
                 runningInstance?.refreshNotification()
             } else stop()
+        }
+
+        /**
+         * 1.0.82 — 재부팅·업데이트(BootReceiver)처럼 앱 화면이 없는 시점에 상시 마이크 서비스를 자동 복구한다.
+         *  - 상시 마이크가 켜져 있고 마이크 권한이 있을 때(또는 플로팅 호출 버튼)만 시도한다.
+         *  - Android 15+ 부팅 직후 마이크 포그라운드 서비스 제한 등으로 막히면 예외를 삼키고 false 를 돌려준다.
+         *    이 경우에도 다음에 앱을 열 때 MainActivity.onResume 의 sync() 가 다시 켠다.
+         */
+        fun restoreFromBackground(context: Context): Boolean {
+            val app = context.applicationContext as? NexusApp ?: return false
+            val s = app.settings
+            if (!AlwaysOnKeep.shouldRestoreOnBoot(s.alwaysOnVoice, s.floatingCallButton, micGranted(context))) return false
+            val intent = Intent(context, AlwaysOnVoiceService::class.java)
+            val fg = runCatching { ContextCompat.startForegroundService(context, intent) }.isSuccess
+            if (fg) return true
+            return runCatching { context.startService(intent) }.isSuccess
         }
 
         fun micGranted(context: Context): Boolean =

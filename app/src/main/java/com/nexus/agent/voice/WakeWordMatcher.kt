@@ -128,6 +128,13 @@ object WakeWordMatcher {
     }
 
     /**
+     * 1.0.82 — SpeechRecognizer 후보 여러 개(EXTRA_MAX_RESULTS) 중 호출어로 시작하는 첫 후보를 고른다.
+     * 배경 음악에 묻혀 1순위 후보가 흔들려도 2·3순위에 호출어가 있으면 살린다.
+     */
+    fun firstMatching(candidates: List<String>?, wakeWord: String = DEFAULT_WAKE_WORD): String? =
+        candidates?.firstOrNull { matches(it, wakeWord) }
+
+    /**
      * 호출어를 떼고 뒤에 이어진 명령만 돌려준다.
      *  - 호출어만 불렀으면 "" (앱은 깨어나서 음성 듣기를 시작한다).
      *  - "헤이 녹스 오늘 날씨 어때" → "오늘 날씨 어때".

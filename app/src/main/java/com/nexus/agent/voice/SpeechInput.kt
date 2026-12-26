@@ -24,6 +24,10 @@ object SpeechTuning {
     const val EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS = 1200L
     /** 1.0.80 — ERROR_RECOGNIZER_BUSY · ERROR_CLIENT · ERROR_AUDIO 뒤 destroy 후 1회 자동 재시도 지연 */
     const val RETRY_DELAY_MS = 140L
+    /** 1.0.82 — 배경 음악·소음 속에서도 1순위가 흔들리지 않게 후보 여러 개를 받아 호출어/문장을 살린다 */
+    const val MAX_RESULTS = 3
+    /** 1.0.82 — SpeechRecognizer 결과에 문장부호·형식 보정을 켠다 (RecognizerIntent.EXTRA_ENABLE_FORMATTING) */
+    const val ENABLE_FORMATTING = true
 
     /** 앱 내부에서만 쓰는 가상 오류 코드 (Android SpeechRecognizer 오류 코드는 모두 양수) */
     const val ERROR_UNAVAILABLE = -1
@@ -131,7 +135,8 @@ class SpeechInput(
             starting = false
             active = false
             onListening(false)
-            val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+            val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            val t = candidates.firstOrNull { it.isNotBlank() }.orEmpty()
             if (t.isNotBlank()) onResult(t) else onError(
                 SpeechTuning.errorMessage(SpeechRecognizer.ERROR_NO_MATCH), SpeechRecognizer.ERROR_NO_MATCH,
             )
@@ -146,7 +151,9 @@ class SpeechInput(
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        // 1.0.82 — 배경 음악·소음 속 음성인식: 후보 3개를 받아 첫 번째 말이 아니어도 문장을 살리고 형식 보정을 켠다
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, SpeechTuning.MAX_RESULTS)
+        putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, SpeechTuning.ENABLE_FORMATTING)
         // 1.0.80 — 말끝 1.25초 · 중간 0.9초 · 최소 발화 1.2초 (말 중간에 숨 쉬어도 문장이 끊기지 않게)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.COMPLETE_SILENCE_MS)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)

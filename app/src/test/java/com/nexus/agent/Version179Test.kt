@@ -139,7 +139,10 @@ class Version179Test {
         val mediaAnalysis = wakeBranch.substring(mediaAnalysisStart, mediaAnalysisEnd)
         assertTrue("재생 중에는 후속 1.0초를 모은다", mediaAnalysis.contains("while (post < postLen"))
         assertTrue(mediaAnalysis.contains("ring.snapshotLast(minOf(pre + post, WakeGate.ringSamples()))"))
-        assertTrue(mediaAnalysis.contains("WakeGate.fastWakeAllowed(lastSpeaker, lastTemplate, hasProfile = true, validFrames = sample.frames)"))
+        // 1.0.82 — 배경 음악 속에서는 유성음 프레임 + 완화된 화자·템플릿 마진으로 판정한다
+        assertTrue(mediaAnalysis.contains("VoiceProfileCalc.voicedFrameCount(window, WakeGate.SAMPLE_RATE)"))
+        assertTrue(mediaAnalysis.contains("WakeGate.mediaMatchPolicy(mediaActive = true)"))
+        assertTrue(mediaAnalysis.contains("WakeGate.fastWakeAllowed("))
         assertFalse("재생 중 템플릿 분석 중에는 인식기를 열지 않는다", mediaAnalysis.contains("listenForWakeWord"))
 
         // 재생 중 전용 분기: templateOk 일 때만 바로 깨우고, 아니면 조용히 넘긴다 (SpeechRecognizer 미오픈)
@@ -216,8 +219,8 @@ class Version179Test {
     @Test
     fun versionBumpedTo179() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=81"))
-        assertTrue(props.contains("versionName=1.0.81"))
+        assertTrue(props.contains("versionCode=82"))
+        assertTrue(props.contains("versionName=1.0.82"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.79"))
         assertTrue(readme.contains("Version179Test.kt"))
