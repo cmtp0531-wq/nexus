@@ -11,6 +11,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.nexus.agent.NexusApp
+import com.nexus.agent.agent.InlineCommandParser
 import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.ai.await
 import com.nexus.agent.ui.LatexMath
@@ -91,10 +92,32 @@ object VoiceTuning {
     const val FIRST_FAST_MAX_CHARS = 45
 
     /**
-     * 1.0.78 — 클라우드 TTS 첫 조각 최대 대기 시간.
-     * 3.5초 안에 첫 소리가 오지 않으면 10~60초를 기다리지 않고 즉시 기기 TTS 로 폴백해 바로 말한다.
+     * 1.0.80 — 클라우드 TTS 첫 조각 최대 대기 시간 (3.5초 → 1.2초).
+     * 1.2초 안에 첫 소리가 오지 않으면 10~60초를 기다리지 않고 즉시 오프라인 신경망 TTS/기기 TTS 로 폴백해 바로 말한다.
      */
-    const val FIRST_CHUNK_TIMEOUT_MS = 3_500L
+    const val FIRST_CHUNK_TIMEOUT_MS = 1_200L
+
+    /** 1.0.80 — 클라우드 TTS 가 연속 이만큼 실패/타임아웃하면 3분 쿨다운에 들어간다 */
+    const val CLOUD_FAIL_LIMIT = 2
+    const val CLOUD_COOLDOWN_MS = 180_000L
+
+    /**
+     * 1.0.80 — 클라우드 TTS 연속 실패 → 쿨다운 정책 (순수 Kotlin · 단위 테스트 대상).
+     *  - 연속 [CLOUD_FAIL_LIMIT]회 타임아웃/실패하면 [CLOUD_COOLDOWN_MS] (3분) 동안 클라우드 TTS 를 건너뛰고
+     *    다음 턴부터 0ms 로 즉시 오프라인 신경망 TTS(Supertonic-3) 또는 기기 TTS 로 발화한다.
+     */
+    object CloudCooldown {
+        data class State(val failStreak: Int = 0, val untilMs: Long = 0L)
+
+        fun onFailure(state: State, nowMs: Long): State {
+            val streak = state.failStreak + 1
+            return if (streak >= CLOUD_FAIL_LIMIT) State(0, nowMs + CLOUD_COOLDOWN_MS) else State(streak, state.untilMs)
+        }
+
+        fun onSuccess(): State = State(0, 0L)
+
+        fun isCoolingDown(state: State, nowMs: Long): Boolean = nowMs < state.untilMs
+    }
 
     /** 1.0.78 — 통화 스트리밍 첫 조각을 문장 부호 없이도 이 글자 수에 도달하면 바로 말하기 시작한다 */
     const val STREAM_FIRST_FAST_CHARS = 15
@@ -968,6 +991,36 @@ class Speaker(private val app: NexusApp) {
     private val _speechEndedAt = MutableStateFlow(0L)
     val speechEndedAt: StateFlow<Long> = _speechEndedAt
 
+    /** 1.0.80 — 클라우드 TTS 연속 실패 카운트·쿨다운 종료 시각 (3분) */
+    @Volatile private var cloudFailStreak: Int = 0
+    @Volatile private var cloudCooldownUntil: Long = 0L
+
+    /** 지금 클라우드 TTS 가 쿨다운 중인가 (연속 2회 실패 뒤 3분 동안 0ms 로 오프라인/기기 TTS 발화) */
+    fun isCloudCoolingDown(nowMs: Long = System.currentTimeMillis()): Boolean =
+        VoiceTuning.CloudCooldown.isCoolingDown(VoiceTuning.CloudCooldown.State(cloudFailStreak, cloudCooldownUntil), nowMs)
+
+    private fun recordCloudFailure() {
+        val st = VoiceTuning.CloudCooldown.onFailure(VoiceTuning.CloudCooldown.State(cloudFailStreak, cloudCooldownUntil), System.currentTimeMillis())
+        cloudFailStreak = st.failStreak
+        cloudCooldownUntil = st.untilMs
+    }
+
+    private fun resetCloudFailure() {
+        val st = VoiceTuning.CloudCooldown.onSuccess()
+        cloudFailStreak = st.failStreak
+        cloudCooldownUntil = st.untilMs
+    }
+
+    /** 1.0.80 — 실제 스피커에서 소리가 나오고 있는가 (발화 중 + 실제 재생 시작 시각이 기록됨) */
+    val isAudioActuallyPlaying: Boolean get() = _speaking.value && _speechStartedAt.value > 0L
+
+    /** 1.0.80 — 이번 발화의 진행률 0..1 (spokenChars / speechTotalChars) */
+    val speechProgress: Float
+        get() {
+            val t = _speechTotalChars.value
+            return if (t <= 0) 0f else (_spokenChars.value.toFloat() / t.toFloat()).coerceIn(0f, 1f)
+        }
+
     /** 1.0.49 — 실제 첫 소리가 재생되는 바로 그 순간에만 발화 시작 시각 기록 (다운로드·합성 대기 제외) */
     private fun markSpeechStarted() {
         if (_speechStartedAt.value <= 0L) _speechStartedAt.value = System.currentTimeMillis()
@@ -1231,6 +1284,7 @@ class Speaker(private val app: NexusApp) {
         voiceStreamOn = true
         voiceStreamFed = ""
         voiceStreamSaid = false
+        liveDoneChars = 0
         liveVoiceOnDone = onDone
         _spokenChars.value = 0
         _speechTotalChars.value = 0
@@ -1246,7 +1300,8 @@ class Speaker(private val app: NexusApp) {
      */
     fun voiceStreamUpdate(raw: String, final: Boolean = false): Boolean {
         if (!voiceStreamOn) return false
-        val clean = VoiceTuning.streamSpeechForVoice(raw)
+        // 1.0.80 — 인라인 명령 태그({({({...})})})는 음성으로 절대 읽지 않는다
+        val clean = VoiceTuning.streamSpeechForVoice(InlineCommandParser.stripTags(raw))
         if (clean == null || !clean.startsWith(voiceStreamFed)) {
             // 대본 태그 등장 또는 앞서 말한 내용이 달라짐 → 안전하게 중단 (이미 말한 게 있으면 다시 읽지 않는다)
             voiceStreamOn = false
@@ -1314,17 +1369,21 @@ class Speaker(private val app: NexusApp) {
         val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
         val key = app.secure.get("key_elevenlabs")
         val model = VoiceTuning.effectiveModel(s.elevenModelId)
-        val useEleven = !offline && s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank()
+        // 1.0.80 — 클라우드 TTS 가 연속 실패로 쿨다운 중이면 다음 턴부터 0ms 로 오프라인 신경망 TTS/기기 TTS 발화
+        val cloudBlocked = isCloudCoolingDown()
+        val useEleven = !offline && !cloudBlocked && s.ttsEngine == "elevenlabs" && !key.isNullOrBlank() && s.elevenVoiceId.isNotBlank()
         // 1.0.32 — Fish Audio TTS (POST https://api.fish.audio/v1/tts, Authorization: Bearer, model: s3-pro-free 기본)
         val fishKey = app.secure.get(FishTuning.KEY_NAME)
         val fishModel = FishTuning.effectiveModel(s.fishModel)
-        val useFish = !offline && s.ttsEngine == "fish" && !fishKey.isNullOrBlank()
+        val useFish = !offline && !cloudBlocked && s.ttsEngine == "fish" && !fishKey.isNullOrBlank()
         // 1.0.29 — 오디오 태그는 ElevenLabs v3 이상에서만 살리고, 기기 TTS·Typecast·v2 이하는 벗겨 낸다
         // 1.0.32 — Fish Audio 의 s3-pro-free · s3-pro · s2.1-pro · drama-3 도 오디오 태그를 살린다
         val keepAudioTags = useEleven && VoiceTuning.supportsAudioTags("elevenlabs", model) ||
             (useFish && VoiceTuning.supportsAudioTags("fish", fishModel))
+        // 1.0.80 — 인라인 명령 태그({({({...})})})는 TTS 로 절대 읽히지 않게 먼저 제거한다
+        val safeText = InlineCommandParser.stripTags(text)
         // 1.0.47 — 코드 펜스·HTML 태그·URL·{widget} 은 읽기 직전에 싹 제거한다 (코드를 절대 읽지 않는다)
-        val strippedForSpeech = VoiceTuning.stripForSpeech(text)
+        val strippedForSpeech = VoiceTuning.stripForSpeech(safeText)
         val t = VoiceTuning.cleanText(strippedForSpeech.ifBlank { VoiceTuning.CODE_ONLY_SPEECH }, keepAudioTags)
         if (t.isEmpty()) { onDone?.let { main.post(it) }; return }
         if (flush) stop()
@@ -1351,20 +1410,22 @@ class Speaker(private val app: NexusApp) {
                 speakEleven(cloudChunks, key!!, s.elevenVoiceId, model, onDone)
             }
             s.ttsEngine == "fish" -> {
-                if (!offline && !fishKey.isNullOrBlank()) {
+                if (!offline && !cloudBlocked && !fishKey.isNullOrBlank()) {
                     speakFish(cloudChunks, fishKey, s.fishVoiceId, fishModel, onDone)
                 } else {
                     if (offline) _lastError.value = "인터넷이 없어 오프라인 음성으로 읽어요"
+                    else if (cloudBlocked) _lastError.value = "클라우드 음성 연결이 느려 잠시 오프라인 음성으로 읽어요"
                     else _lastError.value = "Fish Audio API 키가 설정되지 않아 기기 음성으로 읽어요"
                     main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
                 }
             }
             s.ttsEngine == "typecast" -> {
                 val tKey = app.secure.get(TypecastTuning.KEY_NAME)
-                if (!offline && !tKey.isNullOrBlank() && s.typecastVoiceId.isNotBlank()) {
+                if (!offline && !cloudBlocked && !tKey.isNullOrBlank() && s.typecastVoiceId.isNotBlank()) {
                     speakTypecast(cloudChunks, tKey, onDone)
                 } else {
                     if (offline) _lastError.value = "인터넷이 없어 오프라인 음성으로 읽어요"
+                    else if (cloudBlocked) _lastError.value = "클라우드 음성 연결이 느려 잠시 오프라인 음성으로 읽어요"
                     else _lastError.value = "Typecast API 키 또는 목소리가 설정되지 않아 기기 음성으로 읽어요"
                     main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
                 }
@@ -1616,11 +1677,14 @@ class Speaker(private val app: NexusApp) {
                         abandonAudioFocus()
                     }
                 }
+                resetCloudFailure()
                 _lastError.value = ""
                 withContext(Dispatchers.Main) { onDone?.invoke() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 1.0.80 — 첫 조각 1.2초 타임아웃/실패가 연속 2회면 3분 쿨다운 → 다음 턴은 0ms 로 오프라인/기기 TTS
+                recordCloudFailure()
                 _lastError.value = "$engine 실패 → 기기 음성으로 대신 읽음: ${e.message}"
                 withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
             } finally {
@@ -1878,6 +1942,8 @@ class Speaker(private val app: NexusApp) {
     /** 1.0.49 — 다음 playFile 이 담당할 글자 수·앞까지 누적 글자 수 (파이프라인이 재생 직전에 채운다) */
     @Volatile private var playChunkChars = 0
     @Volatile private var playBaseChars = 0
+    /** 1.0.80 — 라이브 스트리밍 재생에서 지금까지 재생을 마친 글자 수 (자막 동기화 기준) */
+    @Volatile private var liveDoneChars = 0
 
     private suspend fun playFile(f: File, isLast: Boolean, speed: Float = 1f) = suspendCancellableCoroutine<Unit> { cont ->
         val chunkChars = playChunkChars
@@ -1981,7 +2047,7 @@ class Speaker(private val app: NexusApp) {
     /** 스트리밍으로 들어온 텍스트 조각 하나 — 첫 오디오가 준비되면 [firstReady] 가 완료된다 */
     private class LivePiece(val text: String, val firstReady: CompletableDeferred<Unit> = CompletableDeferred())
     /** 미리 내려받아 캐시 파일로 저장해 둔 재생 조각 ([file] 이 null 이면 한 조각 끝 표시) */
-    private class LiveAudio(val file: File?, val speed: Float)
+    private class LiveAudio(val file: File?, val speed: Float, val chars: Int = 0)
 
     private val liveLock = Any()
     private var liveFeed: Channel<LivePiece>? = null
@@ -1994,6 +2060,8 @@ class Speaker(private val app: NexusApp) {
         val s = app.settings
         val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
         if (offline) return null
+        // 1.0.80 — 클라우드 TTS 연속 실패 쿨다운 중이면 스트리밍도 쓰지 않고 0ms 로 오프라인/기기 TTS 발화
+        if (isCloudCoolingDown()) return null
         return when (s.ttsEngine) {
             "elevenlabs" -> if (!app.secure.get("key_elevenlabs").isNullOrBlank() && s.elevenVoiceId.isNotBlank()) "elevenlabs" else null
             "fish" -> if (!app.secure.get(FishTuning.KEY_NAME).isNullOrBlank()) "fish" else null
@@ -2035,6 +2103,7 @@ class Speaker(private val app: NexusApp) {
     /** 1.0.48 — 발화 세션 종료: 재생·프리패치 큐가 모두 비었을 때 말하기 상태와 발화 기준 시각을 정리한다 */
     private fun finishLiveSession() {
         _speaking.value = false
+        liveDoneChars = 0
         resetSpeechProgress()
         abandonAudioFocus()
         // 1.0.73 — 통화 스트리밍 발화가 이 세션으로 모두 끝났으면 완료 콜백(afterSpeech)을 부른다
@@ -2124,14 +2193,17 @@ class Speaker(private val app: NexusApp) {
                             // 1.0.48 — 지금 조각을 받는 동안 다음 1~2개를 백그라운드로 병렬 프리패치한다
                             start(i + 1)
                             start(i + 2)
-                            if (f != null) { sent++; play.send(LiveAudio(f, speed)) }
+                            if (f != null) { sent++; play.send(LiveAudio(f, speed, chars = fast[i].length)) }
                         }
                     }
                     markReady()
                     if (sent == 0) {
-                        // 클라우드 응답이 전부 실패하거나 첫 조각이 3.5초를 넘으면 기기 음성으로 조용히 대신 읽는다
+                        // 클라우드 응답이 전부 실패하거나 첫 조각이 1.2초를 넘으면 기기 음성으로 조용히 대신 읽는다
+                        recordCloudFailure()
                         _lastError.value = "스트리밍 TTS 실패 → 기기 음성으로 대신 읽음"
                         main.post { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), null) }
+                    } else {
+                        resetCloudFailure()
                     }
                 }
                 // 1.0.48 — 이 조각의 마지막 표시: 재생기가 순서대로 소화한 뒤 남은 조각이 없으면 발화 세션 종료
@@ -2165,8 +2237,9 @@ class Speaker(private val app: NexusApp) {
             // 1.0.78 — 지연 필러(추임새)가 아직 재생 중이면 끝날 때까지만 기다렸다가, 끝나자마자 0ms 에 가깝게 본 답변을 이어 읽는다
             while (fillerPlaying) delay(8L)
             _speaking.value = true
-            playChunkChars = 0
-            playBaseChars = 0
+            // 1.0.80 — 라이브 조각도 실제 재생 위치(spokenChars) 기준 자막 동기화가 되도록 글자 수를 넘긴다
+            playChunkChars = item.chars
+            playBaseChars = liveDoneChars
             try {
                 playFile(f, isLast = false, speed = item.speed)
             } finally {
@@ -2174,6 +2247,7 @@ class Speaker(private val app: NexusApp) {
                 liveFiles.remove(f)
                 runCatching { f.delete() }
             }
+            liveDoneChars += item.chars
         }
     }
 
@@ -2218,6 +2292,7 @@ class Speaker(private val app: NexusApp) {
         deviceChunks.clear()
         playChunkChars = 0
         playBaseChars = 0
+        liveDoneChars = 0
         main.post {
             runCatching { player?.stop() }
             player?.release(); player = null

@@ -15,12 +15,23 @@ import android.speech.SpeechRecognizer
  *    성급한 침묵 종료를 줄이되 저지연 기조는 유지한다.
  */
 object SpeechTuning {
-    const val COMPLETE_SILENCE_MS = 1000L
-    const val POSSIBLY_COMPLETE_SILENCE_MS = 800L
+    /**
+     * 1.0.80 — 음성인식 인식률 개선: 말 중간에 숨 쉴 때 문장이 뚝 끊기지 않도록
+     * 말끝 침묵 대기 1.0초 → 1.25초 · 중간 쉬는 침묵 0.8초 → 0.9초 · 최소 발화 길이 1.2초.
+     */
+    const val COMPLETE_SILENCE_MS = 1250L
+    const val POSSIBLY_COMPLETE_SILENCE_MS = 900L
+    const val EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS = 1200L
+    /** 1.0.80 — ERROR_RECOGNIZER_BUSY · ERROR_CLIENT · ERROR_AUDIO 뒤 destroy 후 1회 자동 재시도 지연 */
+    const val RETRY_DELAY_MS = 140L
 
     /** 앱 내부에서만 쓰는 가상 오류 코드 (Android SpeechRecognizer 오류 코드는 모두 양수) */
     const val ERROR_UNAVAILABLE = -1
     const val ERROR_START_FAILED = -2
+
+    /** 1.0.80 — ERROR_RECOGNIZER_BUSY · ERROR_CLIENT · ERROR_AUDIO 는 destroy 후 140ms 뒤 1회 자동 재시도 대상 */
+    fun isRetryableError(code: Int): Boolean =
+        code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || code == SpeechRecognizer.ERROR_CLIENT || code == SpeechRecognizer.ERROR_AUDIO
 
     /**
      * 1.0.28 — 단순 침묵(못 알아들음 / 말이 없었음).
@@ -79,6 +90,10 @@ class SpeechInput(
     private var active = false
     /** 1.0.74 — 이 인식기로 한 번이라도 startListening 을 했는지 (첫 시작의 불필요한 cancel() 왕복 생략) */
     private var sessionUsed = false
+    /** 1.0.80 — ERROR_RECOGNIZER_BUSY · ERROR_CLIENT · ERROR_AUDIO 자동 재시도 (세션당 1회) */
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var autoRetried = false
+    private var retryScheduled = false
 
     /** 1.0.28 — 중복 start() 를 막는 상태 가드. 시작 중이거나 듣는 중이면 true */
     val isListeningOrStarting: Boolean get() = starting || active
@@ -93,6 +108,20 @@ class SpeechInput(
             starting = false
             active = false
             onListening(false)
+            // 1.0.80 — ERROR_RECOGNIZER_BUSY · ERROR_CLIENT · ERROR_AUDIO: 즉시 포기하지 않고
+            //          기존 인식기를 destroy() 한 뒤 140ms 후 1회 자동 재시도한다
+            if (SpeechTuning.isRetryableError(error) && !autoRetried) {
+                autoRetried = true
+                retryScheduled = true
+                destroyRecognizer()
+                main.postDelayed({
+                    if (retryScheduled) {
+                        retryScheduled = false
+                        start()
+                    }
+                }, SpeechTuning.RETRY_DELAY_MS)
+                return
+            }
             // 1.0.28 — 치명적 바인딩 오류(ERROR_RECOGNIZER_BUSY / ERROR_CLIENT)만 인식기를 버린다.
             // 침묵·네트워크 등은 같은 인스턴스를 cancel 후 재사용해 바인딩 충돌을 줄인다.
             if (SpeechTuning.isFatalBindingError(error)) destroyRecognizer()
@@ -118,9 +147,10 @@ class SpeechInput(
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-        // 1.0.28 — 650/550ms → 1000/800ms 로 완화 (성급한 NO_MATCH/TIMEOUT 감소)
+        // 1.0.80 — 말끝 1.25초 · 중간 0.9초 · 최소 발화 1.2초 (말 중간에 숨 쉬어도 문장이 끊기지 않게)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.COMPLETE_SILENCE_MS)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, SpeechTuning.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS)
     }
 
     private fun newRecognizer(): SpeechRecognizer? =
@@ -141,6 +171,8 @@ class SpeechInput(
     fun start() {
         // 1.0.28 — 시작 중이거나 이미 듣고 있으면 중복 start() 를 무시한다 (ERROR_RECOGNIZER_BUSY 방지)
         if (starting || active) return
+        if (!retryScheduled) autoRetried = false
+        retryScheduled = false
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
             onError(SpeechTuning.errorMessage(SpeechTuning.ERROR_UNAVAILABLE), SpeechTuning.ERROR_UNAVAILABLE)
             return
@@ -167,6 +199,7 @@ class SpeechInput(
     /** 듣기 정지 — 지금까지 들은 말로 결과를 확정한다 (인스턴스는 유지) */
     fun stop() {
         starting = false
+        retryScheduled = false
         runCatching { sr?.stopListening() }
         onListening(false)
     }
@@ -175,6 +208,7 @@ class SpeechInput(
     fun cancel() {
         starting = false
         active = false
+        retryScheduled = false
         runCatching { sr?.cancel() }
         onListening(false)
     }
@@ -183,6 +217,7 @@ class SpeechInput(
     fun reset() {
         starting = false
         active = false
+        retryScheduled = false
         destroyRecognizer()
     }
 

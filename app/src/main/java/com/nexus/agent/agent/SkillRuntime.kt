@@ -2,7 +2,7 @@ package com.nexus.agent.agent
 
 /**
  * 1.0.76 — 스킬 실행기: 스킬 ID 로 실제 연산·포매터·템플릿을 바로 돌리거나(결정적 스킬),
- * 모델용 실행 프롬프트 + 품질 루브릭을 만든다(생성형 스킬). 110개 전부 [execute] 로 도달 가능하다.
+ * 모델용 실행 프롬프트 + 품질 루브릭을 만든다(생성형 스킬). 1.0.80 — 216개 전부 [execute] 로 도달 가능하다.
  */
 object SkillRuntime {
 
@@ -36,7 +36,7 @@ object SkillRuntime {
         "chem_balance", "equation_verifier", "mistake_analysis", "vocab_root_card", "syntax_analysis",
         "speech_timer", "qr_generator", "srt_generator", "waveform_card", "favicon_gen", "logo_banner",
         "md_to_print", "feedback_rule", "tts_breath", "dday_planner", "colorblind_sim", "skill_catalog_ui",
-    ) + MODULE_SKILLS.keys
+    ) + MODULE_SKILLS.keys + SkillExtras.skills.map { it.id }
 
     private fun splitPair(input: String): Pair<String, String> {
         val parts = input.split("|||", limit = 2)
@@ -46,6 +46,8 @@ object SkillRuntime {
     /** 결정적 스킬의 실제 실행. 해당 스킬이 아니면 null */
     fun runDirect(skillId: String, input: String): String? {
         MODULE_SKILLS[skillId]?.let { mid -> return CodingModules.byId(mid)?.source }
+        // 1.0.80 — 신규 106개 실동작 스킬 (번호 111..216 · 16개 영역)
+        SkillExtras.run(skillId, input)?.let { return it }
         return when (skillId) {
             "regex_tester" -> {
                 val (pattern, text) = splitPair(input)
@@ -155,7 +157,7 @@ object SkillRuntime {
         return Execution(skill, prompt, direct, QualityGate.fromSkill(skill), skill.tools)
     }
 
-    /** 110개 전부 execute 가능하고, 결정적 스킬은 실제 결과를 내는지 자체 점검 */
+    /** 1.0.80 — 216개 전부 execute 가능하고, 결정적 스킬은 실제 결과를 내는지 자체 점검 */
     fun selfTest(): List<String> {
         val problems = mutableListOf<String>()
         SkillRegistry.all.forEach { s ->

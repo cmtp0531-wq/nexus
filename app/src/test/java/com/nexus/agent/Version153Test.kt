@@ -111,8 +111,8 @@ class Version153Test {
         // 이미 스트리밍으로 화면에 출력된 응답: 음성 OFF 또는 스피커 종료 후 → 즉시 전체
         assertTrue(ReplyTyping.instant(alreadyStreamed = true, voiceOn = false, speechEnded = false))
         assertTrue(ReplyTyping.instant(alreadyStreamed = true, voiceOn = true, speechEnded = true))
-        // 음성 켜짐 + 아직 읽는 중 → 즉시 전체가 아니라 말한 위치부터 이어 표시
-        assertFalse(ReplyTyping.instant(alreadyStreamed = true, voiceOn = true, speechEnded = false))
+        // 1.0.80 — 스트리밍으로 이미 화면에 보인 답변은 음성이 켜져 있어도 즉시 완성 고정 (다시 지우고 타자 치기 금지)
+        assertTrue(ReplyTyping.instant(alreadyStreamed = true, voiceOn = true, speechEnded = false))
         // 스트리밍을 거치지 않은 답 → 기존처럼 타자 모션
         assertFalse(ReplyTyping.instant(alreadyStreamed = false, voiceOn = false, speechEnded = false))
 
@@ -120,7 +120,8 @@ class Version153Test {
         assertEquals(100, ReplyTyping.initialChars(false, 100, true, false, false, true, 0))
         assertEquals(100, ReplyTyping.initialChars(true, 100, true, false, false, false, 0))
         assertEquals(100, ReplyTyping.initialChars(true, 100, true, true, false, true, 0))
-        assertEquals(40, ReplyTyping.initialChars(true, 100, true, true, true, false, 40))
+        // 1.0.80 — 스트리밍 완료 답변은 말하는 중이어도 첫 프레임부터 전체 표시
+        assertEquals(100, ReplyTyping.initialChars(true, 100, true, true, true, false, 40))
         assertEquals(0, ReplyTyping.initialChars(true, 100, false, true, false, false, 0))
         assertEquals(0, ReplyTyping.initialChars(true, 100, false, false, false, false, 0))
         // 매핑 위치가 길이를 넘어도 안전
@@ -151,7 +152,7 @@ class Version153Test {
         // HomeScreen Bubble: 즉시 완성 + finishedTyping 즉시 등록 + 말한 위치부터 이어 표시
         val h = homeSrc()
         assertTrue(h.contains("val alreadyShown = ReplyTyping.instant(item.streamed, voiceFeedbackOn, speechEnded)"))
-        assertTrue(h.contains("val typingEligible = plainTypingEligible && !alreadyShown"))
+        assertTrue(h.contains("val typingEligible = plainTypingEligible && !alreadyTyped"))
         assertTrue(h.contains("ReplyTyping.initialChars("))
         assertTrue(h.contains("if (item.streamed || !freshReply) finishedTyping.add(typingKey)"))
         assertTrue(h.contains("spk.speechEndedAt.value >= item.time"))
@@ -337,8 +338,8 @@ class Version153Test {
     @Test fun versionIs153() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=79"))
-        assertTrue(props.contains("versionName=1.0.79"))
+        assertTrue(props.contains("versionCode=80"))
+        assertTrue(props.contains("versionName=1.0.80"))
         assertTrue(File(root, "README.md").readText().contains("## NOX 1.0.53"))
     }
 }

@@ -27,12 +27,14 @@ import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.nexus.agent.NexusApp
+import com.nexus.agent.agent.InlineCommandParser
 import com.nexus.agent.agent.Role
 import com.nexus.agent.data.CrashLog
 import com.nexus.agent.data.Settings
 import com.nexus.agent.ui.FloatingVoiceActivity
 import com.nexus.agent.ui.MainActivity
 import com.nexus.agent.ui.Mood
+import com.nexus.agent.ui.SpeakingMood
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -282,6 +284,12 @@ class AlwaysOnVoiceService : Service() {
     private var overlay: FloatingVoiceOverlay? = null
     private var floatingActivityTried: Boolean = false
     private var lastRestingEnsureAt: Long = 0L
+    /** 1.0.80 — 말 중간 끊기(Barge-in): AI 가 말하는 동안 마이크를 계속 열어 두고 사용자 발화를 감지한다 */
+    @Volatile private var bargeInMonitor: BargeInMonitor? = null
+    @Volatile private var bargeInterrupted: Boolean = false
+    /** 1.0.80 — 2-트랙: 작업처리 AI(백그라운드 워커) 와 완료 결과 큐 */
+    @Volatile private var workerJob: Job? = null
+    private val taskResults = VoiceTaskResultQueue()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -1029,10 +1037,16 @@ class AlwaysOnVoiceService : Service() {
         callPaused = false
         listenCancel?.invoke()
         listenCancel = null
+        bargeInMonitor?.stop()
+        bargeInMonitor = null
+        workerJob?.cancel()
+        workerJob = null
+        taskResults.clear()
         callJob?.cancel()
         callJob = null
         lastCallEndedAt = SystemClock.elapsedRealtime()
         val app = application as NexusApp
+        app.voiceWorkerTrack = false
         runCatching { app.speaker.stop() }
         app.voiceCallActive = prevVoiceCallActive
         FloatingVoiceUi.update(ContinuousVoiceFlow.onEnded())
@@ -1070,7 +1084,7 @@ class AlwaysOnVoiceService : Service() {
         var silentStreak = 0
         try {
             // 감시 루프가 잡고 있던 AudioRecord 를 내려놓고 SpeechRecognizer 에게 마이크를 넘긴다
-            // 1.0.74 — 고정 대기 0.09초 → 0.035초: 녹음기를 놓자마자 바로 듣는다
+            // 1.0.80 — AudioRecord 해제 직후 SpeechRecognizer 가 마이크를 안정적으로 잡도록 65ms 여유
             releaseRecorder()
             delay(CALL_START_RELEASE_DELAY_MS)
             if (ContinuousVoiceFlow.invokeAction(pendingQuery) == ContinuousVoiceFlow.InvokeAction.ASK_WHY) {
@@ -1084,6 +1098,15 @@ class AlwaysOnVoiceService : Service() {
                     while (callPaused && callActive && currentCoroutineContext().isActive) delay(150L)
                     if (!callActive) break
                     FloatingVoiceUi.update(ContinuousVoiceFlow.onResumed(FloatingVoiceUi.state))
+                }
+                // 1.0.80 — 2-트랙: 작업처리 AI 가 끝낸 결과가 있으면 조용한 순간에 말하는 AI 가 자연스럽게 보고한다
+                val completedTask = taskResults.poll()
+                if (completedTask != null) {
+                    val notice = VoiceTracks.completionNotice(completedTask)
+                    speakTrackNotice(app, notice)
+                    if (!callActive) break
+                    FloatingVoiceUi.update(ContinuousVoiceFlow.onTtsDone(FloatingVoiceUi.state))
+                    continue
                 }
                 var command = ""
                 if (pendingQuery.isNotEmpty()) {
@@ -1142,10 +1165,32 @@ class AlwaysOnVoiceService : Service() {
                     speakAndWait(app, ContinuousVoiceFlow.END_REPLY_STOP)
                     break
                 }
+                // 1.0.80 — 2-트랙 분리: 시간이 걸리는 작업(검색·리서치·코딩·복잡한 화면 조작·원격 명령)은
+                //          작업처리 AI(백그라운드 워커)로 넘기고, 말하는 AI 는 "응, 뒤에서 처리해 둘게." 하고 통화를 이어 간다
+                if (VoiceTracks.needsBackgroundWorker(command) && !VoiceTracks.isInstantInlineOnly(command) && workerJob?.isActive != true) {
+                    FloatingVoiceUi.update(ContinuousVoiceFlow.onFinalUser(FloatingVoiceUi.state, command))
+                    startBackgroundWorker(app, command)
+                    speakTrackNotice(app, VoiceTracks.WORKER_ACK)
+                    if (!callActive) break
+                    FloatingVoiceUi.update(ContinuousVoiceFlow.onTtsDone(FloatingVoiceUi.state))
+                    continue
+                }
                 // 내 말 확정 → AI 에 전달 → 답변 + TTS
                 FloatingVoiceUi.update(ContinuousVoiceFlow.onFinalUser(FloatingVoiceUi.state, command))
-                val reply = askAgentAndWait(app, command)
+                // 1.0.80 — 작업처리 AI 가 아직 돌고 있으면 말하는 AI 트랙은 AgentState 를 건드리지 않고 독립적으로 즉답한다
+                val reply: AgentReply = if (workerJob?.isActive == true) {
+                    quickVoiceTrackReply(app, command)
+                } else {
+                    askAgentAndWait(app, command)
+                }
                 if (!callActive) break
+                // 1.0.80 — 음성-대본 실시간 동기화 + 말 중간 끊기(Barge-in)
+                val interrupted = awaitSpeechSynced(app, reply)
+                if (!callActive) break
+                if (interrupted) {
+                    // 말을 자르고 바로 사용자 말을 받는다 (onBargeIn 으로 LISTENING 전환됨)
+                    continue
+                }
                 // 1.0.74 — 답변 맥락 표정(예: 집중·계산 → 찌푸림, 놀람, 사과, 궁금…)을 플로팅 아이콘에도 같이 넘긴다
                 FloatingVoiceUi.update(ContinuousVoiceFlow.onAnswer(FloatingVoiceUi.state, reply.text.ifBlank { "…" }, reply.mood))
                 awaitSpeechDone(app)
@@ -1225,62 +1270,92 @@ class AlwaysOnVoiceService : Service() {
             return@withContext ListenOutcome.Failed
         }
         suspendCancellableCoroutine<ListenOutcome> { cont ->
-            val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(this@AlwaysOnVoiceService) }.getOrNull()
-            if (recognizer == null) {
-                if (cont.isActive) cont.resume(ListenOutcome.Failed as ListenOutcome)
-                return@suspendCancellableCoroutine
-            }
-            FloatingVoiceUi.update(FloatingVoiceUi.state.copy(phase = CaptionPhase.LISTENING, userText = ""))
             val finished = AtomicBoolean(false)
             var lastPartial = ""
+            var retried = false
+            var recognizer: SpeechRecognizer? = null
             lateinit var timeout: Runnable
             fun finish(result: ListenOutcome) {
                 if (!finished.compareAndSet(false, true)) return
                 mainHandler.removeCallbacks(timeout)
                 listenCancel = null
-                runCatching { recognizer.cancel() }
-                runCatching { recognizer.destroy() }
+                runCatching { recognizer?.cancel() }
+                runCatching { recognizer?.destroy() }
+                recognizer = null
                 if (cont.isActive) cont.resume(result)
             }
             listenCancel = { finish(ListenOutcome.Cancelled) }
             timeout = Runnable { finish(ListenOutcome.Silence) }
-            recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-                override fun onError(error: Int) {
-                    val silence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                    finish(if (silence) ListenOutcome.Silence else ListenOutcome.Failed)
+
+            fun startOnce() {
+                if (finished.get() || !cont.isActive) return
+                val r = runCatching { SpeechRecognizer.createSpeechRecognizer(this@AlwaysOnVoiceService) }.getOrNull()
+                if (r == null) {
+                    finish(ListenOutcome.Failed)
+                    return
                 }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (text.isBlank()) return
-                    lastPartial = text
-                    FloatingVoiceUi.update(ContinuousVoiceFlow.onPartial(FloatingVoiceUi.state, text))
+                recognizer = r
+                FloatingVoiceUi.update(FloatingVoiceUi.state.copy(phase = CaptionPhase.LISTENING, userText = ""))
+                r.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                    override fun onError(error: Int) {
+                        val silence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        // 1.0.80 — ERROR_RECOGNIZER_BUSY · ERROR_CLIENT · ERROR_AUDIO 는 즉시 포기하지 않고
+                        //          기존 인식기를 destroy() 한 뒤 140ms 후 1회 자동 재시도한다
+                        val retryable = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                            error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO
+                        if (retryable && !retried && !finished.get()) {
+                            retried = true
+                            mainHandler.removeCallbacks(timeout)
+                            runCatching { r.cancel() }
+                            runCatching { r.destroy() }
+                            recognizer = null
+                            mainHandler.postDelayed({ startOnce() }, SPEECH_RETRY_DELAY_MS)
+                            return
+                        }
+                        finish(if (silence) ListenOutcome.Silence else ListenOutcome.Failed)
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        if (text.isBlank()) return
+                        lastPartial = text
+                        FloatingVoiceUi.update(ContinuousVoiceFlow.onPartial(FloatingVoiceUi.state, text))
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().ifBlank { lastPartial }
+                        finish(if (text.isBlank()) ListenOutcome.Silence else ListenOutcome.Text(text.trim()))
+                    }
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    // 1.0.80 — 말 중간에 숨 쉴 때 문장이 뚝 끊기지 않도록 침묵 대기를 1.25초 · 중간 0.9초 · 최소 발화 1.2초로 늘린다
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMMAND_COMPLETE_SILENCE_MS)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, COMMAND_POSSIBLY_COMPLETE_SILENCE_MS)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS)
                 }
-                override fun onResults(results: Bundle?) {
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().ifBlank { lastPartial }
-                    finish(if (text.isBlank()) ListenOutcome.Silence else ListenOutcome.Text(text.trim()))
+                val started = runCatching { r.startListening(intent) }.isSuccess
+                if (!started) {
+                    if (!retried) {
+                        retried = true
+                        runCatching { r.destroy() }
+                        recognizer = null
+                        mainHandler.postDelayed({ startOnce() }, SPEECH_RETRY_DELAY_MS)
+                    } else {
+                        finish(ListenOutcome.Failed)
+                    }
+                    return
                 }
-            })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                // 1.0.73 — 말끝 침묵 종료 대기 단축(0.65초 · 중간 0.5초) → 말 끝나자마자 바로 AI 로 넘긴다
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMMAND_COMPLETE_SILENCE_MS)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, COMMAND_POSSIBLY_COMPLETE_SILENCE_MS)
+                mainHandler.postDelayed(timeout, ContinuousVoiceFlow.LISTEN_WINDOW_MS)
             }
-            val started = runCatching { recognizer.startListening(intent) }.isSuccess
-            if (!started) {
-                finish(ListenOutcome.Failed)
-                return@suspendCancellableCoroutine
-            }
-            mainHandler.postDelayed(timeout, ContinuousVoiceFlow.LISTEN_WINDOW_MS)
+            startOnce()
             cont.invokeOnCancellation { mainHandler.post { finish(ListenOutcome.Cancelled) } }
         }
     }
@@ -1290,7 +1365,7 @@ class AlwaysOnVoiceService : Service() {
      * 1.0.73 — 대기 중 ① streamText 가 들어오는 즉시 플로팅 자막에 실시간 반영, ② 1초 넘게 답이 안 오면
      *          사람처럼 짧은 추임새(필러)를 먼저 말한다.
      */
-    private suspend fun askAgentAndWait(app: NexusApp, command: String, timeoutMs: Long = 120_000L): AgentReply {
+    private suspend fun askAgentAndWait(app: NexusApp, command: String, timeoutMs: Long = 120_000L, silent: Boolean = false): AgentReply {
         val startedAt = SystemClock.elapsedRealtime()
         val moodAtStart = app.agent.state.value.responseMoodAt
         while (app.agent.state.value.running && callActive && SystemClock.elapsedRealtime() - startedAt < 20_000L) delay(120L)
@@ -1304,15 +1379,31 @@ class AlwaysOnVoiceService : Service() {
             val st = app.agent.state.value
             val running = st.running
             if (running) sawRunning = true
-            // 1.0.73 — 실시간 스트리밍 자막: streamText 가 도착하는 즉시 자막(noxText)에 바로 보여 준다
+            // 1.0.73 — 실시간 스트리밍 자막
+            // 1.0.80 — 소리 나오기 전에는 대본을 먼저 띄우지 않는다: 음성이 꺼져 있을 때만 즉시, 켜져 있으면 실제 소리와 동기화
             val stream = st.streamText
             if (stream.isNotBlank() && stream != lastStream) {
                 lastStream = stream
-                FloatingVoiceUi.update(ContinuousVoiceFlow.onStreaming(FloatingVoiceUi.state, stream))
+                if (!silent && app.settings.voiceFeedback == "off") {
+                    FloatingVoiceUi.update(ContinuousVoiceFlow.onStreaming(FloatingVoiceUi.state, stream))
+                }
+            }
+            // 1.0.80 — 스트리밍 중에도 TTS 소리가 실제로 나온 만큼(spokenChars/totalSpeechChars) 한 글자씩 타자 치듯 채운다
+            if (!silent && app.settings.voiceFeedback != "off" && stream.isNotBlank() &&
+                (app.speaker.speaking.value || app.speaker.speechStartedAt.value > 0L)
+            ) {
+                val synced = ContinuousVoiceFlow.onSpeakingProgress(
+                    FloatingVoiceUi.state, stream,
+                    app.speaker.spokenChars.value, app.speaker.speechTotalChars.value,
+                    voiceSync = true, mood = st.stageMood ?: st.responseMood,
+                )
+                if (synced.noxText != FloatingVoiceUi.state.noxText || synced.phase != FloatingVoiceUi.state.phase) {
+                    FloatingVoiceUi.update(synced)
+                }
             }
             // 1.0.73 — 1초 넘게 답이 안 오면 사람처럼 짧은 추임새(필러)를 먼저 말한다 (본 답변 오디오는 필러 뒤에 자연스럽게 이어짐)
             val elapsed = SystemClock.elapsedRealtime() - startedAt
-            if (ContinuousVoiceFlow.shouldSpeakFiller(
+            if (!silent && ContinuousVoiceFlow.shouldSpeakFiller(
                     command = command,
                     elapsedMs = elapsed,
                     answered = stream.isNotBlank(),
@@ -1340,7 +1431,133 @@ class AlwaysOnVoiceService : Service() {
         // 1.0.74 — 이번 턴에 정해진 맥락 표정(태그 또는 문맥 추론)을 함께 돌려준다
         val st = app.agent.state.value
         val replyMood = if (st.responseMoodAt > moodAtStart) st.responseMood else null
-        return AgentReply(answer, replyMood)
+        return AgentReply(InlineCommandParser.stripTags(answer), replyMood)
+    }
+
+    /**
+     * 1.0.80 — 음성-대본 실시간 동기화 + 말 중간 끊기(Barge-in).
+     *  - TTS 소리가 실제로 스피커에서 나오기 시작한 시점부터 spokenChars/totalSpeechChars 진행률에 맞춰
+     *    대본을 한 글자씩 타자 치듯 채운다 (소리 전에는 절대 대본을 먼저 띄우지 않는다).
+     *  - 말하는 동안에도 마이크(BargeInMonitor)를 계속 열어 두어 사용자가 말을 걸면 즉시 발화를 끊고
+     *    대본 타이핑도 멈춘 뒤 LISTENING 으로 돌아간다.
+     *  - 반환값 true = Barge-in 으로 발화를 끊었다.
+     */
+    private suspend fun awaitSpeechSynced(app: NexusApp, reply: AgentReply): Boolean {
+        val full = InlineCommandParser.stripTags(reply.text).ifBlank { "…" }
+        val voiceSync = app.settings.voiceFeedback != "off"
+        if (!voiceSync) {
+            FloatingVoiceUi.update(ContinuousVoiceFlow.onAnswer(FloatingVoiceUi.state, full, reply.mood))
+            return false
+        }
+        val startedAt = SystemClock.elapsedRealtime()
+        bargeInterrupted = false
+        var sawSpeaking = app.speaker.speaking.value
+        var quietSince = 0L
+        // 말하는 동안 마이크를 계속 열어 둔다 (Barge-in 감지)
+        val monitor = BargeInMonitor(this, app.voiceProfile)
+        bargeInMonitor = monitor
+        monitor.start(scope) {
+            // 사용자 발화 감지 → 즉시 AI 발화 정지 (대본 타이핑도 멈춤)
+            bargeInterrupted = true
+            runCatching { app.speaker.stop() }
+        }
+        try {
+            while (currentCoroutineContext().isActive && callActive) {
+                if (bargeInterrupted) break
+                val speaking = app.speaker.speaking.value
+                val speechAt = app.speaker.speechStartedAt.value
+                val spoken = app.speaker.spokenChars.value
+                val total = app.speaker.speechTotalChars.value
+                if (!sawSpeaking && (speaking || speechAt > 0L || spoken > 0)) sawSpeaking = true
+                if (sawSpeaking && !speaking) break
+                val now = SystemClock.elapsedRealtime()
+                if (!sawSpeaking) {
+                    if (quietSince == 0L) quietSince = now
+                    if (now - quietSince > NO_SPEECH_START_TIMEOUT_MS) break
+                }
+                if (now - startedAt > 120_000L) break
+                // 실제 소리가 시작된 뒤부터 말한 만큼만 자막에 보여 준다 (소리 전에는 비워 둔다)
+                if (sawSpeaking && speechAt > 0L) {
+                    val synced = ContinuousVoiceFlow.onSpeakingProgress(
+                        FloatingVoiceUi.state, full, spoken, total, voiceSync = true, mood = reply.mood,
+                    )
+                    if (synced.noxText != FloatingVoiceUi.state.noxText) FloatingVoiceUi.update(synced)
+                }
+                delay(SPEECH_SYNC_POLL_MS)
+            }
+        } finally {
+            monitor.stop()
+            bargeInMonitor = null
+        }
+        if (bargeInterrupted) {
+            // 말을 자르고 바로 사용자 말을 받는다. 마이크가 SpeechRecognizer 에 완전히 넘어갈 짧은 여유
+            FloatingVoiceUi.update(ContinuousVoiceFlow.onBargeIn(FloatingVoiceUi.state))
+            delay(BARGE_IN_RELEASE_DELAY_MS)
+            return true
+        }
+        // 발화가 끝났으면 대본 전체를 확정 표시
+        val totalNow = maxOf(1, app.speaker.speechTotalChars.value)
+        FloatingVoiceUi.update(
+            ContinuousVoiceFlow.onSpeakingProgress(FloatingVoiceUi.state, full, totalNow, totalNow, voiceSync = true, mood = reply.mood)
+        )
+        awaitSpeechDone(app)
+        return false
+    }
+
+    /** 1.0.80 — 짧은 안내(작업처리 위임 확인·완료 보고)를 음성과 대본 동기화로 말한다 */
+    private suspend fun speakTrackNotice(app: NexusApp, text: String): Boolean {
+        if (app.settings.voiceFeedback == "off") {
+            FloatingVoiceUi.update(ContinuousVoiceFlow.onAnswer(FloatingVoiceUi.state, text, null))
+            return false
+        }
+        runCatching {
+            app.speaker.say(VoiceTuning.trimForSpeech(VoiceTuning.stripForSpeech(text), VoiceTuning.VOICE_CALL_MAX_CHARS), flush = true)
+        }
+        return awaitSpeechSynced(app, AgentReply(text, null))
+    }
+
+    /**
+     * 1.0.80 — 2-트랙: 시간이 걸리는 작업을 작업처리 AI(백그라운드 워커)에게 넘긴다.
+     *  - 별도 코루틴에서 AgentEngine 작업을 독립 실행하고(스피커를 건드리지 않는다), 끝나면 결과 큐에 넣는다.
+     *  - 말하는 AI 는 통화를 바로 이어 가고, 다음 턴/조용한 순간에 "아까 시킨 거 완료됐어." 로 보고한다.
+     */
+    private fun startBackgroundWorker(app: NexusApp, command: String) {
+        workerJob?.cancel()
+        app.voiceWorkerTrack = true
+        workerJob = scope.launch {
+            try {
+                val reply = askAgentAndWait(app, command, timeoutMs = 300_000L, silent = true)
+                if (callActive) {
+                    taskResults.enqueue(command, reply.text.ifBlank { if (reply.text.isBlank()) "처리했어." else reply.text }, ok = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                runCatching { CrashLog.write(filesDir, CrashLog.format("voiceWorker", t)) }
+                if (callActive) taskResults.enqueue(command, "작업 중 오류가 났어: ${t.message?.take(80)}", ok = false)
+            } finally {
+                app.voiceWorkerTrack = false
+            }
+        }
+    }
+
+    /** 1.0.80 — 작업처리 AI 가 돌고 있을 때 말하는 AI 트랙(대화 전담): AgentState 를 건드리지 않고 즉답한다 */
+    private suspend fun quickVoiceTrackReply(app: NexusApp, command: String): AgentReply {
+        var streamStarted = false
+        val text = app.agent.quickVoiceChat(command) { full ->
+            if (app.settings.voiceFeedback != "off") {
+                if (!streamStarted) streamStarted = runCatching { app.speaker.voiceStreamBegin { } }.getOrDefault(false)
+                if (streamStarted) runCatching { app.speaker.voiceStreamUpdate(full) }
+            }
+        }
+        if (streamStarted) runCatching { app.speaker.voiceStreamUpdate(text, final = true) }
+        if (app.settings.voiceFeedback != "off" && !streamStarted && text.isNotBlank()) {
+            runCatching {
+                app.speaker.say(VoiceTuning.trimForSpeech(VoiceTuning.stripForSpeech(text), VoiceTuning.VOICE_CALL_MAX_CHARS), flush = true)
+            }
+        }
+        val mood = if (text.isBlank()) null else SpeakingMood.infer(text)
+        return AgentReply(text, mood)
     }
 
     /** 에이전트 답변 TTS 가 끝날 때까지 기다린다 */
@@ -1357,6 +1574,9 @@ class AlwaysOnVoiceService : Service() {
             if (sawSpeaking && !speaking) break
             if (!sawSpeaking) {
                 if (quietSince == 0L) quietSince = SystemClock.elapsedRealtime()
+                // 1.0.80 — 방금 발화가 끝난 상태면 2.5초를 기다리지 않고 바로 다음 단계로 넘어간다
+                val endedAt = app.speaker.speechEndedAt.value
+                if (endedAt > 0L && System.currentTimeMillis() - endedAt < 1_500L) break
                 if (SystemClock.elapsedRealtime() - quietSince > 2_500L) break
             }
             if (SystemClock.elapsedRealtime() - startedAt > timeoutMs) break
@@ -1502,11 +1722,23 @@ class AlwaysOnVoiceService : Service() {
         const val SCREEN_WAKE_MS = 5_000L
         /** 1.0.72 — 감시 루프가 예외·종료로 끊겼을 때 다시 이어 붙이기 전 짧은 숨 고르기 */
         const val WAKE_LOOP_RESTART_DELAY_MS = 600L
-        /** 1.0.73 — 통화 명령 인식의 말끝 침묵 종료 대기(1.0초 → 0.65초) · 중간 쉬는 침묵(0.8초 → 0.5초) */
-        const val COMMAND_COMPLETE_SILENCE_MS = 650L
-        const val COMMAND_POSSIBLY_COMPLETE_SILENCE_MS = 500L
-        /** 1.0.73 — 통화 시작 시 녹음기를 놓고 SpeechRecognizer 에게 마이크를 넘기는 최소 안전 여유 (1.0.74 — 0.09초 → 0.035초) */
-        const val CALL_START_RELEASE_DELAY_MS = 35L
+        /**
+         * 1.0.80 — 음성인식 인식률 개선: 말 중간에 숨 쉴 때 문장이 뚝 끊기지 않도록
+         * 말끝 침묵 종료 대기 0.65초 → 1.25초 · 중간 쉬는 침묵 0.5초 → 0.9초 · 최소 발화 길이 1.2초.
+         */
+        const val COMMAND_COMPLETE_SILENCE_MS = 1250L
+        const val COMMAND_POSSIBLY_COMPLETE_SILENCE_MS = 900L
+        const val EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS = 1200L
+        /** 1.0.80 — 음성인식기 ERROR_RECOGNIZER_BUSY · ERROR_CLIENT · ERROR_AUDIO 시 destroy() 뒤 자동 재시도 지연 */
+        const val SPEECH_RETRY_DELAY_MS = 140L
+        /** 1.0.80 — 통화 시작 시 녹음기를 놓고 SpeechRecognizer 에게 마이크를 넘기는 최소 안전 여유 (0.035초 → 0.065초) */
+        const val CALL_START_RELEASE_DELAY_MS = 65L
+        /** 1.0.80 — Barge-in 으로 발화를 자른 뒤 SpeechRecognizer 에게 마이크를 넘기기 전 여유 */
+        const val BARGE_IN_RELEASE_DELAY_MS = 140L
+        /** 1.0.80 — 음성-대본 동기화 폴링 간격(ms) */
+        const val SPEECH_SYNC_POLL_MS = 40L
+        /** 1.0.80 — TTS 소리가 이 시간 안에 시작되지 않으면 대본 전체를 보여 주고 넘어간다 */
+        const val NO_SPEECH_START_TIMEOUT_MS = 6_000L
         /** 1.0.74 — 필러·본 답변 TTS 후 다시 듣기로 돌아가는 전환 여유 (0.12초 → 0.04초) */
         const val CALL_LISTEN_RESUME_DELAY_MS = 40L
         /** 1.0.74 — 통화 중 인식기 오류 뒤 재시도 대기 (0.45초 → 0.12초) */

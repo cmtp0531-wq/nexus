@@ -16,7 +16,14 @@ enum class SkillCategory(val id: String, val label: String, val range: IntRange)
     WRITING("writing", "문서·글쓰기·발표", 71..80),
     MEDIA("media", "미디어·오디오·이미지", 81..90),
     LIFE("life", "생활·일정·생산성", 91..100),
-    EVOLUTION("evolution", "자율 진화·품질", 101..110);
+    EVOLUTION("evolution", "자율 진화·품질", 101..110),
+    // ─────────── 1.0.80 — 신규 106개 스킬 (총 216개 · 16개 영역) ───────────
+    CALC("calc", "수학·과학·공학 계산", 111..128),
+    STUDY("study", "학습·언어·토론·발표", 129..146),
+    DOCS("docs", "문서·요약·포맷 변환", 147..161),
+    DATA("data", "리서치·인용·데이터", 162..176),
+    MODULE("module", "코딩·3D·물리·오디오·게임 모듈", 177..198),
+    DEVICE("device", "기기·통화·원격·일상 자동화", 199..216);
 
     companion object {
         fun of(no: Int): SkillCategory = entries.firstOrNull { no in it.range } ?: EVOLUTION
@@ -52,8 +59,8 @@ object SkillRegistry {
         instruction = instruction.trim(),
     )
 
-    /** 10개 영역 · 번호 1..110 */
-    val all: List<SkillSpec> = listOf(
+    /** 10개 영역 · 번호 1..110 (1.0.80 — 신규 106개(SkillExtras)를 합쳐 총 216개 · 16개 영역) */
+    private val base: List<SkillSpec> = listOf(
         // ─────────── 1. 학술 리서치 & 인용 엔진 (12) ───────────
         s(1, "semantic_scholar", "Semantic Scholar 논문 검색", "인용수·연도·오픈 PDF·TLDR 기반 논문 검색", "머신러닝 교육 효과에 관한 최신 논문 찾아줘",
             "semantic scholar,시맨틱,논문 검색,paper search,인용수,tldr,오픈 pdf",
@@ -616,6 +623,9 @@ object SkillRegistry {
             "SkillRegistry.validate() 와 Version176Test 로 스킬 등록·라우팅·포맷·API 파서를 상시 검증하라."),
     )
 
+    /** 1.0.80 — 기본 110개 + 신규 106개 = 총 216개 (1..216) */
+    val all: List<SkillSpec> = base + SkillExtras.skills
+
     val byId: Map<String, SkillSpec> = all.associateBy { it.id }
 
     fun byCategory(c: SkillCategory): List<SkillSpec> = all.filter { it.category == c }
@@ -631,16 +641,18 @@ object SkillRegistry {
 
     data class Validation(val ok: Boolean, val count: Int, val problems: List<String>)
 
-    /** 110개 등록 · 번호 1..110 · id 중복 없음 · 이름/지침/루브릭 비어 있지 않음 */
+    /** 1.0.80 — 216개 등록 · 번호 1..216 · id 중복 없음 · 이름/지침/루브릭 비어 있지 않음 */
     fun validate(): Validation {
         val problems = mutableListOf<String>()
-        if (all.size < 110) problems += "스킬이 ${all.size}개뿐 (110개 이상 필요)"
+        if (all.size < 210) problems += "스킬이 ${all.size}개뿐 (210개 이상 필요)"
         val ids = all.map { it.id }
         ids.groupBy { it }.filter { it.value.size > 1 }.keys.forEach { problems += "중복 id: $it" }
+        val names = all.map { it.name }
+        names.groupBy { it }.filter { it.value.size > 1 }.keys.forEach { problems += "중복 이름: $it" }
         val nos = all.map { it.no }
         val dupNo = nos.groupBy { it }.filter { it.value.size > 1 }.keys
         dupNo.forEach { problems += "중복 번호: $it" }
-        (1..110).forEach { if (it !in nos) problems += "빠진 번호: $it" }
+        (1..216).forEach { if (it !in nos) problems += "빠진 번호: $it" }
         all.filter { it.name.isBlank() || it.instruction.isBlank() || it.rubric.isEmpty() || it.keywords.isEmpty() || it.tools.isEmpty() }
             .forEach { problems += "내용 부족: #${it.no} ${it.id}" }
         SkillCategory.entries.forEach { c ->
@@ -649,9 +661,9 @@ object SkillRegistry {
         return Validation(problems.isEmpty(), all.size, problems)
     }
 
-    /** 시스템 프롬프트에 주입할 스킬 카탈로그 요약 (전체 110개를 영역별로 한 줄씩) */
-    fun promptBlock(maxPerCategory: Int = 12): String = buildString {
-        appendLine("# 스킬 카탈로그 (1.0.76 · ${all.size}개)")
+    /** 시스템 프롬프트에 주입할 스킬 카탈로그 요약 (전체 216개를 영역별로 한 줄씩) */
+    fun promptBlock(maxPerCategory: Int = 24): String = buildString {
+        appendLine("# 스킬 카탈로그 (1.0.80 · ${all.size}개)")
         appendLine("질문에 맞는 스킬을 자동으로 골라 실행하라. 여러 스킬을 조합해도 좋다.")
         SkillCategory.entries.forEach { c ->
             val list = byCategory(c).take(maxPerCategory)

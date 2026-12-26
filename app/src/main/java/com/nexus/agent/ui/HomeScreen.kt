@@ -1476,12 +1476,15 @@ fun Bubble(
                 val speakingNow = (bubbleSpeaker?.speechStartedAt?.value ?: 0L) > 0L || (bubbleSpeaker?.spokenChars?.value ?: 0) > 0
                 val speechEnded = (bubbleSpeaker?.speechEndedAt?.value ?: 0L) >= item.time
                 val alreadyShown = ReplyTyping.instant(item.streamed, voiceFeedbackOn, speechEnded)
+                // 1.0.80 — 이미 화면에 보인(스트리밍 완료·타이핑 완료) 답변은 다시 지우고 타자 치지 않는다
+                val alreadyTyped = alreadyShown || typingKey in finishedTyping
                 val plainTypingEligible = allowTyping && freshReply && item.text.isNotBlank() && !item.text.contains("```") &&
                     item.generatedFiles.isEmpty() && !RichBlockParser.hasRichContent(item.text) && !item.text.contains("[react:") &&
                     typingKey !in finishedTyping
                 // 1.0.53 — 이미 스트리밍으로 보여 준 답변은 즉시 완성 상태 (finishedTyping 에 즉시 등록)
-                val typingEligible = plainTypingEligible && !alreadyShown
-                var typedChars by remember(item.time) {
+                val typingEligible = plainTypingEligible && !alreadyTyped
+                // 1.0.80 — 재타이핑 방지: 아이템 고유 id 로 상태를 고정해 재구성·목록 갱신에도 0부터 다시 세지 않는다
+                var typedChars by remember(item.id) {
                     mutableIntStateOf(
                         ReplyTyping.initialChars(
                             typingEligible = typingEligible,
@@ -1569,6 +1572,10 @@ fun Bubble(
                         onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
                     )
                 ) {
+                    // 1.0.80 — 클로드식 '생각 과정' 카드: 완료 후에도 접힌 1줄로 남고 누르면 전체 사고 로그가 펼쳐진다
+                    if (item.thinkingLog.isNotBlank()) {
+                        ChatThinkingCard(item.thinkingLog, running = false, modifier = Modifier.padding(bottom = 6.dp))
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 타자 모션 동안 NOX 로고가 계속 굴러가고, 완료되면 부드럽게 제자리로 멈춘다
                         NoxTypingLogo(typing = typingActive, size = 15.dp)
@@ -1864,6 +1871,47 @@ private fun Spinner(color: Color, size: Dp) {
     Canvas(Modifier.size(size)) { drawSpinner(color, phase, 2.dp.toPx()) }
 }
 
+/**
+ * 1.0.80 — 클로드식 '생각 과정' 카드 (완료된 말풍선 위).
+ *  - 기본은 1줄 요약(마지막 사고 한 줄) + 회전 인디케이터, 탭하면 전체 사고·판단·도구 실행 로그가 펼쳐진다.
+ */
+@Composable
+private fun ChatThinkingCard(log: String, running: Boolean, modifier: Modifier = Modifier) {
+    var expanded by remember(log.hashCode()) { mutableStateOf(false) }
+    val lines = remember(log) { log.lines().map { it.trim() }.filter { it.isNotEmpty() } }
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier.fillMaxWidth().clip(shape).background(NexusColors.Panel).clickable { expanded = !expanded }
+            .animateContentSize(NexusMotion.springBouncy())
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (running) Spinner(NexusColors.Mist, 13.dp) else GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 13.dp)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("생각 과정" + if (running) " · 사고 중" else " · 완료", color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1)
+                Text(
+                    lines.lastOrNull().orEmpty().take(80), color = NexusColors.Text.copy(alpha = 0.86f),
+                    fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 14.dp, modifier = Modifier.rotate(if (expanded) 180f else 0f))
+        }
+        if (expanded) {
+            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                lines.forEach { line ->
+                    Text(
+                        "· $line", color = NexusColors.Text.copy(alpha = 0.78f), fontSize = 12.sp, lineHeight = 18.sp,
+                        modifier = Modifier.padding(vertical = 1.5.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** 요청 정리 · 추론 · 단계별 실행 / 코딩 4단계 진행 카드 (테두리 없는 단일 패널) */
 @Composable
 private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () -> Unit) {
@@ -1901,18 +1949,21 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                             "stopped" -> "중지됨"
                             else -> "실패"
                         }
-                        state.running -> "요청 정리 · 실행 중"
-                        else -> "요청 정리 · " + when (state.lastStatus) {
-                            "done" -> "완료 (${state.steps.size}단계)"
+                        // 1.0.80 — 클로드식 사고 과정: "요청 정리 · 완료 (0단계)" 같은 형식 표기 대신 실제 판단을 보여 준다
+                        state.running -> "생각 과정 · 사고 중"
+                        else -> "생각 과정 · " + when (state.lastStatus) {
+                            "done" -> "완료"
                             "stopped" -> "중지됨"
                             else -> "실패"
                         }
                     },
                     color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
                 )
+                // 1.0.80 — 기본은 1줄 요약(지금 실제로 생각 중인 판단 한 줄), 탭하면 전체 사고 로그가 펼쳐진다
+                val thoughtOneLine = state.thought.trim().lineSequence().lastOrNull()?.trim().orEmpty()
                 Text(
-                    summary.ifBlank { "요청을 정리하는 중" }, color = NexusColors.Text,
-                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, lineHeight = 20.sp,
+                    (if (state.running) thoughtOneLine.ifBlank { summary } else summary).ifBlank { "요청을 살피는 중" },
+                    color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, lineHeight = 20.sp,
                 )
             }
             if (state.running) {
@@ -1940,7 +1991,16 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                 } else {
                     val lastStepThought = state.steps.lastOrNull()?.thought.orEmpty().trim()
                     val liveThought = state.thought.trim()
-                    if (liveThought.isNotBlank() && (state.running || liveThought != lastStepThought)) {
+                    // 1.0.80 — 클로드식 전체 사고 과정 로그 (라우터 판단 → 도구/원격/검색/코딩 실행까지 실제 기록)
+                    if (state.thinkingLog.isNotBlank()) {
+                        Text("생각 과정", color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
+                        state.thinkingLog.lines().filter { it.isNotBlank() }.forEach { line ->
+                            Text(
+                                "· $line", color = NexusColors.Text.copy(alpha = 0.82f), fontSize = 12.5.sp, lineHeight = 18.sp,
+                                modifier = Modifier.padding(vertical = 1.5.dp),
+                            )
+                        }
+                    } else if (liveThought.isNotBlank() && (state.running || liveThought != lastStepThought)) {
                         Row(
                             Modifier.padding(top = 6.dp, bottom = 2.dp).fillMaxWidth(),
                             verticalAlignment = Alignment.Top,

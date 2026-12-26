@@ -457,14 +457,32 @@ object RemoteRouter {
     private fun mentionRegex(alias: String): Regex =
         Regex("(^|[\\s,.!?])(" + Regex.escape(alias) + ")\\s*(에서|에선|으로|로)(?=\\s|$|[,.!?])", RegexOption.IGNORE_CASE)
 
-    /** 문장에서 기기 이름 + 조사(에서/으로)가 붙은 부분을 찾는다 */
+    /**
+     * 1.0.80 — 조사 없이 문장이 기기 이름으로 시작하는 지목 ("휴대폰 잠금해제 해줘", "핸드폰 열어줘", "태블릿 잠금 화면 열어 줘").
+     *  - "아니 핸드폰 잠금해제하라고 했잖아…" 처럼 앞에 짧은 추임새(아니·야·저기·잠깐·그거)가 붙은 경우도 포함한다.
+     */
+    private val leadIns = "(?:아니(?:야)?|야|아|저기|잠깐|그게|그거|이봐|음)"
+
+    private fun mentionStartRegex(alias: String): Regex =
+        Regex("^\\s*(?:" + leadIns + "[\\s,!.?…]*)*(" + Regex.escape(alias) + ")(?=\\s|$|[,.!?])", RegexOption.IGNORE_CASE)
+
+    /** 문장에서 기기 이름 + 조사(에서/으로) 또는 문장 첫머리의 기기 이름을 찾는다 */
     fun findMention(prompt: String, devices: List<DeviceInfo>): Mention? {
         var best: Mention? = null
         for (d in devices) {
             for (alias in aliasesFor(d, devices)) {
-                val m = mentionRegex(alias).find(prompt) ?: continue
-                val start = m.groups[2]?.range?.first ?: m.range.first
-                val end = m.range.last + 1
+                val m = mentionRegex(alias).find(prompt)
+                val sm = if (m == null) mentionStartRegex(alias).find(prompt) else null
+                if (m == null && sm == null) continue
+                val start: Int
+                val end: Int
+                if (m != null) {
+                    start = m.groups[2]?.range?.first ?: m.range.first
+                    end = m.range.last + 1
+                } else {
+                    start = sm!!.groups[1]!!.range.first
+                    end = sm.groups[1]!!.range.last + 1
+                }
                 val cand = Mention(d, start, end, alias)
                 if (best == null || cand.alias.length > best.alias.length ||
                     (cand.alias.length == best.alias.length && cand.start < best.start)) {
@@ -475,6 +493,41 @@ object RemoteRouter {
         return best
     }
 
+    /**
+     * 1.0.80 — 기기·원격 제어 문맥 (기기 종류 + 조작 단어) 인지.
+     *  "휴대폰 잠금해제 해줘" · "태블릿 잠금 열어줘" · "기기 잠금해제" 같은 요청을 웹 검색으로 보내지 않게 한다.
+     */
+    fun isDeviceControlRequest(prompt: String): Boolean {
+        val t = prompt.lowercase().trim()
+        if (t.isEmpty()) return false
+        if (LockUnlockCommandCompat.isUnlock(t)) return true
+        val kind = phoneWords.any { t.contains(it) } || tabletWords.any { t.contains(it) } || t.contains("기기")
+        if (!kind) return false
+        val control = listOf(
+            "잠금", "해제", "열어", "열지", "켜", "꺼", "틀어", "실행", "찾아", "보내", "스크린샷", "캡처", "알림",
+            "볼륨", "밝기", "와이파이", "블루투스", "위치", "벨", "진동", "재생", "설정", "잠가", "잠궈",
+        )
+        return control.any { t.contains(it) }
+    }
+
+    /** CloudLogic 은 data 패키지라 agent.LockUnlockCommand 를 직접 참조하지 않고 같은 규칙만 쓴다 */
+    private object LockUnlockCommandCompat {
+        fun isUnlock(text: String): Boolean {
+            val t = text.lowercase().trim()
+            if (t.isEmpty()) return false
+            if (t.contains("잠금해제") || t.contains("잠금 해제") || t.contains("잠금풀") || t.contains("잠금 풀") || t.contains("unlock")) return true
+            if (t.contains("화면 열어") || t.contains("화면열어") || t.contains("화면 열기") || t.contains("화면열기")) {
+                val other = listOf("설정", "유튜브", "크롬", "카메라", "갤러리", "계정", "앱", "페이지", "사이트", "동기화")
+                return other.none { t.contains(it) }
+            }
+            return false
+        }
+    }
+
+    /** 1.0.80 — 잠금해제 요청을 원격 대상 기기로 보낼 수 없을 때(미연결·미인증) 보여 줄 안내 */
+    const val REMOTE_LOCK_GUIDE =
+        "원격 제어할 휴대폰이 아직 같은 계정으로 로그인/인증되지 않았어요. 설정 → 계정·동기화에서 두 기기를 연결하고 잠금해제 PIN을 저장해 주세요."
+
     /** 지목한 기기 부분을 뺀 실제 명령 ("휴대폰에서 유튜브 틀어줘" → "유튜브 틀어줘") */
     fun cleanPrompt(prompt: String, m: Mention): String {
         val removed = prompt.substring(0, m.start) + " " + prompt.substring(m.end)
@@ -482,12 +535,13 @@ object RemoteRouter {
         return cleaned.ifBlank { prompt.trim() }
     }
 
-    /** 등록된 기기 중에는 없지만 '휴대폰에서'/'태블릿에서'처럼 기기 종류를 지목했는지 */
+    /** 등록된 기기 중에는 없지만 '휴대폰에서'/'태블릿에서' 또는 문장 첫머리 기기명처럼 기기 종류를 지목했는지 */
     fun unregisteredKindMention(prompt: String, devices: List<DeviceInfo>): String? {
         val kinds = listOf("휴대폰" to phoneWords, "태블릿" to tabletWords)
         for ((label, words) in kinds) {
             val any = words.any { w ->
-                Regex("(^|[\\s,.!?])" + Regex.escape(w) + "\\s*(에서|에선|으로|로)(?=\\s|$|[,.!?])", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
+                Regex("(^|[\\s,.!?])" + Regex.escape(w) + "\\s*(에서|에선|으로|로)(?=\\s|$|[,.!?])", RegexOption.IGNORE_CASE).containsMatchIn(prompt) ||
+                    Regex("^\\s*(?:" + leadIns + "[\\s,!.?…]*)*" + Regex.escape(w) + "(?=\\s|$|[,.!?])", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
             }
             if (!any) continue
             val hasDevice = devices.any { if (label == "휴대폰") looksLikePhone(it) else looksLikeTablet(it) }
@@ -506,24 +560,29 @@ object RemoteRouter {
         if (text.isEmpty()) return RemoteRoute.Local
         val list = devices.map { it.copy(isMe = it.deviceId == myDeviceId) }
         val mention = findMention(text, list)
+        // 1.0.80 — 잠금해제·원격 기기 조작 요청은 "원격 연결 안내" 문구로 통일 (웹 검색 금지)
+        val unlockAsk = LockUnlockCommandCompat.isUnlock(text)
         if (mention != null) {
             val d = mention.device
             if (d.deviceId == myDeviceId) return RemoteRoute.Local
             if (!myTrusted) {
                 return RemoteRoute.Blocked(
-                    "이 기기에서 아직 원격 제어 인증을 안 했어. 설정 → 구글 계정·동기화·원격 제어에서 메일로 받은 6자리 코드를 확인해줘.",
+                    if (unlockAsk) REMOTE_LOCK_GUIDE
+                    else "이 기기에서 아직 원격 제어 인증을 안 했어. 설정 → 구글 계정·동기화·원격 제어에서 메일로 받은 6자리 코드를 확인해줘.",
                     d,
                 )
             }
             if (!isOnline(d, now)) {
                 return RemoteRoute.Blocked(
-                    "${d.deviceName}이(가) 지금 오프라인 상태야. 그 기기에서 NOX 앱을 열어 두고 같은 구글 계정으로 로그인돼 있어야 해.",
+                    if (unlockAsk) REMOTE_LOCK_GUIDE
+                    else "${d.deviceName}이(가) 지금 오프라인 상태야. 그 기기에서 NOX 앱을 열어 두고 같은 구글 계정으로 로그인돼 있어야 해.",
                     d,
                 )
             }
             if (!d.remoteTrusted) {
                 return RemoteRoute.Blocked(
-                    "${d.deviceName}에서 원격 제어 인증을 먼저 마쳐야 해. 그 기기에서 메일로 받은 6자리 코드를 확인해줘.",
+                    if (unlockAsk) REMOTE_LOCK_GUIDE
+                    else "${d.deviceName}에서 원격 제어 인증을 먼저 마쳐야 해. 그 기기에서 메일로 받은 6자리 코드를 확인해줘.",
                     d,
                 )
             }
@@ -531,6 +590,7 @@ object RemoteRouter {
         }
         val kind = unregisteredKindMention(text, list)
         if (kind != null) {
+            if (unlockAsk) return RemoteRoute.Blocked(REMOTE_LOCK_GUIDE)
             return RemoteRoute.Blocked("같은 계정에 연결된 ${kind}이(가) 없어. 두 기기 모두 NOX에서 같은 구글 계정으로 로그인해줘.")
         }
         return RemoteRoute.Local

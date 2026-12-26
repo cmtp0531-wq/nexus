@@ -1,0 +1,166 @@
+package com.nexus.agent.ai
+
+/**
+ * 1.0.80 — FAST AI 의도 라우터 (순수 Kotlin · 단위 테스트 대상).
+ *
+ *  사용자 지시: "아니 저거를 ai가 생각해야지 걍 확률로 하면 어떻게해"
+ *  → 키워드/정규식 찍기가 AI 보다 먼저 낚아채지 않도록, 문맥·항의·복합 의도가 섞인 문장은
+ *    FAST 모델이 직전 대화 2~4턴과 함께 {CHAT | DEVICE | REMOTE | CODING | SEARCH | OPEN | SCHEDULE} 중
+ *    무엇인지 **직접 판단**하게 한다.
+ *
+ *  - 0초에 바로 처리 가능한 아주 짧은 정형 명령("안녕", "뒤로 가", "설정 열어")만 AI 라우터를 건너뛴다.
+ *  - 8자 이상이거나 "왜", "아니", "그거", "다시", "말고" 같은 문맥 표현이 있으면 AI 라우터를 탄다.
+ *  - AI 라우터가 CHAT 이라고 하면 코딩·검색 파이프라인으로 절대 새지 않고 대화로 답한다.
+ */
+enum class AiRoute(val label: String) {
+    CHAT("일반 대화"),
+    DEVICE("기기 조작"),
+    REMOTE("원격 기기 조작"),
+    CODING("코드 작성·수정"),
+    SEARCH("웹 검색"),
+    OPEN("앱·화면 열기"),
+    SCHEDULE("예약·일정"),
+}
+
+object IntentRouter {
+
+    /** AI 라우터에 함께 넘기는 직전 대화 턴 수 (2~4턴) */
+    const val CONTEXT_TURNS = 4
+    const val ROUTER_TIMEOUT_MS = 1_500L
+    const val ROUTER_MAX_TOKENS = 12
+
+    /** 문맥·항의·복합 의도를 나타내는 말 */
+    val contextMarkers: List<String> = listOf(
+        "왜", "아니", "그거", "그건", "그것", "다시", "말고", "했잖아", "하라고", "하지 마", "하지마",
+        "잠깐", "아까", "방금", "저거", "이거", "그만", "취소", "뭐라", "라고",
+    )
+
+    /** AI 라우터를 거치지 않고 0초에 바로 처리해도 되는 아주 짧은 정형 명령 */
+    val trivialCommands: List<String> = listOf(
+        "안녕", "안녕하세요", "하이", "고마워", "고마워요", "감사", "응", "어", "네", "ㅇㅇ", "ㅋㅋ",
+        "뒤로 가", "뒤로가", "뒤로", "홈으로", "홈", "홈 화면",
+        "위로 스크롤", "아래로 스크롤", "스크린샷", "화면 캡처", "볼륨 올려", "볼륨 내려", "음소거",
+        "설정 열어", "설정 열어줘", "유튜브 열어", "유튜브 열어줘", "크롬 열어", "크롬 열어줘",
+        "카메라 열어", "계산기 열어", "시계 열어", "지도 열어", "전화 열어", "문자 열어", "갤러리 열어",
+        "와이파이 켜", "와이파이 꺼", "블루투스 켜", "손전등 켜", "손전등 꺼", "화면 꺼", "화면 잠가",
+        "타이머 맞춰", "알람 맞춰", "다시", "멈춰",
+    )
+
+    /**
+     * 아주 짧고 뜻이 분명한 0초 정형 명령인가.
+     *  - 8자 이하 + 문맥 표현 없음 + 질문 아님 + [trivialCommands] 또는 극단적으로 짧은 조작어.
+     */
+    fun isTrivialFastCommand(text: String): Boolean {
+        val t = text.trim().trimEnd('.', '!', '~').trim()
+        if (t.isEmpty()) return false
+        if (t.length > 8) return false
+        if (contextMarkers.any { t.contains(it) }) return false
+        if (t.endsWith("?")) return false
+        val norm = t.replace(Regex("\\s+"), " ")
+        if (trivialCommands.any { it == norm || it == norm.replace(Regex("줘$"), "") }) return true
+        // "타이머 5분" · "알람 7시" 같은 짧은 시간 명령
+        if (norm.length <= 8 && (norm.startsWith("타이머") || norm.startsWith("알람")) &&
+            Regex("\\d").containsMatchIn(norm) && !contextMarkers.any { norm.contains(it) }
+        ) return true
+        // "뒤로 가줘" · "위로 올려" 같은 4자 내외 단발 동작
+        return norm.length <= 5 && Regex("^(?:뒤로|홈으로|위로|아래로|내려|올려|켜|꺼|열어|틀어|재생|멈춰|잠가)").containsMatchIn(norm)
+    }
+
+    /**
+     * AI 라우터에게 물어봐야 하는 문장인가.
+     *  - 0초 정형 명령이면 false
+     *  - 8자 이상이거나, 문맥 표현("왜"·"아니"·"그거"·"다시"·"말고"…)이 있거나, 질문형이면 true
+     */
+    fun needsAiRouting(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        if (isTrivialFastCommand(t)) return false
+        if (t.length >= 8) return true
+        if (contextMarkers.any { t.contains(it) }) return true
+        if (t.endsWith("?") || t.contains("어때") || t.contains("뭐야") || t.contains("어떻게")) return true
+        return false
+    }
+
+    /** FAST 라우터용 시스템 프롬프트 — 정확히 한 단어만 답한다 */
+    fun systemPrompt(): String =
+        "You are the intent router of NOX, an Android tablet AI assistant.\n" +
+            "Read the user's current message together with the previous conversation turns (context only).\n" +
+            "Decide what the user actually wants DONE right now and reply with exactly ONE word:\n" +
+            "CHAT, DEVICE, REMOTE, CODING, SEARCH, OPEN, or SCHEDULE.\n" +
+            "\n" +
+            "Definitions:\n" +
+            "- CHAT: talk, answer a question, explain, translate, simple advice or small talk. Never code or web-search.\n" +
+            "- DEVICE: operate THIS tablet now (lock/unlock the screen, open apps, tap, scroll, volume, brightness, settings, alarm, timer, screenshot).\n" +
+            "- REMOTE: control ANOTHER device signed into the same account (named phone/tablet, remote lock/unlock).\n" +
+            "- OPEN: open a specific app, URL, or screen by name.\n" +
+            "- SEARCH: needs fresh information from the web (news, weather, prices, latest facts).\n" +
+            "- CODING: the user clearly asks to BUILD or FIX code (an app, game, website, script) right now.\n" +
+            "- SCHEDULE: recurring schedule, reminder, or appointment.\n" +
+            "\n" +
+            "Important rules:\n" +
+            "- Complaints, corrections, questions and refusals such as \"왜 ~ 여는데\", \"~하라고 했잖아\", \"하지 마\", \"아니 ~\" describe a WRONG action the assistant just took. Route to what the user actually wanted (often REMOTE or DEVICE), never to the wrong pipeline.\n" +
+            "- A noun like \"웹페이지\", \"앱\", \"사이트\", \"게임\" alone is NEVER CODING. Only choose CODING when the user clearly asks to create or fix code.\n" +
+            "- Choose CHAT when the message is just a question, complaint, or conversation with no action to perform.\n" +
+            "Reply with ONE word only."
+
+    /** 직전 2~4턴을 맥락으로 붙인 라우터 입력 */
+    fun userPrompt(goal: String, recentTurns: List<Pair<String, String>> = emptyList()): String {
+        val g = goal.trim().take(800)
+        if (recentTurns.isEmpty()) return "Current user message: $g"
+        val ctx = recentTurns.takeLast(CONTEXT_TURNS).joinToString("\n") { (who, text) ->
+            val speaker = who.trim().let { if (it == "사용자" || it.equals("user", true)) "User" else "Assistant" }
+            speaker + ": " + text.replace(Regex("\\s+"), " ").trim().take(260)
+        }
+        return "Previous conversation (context only):\n$ctx\n\nCurrent user message: $g"
+    }
+
+    /** 라우터 응답(한 단어)을 [AiRoute] 로 해석한다. 알 수 없으면 null */
+    fun parseRoute(reply: String): AiRoute? {
+        val t = reply.trim().uppercase()
+        if (t.isEmpty() || t.length > 40) return null
+        val words = t.split(Regex("[^A-Z가-힣]+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return null
+        // 구체적인 경로부터 확인 (CHAT 은 마지막)
+        if ("REMOTE" in words || "원격" in words || "원격조작" in words) return AiRoute.REMOTE
+        if ("SCHEDULE" in words || "예약" in words || "일정" in words) return AiRoute.SCHEDULE
+        if ("CODING" in words || "CODE" in words || "코딩" in words || "코드" in words) return AiRoute.CODING
+        if ("SEARCH" in words || "검색" in words || "웹검색" in words) return AiRoute.SEARCH
+        if ("OPEN" in words || "열기" in words) return AiRoute.OPEN
+        if ("DEVICE" in words || "디바이스" in words || "기기" in words || "기기조작" in words) return AiRoute.DEVICE
+        if ("CHAT" in words || "TALK" in words || "대화" in words || "일반대화" in words) return AiRoute.CHAT
+        return null
+    }
+
+    /**
+     * AI 라우터 응답이 없거나 해석할 수 없을 때의 안전한 폴백.
+     *  - 문맥·항의 문장에는 키워드 규칙을 되도록 쓰지 않고, 잠금해제·원격 기기 조작만 원격/기기로 보낸다.
+     *  - 그 밖에는 일반 대화(CHAT)로 둔다 (코딩·검색으로 함부로 새지 않게).
+     */
+    fun fallbackRoute(goal: String): AiRoute {
+        val t = goal.lowercase().trim()
+        val unlock = t.contains("잠금해제") || t.contains("잠금 해제") || t.contains("unlock") || t.contains("화면 열어") || t.contains("화면열어")
+        if (unlock) {
+            val device = listOf("휴대폰", "핸드폰", "스마트폰", "폰", "태블릿", "tablet").any { t.contains(it) }
+            return if (device) AiRoute.REMOTE else AiRoute.DEVICE
+        }
+        val kind = listOf("휴대폰", "핸드폰", "스마트폰", "태블릿").any { t.contains(it) } &&
+            listOf("열어", "틀어", "켜", "꺼", "보내", "찾아", "스크린샷", "볼륨", "와이파이", "알림").any { t.contains(it) }
+        if (kind) return AiRoute.REMOTE
+        return AiRoute.CHAT
+    }
+
+    /** 라우터가 고른 경로를 사람이 읽는 "생각 과정" 한 줄로 만든다 */
+    fun thoughtFor(route: AiRoute, goal: String): String {
+        val g = goal.trim().replace(Regex("\\s+"), " ").take(60)
+        val what = when (route) {
+            AiRoute.CHAT -> "실행할 조작은 없고 대화로 답하면 되는 말"
+            AiRoute.DEVICE -> "이 태블릿을 직접 조작해 달라는 말"
+            AiRoute.REMOTE -> "같은 계정의 다른 기기를 원격으로 조작해 달라는 말"
+            AiRoute.CODING -> "코드를 만들어 주거나 고쳐 달라는 말"
+            AiRoute.SEARCH -> "최신 정보를 웹에서 찾아야 하는 말"
+            AiRoute.OPEN -> "특정 앱이나 화면을 열어 달라는 말"
+            AiRoute.SCHEDULE -> "예약·일정을 등록해 달라는 말"
+        }
+        return "사용자 말(\"$g\")과 직전 대화를 함께 읽고 판단: $what → ${route.label} 경로 선택"
+    }
+}

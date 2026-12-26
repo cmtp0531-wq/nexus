@@ -37,6 +37,9 @@ object WebAnswer {
     fun needsSearch(goal: String): Boolean {
         val t = goal.lowercase().trim()
         if (t.isEmpty()) return false
+        // 1.0.80 — 잠금해제·원격 기기 조작(예: "휴대폰 잠금해제 해줘")은 절대 웹 검색으로 새지 않는다
+        if (LockUnlockCommand.isUnlockCommand(t)) return false
+        if (com.nexus.agent.data.RemoteRouter.isDeviceControlRequest(t)) return false
         if (deviceWords.any { t.contains(it) }) return false
         if (searchWords.any { t.contains(it) }) return true
         return softSearchWords.any { t.contains(it) } && factAsk.containsMatchIn(t) && !personal.containsMatchIn(t)

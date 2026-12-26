@@ -14,6 +14,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.nexus.agent.ui.EmoFaceView
 import com.nexus.agent.ui.Mood
@@ -131,43 +132,44 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         orb.setExpression(mood, speaking = phase == CaptionPhase.SPEAKING, listening = phase == CaptionPhase.LISTENING)
     }
 
+    // 1.0.80 — 다 회색 계열(모노크롬): 남색 배경과 시안색 제거
     private val userLine = TextView(context).apply {
-        setTextColor(Color.parseColor("#67E8F9"))
+        setTextColor(Color.parseColor("#D4D4D8"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
         maxWidth = dp(236)
     }
     private val noxLine = TextView(context).apply {
-        setTextColor(Color.parseColor("#F1F5F9"))
+        setTextColor(Color.parseColor("#F4F4F5"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         maxWidth = dp(236)
         setPadding(0, dp(2), 0, 0)
     }
     private val statusLine = TextView(context).apply {
-        setTextColor(Color.parseColor("#94A3B8"))
+        setTextColor(Color.parseColor("#A1A1AA"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
         setPadding(0, dp(4), 0, 0)
     }
     private val pauseBtn = TextView(context).apply {
-        setTextColor(Color.parseColor("#E2E8F0"))
+        setTextColor(Color.parseColor("#F4F4F5"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         setPadding(dp(10), dp(4), dp(10), dp(4))
         background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
             setColor(Color.parseColor("#33FFFFFF"))
-            setStroke(dp(1), Color.parseColor("#4467E8F9"))
+            setStroke(dp(1), Color.parseColor("#33FFFFFF"))
         }
         setOnClickListener { onPauseClick?.invoke() }
     }
     private val closeBtn = TextView(context).apply {
         text = "닫기"
-        setTextColor(Color.parseColor("#FCA5A5"))
+        setTextColor(Color.parseColor("#F4F4F5"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         setPadding(dp(10), dp(4), dp(10), dp(4))
         background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
-            setColor(Color.parseColor("#33EF4444"))
-            setStroke(dp(1), Color.parseColor("#55FCA5A5"))
+            setColor(Color.parseColor("#33FFFFFF"))
+            setStroke(dp(1), Color.parseColor("#33FFFFFF"))
         }
         setOnClickListener { onCloseClick?.invoke() }
     }
@@ -179,6 +181,25 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         addView(View(context), LayoutParams(dp(6), 1))
         addView(closeBtn)
     }
+    /** 1.0.80 — 자막 텍스트를 최대 140dp 높이로 제한하고 스크롤 가능하게 하는 ScrollView */
+    private class MaxHeightScrollView(context: Context, private val maxHeightPx: Int) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val cap = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            super.onMeasure(widthMeasureSpec, cap)
+        }
+    }
+    private val captionScroll = MaxHeightScrollView(context, dp(140)).apply {
+        isFillViewport = false
+        setVerticalScrollBarEnabled(true)
+        layoutParams = LayoutParams(dp(260), LayoutParams.WRAP_CONTENT)
+    }
+    private val textColumn = LinearLayout(context).apply {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        addView(userLine)
+        addView(noxLine)
+        addView(statusLine)
+    }.also { captionScroll.addView(it) }
     private val captionCard = LinearLayout(context).apply {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
@@ -186,14 +207,13 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(SiriBadgeSpec.CAPTION_GAP_DP)
         }
+        // 1.0.80 — 투명한 회색 라운드 박스 (#B827272A 배경 + 1dp #33FFFFFF 테두리)
         background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
-            setColor(Color.parseColor("#E60A0D16"))
-            setStroke(dp(1), Color.parseColor("#5567E8F9"))
+            setColor(Color.parseColor("#B827272A"))
+            setStroke(dp(1), Color.parseColor("#33FFFFFF"))
         }
-        addView(userLine)
-        addView(noxLine)
-        addView(statusLine)
+        addView(captionScroll)
         addView(buttonRow)
     }
 
@@ -265,6 +285,8 @@ class FloatingVoicePanel(context: Context) : LinearLayout(context) {
         pauseBtn.text = if (paused) "▶ 계속" else "⏸ 일시정지"
         pauseBtn.visibility = if (state.phase == CaptionPhase.ASKING) GONE else VISIBLE
         closeBtn.visibility = VISIBLE
+        // 1.0.80 — 자막이 길어지면 자동으로 맨 아래까지 스크롤 (타자 칠 때도 따라 내려간다)
+        captionScroll.post { runCatching { captionScroll.fullScroll(View.FOCUS_DOWN) } }
     }
 }
 

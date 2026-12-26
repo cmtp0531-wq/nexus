@@ -151,6 +151,8 @@ class MainActivity : FragmentActivity() {
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private lateinit var speech: SpeechInput
     private var pendingListen = false
+    /** 1.0.80 — 통화 중 말 중간 끊기(Barge-in) 감시기: AI 가 말하는 동안 마이크를 계속 열어 둔다 */
+    private var bargeInMonitor: com.nexus.agent.voice.BargeInMonitor? = null
 
     /** 1.0.65 — 내 목소리만 듣기: SpeechRecognizer 전에 짧게 화자 확인하는 게이트 */
     private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -224,6 +226,12 @@ class MainActivity : FragmentActivity() {
                         // 1.0.71 — 서비스 내부 연속 음성통화가 듣고 있을 때는 앱이 마이크를 겹쳐 잡지 않는다
                         if (AlwaysOnVoiceService.isContinuousCallActive()) return@collect
                         if (!callMuted.value) startListening()
+                    }
+                }
+                // 1.0.80 — 통화 중 말 중간 끊기(Barge-in): AI 가 말하는 동안 마이크를 열어 두고 사용자 발화가 감지되면 즉시 발화를 끊는다
+                LaunchedEffect(Unit) {
+                    app.speaker.speaking.collect { speaking ->
+                        if (speaking && callActive.value && !callMuted.value) startBargeInMonitor() else stopBargeInMonitor()
                     }
                 }
                 NexusRoot(this)
@@ -470,6 +478,28 @@ class MainActivity : FragmentActivity() {
         speech.stop()
     }
 
+    /** 1.0.80 — AI 가 말하는 동안 마이크를 계속 열어 두고 사용자 발화(Barge-in)를 감지한다 */
+    private fun startBargeInMonitor() {
+        if (!callActive.value || callMuted.value) return
+        if (speech.isListeningOrStarting || listening.value) return
+        if (bargeInMonitor?.isRunning == true) return
+        val m = bargeInMonitor ?: com.nexus.agent.voice.BargeInMonitor(this, app.voiceProfile).also { bargeInMonitor = it }
+        m.start(gateScope) {
+            // 말 중간 끊기: AI 발화 즉시 정지 + 대본 타이핑 멈춤 → 바로 사용자 말을 듣는다
+            runCatching { app.speaker.stop() }
+            cancelRestartListen()
+            callNotice.value = ""
+            mainHandler.postDelayed({
+                if (callActive.value && !callMuted.value && !speech.isListeningOrStarting) startListening()
+            }, 160L)
+        }
+    }
+
+    private fun stopBargeInMonitor() {
+        bargeInMonitor?.stop()
+        bargeInMonitor = null
+    }
+
     /** 1.0.22 — 라이브 음성 통화 열기: 전체 화면 전화 UI + 바로 듣기 시작 */
     fun startVoiceCall() {
         cancelRestartListen()
@@ -488,6 +518,7 @@ class MainActivity : FragmentActivity() {
     fun endVoiceCall() {
         cancelRestartListen()
         cancelGate()
+        stopBargeInMonitor()
         callActive.value = false
         callMuted.value = false
         callCameraOn.value = false
@@ -503,6 +534,7 @@ class MainActivity : FragmentActivity() {
         callMuted.value = !callMuted.value
         cancelRestartListen()
         cancelGate()
+        if (callMuted.value) stopBargeInMonitor()
         if (callMuted.value) {
             speech.cancel()
             listening.value = false

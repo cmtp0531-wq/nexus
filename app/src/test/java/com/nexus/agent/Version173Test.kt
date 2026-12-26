@@ -139,7 +139,7 @@ class Version173Test {
         // 첫 문장이 완성되면 라이브 프리패치 파이프라인에 조각을 넣는다
         val upd = sp.substring(sp.indexOf("fun voiceStreamUpdate("), sp.indexOf("fun stopVoiceStream()"))
         assertTrue(upd.contains("ensureLivePipeline().trySend(LivePiece(piece))"))
-        assertTrue(upd.contains("VoiceTuning.streamSpeechForVoice(raw)"))
+        assertTrue(upd.contains("VoiceTuning.streamSpeechForVoice(InlineCommandParser.stripTags(raw))"))
         assertTrue(upd.contains("VoiceTuning.streamSentenceEnd(tail)"))
         assertTrue("final 이면 남은 텍스트 전부를 넣는다", upd.contains("if (!final) {"))
         // 완료 콜백: 라이브 세션이 모두 비면 afterSpeech 를 부른다
@@ -177,11 +177,12 @@ class Version173Test {
 
     @Test
     fun voiceTurnDelaysAreShortened() {
-        assertEquals(650L, AlwaysOnVoiceService.COMMAND_COMPLETE_SILENCE_MS)
-        assertEquals(500L, AlwaysOnVoiceService.COMMAND_POSSIBLY_COMPLETE_SILENCE_MS)
+        // 1.0.80 — 말 중간에 숨 쉴 때 문장이 뚝 끊기지 않도록 완화: 1.25초 · 0.9초 · 마이크 여유 65ms
+        assertEquals(1250L, AlwaysOnVoiceService.COMMAND_COMPLETE_SILENCE_MS)
+        assertEquals(900L, AlwaysOnVoiceService.COMMAND_POSSIBLY_COMPLETE_SILENCE_MS)
         assertTrue(AlwaysOnVoiceService.COMMAND_POSSIBLY_COMPLETE_SILENCE_MS < AlwaysOnVoiceService.COMMAND_COMPLETE_SILENCE_MS)
-        assertTrue(AlwaysOnVoiceService.COMMAND_COMPLETE_SILENCE_MS <= 700L)
-        assertEquals(35L, AlwaysOnVoiceService.CALL_START_RELEASE_DELAY_MS)
+        assertTrue(AlwaysOnVoiceService.COMMAND_COMPLETE_SILENCE_MS <= 1500L)
+        assertEquals(65L, AlwaysOnVoiceService.CALL_START_RELEASE_DELAY_MS)
         assertTrue(AlwaysOnVoiceService.CALL_LISTEN_RESUME_DELAY_MS in 20L..60L)
         assertEquals(60L, AlwaysOnVoiceService.AGENT_POLL_MS)
 
@@ -473,9 +474,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=79"))
-        assertTrue(props.contains("versionName=1.0.79"))
-        assertEquals(79, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=80"))
+        assertTrue(props.contains("versionName=1.0.80"))
+        assertEquals(80, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

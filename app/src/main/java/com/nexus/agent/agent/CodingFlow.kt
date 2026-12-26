@@ -132,17 +132,26 @@ object CodingFlow {
         return words.any { t.contains(it) }
     }
 
+    /** 1.0.80 — 코드 산출물을 가리키는 명사 (명사만으로는 절대 코딩 요청이 아니다) */
     private val strongWords = listOf(
         "html", "css", "javascript", "자바스크립트", "타입스크립트", "typescript", "웹앱", "웹 앱",
-        "웹페이지", "웹 페이지", "웹사이트", "웹 사이트", "코딩해", "코딩해줘", "코딩 좀", "코딩으로",
-        "코드로", "코드를 짜", "코드 짜", "코드 작성", "프로그램 만들어", "스크립트", "```",
+        "웹페이지", "웹 페이지", "웹사이트", "웹 사이트", "스크립트", "코드", "프로그램",
     )
 
+    /** 1.0.80 — 실제로 무언가를 제작해 달라는 동사 (이 동사가 있어야만 코딩 요청) */
     private val buildVerbs = listOf(
-        "만들어줘", "만들어 줘", "만들어봐", "만들어 봐", "짜줘", "짜 줘", "짜봐", "구현해", "구현해줘",
-        "작성해줘", "작성해 줘", "코딩", "개발해",
+        "만들어줘", "만들어 줘", "만들어봐", "만들어 봐", "만들어", "만들", "짜줘", "짜 줘", "짜봐", "짜 ",
+        "구현해", "구현해줘", "구현해 줘", "구현", "작성해줘", "작성해 줘", "작성해", "코딩", "개발해", "개발",
+        "빌드해", "빌드", "프로그램으로", "코드로 짜", "코드를 짜", "코드 짜", "코드 작성",
     )
 
+    /** 1.0.80 — 이미 있는 코드·앱을 고쳐 달라는 수정 동사 */
+    private val editVerbs = listOf(
+        "고쳐줘", "고쳐 줘", "고쳐", "고치", "수정해", "수정해줘", "수정", "리팩터", "디버그", "디버깅",
+        "버그 고", "에러 고", "오류 고", "최적화해",
+    )
+
+    /** 소프트웨어 산출물 명사 */
     private val softwareNouns = listOf(
         "게임", "계산기", "사이트", "페이지", "앱", "어플", "프로그램", "툴", "도구", "위젯", "애니메이션",
         "시계", "타이머", "스네이크", "퀴즈", "랜딩", "포트폴리오", "클론", "투두", "할 일", "메모장",
@@ -150,17 +159,57 @@ object CodingFlow {
     )
 
     /**
-     * 자연어가 코딩 요청인가.
-     *  - "HTML/CSS/JS/웹앱 …" 같은 강한 표시가 있으면 바로 true
-     *  - "만들어줘/짜줘/구현해…" + 소프트웨어 산출물 명사(게임·계산기·사이트…)도 true
-     *  - "일정 만들어줘", "노래 만들어줘" 처럼 일반 요청은 false
+     * 1.0.80 — 항의·질문·부정·기기/원격 제어 문맥 (어떤 명사가 섞여 있어도 코딩 요청이 아니다).
+     *  사용자 제보: "아니 핸드폰 잠금해제하라고 했잖아 왜 웹페이지 여는데" 가 "웹페이지" 때문에 코딩으로 빠졌다.
+     *  → 특정 문장 예외가 아니라 분류 구조 자체를 바꿨다: 명사만으로는 코딩이 되지 않고, 제작/수정 동사가 분명해야 하며,
+     *    항의·부정·질문·기기 조작 문맥은 무조건 코딩에서 제외한다.
+     */
+    private val complaintWords = listOf(
+        "했잖아", "하라고", "하지 마", "하지마", "하지 말", "열지 마", "열지마", "그만", "안 돼", "안돼",
+        "틀렸", "이상해", "말고", "어떻게 생각", "잠금해제", "잠금 해제", "unlock",
+    )
+    private val questionWords = listOf("왜", "뭐야", "뭐지", "어때", "뭐임", "뭔데")
+
+    /** 기기·원격 제어 문맥 (제작 동사가 없으면 코딩이 아니다) */
+    private val deviceContextWords = listOf("휴대폰", "핸드폰", "스마트폰", "태블릿", "잠금", "화면", "원격", "설정", "와이파이", "블루투스")
+
+    /** 코딩 요청으로 보면 안 되는 항의·부정·질문·기기 조작 문맥인가 */
+    fun isNonCodingContext(text: String): Boolean {
+        val t = text.lowercase().trim()
+        if (t.isEmpty()) return false
+        val strongFix = buildVerbs.any { t.contains(it) } || editVerbs.any { t.contains(it) }
+        if (complaintWords.any { t.contains(it) }) return true
+        if (t.startsWith("아니")) return true
+        // "왜 ~ 여는데" · "이 앱 왜 이렇게 느려" 같은 항의·질문은 제작/수정 동사가 없으면 코딩이 아니다
+        if (!strongFix && questionWords.any { t.contains(it) }) return true
+        if (LockUnlockCommand.isUnlockCommand(t)) return true
+        // "사이트 열지 마" · "웹페이지 열어줘" 처럼 여는 것만 요청하는 경우 (제작 동사 없음)
+        val openOnly = listOf("열어", "열지", "켜줘", "켜 줘", "틀어", "실행해", "들어가", "접속").any { t.contains(it) } &&
+            buildVerbs.none { t.contains(it) } && editVerbs.none { t.contains(it) }
+        if (openOnly) return true
+        if (t.endsWith("?") || t.endsWith("어때") || t.contains("느려") || t.contains("안 열") || t.contains("안열")) return true
+        return false
+    }
+
+    /**
+     * 1.0.80 — 자연어가 코딩 요청인가 (제작/수정 동사 중심으로 재설계).
+     *  - "웹페이지"·"앱"·"사이트"·"게임" 같은 명사만 있어서는 절대 코딩이 아니다.
+     *  - 실제로 코드를 작성·수정해 달라는 제작/수정 동사가 있고, 그 대상이 소프트웨어 산출물일 때만 true.
+     *  - 항의("왜 ~ 여는데", "~하라고 했잖아"), 부정("~하지 마", "아니 ~"), 질문, 기기·원격 조작 문맥은 어떤 명사가 있어도 false.
      */
     fun isCodingRequest(text: String): Boolean {
         val t = text.lowercase().trim()
         if (t.isEmpty()) return false
-        if (strongWords.any { t.contains(it) }) return true
-        val verb = buildVerbs.any { t.contains(it) }
-        return verb && softwareNouns.any { t.contains(it) }
+        if (isNonCodingContext(t)) return false
+        val build = buildVerbs.any { t.contains(it) }
+        val edit = editVerbs.any { t.contains(it) }
+        if (!build && !edit) return false
+        val artifact = strongWords.any { t.contains(it) } || softwareNouns.any { t.contains(it) } ||
+            t.contains("```") || Regex("(?i)<(html|!doctype|div|canvas|script)\\b").containsMatchIn(t)
+        if (!artifact) return false
+        // 기기·원격 제어 문맥은 제작 동사가 있어도 코딩이 아니다
+        if (deviceContextWords.any { t.contains(it) } && !strongWords.any { t.contains(it) }) return false
+        return true
     }
 
     /**
@@ -171,6 +220,7 @@ object CodingFlow {
     fun isHeavyWebCoding(text: String): Boolean {
         val t = text.lowercase().trim()
         if (t.isEmpty()) return false
+        if (isNonCodingContext(t)) return false
         val topic = listOf(
             "html", "웹", "게임", "3d", "3디", "시뮬레이션", "시뮬레이터", "물리", "마인크래프트", "오픈월드",
             "옷", "천", "cloth", "physics", "애니메이션", "webgl", "canvas", "캔버스", "렌더", "캐릭터", "지형",

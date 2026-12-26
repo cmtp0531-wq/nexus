@@ -1,5 +1,6 @@
 package com.nexus.agent.voice
 
+import com.nexus.agent.agent.InlineCommandParser
 import com.nexus.agent.ui.Mood
 import com.nexus.agent.ui.SpeakingMood
 
@@ -47,8 +48,8 @@ object ContinuousVoiceFlow {
     /** 통화 종료 시 짧게 들려주는 말 */
     const val END_REPLY_SILENT = "필요하면 다시 불러"
     const val END_REPLY_STOP = "응, 끊을게"
-    /** 자막에 표시할 NOX 답 요약 최대 글자 수 */
-    const val CAPTION_MAX_CHARS = 80
+    /** 자막에 표시할 NOX 답 요약 최대 글자 수 — 1.0.80 부터 80 → 1200 (대본이 잘리지 않게, 스크롤로 표시) */
+    const val CAPTION_MAX_CHARS = 1200
 
     // ─────────── 1.0.73 — 통화 중 지연 시 자동 추임새(필러 애드립) ───────────
     /** 1.0.78 — 실제로 시간이 걸리는 요청이고 1.8초 넘게 첫 응답이 없을 때만 추임새를 말한다 */
@@ -263,6 +264,40 @@ object ContinuousVoiceFlow {
             mood = mood ?: SpeakingMood.infer(answer),
         )
 
+    /**
+     * 1.0.80 — 음성-대본 실시간 동기화: 실제 TTS 소리가 나온 만큼(spokenChars / totalSpeechChars)만 보여 준다.
+     *  - 소리 시작 전(spokenChars <= 0)에는 대본을 먼저 띄우지 않는다("").
+     *  - 음성이 꺼져 있으면(voiceSync=false) 기다리지 않고 전체를 보여 준다.
+     *  - 인라인 명령 태그({({({...})})})는 자막에서 완전히 지운다.
+     */
+    fun visibleCaption(answer: String, spokenChars: Int, totalSpeechChars: Int, voiceSync: Boolean): String {
+        val full = responseSummary(answer)
+        if (full.isEmpty()) return ""
+        if (!voiceSync) return full
+        if (spokenChars <= 0 || totalSpeechChars <= 0) return ""
+        if (spokenChars >= totalSpeechChars) return full
+        return LiveSpeech.visibleBySpoken(full, spokenChars, totalSpeechChars)
+    }
+
+    /**
+     * 1.0.80 — 말하는 중(SPEAKING) 자막 진행 상태. 실제 소리가 시작된 뒤부터 말한 만큼 한 글자씩 타자 치듯 채운다.
+     */
+    fun onSpeakingProgress(
+        state: CaptionState,
+        answer: String,
+        spokenChars: Int,
+        totalSpeechChars: Int,
+        voiceSync: Boolean,
+        mood: Mood? = null,
+    ): CaptionState = state.copy(
+        phase = CaptionPhase.SPEAKING,
+        noxText = visibleCaption(answer, spokenChars, totalSpeechChars, voiceSync),
+        mood = mood ?: state.mood,
+    )
+
+    /** 1.0.80 — 사용자가 말을 걸어 AI 발화를 자를 때(Barge-in): 즉시 듣기(LISTENING)로 전환 */
+    fun onBargeIn(state: CaptionState): CaptionState = state.copy(phase = CaptionPhase.LISTENING, mood = null)
+
     /** TTS 끝 → 다시 듣기 (직전 대화 자막은 남긴다) */
     fun onTtsDone(state: CaptionState): CaptionState = state.copy(phase = CaptionPhase.LISTENING, mood = null)
 
@@ -274,7 +309,7 @@ object ContinuousVoiceFlow {
 
     /** 자막용 NOX 답 요약: 코드 펜스·마크다운 기호를 지우고 공백을 정리한 뒤 [maxChars] 자로 자른다 */
     fun responseSummary(text: String, maxChars: Int = CAPTION_MAX_CHARS): String {
-        val cleaned = text
+        val cleaned = InlineCommandParser.stripTags(text)
             .replace(Regex("```[\\s\\S]*?```"), " ")
             .replace(Regex("`[^`]*`"), " ")
             .replace(Regex("\\[tts_script\\][\\s\\S]*?(\\[/tts_script\\]|$)"), " ")

@@ -26,6 +26,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,7 +72,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.nexus.agent.agent.InlineCommandParser
 import com.nexus.agent.agent.Role
+import com.nexus.agent.voice.LiveSpeech
 import com.nexus.agent.voice.VoiceSpeakerGate
 import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
@@ -98,6 +103,10 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
     val partial by activity.partial
     val level by activity.level
     val speaking by app.speaker.speaking.collectAsState()
+    // 1.0.80 — 음성-대본 실시간 동기화: 실제 TTS 소리가 나온 만큼(spokenChars/totalSpeechChars)만 타자 치듯 보여 준다
+    val speechStartedAt by app.speaker.speechStartedAt.collectAsState()
+    val spokenChars by app.speaker.spokenChars.collectAsState()
+    val speechTotalChars by app.speaker.speechTotalChars.collectAsState()
     // 1.0.31 — ElevenLabs 호출이 실패해 기기 기본 TTS 로 폴백되면 통화 화면 상태 줄에 원인을 바로 보여 준다
     val speakerError by app.speaker.lastError.collectAsState()
     val muted by activity.callMuted
@@ -236,28 +245,45 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
         speaking -> "연결됨 · 말하는 중"
         else -> "연결됨"
     }
+    // 1.0.80 — 다 회색 계열(모노크롬): 파란색·시안색 없이 그레이/차콜만 쓴다
     val dotColor = when {
-        muted -> NexusColors.Amber
-        listening -> NexusColors.Green
-        state.running -> NexusColors.Mist
-        speaking -> NexusColors.Cyan
-        else -> NexusColors.Dim
+        muted -> CallTextDim
+        listening -> CallText
+        state.running -> CallTextDim
+        speaking -> CallText
+        else -> CallGlow
     }
-    val answerLine = chat.lastOrNull { it.role == Role.NEXUS }?.text
-        ?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(2)?.joinToString(" ")
-        ?.take(120).orEmpty()
+    // 1.0.80 — 통화 대본은 실제 TTS 소리가 시작된 시점부터 말한 만큼 한 글자씩 타자 치듯 드러난다
+    //          (소리 시작 전에는 대본을 먼저 툭 띄우지 않는다. 음성이 꺼져 있을 때만 즉시 전체 표시)
+    val fullAnswerRaw = if (state.running && state.streamText.isNotBlank()) state.streamText
+        else chat.lastOrNull { it.role == Role.NEXUS }?.text.orEmpty()
+    val fullAnswer = remember(fullAnswerRaw) { InlineCommandParser.stripTags(fullAnswerRaw) }
+    val voiceSyncOn = remember(settingsVer) { app.settings.voiceFeedback != "off" }
+    val syncedAnswer = when {
+        !speaking -> fullAnswer
+        !voiceSyncOn -> fullAnswer
+        speechStartedAt <= 0L || speechTotalChars <= 0 -> ""
+        spokenChars >= speechTotalChars -> fullAnswer
+        else -> LiveSpeech.visibleBySpoken(fullAnswer, spokenChars, speechTotalChars)
+    }
     val subtitle = when {
         listening -> partial.ifBlank { "듣고 있어요…" }
-        state.running -> state.thought.ifBlank { state.status }.ifBlank { "생각 중…" }
-        speaking -> answerLine.ifBlank { "말하는 중…" }
+        state.running && !speaking -> state.thought.ifBlank { state.status }.ifBlank { "생각 중…" }
+        speaking -> syncedAnswer.ifBlank { "말하는 중…" }
         notice.isNotBlank() -> notice
         muted -> "마이크가 꺼져 있어요"
         cameraOn -> "비추고 있는 것을 말로 물어보세요"
-        else -> "말을 걸어 보세요"
+        else -> fullAnswer.ifBlank { "말을 걸어 보세요" }
+    }
+    val transcriptScroll = rememberScrollState()
+    // 타자 칠 때 자동 하단 스크롤
+    LaunchedEffect(subtitle) {
+        delay(24)
+        runCatching { transcriptScroll.scrollTo(transcriptScroll.maxValue) }
     }
     val cameraActive = cameraOn && cameraGranted
 
-    Box(Modifier.fillMaxSize().background(if (cameraActive) Color.Black else NexusColors.Bg)) {
+    Box(Modifier.fillMaxSize().background(if (cameraActive) Color.Black else CallBg)) {
         if (cameraActive) {
             // 실시간 카메라 프리뷰가 화면 전체(사이드바·시스템 바까지)를 꿉 채운다 — 비추는 대상(책·문제집·화면)이 또렷하게 보이게
             AndroidView(
@@ -290,13 +316,13 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                 }
             )
         } else {
-            // 얼굴 뒤로 은은하게 퍼지는 빛 (테두리 없이 부드러운 원형 그라데이션만)
+            // 얼굴 뒤로 은은하게 퍼지는 회색 빛 (테두리 없이 부드러운 원형 그라데이션만 · 파란색 없음)
             Box(
                 Modifier.fillMaxSize().drawBehind {
                     drawRect(
                         Brush.radialGradient(
-                            listOf(NexusColors.Mist.copy(alpha = 0.10f), NexusColors.Mist.copy(alpha = 0.03f), Color.Transparent),
-                            center = Offset(size.width * 0.5f, size.height * 0.44f),
+                            listOf(CallGlow.copy(alpha = 0.14f), CallGlowSoft.copy(alpha = 0.04f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.42f),
                             radius = size.minDimension * 0.62f,
                         )
                     )
@@ -337,19 +363,8 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                 }
                 Spacer(Modifier.weight(1f))
             } else {
-                Spacer(Modifier.height(20.dp))
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-                        Text(statusLabel, color = NexusColors.Dim, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(formatCallTime(seconds), color = NexusColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Light, letterSpacing = 1.sp)
-                    if (filterLabel.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(filterLabel, color = NexusColors.Dim, fontSize = 11.5.sp)
-                    }
-                }
+                // 1.0.80 — 카메라 OFF 기본 화면: 위쪽에는 EMO 얼굴만 깔끔하게 (상태 문구·타이머·필터 라벨 제거)
+                Spacer(Modifier.height(24.dp))
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     EmoCharacter(
                         mood = mood,
@@ -362,29 +377,30 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                 }
             }
 
-            // 자막 1~2줄 (카메라 ON 이면 프리뷰 위에 반투명 배경으로 겹침)
+            // 1.0.80 — 하단 대본: 반투명 회색 라운드 박스 + 스크롤 (maxLines 제한 제거 → 긴 대본도 절대 안 잘린다)
             Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(if (cameraActive) Color.Black.copy(alpha = 0.42f) else Color.Transparent)
-                    .padding(horizontal = if (cameraActive) 12.dp else 6.dp, vertical = if (cameraActive) 8.dp else 0.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(if (cameraActive) Color.Black.copy(alpha = 0.46f) else CallBoxBg)
+                    .border(1.dp, if (cameraActive) Color.White.copy(alpha = 0.12f) else CallBoxBorder, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     subtitle,
-                    color = if (cameraActive || listening) Color.White else NexusColors.Text.copy(alpha = 0.78f),
+                    color = if (cameraActive || listening) CallText else CallText.copy(alpha = 0.92f),
                     fontSize = 15.5.sp,
                     lineHeight = 23.sp,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = if (cameraActive) 0.dp else 54.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = 64.dp, max = 180.dp)
+                        .verticalScroll(transcriptScroll),
                 )
             }
             if (speakerError.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     speakerError,
-                    color = NexusColors.Amber,
+                    color = CallTextDim,
                     fontSize = 11.5.sp,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
@@ -394,7 +410,7 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
             }
             if (cameraNotice.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
-                Text(cameraNotice, color = NexusColors.Amber, fontSize = 11.5.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                Text(cameraNotice, color = CallTextDim, fontSize = 11.5.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
             Spacer(Modifier.height(18.dp))
 
@@ -430,11 +446,11 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
-                        Modifier.size(66.dp).clip(CircleShape).background(NexusColors.Red).bouncyClick { onClose() },
+                        Modifier.size(66.dp).clip(CircleShape).background(CallSurfaceHi).bouncyClick { onClose() },
                         contentAlignment = Alignment.Center,
-                    ) { GlyphIcon(Glyph.PHONE, Color.White, size = 27.dp, modifier = Modifier.rotate(135f)) }
+                    ) { GlyphIcon(Glyph.PHONE, CallText, size = 27.dp, modifier = Modifier.rotate(135f)) }
                     Spacer(Modifier.height(8.dp))
-                    Text("통화 종료", color = if (cameraActive) Color.White.copy(alpha = 0.78f) else NexusColors.Dim, fontSize = 12.sp)
+                    Text("통화 종료", color = if (cameraActive) Color.White.copy(alpha = 0.78f) else CallTextDim, fontSize = 12.sp)
                 }
             }
         }
@@ -443,17 +459,29 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
 
 @Composable
 private fun CallControl(glyph: Glyph, label: String, active: Boolean, onClick: () -> Unit) {
+    // 1.0.80 — 다 회색 계열(모노크롬): 활성 #3F3F46 · 비활성 #27272A · 글리프 #F4F4F5
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier.size(60.dp).clip(CircleShape)
-                .background(if (active) NexusColors.Mist else NexusColors.Panel2)
+                .background(if (active) CallSurfaceHi else CallSurface)
                 .bouncyClick(onClick = onClick),
             contentAlignment = Alignment.Center,
-        ) { GlyphIcon(glyph, if (active) NexusColors.OnMist else NexusColors.Text, size = 24.dp) }
+        ) { GlyphIcon(glyph, CallText, size = 24.dp) }
         Spacer(Modifier.height(8.dp))
-        Text(label, color = NexusColors.Dim, fontSize = 12.sp)
+        Text(label, color = CallTextDim, fontSize = 12.sp)
     }
 }
+
+// 1.0.80 — 통화 화면 전용 모노크롬 그레이 팔레트 (파란색·시안색 제거)
+private val CallBg = Color(0xFF121214)
+private val CallSurface = Color(0xFF27272A)
+private val CallSurfaceHi = Color(0xFF3F3F46)
+private val CallGlow = Color(0xFF71717A)
+private val CallGlowSoft = Color(0xFFA1A1AA)
+private val CallText = Color(0xFFF4F4F5)
+private val CallTextDim = Color(0xFFA1A1AA)
+private val CallBoxBg = Color(0xFF27272A).copy(alpha = 0.72f)
+private val CallBoxBorder = Color.White.copy(alpha = 0.10f)
 
 /**
  * 1.0.24 — ImageAnalysis(YUV_420_888) 프레임을 회전하고 최대 [maxSide]px 로 줄여

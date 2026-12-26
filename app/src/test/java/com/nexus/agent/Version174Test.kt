@@ -121,7 +121,7 @@ class Version174Test {
         assertFalse(VoiceSpeakerGate.shouldGateBeforeListen(filterEnabled = true, hasProfile = false, callActive = false))
 
         // 고정 대기 축소
-        assertEquals(35L, AlwaysOnVoiceService.CALL_START_RELEASE_DELAY_MS)
+        assertEquals(65L, AlwaysOnVoiceService.CALL_START_RELEASE_DELAY_MS) // 1.0.80 — 마이크 인계 여유 65ms
         assertEquals(40L, AlwaysOnVoiceService.CALL_LISTEN_RESUME_DELAY_MS)
         assertEquals(120L, AlwaysOnVoiceService.RETRY_DELAY_CALL_FAILED_MS)
         assertTrue(AlwaysOnVoiceService.CALL_START_RELEASE_DELAY_MS < 90L)
@@ -366,9 +366,9 @@ class Version174Test {
     @Test
     fun version74AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=79"))
-        assertTrue(props.contains("versionName=1.0.79"))
-        assertEquals(79, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=80"))
+        assertTrue(props.contains("versionName=1.0.80"))
+        assertEquals(80, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

@@ -28,9 +28,9 @@ class Version122Test {
     // ── 음성 딜레이 단축 ──
 
     @Test fun speechSilenceWaitsAreShortened() {
-        // 1.0.22 에서 1500ms → 650ms/550ms 로 줄였고, 1.0.28 에서 성급한 침묵 종료를 줄이려고 1000ms/800ms 로 완화했다
-        assertEquals(1000L, SpeechTuning.COMPLETE_SILENCE_MS)
-        assertEquals(800L, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)
+        // 1.0.22 에서 1500ms → 650ms/550ms 로 줄였고, 1.0.28 에서 1000ms/800ms 로 완화, 1.0.80 에서 말 중간 끊김 방지로 1250ms/900ms
+        assertEquals(1250L, SpeechTuning.COMPLETE_SILENCE_MS)
+        assertEquals(900L, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)
         assertTrue(SpeechTuning.COMPLETE_SILENCE_MS < 1500L)
     }
 

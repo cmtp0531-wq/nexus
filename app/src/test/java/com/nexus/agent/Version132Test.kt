@@ -555,7 +555,7 @@ class Version132Test {
         val speaker = src("src/main/java/com/nexus/agent/voice/Speaker.kt")
         assertTrue(speaker.contains("FishTuning.KEY_NAME"))
         assertTrue(speaker.contains("FishTuning.effectiveModel(s.fishModel)"))
-        assertTrue(speaker.contains("val useFish = !offline && s.ttsEngine == \"fish\" && !fishKey.isNullOrBlank()"))
+        assertTrue(speaker.contains("val useFish = !offline && !cloudBlocked && s.ttsEngine == \"fish\" && !fishKey.isNullOrBlank()"))
         assertTrue(speaker.contains("VoiceTuning.supportsAudioTags(\"fish\", fishModel)"))
         // 1.0.72 — 클라우드 TTS 는 첫 조각 고속 분할(cloudChunks)을 넘긴다
         assertTrue(speaker.contains("speakFish(cloudChunks, fishKey, s.fishVoiceId, fishModel, onDone)"))

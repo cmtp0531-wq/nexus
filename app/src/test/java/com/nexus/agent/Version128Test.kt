@@ -90,8 +90,9 @@ class Version128Test {
     // ─────────── 2. SpeechTuning — 완화된 침묵 타임아웃 + 오류 구분 헬퍼 ───────────
 
     @Test fun speechTuningSilenceTimeoutsAreRelaxed() {
-        assertEquals(1000L, SpeechTuning.COMPLETE_SILENCE_MS)
-        assertEquals(800L, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)
+        // 1.0.80 — 말 중간에 숨 쉴 때 문장이 뚝 끊기지 않도록 1250ms/900ms
+        assertEquals(1250L, SpeechTuning.COMPLETE_SILENCE_MS)
+        assertEquals(900L, SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS)
         assertTrue(SpeechTuning.POSSIBLY_COMPLETE_SILENCE_MS < SpeechTuning.COMPLETE_SILENCE_MS)
         assertTrue(SpeechTuning.COMPLETE_SILENCE_MS < 1500L)
         // 1.0.22 의 촉박했던 650/550 보다 완화되었고 1.0.21 의 1500 보다 짧다

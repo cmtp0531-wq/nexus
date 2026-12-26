@@ -163,18 +163,21 @@ class Version176Test {
 
     @Test
     fun skillRegistryHas110UniqueSkillsIn10Categories() {
+        // 1.0.80 — 신규 106개(SkillExtras) 추가: 총 216개 · 16개 영역 (번호 1..216)
         val v = SkillRegistry.validate()
         assertTrue("검증 문제: ${v.problems}", v.ok)
-        assertTrue(v.count >= 110)
-        assertEquals(110, SkillRegistry.all.size)
-        assertEquals(10, SkillCategory.entries.size)
-        assertEquals((1..110).toList(), SkillRegistry.all.map { it.no }.sorted())
+        assertTrue(v.count >= 216)
+        assertEquals(216, SkillRegistry.all.size)
+        assertEquals(16, SkillCategory.entries.size)
+        assertEquals((1..216).toList(), SkillRegistry.all.map { it.no }.sorted())
         assertEquals(SkillRegistry.all.size, SkillRegistry.all.map { it.id }.distinct().size)
         assertEquals(SkillRegistry.all.size, SkillRegistry.all.map { it.name }.distinct().size)
         val expected = mapOf(
             SkillCategory.ACADEMIC to 12, SkillCategory.VISUAL to 12, SkillCategory.RENDER3D to 12, SkillCategory.CODING to 12,
             SkillCategory.ORCH to 10, SkillCategory.LEARNING to 12, SkillCategory.WRITING to 10, SkillCategory.MEDIA to 10,
             SkillCategory.LIFE to 10, SkillCategory.EVOLUTION to 10,
+            SkillCategory.CALC to 18, SkillCategory.STUDY to 18, SkillCategory.DOCS to 15,
+            SkillCategory.DATA to 15, SkillCategory.MODULE to 22, SkillCategory.DEVICE to 18,
         )
         expected.forEach { (c, n) ->
             assertEquals("${c.label} 개수", n, SkillRegistry.byCategory(c).size)
@@ -236,7 +239,7 @@ class Version176Test {
         // 전 스킬 execute + 결정적 핸들러 자체 점검
         val problems = SkillRuntime.selfTest()
         assertTrue("스킬 자체 점검 실패: $problems", problems.isEmpty())
-        assertEquals(110, SkillRegistry.all.count { SkillRuntime.execute(it.id, it.example) != null })
+        assertEquals(216, SkillRegistry.all.count { SkillRuntime.execute(it.id, it.example) != null })
         assertNull(SkillRuntime.execute("no_such_skill"))
         assertTrue(SkillRuntime.DIRECT_SKILLS.size >= 50)
         // 모듈 템플릿 18종 연결
@@ -891,9 +894,9 @@ class Version176Test {
 
         // 버전 76 / 1.0.76
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=79"))
-        assertTrue(props.contains("versionName=1.0.79"))
-        assertEquals(79, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=80"))
+        assertTrue(props.contains("versionName=1.0.80"))
+        assertEquals(80, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.76"))
         assertTrue(readme.contains("Version176Test.kt"))
@@ -903,7 +906,7 @@ class Version176Test {
         assertTrue(readme.contains("ParallelWorkerPool"))
         assertTrue(readme.indexOf("## NOX 1.0.76") < readme.indexOf("## NOX 1.0.75"))
         // 이전 버전 단언 테스트도 76 으로 갱신됨
-        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionCode=79"))
-        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionName=1.0.79"))
+        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionCode=80"))
+        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionName=1.0.80"))
     }
 }

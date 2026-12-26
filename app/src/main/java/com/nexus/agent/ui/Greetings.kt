@@ -198,9 +198,14 @@ object ReplyTyping {
     /** 전체를 다 보여 주는 데 걸리는 시간(ms) — 0.2~0.35초 안에 쫙 완성 */
     fun fastDurationMs(totalChars: Int): Long = fastTicks(totalChars) * FAST_INTERVAL_MS
 
-    /** 이미 스트리밍으로 다 보여 준 답변을 말풍선 전환 시 즉시 전체로 보여 줄지 */
+    /**
+     * 1.0.80 — 이미 스트리밍으로 다 보여 준 답변은 말풍선 전환 시 즉시 완성 상태로 고정한다.
+     *  사용자 제보: "응답 엄청빠르게 한번 나오고 다시 지워서 타자치듯이 느리게 나오는데"
+     *  → 스트리밍으로 이미 화면에 보인 글자를 0부터 지우고 다시 타자 치게 하지 않는다.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun instant(alreadyStreamed: Boolean, voiceOn: Boolean, speechEnded: Boolean): Boolean =
-        alreadyStreamed && (!voiceOn || speechEnded)
+        alreadyStreamed || speechEnded
 
     /** 말풍선 첫 프레임의 표시 글자 수 (이미 나온 글자를 0부터 다시 타이핑하지 않게 한다) */
     fun initialChars(
@@ -213,8 +218,9 @@ object ReplyTyping {
         spokenMapped: Int,
     ): Int = when {
         !typingEligible -> length
-        alreadyStreamed && (!voiceOn || speechEnded) -> length
-        alreadyStreamed && voiceOn && speaking -> spokenMapped.coerceIn(0, length)
+        // 1.0.80 — 스트리밍으로 이미 화면에 보인 답변은 즉시 전체 표시 (재타이핑 금지)
+        alreadyStreamed -> length
+        voiceOn && speaking -> spokenMapped.coerceIn(0, length)
         else -> 0
     }
 }

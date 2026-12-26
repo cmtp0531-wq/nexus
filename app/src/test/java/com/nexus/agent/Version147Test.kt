@@ -222,7 +222,7 @@ class Version147Test {
         assertTrue(p.contains("fun audioTagsSupportedBy(engine: String, elevenModel: String, fishModel: String): Boolean"))
         // Speaker.say 가 읽기 직전 stripForSpeech 를 거친다
         val s = speakerSrc()
-        assertTrue(s.contains("VoiceTuning.stripForSpeech(text)"))
+        assertTrue(s.contains("VoiceTuning.stripForSpeech(safeText)"))
         assertTrue(s.contains("VoiceTuning.CODE_ONLY_SPEECH"))
     }
 

@@ -129,6 +129,13 @@ class NexusApp : Application() {
     /** 1.0.22 — 전체 화면 라이브 음성 통화가 열려 있는지 (AgentEngine 이 짧은 구어체 답변·자동 재듣기에 쓴다) */
     @Volatile var voiceCallActive: Boolean = false
 
+    /**
+     * 1.0.80 — 2-트랙 분리: 작업처리 AI(백그라운드 워커)가 실행 중인지.
+     *  - true 인 동안 AgentEngine 은 말하는 AI(통화 트랙)의 스피커를 건드리지 않는다(중간에 stop/발화 금지).
+     *  - 결과는 작업처리 AI 완료 후 말하는 AI 가 "아까 시킨 거 완료됐어." 로 보고한다.
+     */
+    @Volatile var voiceWorkerTrack: Boolean = false
+
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
             // 1.0.44 — IPv4 우선 DNS · 6초 연결 타임아웃 · 연결 풀 12개/5분 재사용으로 1분 딜레이 제거

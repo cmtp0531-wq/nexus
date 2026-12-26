@@ -8,6 +8,8 @@ import com.nexus.agent.ai.RouterReply
 import com.nexus.agent.ai.FastIntentRouter
 import com.nexus.agent.ai.IntentGate
 import com.nexus.agent.ai.IntentKind
+import com.nexus.agent.ai.IntentRouter
+import com.nexus.agent.ai.AiRoute
 import com.nexus.agent.ai.PromptPurpose
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
@@ -117,6 +119,8 @@ data class ChatItem(
     val streamed: Boolean = false,
     /** 1.0.55 — ✨ 프롬프트 자동수정으로 다듬어진 프롬프트 (원문 말풍선 아래 작은 캡션으로 표시) */
     val refinedPrompt: String = "",
+    /** 1.0.80 — 클로드식 실시간 사고 과정 로그 (완료 후에도 접힌 '생각 과정' 카드로 남아 눌러서 펼쳐 본다) */
+    val thinkingLog: String = "",
 )
 
 data class AgentState(
@@ -137,6 +141,8 @@ data class AgentState(
     val requestSummary: String = "",
     /** 지금 왜 이 행동을 하는지 — 현재 추론 한 문장 */
     val thought: String = "",
+    /** 1.0.80 — 클로드식 실시간 사고 과정 누적 로그 (라우터 판단 → 도구/원격/검색/코딩 실행까지) */
+    val thinkingLog: String = "",
     /** 순수 대화 모드 (화면 조작 없이 짧은 대화만 — 작업 카드를 띄우지 않는다) */
     val chatting: Boolean = false,
     /** 마지막으로 작업이 끝난 시각 (캐릭터 표정용) */
@@ -404,6 +410,141 @@ class AgentEngine(private val app: NexusApp) {
             return
         }
         _state.update(f)
+    }
+
+    /**
+     * 1.0.80 — 클로드식 사고 과정: AI 가 실제로 무엇을 어떻게 이해했고 어떤 경로/도구를 골랐는지
+     * 한 줄씩 실시간으로 [AgentState.thought] 와 [AgentState.thinkingLog] 에 누적한다.
+     * "요청 정리 · 완료 (0단계)" 같은 형식적 단계 표기 대신 실제 판단 내용을 보여 준다.
+     */
+    private fun think(line: String) {
+        val l = InlineCommandParser.stripTags(line).trim()
+        if (l.isEmpty()) return
+        set { st ->
+            val cur = st.thinkingLog
+            val last = cur.lines().lastOrNull()?.trim()
+            val next = when {
+                cur.isBlank() -> l
+                last == l -> cur
+                else -> cur + "\n" + l
+            }
+            st.copy(thought = l, thinkingLog = next.takeLast(THINKING_LOG_MAX_CHARS))
+        }
+    }
+
+    /** 완료된 턴의 말풍선에 그 턴의 실제 사고 과정을 접힌 카드로 남긴다 */
+    private fun withThinking(item: ChatItem): ChatItem {
+        if (item.role != Role.NEXUS) return item
+        val log = _state.value.thinkingLog.trim()
+        return if (log.isBlank() || item.thinkingLog.isNotBlank()) item else item.copy(thinkingLog = log)
+    }
+
+    /**
+     * 1.0.80 — 스트리밍 중이거나 완료된 답변에 완성된 인라인 명령 태그 `({({({...})})})` 가 새로 나타나면
+     * 중복 실행 없이 즉시 기기 조작을 실행한다 ("말로만 끝내지 말고 바로 실행").
+     */
+    private fun launchInlineCommands(raw: String, executed: MutableSet<String>) {
+        if (raw.isBlank() || !raw.contains("({")) return
+        for (tag in InlineCommandParser.extractTags(raw)) {
+            val cmd = tag.command ?: continue
+            val key = "${tag.start}:${tag.raw}"
+            if (!executed.add(key)) continue
+            app.appScope.launch {
+                inlineCommandMutex.withLock {
+                    runCatching { executeInlineCommand(cmd) }
+                }
+            }
+        }
+    }
+
+    private val inlineCommandMutex = Mutex()
+
+    /** 1.0.80 — 인라인 명령 태그 하나를 실제 기기 조작으로 실행한다 */
+    private suspend fun executeInlineCommand(cmd: InlineCommandParser.Command): String {
+        val svc = NexusAccessibilityService.instance
+        suspend fun quick(c: QuickCommands.Cmd): String? {
+            return try { QuickDevice(svc ?: app, svc).run(c)?.answer } catch (e: CancellationException) { throw e } catch (t: Throwable) { null }
+        }
+        return try {
+            when (cmd) {
+                is InlineCommandParser.Command.OpenApp -> {
+                    runCatching { DeviceTools.prepareScreen(app, svc, unlockPin = app.secure.getDeviceUnlockPin()) }
+                    DeviceTools.openApp(app, cmd.name).second
+                }
+                is InlineCommandParser.Command.OpenUrl -> DeviceTools.openUrl(app, cmd.url).second
+                InlineCommandParser.Command.OpenSettings -> openSystemSettings().second
+                InlineCommandParser.Command.Unlock -> runUnlockFastPath()
+                is InlineCommandParser.Command.Search -> {
+                    val site = when (cmd.site) {
+                        "youtube" -> QuickCommands.Site.YOUTUBE
+                        "naver" -> QuickCommands.Site.NAVER
+                        "maps" -> QuickCommands.Site.MAPS
+                        "play" -> QuickCommands.Site.PLAY
+                        else -> QuickCommands.Site.GOOGLE
+                    }
+                    quick(QuickCommands.Cmd.Search(cmd.query, site)) ?: "검색 화면을 열지 못했어요."
+                }
+                is InlineCommandParser.Command.Tap -> quick(QuickCommands.Cmd.Tap(cmd.label)) ?: "'${cmd.label}'를 찾지 못했어요."
+                is InlineCommandParser.Command.Type -> quick(QuickCommands.Cmd.Type(cmd.text)) ?: "입력할 칸을 찾지 못했어요."
+                InlineCommandParser.Command.Back -> quick(QuickCommands.Cmd.Press(QuickCommands.Global.BACK)) ?: "뒤로 가지 못했어요."
+                InlineCommandParser.Command.Home -> quick(QuickCommands.Cmd.Press(QuickCommands.Global.HOME)) ?: "홈으로 가지 못했어요."
+                InlineCommandParser.Command.Recents -> quick(QuickCommands.Cmd.Press(QuickCommands.Global.RECENTS)) ?: "최근 앱을 열지 못했어요."
+                InlineCommandParser.Command.Notifications -> quick(QuickCommands.Cmd.Press(QuickCommands.Global.NOTIFICATIONS)) ?: "알림창을 열지 못했어요."
+                InlineCommandParser.Command.QuickSettings -> quick(QuickCommands.Cmd.Press(QuickCommands.Global.QUICK_SETTINGS)) ?: "빠른 설정을 열지 못했어요."
+                InlineCommandParser.Command.Screenshot -> quick(QuickCommands.Cmd.Press(QuickCommands.Global.SCREENSHOT)) ?: "스크린샷을 찍지 못했어요."
+                InlineCommandParser.Command.Lock -> quick(QuickCommands.Cmd.Press(QuickCommands.Global.LOCK)) ?: "화면을 잠그지 못했어요."
+                is InlineCommandParser.Command.Scroll -> {
+                    val dir = when (cmd.direction) { "up" -> QuickCommands.Dir.UP; "left" -> QuickCommands.Dir.LEFT; "right" -> QuickCommands.Dir.RIGHT; else -> QuickCommands.Dir.DOWN }
+                    quick(QuickCommands.Cmd.Scroll(dir, cmd.times)) ?: "스크롤하지 못했어요."
+                }
+                is InlineCommandParser.Command.Volume -> {
+                    val q = when (cmd.direction) {
+                        "up" -> QuickCommands.Cmd.Volume(delta = 2)
+                        "down" -> QuickCommands.Cmd.Volume(delta = -2)
+                        "mute" -> QuickCommands.Cmd.Volume(percent = 0)
+                        else -> QuickCommands.Cmd.Volume(percent = cmd.percent)
+                    }
+                    quick(q) ?: "볼륨을 조절하지 못했어요."
+                }
+                is InlineCommandParser.Command.Alarm -> DeviceTools.setAlarm(app, cmd.hour, cmd.minute, "NOX 알람").second
+                is InlineCommandParser.Command.Timer -> DeviceTools.setTimer(app, cmd.seconds, "NOX 타이머").second
+                is InlineCommandParser.Command.Torch -> quick(QuickCommands.Cmd.Torch(cmd.on)) ?: "손전등을 바꾸지 못했어요."
+                is InlineCommandParser.Command.Media -> {
+                    val m = when (cmd.action) {
+                        "pause" -> QuickCommands.Media.PAUSE
+                        "next" -> QuickCommands.Media.NEXT
+                        "prev" -> QuickCommands.Media.PREVIOUS
+                        else -> QuickCommands.Media.PLAY
+                    }
+                    quick(QuickCommands.Cmd.Playback(m)) ?: "재생 상태를 바꾸지 못했어요."
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            "조작 실패: ${t.message?.take(80)}"
+        }
+    }
+
+    private fun openSystemSettings(): Pair<Boolean, String> = try {
+        app.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true to "설정을 열었어요."
+    } catch (e: Exception) {
+        DeviceTools.openApp(app, "설정")
+    }
+
+    /**
+     * 1.0.80 — 잠금해제 패스트패스: AI 루프를 돌지 않고 즉시 prepareScreen 으로 잠금을 푼다.
+     *  - 저장된 PIN 이 있으면 PIN 입력까지 자동 해제, 없으면 스와이프만 시도하고 PIN 설정 안내를 덧붙인다.
+     */
+    private suspend fun runUnlockFastPath(): String {
+        val pin = app.secure.getDeviceUnlockPin()
+        DeviceTools.prepareScreen(app, NexusAccessibilityService.instance, swipe = true, unlockPin = pin)
+        return when {
+            !DeviceTools.isLocked(app) -> LockUnlockCommand.UNLOCKED_REPLY
+            pin.isNullOrBlank() -> LockUnlockCommand.NO_PIN_GUIDE
+            else -> LockUnlockCommand.STILL_LOCKED_REPLY
+        }
     }
 
     init {
@@ -1140,7 +1281,8 @@ class AgentEngine(private val app: NexusApp) {
         val conversation = buildConversationContext(goal).let { base ->
             if (replyToText.isNotBlank()) Prompt.replyContextLine(replyToSender, replyToText) + "\n\n" + base else base
         }
-        app.speaker.stop()
+        // 1.0.80 — 작업처리 AI(백그라운드 트랙)는 말하는 AI 의 스피커를 끊지 않는다
+        if (!app.voiceWorkerTrack) app.speaker.stop()
 
         // 1.0.25 — 활성 에이전트(Gem)의 개별 권한을 실행 단계에서 강제한다
         val gem = activeGem()
@@ -1242,6 +1384,27 @@ class AgentEngine(private val app: NexusApp) {
                 chatting = true, stageMood = Mood.THINKING,
             )
             job = launchProcessing { runChat(goal, conversation, attachments, offline = true) }
+            return
+        }
+
+        // 1.0.80 — FAST AI 라우터: 문맥·항의·복합 의도가 섞인 문장은 키워드/정규식 규칙보다 AI 가 먼저 판단한다
+        //  사용자 지시: "아니 저거를 ai가 생각해야지 걍 확률로 하면 어떻게해"
+        //  - 아주 짧은 0초 정형 명령("안녕", "뒤로 가", "설정 열어")만 규칙 경로로 바로 처리한다.
+        //  - 8자 이상이거나 "왜"·"아니"·"그거"·"다시"·"말고" 같은 문맥이 섞이면 FAST 모델이 직전 2~4턴과 함께
+        //    {CHAT|DEVICE|REMOTE|CODING|SEARCH|OPEN|SCHEDULE} 를 직접 판단한다.
+        val explicitAbility = imageModeOn || videoModeOn || learningModeOn || app.settings.codingMode || app.settings.writingMode ||
+            app.settings.searchMode == Settings.SEARCH_QUICK || app.settings.searchMode == Settings.SEARCH_DEEP || app.settings.deepThink
+        if (attachments.isEmpty() && !explicitAbility && !voiceFast && gem == null && IntentRouter.needsAiRouting(goal)) {
+            lastWasTask = true
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, status = "말의 의도를 파악하는 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = true, stageMood = Mood.THINKING,
+                thought = "사용자 말과 직전 대화를 함께 읽고 어떤 경로로 처리할지 판단하는 중…",
+                thinkingLog = "사용자 말과 직전 대화를 함께 읽고 어떤 경로로 처리할지 판단하는 중…",
+            )
+            job = launchProcessing { runAiRoute(goal, conversation) }
             return
         }
 
@@ -1498,6 +1661,83 @@ class AgentEngine(private val app: NexusApp) {
         job = launchProcessing { runDevice(goal, conversation, maxSteps, backgroundWeb) }
     }
 
+    /**
+     * 1.0.80 — FAST AI 라우터 실행: 직전 2~4턴 맥락과 함께 의도를 직접 판단한다.
+     *  - CHAT 이면 절대 코딩/검색으로 새지 않고 대화로 답한다.
+     *  - REMOTE·DEVICE 면 바로 원격/기기 실행으로 보낸다.
+     *  - 판단 과정은 [think] 로 사고 과정 카드에 실시간 누적된다.
+     */
+    private suspend fun runAiRoute(goal: String, conversation: String) {
+        val recent = priorConversationTurns().takeLast(IntentRouter.CONTEXT_TURNS)
+        think("직전 대화 ${recent.size}턴을 맥락으로 함께 읽는 중…")
+        val letter = kotlinx.coroutines.withTimeoutOrNull(IntentRouter.ROUTER_TIMEOUT_MS) {
+            runCatching {
+                app.router.complete(hedgeAfterMs = 300L, attemptTimeoutMs = 1_500L, domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK) {
+                    LlmRequest(system = IntentRouter.systemPrompt(), user = IntentRouter.userPrompt(goal, recent), temperature = 0.0, maxTokens = IntentRouter.ROUTER_MAX_TOKENS, json = false)
+                }.text
+            }.getOrElse { if (it is CancellationException) throw it; null }
+        }
+        val route = letter?.let { IntentRouter.parseRoute(it) } ?: IntentRouter.fallbackRoute(goal)
+        think(IntentRouter.thoughtFor(route, goal))
+        when (route) {
+            AiRoute.CHAT -> {
+                lastWasTask = false
+                lastWasDevice = false
+                set { it.copy(chatting = true, screenControl = false, status = "생각 중…", stageMood = Mood.THINKING) }
+                think("실행할 조작이 없는 대화로 판단 → 대화 경로로 답한다")
+                runChat(goal, conversation)
+            }
+            AiRoute.SEARCH -> {
+                if (GemPolicy.allowsWebSearch(activeGem())) {
+                    think("최신 정보를 웹에서 찾아야 하는 말로 판단 → 웹 검색으로 근거를 모은다")
+                    set { it.copy(chatting = false, status = "웹에서 검색하는 중…", research = true, stageMood = Mood.SCRUTINIZING) }
+                    runWebAnswer(goal, conversation, deep = WebAnswer.autoMode(goal) == Settings.SEARCH_DEEP)
+                } else runChat(goal, conversation)
+            }
+            AiRoute.CODING -> {
+                fastIntent = IntentKind.CODING
+                think("코드를 만들거나 고쳐 달라는 말로 판단 → 코딩 파이프라인으로 실행한다")
+                set { it.copy(coding = true, codingSteps = CodingFlow.productionSteps(), chatting = false, status = "1. 아키텍처 설계 중…", stageMood = Mood.THINKING) }
+                runCoding(goal, conversation)
+            }
+            AiRoute.SCHEDULE, AiRoute.OPEN, AiRoute.DEVICE, AiRoute.REMOTE -> {
+                val routeR = app.sync.routeRemote(goal)
+                when (routeR) {
+                    is RemoteRoute.Send -> {
+                        lastWasTask = true
+                        think("같은 계정의 ${routeR.target.deviceName} 기기를 원격 조작하는 명령으로 판단 → 원격 명령을 보낸다")
+                        val now = System.currentTimeMillis()
+                        set {
+                            it.copy(
+                                running = true, chatting = false, status = "원격 명령을 ${routeR.target.deviceName}에 보내는 중",
+                                startedAt = now, requestSummary = "원격 · ${routeR.target.deviceName}: ${routeR.prompt}".take(120), stageMood = Mood.WORKING,
+                            )
+                        }
+                        runRemoteSend(routeR.target, routeR.prompt)
+                    }
+                    is RemoteRoute.Blocked -> {
+                        think("원격 기기 명령이지만 같은 계정 연결/인증이 안 돼 있다 → 원격 연결 안내를 보여 준다")
+                        val now = System.currentTimeMillis()
+                        addChat(ChatItem(Role.SYSTEM, "원격 제어 안내: " + routeR.reason))
+                        set {
+                            it.copy(
+                                running = false, chatting = false, status = "원격 제어 안내", lastStatus = "failed",
+                                finishedAt = now, responseMood = Mood.APOLOGETIC, responseMoodAt = now, stageMood = null,
+                            )
+                        }
+                        if (app.settings.voiceFeedback != "off") app.speaker.say(routeR.reason, flush = true)
+                    }
+                    RemoteRoute.Local -> {
+                        lastWasDevice = true
+                        think("이 기기(태블릿)를 직접 조작하는 명령으로 판단 → 기기 조작 도구를 실행한다")
+                        set { it.copy(chatting = false, maxSteps = app.settings.maxSteps, screenControl = true, status = "명령을 분석하는 중", stageMood = Mood.THINKING) }
+                        runDevice(goal, conversation, app.settings.maxSteps)
+                    }
+                }
+            }
+        }
+    }
+
     /** 글쓰기 버튼 없이도 글쓰기 전용 경로로 보낼 요청인가 */
     private fun autoWriting(goal: String, gate: IntentGate.Gate): Boolean =
         gate != IntentGate.Gate.DEVICE && fastIntent == IntentKind.WRITING && !IntentGate.wantsResearch(goal) &&
@@ -1625,6 +1865,8 @@ class AgentEngine(private val app: NexusApp) {
         long: Boolean = false,
         /** 1.0.53 — streamText 스트리밍으로 이미 화면에 나간 스트림을 발화 쪽이 받아가는 선택 콜백 (통화 중 초저지연 TTS) */
         onDeltaVoice: ((String) -> Unit)? = null,
+        /** 1.0.80 — 스트리밍 원문 조각 콜백 (인라인 명령 태그({({({...})})}) 가 완성되는 즉시 실행) */
+        onRawDelta: ((String) -> Unit)? = null,
         build: suspend (ChainItem) -> LlmRequest,
     ): StreamedReply {
         val raw = StringBuilder()
@@ -1634,7 +1876,10 @@ class AgentEngine(private val app: NexusApp) {
                     requireVision = requireVision, prefer = prefer, domain = domain, intent = intent,
                     timing = com.nexus.agent.ai.StreamRaceTiming(hedgeMs = 8_000L, nextHedgeMs = 6_000L, maxParallel = 2, firstTokenTimeoutMs = attemptTimeoutMs, totalMs = 300_000L),
                     maxParts = 3, onPick = onPick, onSwitch = onSwitch,
-                    onText = { t -> set { it.copy(streamText = t, streamModel = it.streamModel.ifBlank { it.activeModel }) } },
+                    onText = { t ->
+                        set { it.copy(streamText = InlineCommandParser.stripTags(t), streamModel = it.streamModel.ifBlank { it.activeModel }) }
+                        onRawDelta?.invoke(t)
+                    },
                     build = build,
                 )
                 return StreamedReply(whole, whole.text, whole.text.isNotBlank())
@@ -1648,9 +1893,12 @@ class AgentEngine(private val app: NexusApp) {
                 },
                 onDelta = { delta ->
                     raw.append(delta)
-                    set { it.copy(streamText = raw.toString(), streamModel = it.streamModel.ifBlank { it.activeModel }) }
+                    // 1.0.80 — 인라인 명령 태그는 화면 스트리밍에서도 지운다
+                    set { it.copy(streamText = InlineCommandParser.stripTags(raw.toString()), streamModel = it.streamModel.ifBlank { it.activeModel }) }
                     // 1.0.73 — 통화 중에는 첫 문장이 완성되는 즉시 백그라운드 TTS 프리패치를 시작한다 (말에서 TTS 호출 없음)
                     onDeltaVoice?.invoke(raw.toString())
+                    // 1.0.80 — 완성된 인라인 명령 태그가 나타나는 즉시 기기 조작을 실행한다
+                    onRawDelta?.invoke(raw.toString())
                 },
                 build = build,
             )
@@ -1680,7 +1928,8 @@ class AgentEngine(private val app: NexusApp) {
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 스스로를 소개하거나 이름을 말할 때는 반드시 '$name'이라고 해야 한다.$access 자연스럽고 간결하게 한국어로 답한다.\n\n" +
             Prompt.currentTimeBlock() + "\n\n" +
             Prompt.chatMoodInstruction() + voice + "\n\n" + ttsScript() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE +
-            "\n\n" + Prompt.purposeGuide(turnPurpose) + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE
+            "\n\n" + Prompt.purposeGuide(turnPurpose) + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction() +
+            (if (voiceCall) "\n\n" + Prompt.voiceTracksInstruction() else "")
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
         // 1.0.36 — 에이전트 역할·지침·참고 자료는 시스템 프롬프트 최우선 상단에 배치한다
@@ -1733,7 +1982,7 @@ class AgentEngine(private val app: NexusApp) {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
             Prompt.currentTimeBlock() + "\n\n" +
-            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction()
         val personality = app.settings.personalityInstruction().trim()
         // 1.0.75 — 빠른 대화 경로라도 에이전트 지침·참고자료는 반드시 최우선으로 붙인다 + 피클식 말풍선 지침
         val gemBlockNow = gemBlock()
@@ -1775,10 +2024,67 @@ class AgentEngine(private val app: NexusApp) {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 지금은 실시간 음성 통화 중이라 짧고 빠르게 한국어 구어체로 답한다.\n\n" +
             Prompt.currentTimeBlock() + "\n\n" +
-            Prompt.chatMoodInstruction() + "\n\n" + Prompt.voiceCallInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.voiceCallInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction() + "\n\n" + Prompt.voiceTracksInstruction()
         val personality = app.settings.personalityInstruction().trim()
         return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
     }
+
+    /**
+     * 1.0.80 — 말하는 AI 트랙(통화 전담): 작업처리 AI 가 돌고 있어도 통화가 멈추지 않도록
+     * AgentState·_chat·작업 job 을 건드리지 않고 FAST 모델로 1~3문장 구어체 답을 만든다.
+     * 통화 트랙에서 주고받은 말은 [voiceTrackTurns] 에 따로 쌓아 다음 턴이 이어받는다.
+     */
+    suspend fun quickVoiceChat(command: String, onDelta: ((String) -> Unit)? = null): String {
+        val goal = command.trim()
+        if (goal.isEmpty()) return ""
+        val prior = (voiceTrackTurns.toList() + priorConversationTurns()).takeLast(VOICE_FAST_HISTORY_TURNS)
+        val historyTurns = ConversationMemory.toHistoryTurns(prior)
+        val executed = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
+        val raw = StringBuilder()
+        val reply = runCatching {
+            withTimeout(45_000L) {
+                if (!offline) app.router.prewarm()
+                val params = Prompt.ModeTuning.forMode("general")
+                val req: suspend (ChainItem) -> LlmRequest = { item ->
+                    LlmRequest(
+                        system = voiceQuickChatSystem(),
+                        user = buildChatUser(goal, "", emptyList(), "", historyTurns),
+                        historyTurns = historyTurns,
+                        temperature = params.temperature,
+                        maxTokens = VOICE_FAST_MAX_TOKENS,
+                        json = false,
+                    )
+                }
+                if (offline) {
+                    app.router.complete(domain = TaskDomain.FAST, attemptTimeoutMs = 30_000L, localOnly = true, build = req).text
+                } else {
+                    app.router.stream(
+                        domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK, attemptTimeoutMs = 25_000L,
+                        timing = com.nexus.agent.ai.StreamRaceTiming(hedgeMs = VOICE_FAST_HEDGE_MS, nextHedgeMs = VOICE_FAST_HEDGE_MS, maxParallel = 2, firstTokenTimeoutMs = 25_000L, totalMs = 45_000L),
+                        onPick = {}, onSwitch = {},
+                        onDelta = { delta ->
+                            raw.append(delta)
+                            onDelta?.invoke(raw.toString())
+                            launchInlineCommands(raw.toString(), executed)
+                        },
+                        build = req,
+                    ).text.ifBlank { raw.toString() }
+                }
+            }
+        }.getOrElse { if (it is CancellationException) throw it; "" }
+        launchInlineCommands(reply, executed)
+        val (clean, _) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply))
+        val answer = InlineCommandParser.stripTags(clean)
+        if (answer.isNotBlank()) {
+            voiceTrackTurns.addLast("사용자" to goal)
+            voiceTrackTurns.addLast(app.settings.agentNameOr() to answer)
+            while (voiceTrackTurns.size > VOICE_FAST_HISTORY_TURNS * 2) voiceTrackTurns.removeFirst()
+        }
+        return answer
+    }
+
+    private val voiceTrackTurns = java.util.concurrent.ConcurrentLinkedDeque<Pair<String, String>>()
 
     private fun buildChatUser(
         goal: String, conversationContext: String, attachments: List<ChatAttachment> = emptyList(),
@@ -1835,6 +2141,8 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.53 — 이번 답이 streamText 스트리밍으로 이미 화면에 나왔는지 (말풍선 재타이핑 방지)
         var replyStreamed = false
         val voice = app.voiceCallActive
+        // 1.0.80 — 인라인 명령 태그({({({...})})}) 는 스트리밍 중 완성되는 즉시 한 번만 실행한다
+        val executedInline = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
         // 1.0.58 — 이전 대화(직전까지의 턴)를 실제 user/assistant 멀티턴 messages 로 보낸다
         val prior = priorConversationTurns()
@@ -1848,7 +2156,7 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.75 — 활성 에이전트가 있으면 경량 quick 프롬프트로 빠지지 않는다 (지침·참고자료·권한 최우선)
         val quick = activeGem() == null && (isQuickCandidate(goal, attachments) || voiceFast) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline
         // 1.0.73 — 통화 중 초저지연 스트리밍 TTS: 클라우드 TTS 면 첫 문장이 완성되는 즉시 말을 시작한다
-        val voiceTts = voice && quick && !offline && app.settings.voiceFeedback != "off" &&
+        val voiceTts = voice && quick && !offline && app.settings.voiceFeedback != "off" && !app.voiceWorkerTrack &&
             runCatching { app.speaker.voiceStreamBegin { afterSpeech() } }.getOrDefault(false)
         // 1.0.49 — 프롬프트 보조: 화면엔 원문, AI 요청에는 목적별로 구조화·보강된 요청을 넘긴다
         val aiUserGoal = aiGoal(goal)
@@ -1888,7 +2196,7 @@ class AgentEngine(private val app: NexusApp) {
                         system = if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote,
                         user = buildChatUser(if (isLocal) goal else aiUserGoal, if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
-                        onPartial = if (offline) ({ t -> set { it.copy(streamText = t, streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
+                        onPartial = if (offline) ({ t -> set { it.copy(streamText = InlineCommandParser.stripTags(t), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = params.temperature,
                         maxTokens = if (voice) (if (images.isNotEmpty()) VOICE_VISION_MAX_TOKENS else VOICE_FAST_MAX_TOKENS) else if (quick) QUICK_MAX_TOKENS else params.maxTokens,
@@ -1900,6 +2208,7 @@ class AgentEngine(private val app: NexusApp) {
                     intent = fastIntent, domain = actualDomain, prefer = gemPrefer(), attemptTimeoutMs = 60_000L,
                     requireVision = images.isNotEmpty(), onPick = chatPick, onSwitch = chatSwitch,
                     onDeltaVoice = if (voiceTts) ({ full -> runCatching { app.speaker.voiceStreamUpdate(full) } }) else null,
+                    onRawDelta = { full -> launchInlineCommands(full, executedInline) },
                     build = chatReq,
                 ) else null
                 replyStreamed = streamed?.streamed == true
@@ -1919,7 +2228,9 @@ class AgentEngine(private val app: NexusApp) {
                 // AI 가 답변 끝에 붙인 [mood:NAME] 태그를 떼어 내고 표정으로 반영한다 (1.0.19)
                 // 1.0.30 — 혹시 JSON 껍데기가 남았으면 answer 본문만 꺼낸 뒤 태그를 뗀다
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
-                finalText = clean
+                // 1.0.80 — 인라인 명령 태그는 화면·음성 어디에도 남기지 않는다 (완료 시점에 한 번 더 실행 확인)
+                launchInlineCommands(clean, executedInline)
+                finalText = InlineCommandParser.stripTags(clean)
                 // 1.0.74 — 태그가 없으면(통화 FAST 응답 등) 답변 문맥으로 말할 때의 표정을 고른다
                 mood = SpeakingMood.resolve(tagMood, clean)
                 status = "done"
@@ -3183,7 +3494,7 @@ class AgentEngine(private val app: NexusApp) {
         if (lost) markLastUserFailed()
         // 1.0.43 — [react:😂] 이모지 리액션 추출 + 표정·기분 태그 방어 스트립
         val (noReact, reacts) = Prompt.extractReacts(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text))
-        val cleanRaw = Prompt.stripMoodTags(Prompt.extractMoodTag(noReact).first)
+        val cleanRaw = InlineCommandParser.stripTags(Prompt.stripMoodTags(Prompt.extractMoodTag(noReact).first))
         // 1.0.29 — 채팅에는 화면용 본문만 저장·표시하고, 음성은 [tts_script] 대본을 읽는다
         val parts = VoiceTuning.splitDisplayAndScript(cleanRaw)
         // 1.0.59 — [react:...] 와 함께 'ㅇㅇ.', '응.', '네.' 같은 무의미한 메아리가 붙으면 텍스트를 비우고 리액션만 남긴다
@@ -3203,7 +3514,7 @@ class AgentEngine(private val app: NexusApp) {
         if (reacts.isNotEmpty()) reactToLastUser(reacts)
         // 1.0.78 — TTS 지연 수리: 답이 정해지자마자 말부터 시작한다.
         //          말풍선 순차 표시(BUBBLE_DELAY_MS)·세션 저장·원격 완료·제목/기억 추출 같은 후처리보다 먼저 speaker.say() 를 호출한다.
-        if (!isStaleBackgroundCall() && !suppressSpeech && status != "stopped" && speech.isNotBlank() && app.settings.voiceFeedback != "off") {
+        if (!isStaleBackgroundCall() && !suppressSpeech && status != "stopped" && speech.isNotBlank() && app.settings.voiceFeedback != "off" && !app.voiceWorkerTrack) {
             // 1.0.73 — 통화 중에는 스트림 발화가 이 답변을 맡았는지 먼저 확인한다 (첫 문장은 이미 말을 시작했을 수 있다)
             val voiceStreamHandled = if (voiceStream) runCatching { app.speaker.voiceStreamUpdate(text, final = true) }.getOrDefault(false) else false
             if (!voiceStreamHandled) {
@@ -3224,11 +3535,11 @@ class AgentEngine(private val app: NexusApp) {
             val bubbles = if (status == "done") Prompt.splitBubbles(display) else listOf(display)
             val role = if (status == "done") Role.NEXUS else Role.SYSTEM
             if (bubbles.size <= 1) {
-                addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed))
+                addChat(withThinking(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed)))
             } else {
                 bubbles.forEachIndexed { idx, b ->
                     val last = idx == bubbles.lastIndex
-                    addChat(ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList(), streamed = streamed))
+                    addChat(withThinking(ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList(), streamed = streamed)))
                     if (!last) {
                         set { it.copy(typing = true) }
                         delay(BUBBLE_DELAY_MS)
@@ -3406,6 +3717,20 @@ class AgentEngine(private val app: NexusApp) {
     suspend fun runRemote(prompt: String): RemoteOutcome {
         val goal = prompt.trim()
         if (goal.isEmpty()) return RemoteOutcome(false, "빈 명령을 받았습니다.")
+        // 1.0.80 — 수신 측 직접 잠금해제 패스트패스: 원격 명령으로 잠금해제가 들어오면 AI 루프 없이 즉시 prepareScreen
+        if (LockUnlockCommand.isUnlockCommand(goal)) {
+            val now = System.currentTimeMillis()
+            addChat(ChatItem(Role.SYSTEM, "다른 기기에서 받은 원격 명령: $goal"))
+            addChat(ChatItem(Role.USER, goal))
+            app.speaker.stop()
+            val msg = runUnlockFastPath()
+            addChat(ChatItem(Role.NEXUS, msg, model = "원격 잠금해제"))
+            _state.value = AgentState(
+                running = false, goal = goal, status = "완료", lastStatus = "done",
+                startedAt = now, finishedAt = now, responseMood = Mood.COMPLETE, responseMoodAt = now,
+            )
+            return RemoteOutcome(DeviceTools.isLocked(app).not(), msg)
+        }
         val conversation = buildConversationContext(goal)
         val d = CompletableDeferred<RemoteOutcome>()
         remoteWaiter = d
@@ -3606,6 +3931,8 @@ class AgentEngine(private val app: NexusApp) {
         const val MAX_FALSE_DONE_GUARDS = 2
         /** 1.0.36 — 여러 말풍선 순차 전송 간격 (280ms) */
         const val BUBBLE_DELAY_MS = 280L
+        /** 1.0.80 — 클로드식 사고 과정 로그 최대 길이 */
+        const val THINKING_LOG_MAX_CHARS = 4000
         /** 1.0.43 — 간단한 일상 대화 초고속 패스트트랙: 짧은 입력은 FAST 모델로 즉시 답한다 */
         const val QUICK_HEDGE_MS = 2_500L
         /** 1.0.58 — 짧은 질문이라도 말이 중간에 잘리지 않게 600 → 1,200 */
@@ -3861,6 +4188,17 @@ class AgentEngine(private val app: NexusApp) {
                 // 0) 화면이 꺼져 있으면 깨우고, 잠금 화면이면 아래→위로 한 번 조용히 밀어 올린다.
                 //    사용자에게 "핸드폰 열어달라 / 잠금 풀어달라 / 깨워달라"고 묻지 않는다.
                 runCatching { DeviceTools.prepareScreen(app, NexusAccessibilityService.instance, unlockPin = app.secure.getDeviceUnlockPin()) }
+
+                // 1.0.80 — 잠금해제 패스트패스: AI 루프를 돌지 않고 즉시 prepareScreen 으로 잠금을 푼다
+                if (LockUnlockCommand.isUnlockCommand(goal)) {
+                    think("잠금해제 명령으로 판단 → 저장된 PIN/스와이프로 즉시 잠금을 해제한다")
+                    val msg = runUnlockFastPath()
+                    steps += StepLog(1, "잠금해제 명령이라 AI 없이 바로 처리", "unlock", goal.take(80), msg, "빠른 처리", System.currentTimeMillis() - startedAt, true)
+                    publishSteps(steps)
+                    finalText = msg
+                    status = "done"
+                    return@withTimeout
+                }
 
                 // 간단한 명령은 AI 없이 바로
                 FastPath.match(goal)?.let { cmd ->
@@ -4400,7 +4738,7 @@ class AgentEngine(private val app: NexusApp) {
         val safeSpeech = app.vault.scrub(speech)
         // 1.0.78 — 도구 결과 직후 경로: 답이 정해지자마자 말부터 시작한다
         //          (말풍선 저장·기록·화면 상태 갱신·복귀 같은 후처리보다 먼저 speaker.say() 를 호출한다)
-        if (!isStaleBackgroundCall() && status != "stopped" && app.settings.voiceFeedback != "off") {
+        if (!isStaleBackgroundCall() && status != "stopped" && app.settings.voiceFeedback != "off" && !app.voiceWorkerTrack) {
             val spokenText = VoiceTuning.stripForSpeech(safeSpeech)
             if (spokenText.isNotBlank()) {
                 app.speaker.say(if (app.voiceCallActive) VoiceTuning.trimForSpeech(spokenText, VoiceTuning.VOICE_CALL_MAX_CHARS) else spokenText, flush = true, onDone = { afterSpeech() })

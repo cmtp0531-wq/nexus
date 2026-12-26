@@ -310,6 +310,8 @@ data class ChatSession(
             if (m.sendFailed) o.put("sendFailed", true)
             // 1.0.55 — ✨ 프롬프트 자동수정으로 다듬은 프롬프트 캡션
             if (m.refinedPrompt.isNotBlank()) o.put("refinedPrompt", m.refinedPrompt)
+            // 1.0.80 — 클로드식 사고 과정 로그 (완료 후에도 접힌 카드로 남긴다)
+            if (m.thinkingLog.isNotBlank()) o.put("thinkingLog", m.thinkingLog)
             arr.put(o)
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
@@ -433,6 +435,7 @@ data class ChatSession(
                     justReadAt = m.optLong("justReadAt", 0L),
                     sendFailed = m.optBoolean("sendFailed", false),
                     refinedPrompt = m.optString("refinedPrompt"),
+                    thinkingLog = m.optString("thinkingLog"),
                 )
             }
             return ChatSession(
