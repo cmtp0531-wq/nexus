@@ -211,9 +211,9 @@ class Version172Test {
     @Test
     fun version72AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=82"))
-        assertTrue(props.contains("versionName=1.0.82"))
-        assertEquals(82, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=83"))
+        assertTrue(props.contains("versionName=1.0.83"))
+        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

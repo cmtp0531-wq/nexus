@@ -7,6 +7,16 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.83 — 🔇 무음·잡음 오작동 차단 (문턱·템플릿 기준 보강) · 호출어 OFF 유성음 검사
+
+- **사용자 제보 (2026-12-26 17:46)**: "아니 지금 아무말안했는데 녹스가 깨오남".
+- **무음·방 소음 문턱 보강 (`WakeGate`·`Settings`)**: 1.0.81~1.0.82에서 너무 낮춘 dB 문턱을 되올렸다 — `MIN_WAKE_DB` 28 → **36** (`AUTO_DB_MIN = 36`), `NOISE_FLOOR_DEFAULT` 27.5 → **31.0**, `AUTO_MARGIN_DB`/`AUTO_DB_OFFSET` 6.5 → **9.0**, `Settings.WAKE_DB_DEFAULT` 34 → **40** (첫 자동 기준 31 + 9 = 40). 조용한 방의 일상 소음(30~35dB)에는 문턱을 넘지 않고 평소 말투(50dB+)는 그대로 깨운다. 이미 저장된 구버전 34 이하 문턱값은 `WAKE_DB_MIN = 36` 클램프(`clampWakeDb`)로 최소 36 이상으로 보정된다.
+- **온디바이스 `fastWakeAllowed` 오인식 방지**: `TEMPLATE_MATCH_THRESHOLD` 0.76 → **0.83**, `FAST_SPEAKER_THRESHOLD` 0.55 → **0.62**, `FAST_WAKE_MIN_FRAMES` 3 → **6**. 배경 음악 완화 마진도 새 기준에서 출발(화자 0.58 · 템플릿 0.77 · 유성음 5프레임).
+- **NO_MATCH 폴백 구제 엄격화 (`noMatchFallbackAllowed`)**: SpeechRecognizer 확인이 아무 말도 못 들은 `NO_MATCH` 로 끝났을 때 템플릿(`templateOk`)으로 구제하는 폴백은 `NO_MATCH_FALLBACK_TEMPLATE = 0.86` · `NO_MATCH_FALLBACK_MIN_FRAMES = 6` 을 모두 넘은 정말 확실한 경우(`noMatchFallbackOk`)에만 허용한다. 0.83~0.86 사이의 잡음은 더 이상 "헤이 녹스"로 오인해 깨우지 않는다.
+- **호출어 OFF 경로 유성음 검사 (`OFF_PATH_VOICED_MIN_FRAMES = 4` · `offPathVoicedAllowed`)**: 호출어를 끈 경로(`!wakeWordEnabled`)에서도 유성음(피치 있는 발화) 프레임이 4개 이상일 때만 깨운다. 단순 쿵·문 닫힘·잡음처럼 피치가 없는 소리는 화자가 맞아도 깨우지 않고 진단에 "유성음 프레임 부족" 을 남긴다.
+- **미디어 재생 중 relief 하한 (`mediaThresholdDb`)**: 배경 음악 중 프로필 relief(−4dB)도 하한 `MIN_WAKE_DB` 36 을 따른다.
+- **테스트**: `Version183Test.kt` — 문턱·자동 감도·클램프(34→36 · 기본 40), `fastWakeAllowed` 강화 기준, `noMatchFallbackAllowed`(0.86 · 6프레임 경계), `offPathVoicedAllowed` · 유성음 프레임 실측(무음·충격음·220Hz), `mediaThresholdDb` 하한 36, 서비스 소스 · 버전 83 검증. 기존 `WakeGate` 상수 검증 테스트(141/167/171/178/179/181/182)도 새 안전 기준으로 갱신했다.
+
 ## NOX 1.0.82 — 배경 음악·소음·에코 억제(하드웨어 `NoiseSuppressor`·`AcousticEchoCanceler`·`AutomaticGainControl` · 미디어 재생 중 유성음·완화 마진 판정) · "마이크 상시말고 영원히 켜"(영구 유지 워치독·`onTaskRemoved`/`BootReceiver` 자동 복구·wake lock 갱신·불필요한 녹음기 해제 제거) · SpeechRecognizer 후보 3개·형식 보정·짧은 재시도
 
 - **사용자 제보 (2026-12-26 17:29)**: "근데 음성인식할때 배경에 깔린 음악이 있으면 음성인식 잘 못하더니그리고" · "그리고 마이크 상시말고 영원히 켜".

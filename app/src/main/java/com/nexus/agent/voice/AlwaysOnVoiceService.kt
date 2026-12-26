@@ -89,22 +89,22 @@ object WakeGate {
     /** 16-bit PCM 조각의 음압 dB (0~96 스케일 · 조용한 방 ~35, 보통 말소리 ~65~75) */
     const val DB_SCALE_MAX = 96.0
 
-    // ─────────── 1.0.71 — 자동 dB 감도 (주변 소음 적응형 · 1.0.81 평소 목소리 민감화) ───────────
+    // ─────────── 1.0.71 — 자동 dB 감도 (주변 소음 적응형 · 1.0.83 무음·잡음 오작동 차단) ───────────
     /**
-     * 1.0.81 — 자동 감도 마진: 주변 소음 EMA 보다 이만큼 커지면 깨운다 (4.0 → 6.5 로 재조정 · 기본 34dB 유지).
-     * 기본 주변 소음(NOISE_FLOOR_DEFAULT 27.5) + 6.5 = 34 = WAKE_DB_DEFAULT 로 조용한 방에서 평소 말투로 바로 깨운다.
+     * 1.0.83 — 자동 감도 마진: 주변 소음 EMA 보다 이만큼 커지면 깨운다 (6.5 → 9.0: 조용한 방의 일상 소음 30~35dB 차단).
+     * 기본 주변 소음(NOISE_FLOOR_DEFAULT 31.0) + 9.0 = 40 = WAKE_DB_DEFAULT 로 맞춘다.
      */
-    const val AUTO_MARGIN_DB = 6.5f
+    const val AUTO_MARGIN_DB = 9.0f
     /** [AUTO_MARGIN_DB] 의 Double 별칭 (기존 코드·테스트 호환) */
-    const val AUTO_DB_OFFSET = 6.5
-    /** 자동 기준 최소·최대 (1.0.81 — 하한 32 → 28dB: 작은 목소리·속삭임 직전까지 반응) */
-    const val MIN_WAKE_DB = 28.0
+    const val AUTO_DB_OFFSET = 9.0
+    /** 자동 기준 최소·최대 (1.0.83 — 하한 28 → 36dB: 아무 말 안 했는데 방 소음으로 깨지 않는다) */
+    const val MIN_WAKE_DB = 36.0
     const val AUTO_DB_MIN = MIN_WAKE_DB
     const val AUTO_DB_MAX = 54.0
     /** 주변 소음 지수이동평균 가중치 */
     const val NOISE_FLOOR_ALPHA = 0.2
-    /** 첫 샘플 전 기본 주변 소음 (1.0.81 — 34 → 27.5dB: 자동 감도 첫 기준 27.5+6.5=34dB = WAKE_DB_DEFAULT) */
-    const val NOISE_FLOOR_DEFAULT = 27.5
+    /** 첫 샘플 전 기본 주변 소음 (1.0.83 — 27.5 → 31.0dB: 자동 감도 첫 기준 31+9=40dB = WAKE_DB_DEFAULT) */
+    const val NOISE_FLOOR_DEFAULT = 31.0
 
     // ─────────── 1.0.81 — 호출어 감도 자동 보정 (성공/오작동 피드백) ───────────
     /** 보정 오프셋 안전 범위 (dB): 이 범위를 벗어나지 않는다 */
@@ -206,9 +206,9 @@ object WakeGate {
      * 음악에 덮여 평소보다 4dB쯤 작게 들리는 목소리 피크도 분석 대상에 넣는다(하한 [MIN_WAKE_DB]).
      */
     const val MEDIA_PROFILE_DB_RELIEF = 4.0
-    /** 1.0.82 — 배경 음악 중 화자 매칭 완화 마진: 통과 기준 0.55 → 0.51 */
+    /** 1.0.82 — 배경 음악 중 화자 매칭 완화 마진: 통과 기준에서 0.04 낮춘다 (1.0.83: 0.62 → 0.58) */
     const val MEDIA_SPEAKER_MARGIN = 0.04f
-    /** 1.0.82 — 배경 음악 중 호출어 템플릿 매칭 완화 마진: 통과 기준 0.76 → 0.70 */
+    /** 1.0.82 — 배경 음악 중 호출어 템플릿 매칭 완화 마진: 통과 기준에서 0.06 낮춘다 (1.0.83: 0.83 → 0.77) */
     const val MEDIA_TEMPLATE_MARGIN = 0.06f
     /** 1.0.82 — 배경 음악 중에는 유성음(피치 있는 발화) 프레임을 5개 이상 요구해 음악·타악기 오작동을 막는다 */
     const val MEDIA_VOICED_MIN_FRAMES = 5
@@ -306,14 +306,15 @@ object WakeGate {
     /** 큰 소리 감지 후 이어서 모으는 오디오 (1.0초) */
     const val POST_TRIGGER_MS = 1000L
     /**
-     * 1.0.67 — 호출어 음향 템플릿 매칭 기준 (1.0.71 — 0.88 엄격화 · 1.0.81 — 0.78 → 0.76 으로 현실화).
-     * 화자 유사도(0.55) + 유성 프레임(3+) 가드는 유지해 잡음 오작동은 막는다.
+     * 1.0.67 — 호출어 음향 템플릿 매칭 기준 (1.0.71 — 0.88 엄격화 · 1.0.81 — 0.76 현실화 · 1.0.83 — 0.83 재강화).
+     * 1.0.82에서 0.76 으로 낮춘 탓에 아무 말 없는 방 소음(NO_MATCH)도 "헤이 녹스"로 오인해 깨웠다 → 0.83 으로 올린다.
+     * 화자 유사도(0.62) + 유효 프레임(6+) 가드를 함께 요구해 잡음 오작동은 막는다.
      */
-    const val TEMPLATE_MATCH_THRESHOLD = 0.76f
-    /** 1.0.71 — 폴백 빠른 깨우기의 화자 기준 (일반 MIN_SIMILARITY 보다 엄격) */
-    const val FAST_SPEAKER_THRESHOLD = 0.55f
-    /** 1.0.71 — 폴백 빠른 깨우기에 필요한 최소 유효 유성음 프레임 수 (단발성 충격음·잡음 차단) */
-    const val FAST_WAKE_MIN_FRAMES = 3
+    const val TEMPLATE_MATCH_THRESHOLD = 0.83f
+    /** 1.0.71 — 폴백 빠른 깨우기의 화자 기준 (일반 MIN_SIMILARITY 보다 엄격 · 1.0.83 — 0.55 → 0.62) */
+    const val FAST_SPEAKER_THRESHOLD = 0.62f
+    /** 1.0.71 — 폴백 빠른 깨우기에 필요한 최소 유효 유성음 프레임 수 (1.0.83 — 3 → 6: 단발성 충격음·잡음 차단) */
+    const val FAST_WAKE_MIN_FRAMES = 6
     /** 1.0.72 — 상시 녹음기에서 연속으로 이만큼 실패하면(드라이버 먹통 등) 녹음기를 놓고 다시 연다 */
     const val MAX_DEAD_READS = 10
 
@@ -331,7 +332,7 @@ object WakeGate {
      * 1.0.71 — 소리만으로 깨우지 않도록 대폭 엄격해졌다. 이 판정은 SpeechRecognizer 가 실제 호출어 텍스트를
      *  확인하지 못했을 때(인식기 사용 불가·실패)의 **제한적 폴백으로만** 쓰인다.
      * 1.0.78 — SpeechRecognizer 없이도 화면 꺼짐·백그라운드에서 동작하는 온디바이스 폴백 기준.
-     *  - 내 목소리 프로필이 있고, 화자 유사도 ≥ 0.55, 호출어 템플릿 유사도 ≥ 0.78, 유효 유성음 프레임 ≥ 3 일 때만 true.
+     * 1.0.83 — 화자 유사도 ≥ 0.62, 호출어 템플릿 유사도 ≥ 0.83, 유효 유성음 프레임 ≥ 6 일 때만 true.
      */
     fun fastWakeAllowed(
         speakerSimilarity: Float?,
@@ -345,6 +346,23 @@ object WakeGate {
         hasProfile && validFrames >= minFrames &&
             speakerSimilarity != null && speakerSimilarity >= speakerThreshold &&
             templateSimilarity != null && templateSimilarity >= templateThreshold
+
+    // ─────────── 1.0.83 — 무음·잡음 오작동 차단 (문턱·템플릿 기준 보강) ───────────
+    /**
+     * 1.0.83 — SpeechRecognizer 확인이 NO_MATCH(아무 말도 못 들음)로 끝났을 때 온디바이스 템플릿으로 구제할 수 있는
+     * 엄격한 기준. 일반 templateOk(0.83)보다 높은 0.86 + 유효 프레임 6+ 를 모두 만족할 때만 깨운다.
+     */
+    const val NO_MATCH_FALLBACK_TEMPLATE = 0.86f
+    const val NO_MATCH_FALLBACK_MIN_FRAMES = 6
+    /** 1.0.83 — 호출어 OFF 경로에서 깨우기 전에 요구하는 최소 유성음(피치 있는 발화) 프레임 수 */
+    const val OFF_PATH_VOICED_MIN_FRAMES = 4
+
+    /** 1.0.83 — 인식기 NO_MATCH 뒤 템플릿 폴백 구제: 정말 확실한 경우(템플릿 0.86+ · 유효 프레임 6+)에만 허용 */
+    fun noMatchFallbackAllowed(templateSimilarity: Float?, validFrames: Int): Boolean =
+        templateSimilarity != null && templateSimilarity >= NO_MATCH_FALLBACK_TEMPLATE && validFrames >= NO_MATCH_FALLBACK_MIN_FRAMES
+
+    /** 1.0.83 — 호출어 OFF 경로 유성음 검사: 단순 쿵·문 닫힘·잡음처럼 피치 있는 발화 프레임이 부족하면 깨우지 않는다 */
+    fun offPathVoicedAllowed(voicedFrames: Int): Boolean = voicedFrames >= OFF_PATH_VOICED_MIN_FRAMES
 
     /**
      * 1.0.67 — 템플릿 매칭이 안 됐을 때 SpeechRecognizer 확인으로 넘어갈지 판단한다.
@@ -821,7 +839,7 @@ class AlwaysOnVoiceService : Service() {
             //          문턱을 +10dB 올려 영상 소리 자체에 반응하지 않는다.
             val mediaActive = runCatching { getSystemService(AudioManager::class.java)?.isMusicActive == true }.getOrDefault(false)
             val hasProfile = app.voiceProfile.hasProfile()
-            // 1.0.78 — 자동 dB 감도: 주변 소음(조용한 샘플 EMA) + 마진 기준 (1.0.81 — 28~54dB · 기본 34dB), 끄면 고정 설정값
+            // 1.0.78 — 자동 dB 감도: 주변 소음(조용한 샘플 EMA) + 마진 기준 (1.0.83 — 36~54dB · 기본 40dB), 끄면 고정 설정값
             // 1.0.81 — 호출어 감도 자동 보정 오프셋(성공 −1.0 / 연속 3회 실패 +1.5)을 함께 반영한다 (토글 voiceAutoCalibrate)
             val calibrationOffsetDb = if (settings.voiceAutoCalibrate) settings.wakeCalibrationOffsetDb else 0f
             val thresholdDb = WakeGate.effectiveThresholdDb(
@@ -859,6 +877,8 @@ class AlwaysOnVoiceService : Service() {
                 //  (예전에는 소리만 나면 템플릿만으로 바로 깨워 잡음·기침·주변 말소리에도 켜졌다)
                 // 1.0.79 — 미디어 재생 중에는 반대로 templateOk(fastWakeAllowed)일 때만 바로 깨운다.
                 var templateOk = false
+                // 1.0.83 — 인식기 NO_MATCH 뒤 템플릿으로 구제해도 되는지 (템플릿 0.86+ · 유효 프레임 6+ 를 모두 넘은 경우만)
+                var noMatchFallbackOk = false
                 var lastSpeaker: Float? = null
                 var lastTemplate: Float? = null
                 var postSamples = 0
@@ -907,8 +927,12 @@ class AlwaysOnVoiceService : Service() {
                             val template = VoiceProfileCalc.templateSimilarity(window, profile)
                             lastSpeaker = speaker
                             lastTemplate = template
-                            // 1.0.71/1.0.78 — 온디바이스 기준(템플릿 0.76 · 화자 0.55 · 유성 프레임 3+)을 모두 통과해야 templateOk
-                            if (WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)) templateOk = true
+                            // 1.0.83 — 온디바이스 기준(템플릿 0.83 · 화자 0.62 · 유효 프레임 6+)을 모두 통과해야 templateOk
+                            //  NO_MATCH 뒤 구제는 더 엄격한 기준(템플릿 0.86+ · 유효 프레임 6+)을 넘은 경우만 허용한다
+                            if (WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)) {
+                                templateOk = true
+                                if (WakeGate.noMatchFallbackAllowed(template, sample.frames)) noMatchFallbackOk = true
+                            }
                         }
                         postSamples = post
                     }
@@ -987,7 +1011,10 @@ class AlwaysOnVoiceService : Service() {
                     val fullTemplate = VoiceProfileCalc.templateSimilarity(fullWindow, profile)
                     if (fullSpeaker != null) lastSpeaker = fullSpeaker
                     if (fullTemplate != null) lastTemplate = fullTemplate
-                    if (WakeGate.fastWakeAllowed(fullSpeaker, fullTemplate, hasProfile = true, validFrames = fullSample.frames)) templateOk = true
+                    if (WakeGate.fastWakeAllowed(fullSpeaker, fullTemplate, hasProfile = true, validFrames = fullSample.frames)) {
+                        templateOk = true
+                        if (WakeGate.noMatchFallbackAllowed(fullTemplate, fullSample.frames)) noMatchFallbackOk = true
+                    }
                 }
                 // 1.0.82 — 짧은 조각 화자 확인을 먼저 하고, SpeechRecognizer·통화로 마이크를 실제로 넘길 때만 녹음기를 놓는다
                 //          (타인 목소리로 거절된 경우에는 AudioRecord 를 그대로 유지해 불필요한 마이크 꺼짐·재오픈을 없앤다)
@@ -1016,10 +1043,10 @@ class AlwaysOnVoiceService : Service() {
                         calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
                         misfireStreak = 0
                         woke = true
-                    } else if (templateOk) {
-                        // 1.0.81 — "헤이 녹스"만 딱 부르고 멈춰 인식기가 이미 발화를 놓친(NO_MATCH) 경우에도,
-                        //          화자 유사도 + 호출어 템플릿(0.76) + 유성 프레임으로 확정된 소리라면 화면 상태와 무관하게 바로 깨운다.
-                        //          (발화가 끝난 뒤 인식기가 열려 ERROR_NO_MATCH 가 나도 온디바이스 링버퍼가 깨워 준다)
+                    } else if (templateOk && noMatchFallbackOk) {
+                        // 1.0.83 — "헤이 녹스"만 딱 부르고 멈춰 인식기가 이미 발화를 놓친(NO_MATCH) 경우에도,
+                        //          템플릿 0.86+ · 유효 프레임 6+ 로 정말 확실한 소리일 때만 화면 상태와 무관하게 바로 깨운다.
+                        //          (0.83~0.86 사이의 잡음은 더 이상 구제하지 않는다 · 발화가 끝난 뒤 ERROR_NO_MATCH 가 나도 온디바이스가 깨운다)
                         if (app.settings.alwaysOnVoice) wakeApp("")
                         WakeDiag.record(
                             WakeDiagnostics(
@@ -1094,13 +1121,14 @@ class AlwaysOnVoiceService : Service() {
             val sample = VoiceProfileCalc.extract(window, WakeGate.SAMPLE_RATE)
             val similarity = if (profile != null) VoiceProfileCalc.similarity(sample, profile) else null
             val template = VoiceProfileCalc.templateSimilarity(window, profile)
+            // 1.0.83 — 호출어 OFF 경로에서도 유성음(피치 있는 발화) 프레임을 세어 단순 쿵·문 닫힘·잡음으로 깨어나지 않게 한다
+            val voicedFrames = VoiceProfileCalc.voicedFrameCount(window, WakeGate.SAMPLE_RATE)
             // 1.0.79 — 미디어(영상·음악) 재생 중 보호: 화자 유사도 + 호출어 템플릿(fastWakeAllowed)이 모두 맞을 때만 깨우고,
             //          영상 소리로 SpeechRecognizer 확인 창을 열지 않는다.
             if (mediaActive) {
                 // 1.0.82 — 배경 음악 속에서도 유성음(피치 있는 발화)만 세고 완화된 마진으로 화자·호출어 템플릿을 본다
                 val mediaPolicy = WakeGate.mediaMatchPolicy(mediaActive = true)
-                val voicedOff = VoiceProfileCalc.voicedFrameCount(window, WakeGate.SAMPLE_RATE)
-                val mediaFramesOff = WakeGate.mediaVoicedFrames(sample.frames, voicedOff)
+                val mediaFramesOff = WakeGate.mediaVoicedFrames(sample.frames, voicedFrames)
                 val fastWake = WakeGate.fastWakeAllowed(
                     similarity, template, hasProfile = profile != null, validFrames = mediaFramesOff,
                     speakerThreshold = mediaPolicy.speakerThreshold,
@@ -1138,8 +1166,11 @@ class AlwaysOnVoiceService : Service() {
                 }
                 continue
             }
-            if (WakeGate.speakerMatches(similarity, hasProfile = profile != null) && profile != null) {
+            if (WakeGate.speakerMatches(similarity, hasProfile = profile != null) && profile != null &&
+                WakeGate.offPathVoicedAllowed(voicedFrames)
+            ) {
                 // 내 목소리 프로필이 있고 일치하면 바로 깨운다 (호출어 확인을 끈 경우의 기존 동작)
+                // 1.0.83 — 유성음(피치 있는 발화) 프레임이 4개 이상일 때만 깨운다 (단순 쿵·잡음 차단)
                 releaseRecorder()
                 WakeDiag.record(
                     WakeDiagnostics(
@@ -1175,6 +1206,17 @@ class AlwaysOnVoiceService : Service() {
                     )
                     delay(WakeGate.NON_WAKE_COOLDOWN_MS)
                 }
+            } else if (!WakeGate.offPathVoicedAllowed(voicedFrames)) {
+                // 1.0.83 — 호출어 OFF 경로: 유성음(피치 있는 발화) 프레임이 부족하면 단순 소음으로 보고 깨우지 않는다
+                WakeDiag.record(
+                    WakeDiagnostics(
+                        atMillis = System.currentTimeMillis(), db = db,
+                        speakerSimilarity = similarity, templateSimilarity = template,
+                        result = WakeDiag.RESULT_OTHER_SPEAKER,
+                        reason = "호출어 꺼짐 · 유성음 프레임 부족 (${voicedFrames}/${WakeGate.OFF_PATH_VOICED_MIN_FRAMES}) · 단순 소음 차단",
+                    )
+                )
+                delay(WakeGate.NON_WAKE_COOLDOWN_MS)
             } else {
                 WakeDiag.record(
                     WakeDiagnostics(

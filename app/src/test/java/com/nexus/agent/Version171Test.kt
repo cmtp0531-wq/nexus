@@ -30,28 +30,28 @@ class Version171Test {
 
     @Test
     fun effectiveThresholdDbAdaptsToNoiseFloorAndClamps() {
-        // 기본값: 자동 감도 켜짐 · 고정 기본 34dB (1.0.81 — 평소 말투로도 바로 깨우도록 38 → 34)
+        // 기본값: 자동 감도 켜짐 · 고정 기본 40dB (1.0.83 — 무음·잡음 오작동 차단: 34 → 40)
         assertTrue(Settings.AUTO_WAKE_DB_DEFAULT)
-        assertEquals(34, Settings.WAKE_DB_DEFAULT)
+        assertEquals(40, Settings.WAKE_DB_DEFAULT)
         assertFalse(Settings.FLOATING_CALL_BUTTON_DEFAULT)
 
-        // 주변 소음이 없을 때(첫 샘플 전) 기본 27.5 + 6.5 = 34dB
-        assertEquals(34, WakeGate.effectiveThresholdDb(null, 38, auto = true))
-        // 조용한 방(20dB) → 26.5 이지만 최소 28dB 로 클램프 (1.0.81: 28~54)
-        assertEquals(28, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
-        assertEquals(35, WakeGate.effectiveThresholdDb(29.0, 38, auto = true))
-        // 보통 방(40dB) → 46dB · 평소 말투에 반응
-        assertEquals(46, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
-        // 어느 정도 소음(50dB) → 54dB · 최대 54dB 로 클램프
+        // 주변 소음이 없을 때(첫 샘플 전) 기본 31 + 9 = 40dB
+        assertEquals(40, WakeGate.effectiveThresholdDb(null, 38, auto = true))
+        // 조용한 방(20dB) → 29 이지만 최소 36dB 로 클램프 (1.0.83: 36~54)
+        assertEquals(36, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
+        assertEquals(38, WakeGate.effectiveThresholdDb(29.0, 38, auto = true))
+        // 보통 방(40dB) → 49dB · 평소 말투에 반응
+        assertEquals(49, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
+        // 어느 정도 소음(50dB) → 59dB · 최대 54dB 로 클램프
         assertEquals(54, WakeGate.effectiveThresholdDb(50.0, 38, auto = true))
-        // 시끄러운 곳(70dB) → 74 이지만 최대 54dB 로 클램프
+        // 시끄러운 곳(70dB) → 79 이지만 최대 54dB 로 클램프
         assertEquals(54, WakeGate.effectiveThresholdDb(70.0, 38, auto = true))
         // 자동 감도 OFF → 사용자가 고른 고정값 그대로
         assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 44, auto = false))
         assertEquals(52, WakeGate.effectiveThresholdDb(20.0, 52, auto = false))
         assertEquals(67, WakeGate.effectiveThresholdDb(70.0, 67, auto = false))
-        // 범위 안에 딱 걸치는 경계 (1.0.81 — 28~54dB)
-        assertEquals(36, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
+        // 범위 안에 딱 걸치는 경계 (1.0.83 — 36~54dB)
+        assertEquals(39, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
         assertEquals(54, WakeGate.effectiveThresholdDb(54.0, 38, auto = true))
     }
 
@@ -75,31 +75,31 @@ class Version171Test {
 
     @Test
     fun fastWakeAllowedBlocksNoiseShortSoundsAndLowTemplateSimilarity() {
-        // 1.0.78 — 화면 꺼짐·인식기 실패 시 폴백이 바로 동작하도록 완화: 템플릿 0.78 · 화자 0.55 · 유성 프레임 3
-        assertEquals(0.76f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
-        assertEquals(0.55f, WakeGate.FAST_SPEAKER_THRESHOLD, 0.0001f)
-        assertEquals(3, WakeGate.FAST_WAKE_MIN_FRAMES)
+        // 1.0.83 — 무음·잡음 오작동 차단: 템플릿 0.83 · 화자 0.62 · 유효 프레임 6
+        assertEquals(0.83f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
+        assertEquals(0.62f, WakeGate.FAST_SPEAKER_THRESHOLD, 0.0001f)
+        assertEquals(6, WakeGate.FAST_WAKE_MIN_FRAMES)
 
-        // 낮은 템플릿 유사도(0.75f)는 차단된다
-        assertFalse("템플릿 0.75f 는 차단", WakeGate.fastWakeAllowed(0.90f, 0.75f, hasProfile = true))
-        assertFalse("템플릿 0.759f 도 차단", WakeGate.fastWakeAllowed(0.90f, 0.759f, hasProfile = true))
-        // 화자 유사도가 0.55 미만이면 차단 (작은 목소리도 0.55 이상이면 통과)
-        assertFalse(WakeGate.fastWakeAllowed(0.50f, 0.95f, hasProfile = true))
-        assertFalse(WakeGate.fastWakeAllowed(0.54f, 0.95f, hasProfile = true))
-        // 유효 유성음 프레임이 3개 미만인 단발성 충격음·기침·잡음은 차단
+        // 낮은 템플릿 유사도(0.82f)는 차단된다
+        assertFalse("템플릿 0.82f 는 차단", WakeGate.fastWakeAllowed(0.90f, 0.82f, hasProfile = true))
+        assertFalse("템플릿 0.829f 도 차단", WakeGate.fastWakeAllowed(0.90f, 0.829f, hasProfile = true))
+        // 화자 유사도가 0.62 미만이면 차단
+        assertFalse(WakeGate.fastWakeAllowed(0.55f, 0.95f, hasProfile = true))
+        assertFalse(WakeGate.fastWakeAllowed(0.61f, 0.95f, hasProfile = true))
+        // 유효 프레임이 6개 미만인 단발성 충격음·기침·잡음은 차단
         assertFalse(WakeGate.fastWakeAllowed(0.95f, 0.95f, hasProfile = true, validFrames = 0))
-        assertFalse(WakeGate.fastWakeAllowed(0.95f, 0.95f, hasProfile = true, validFrames = 2))
+        assertFalse(WakeGate.fastWakeAllowed(0.95f, 0.95f, hasProfile = true, validFrames = 5))
         // 프로필 없음 · 유사도 없음도 차단
         assertFalse(WakeGate.fastWakeAllowed(0.95f, 0.95f, hasProfile = false))
         assertFalse(WakeGate.fastWakeAllowed(null, 0.95f, hasProfile = true))
         assertFalse(WakeGate.fastWakeAllowed(0.95f, null, hasProfile = true))
-        // 모든 완화 기준을 넘는 진짜 호출어(작은 소리 포함)는 통과
-        assertTrue(WakeGate.fastWakeAllowed(0.55f, 0.78f, hasProfile = true, validFrames = 3))
+        // 모든 기준을 넘는 진짜 호출어는 통과
+        assertTrue(WakeGate.fastWakeAllowed(0.62f, 0.85f, hasProfile = true, validFrames = 6))
         assertTrue(WakeGate.fastWakeAllowed(0.80f, 0.93f, hasProfile = true))
-        assertTrue(WakeGate.fastWakeAllowed(0.60f, 0.82f, hasProfile = true, validFrames = 3))
-        // 사유 문구도 새 기준(0.78 · 0.55)을 반영한다
+        assertTrue(WakeGate.fastWakeAllowed(0.70f, 0.84f, hasProfile = true, validFrames = 6))
+        // 사유 문구도 새 기준(0.83 · 0.62)을 반영한다
         assertTrue(WakeGate.fastWakeReason(0.50f, 0.95f, true).contains("다른 목소리"))
-        assertTrue(WakeGate.fastWakeReason(0.90f, 0.75f, true).contains("76%"))
+        assertTrue(WakeGate.fastWakeReason(0.90f, 0.75f, true).contains("83%"))
     }
 
     @Test
@@ -116,11 +116,13 @@ class Version171Test {
         assertTrue("인식기 성공 분기 안에서만 wakeApp(check.query)", queryIdx > recIdx)
 
         // 1.0.81 — “헤이 녹스”만 부르고 멈춰 인식기가 놓쳐도(NO_MATCH), 화자+템플릿(templateOk)으로 확정되면 깨운다
-        val fbIdx = svc.indexOf("else if (templateOk) {", wakeBranchAt)
+        // 1.0.83 — 단, 템플릿 0.86+ · 유효 프레임 6+ (noMatchFallbackOk)인 정말 확실한 경우에만 폴백 구제
+        val fbIdx = svc.indexOf("else if (templateOk && noMatchFallbackOk) {", wakeBranchAt)
         val fbWake = svc.indexOf("wakeApp(\"\")", fbIdx)
         assertTrue("폴백 분기는 엄격 기준 통과 + 인식기 실패일 때만", fbIdx > recIdx)
         assertTrue("폴백에서만 wakeApp(\"\")", fbWake > fbIdx)
         assertTrue(svc.contains("WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)"))
+        assertTrue(svc.contains("WakeGate.noMatchFallbackAllowed(template, sample.frames)"))
 
         // 예전처럼 템플릿 루프 안에서 바로 깨우지 않는다 (fastWoke / break 즉시 wakeApp 제거)
         assertFalse("템플릿 루프에서 즉시 깨우면 안 된다", svc.contains("if (fastWoke) {"))
@@ -134,7 +136,7 @@ class Version171Test {
 
         // 1.0.78 — 화면 꺼짐(!isInteractive)에서는 인식기가 실패·무응답이어도 온디바이스 템플릿 매칭으로 바로 깨운다
         assertTrue(svc.contains("val screenOff = runCatching { getSystemService(PowerManager::class.java)?.isInteractive != true }.getOrDefault(false)"))
-        assertTrue(svc.contains("else if (templateOk) {"))
+        assertTrue(svc.contains("else if (templateOk && noMatchFallbackOk) {"))
         assertTrue(svc.contains("호출어 인식이 놓침(NO_MATCH) · 온디바이스 템플릿 일치"))
 
         // 인식기 실패는 별도 표시(unavailable) — 무음·못 알아들음(NO_MATCH/SPEECH_TIMEOUT)은 폴백 대상이 아니다
@@ -410,7 +412,7 @@ class Version171Test {
         assertTrue(st.contains("putBoolean(\"auto_wake_db\""))
         assertTrue(st.contains("var floatingCallButton: Boolean"))
         assertTrue(st.contains("putBoolean(\"floating_call_button\""))
-        assertTrue(st.contains("const val WAKE_DB_DEFAULT = 34"))
+        assertTrue(st.contains("const val WAKE_DB_DEFAULT = 40"))
         assertTrue(st.contains("const val AUTO_WAKE_DB_DEFAULT = true"))
         assertTrue(st.contains("const val FLOATING_CALL_BUTTON_DEFAULT = false"))
         assertTrue(st.contains("autoWakeDb = autoWakeDb"))
@@ -448,9 +450,9 @@ class Version171Test {
     @Test
     fun version71AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=82"))
-        assertTrue(props.contains("versionName=1.0.82"))
-        assertEquals(82, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=83"))
+        assertTrue(props.contains("versionName=1.0.83"))
+        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.71"))
         assertTrue(readme.contains("Version171Test.kt"))

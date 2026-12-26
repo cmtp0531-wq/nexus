@@ -373,27 +373,27 @@ class Version181Test {
 
     @Test
     fun wakeGateAutoCalibrationLowersOnSuccessRaisesOnMisfireAndClamps() {
-        // 1.0.81 — 템플릿 0.76 · 평소 목소리 문턱 34dB · 자동 마진 6.5 · 하한 28
-        assertEquals(0.76f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
-        assertEquals(6.5f, WakeGate.AUTO_MARGIN_DB, 0.0001f)
-        assertEquals(28.0, WakeGate.MIN_WAKE_DB, 0.0001)
-        assertEquals(34, Settings.WAKE_DB_DEFAULT)
+        // 1.0.83 — 템플릿 0.83 · 평소 목소리 문턱 40dB · 자동 마진 9 · 하한 36
+        assertEquals(0.83f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
+        assertEquals(9.0f, WakeGate.AUTO_MARGIN_DB, 0.0001f)
+        assertEquals(36.0, WakeGate.MIN_WAKE_DB, 0.0001)
+        assertEquals(40, Settings.WAKE_DB_DEFAULT)
 
         // 호출어 인식 성공 → 문턱 근처면 −1.0, 여유 있으면 −0.5
-        assertEquals(-1.0f, WakeGate.autoCalibrateThreshold(0f, WakeGate.WakeCalibration.CONFIRMED, 0, db = 36.0, thresholdDb = 34), 0.001f)
-        assertEquals(-0.5f, WakeGate.autoCalibrateThreshold(0f, WakeGate.WakeCalibration.CONFIRMED, 0, db = 60.0, thresholdDb = 34), 0.001f)
+        assertEquals(-1.0f, WakeGate.autoCalibrateThreshold(0f, WakeGate.WakeCalibration.CONFIRMED, 0, db = 42.0, thresholdDb = 40), 0.001f)
+        assertEquals(-0.5f, WakeGate.autoCalibrateThreshold(0f, WakeGate.WakeCalibration.CONFIRMED, 0, db = 60.0, thresholdDb = 40), 0.001f)
         // 문턱을 넘어 인식기를 열었는데 NO_MATCH 가 연속 3회 이상이면 +1.5
-        assertEquals(0f, WakeGate.autoCalibrateThreshold(0f, WakeGate.WakeCalibration.MISS, 2, db = 40.0, thresholdDb = 34), 0.001f)
-        assertEquals(1.5f, WakeGate.autoCalibrateThreshold(0f, WakeGate.WakeCalibration.MISS, 3, db = 40.0, thresholdDb = 34), 0.001f)
-        assertEquals(3.0f, WakeGate.autoCalibrateThreshold(1.5f, WakeGate.WakeCalibration.MISS, 5, db = 40.0, thresholdDb = 34), 0.001f)
+        assertEquals(0f, WakeGate.autoCalibrateThreshold(0f, WakeGate.WakeCalibration.MISS, 2, db = 45.0, thresholdDb = 40), 0.001f)
+        assertEquals(1.5f, WakeGate.autoCalibrateThreshold(0f, WakeGate.WakeCalibration.MISS, 3, db = 45.0, thresholdDb = 40), 0.001f)
+        assertEquals(3.0f, WakeGate.autoCalibrateThreshold(1.5f, WakeGate.WakeCalibration.MISS, 5, db = 45.0, thresholdDb = 40), 0.001f)
         // 상하한 클램핑 (−6 .. +8)
-        assertEquals(-6f, WakeGate.autoCalibrateThreshold(-5.5f, WakeGate.WakeCalibration.CONFIRMED, 0, db = 34.0, thresholdDb = 34), 0.001f)
-        assertEquals(8f, WakeGate.autoCalibrateThreshold(7.5f, WakeGate.WakeCalibration.MISS, 3, db = 40.0, thresholdDb = 34), 0.001f)
+        assertEquals(-6f, WakeGate.autoCalibrateThreshold(-5.5f, WakeGate.WakeCalibration.CONFIRMED, 0, db = 40.0, thresholdDb = 40), 0.001f)
+        assertEquals(8f, WakeGate.autoCalibrateThreshold(7.5f, WakeGate.WakeCalibration.MISS, 3, db = 45.0, thresholdDb = 40), 0.001f)
         // 최종 문턱 안전 범위 30~58dB
         assertEquals(30, WakeGate.applyCalibration(34, -6f))
         assertEquals(58, WakeGate.applyCalibration(60, 8f))
         assertEquals(34, WakeGate.applyCalibration(34, 0f))
-        assertEquals(32, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -2f))
+        assertEquals(38, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -2f))
         // 보정 토글 기본값
         assertTrue(Settings.VOICE_AUTO_CALIBRATE_DEFAULT)
         assertTrue(Settings.VOICE_CONTEXT_CORRECTION_DEFAULT)
@@ -406,7 +406,7 @@ class Version181Test {
         assertTrue(svc.contains("app.voiceProfile.calibrateWakeTemplate(window, WakeGate.SAMPLE_RATE, 0.15f)"))
         assertTrue(svc.contains("if (settings.voiceAutoCalibrate) settings.wakeCalibrationOffsetDb else 0f"))
         // 인식기가 놓쳐도 온디바이스 템플릿으로 깨우는 폴백 + 링버퍼 전체 재평가 + 마이크 깜빡임 제거 주석 흐름
-        assertTrue(svc.contains("else if (templateOk) {"))
+        assertTrue(svc.contains("else if (templateOk && noMatchFallbackOk) {"))
         assertTrue(svc.contains("호출어 인식이 놓침(NO_MATCH)"))
         assertTrue(svc.contains("val fullWindow = ring.snapshotLast"))
         assertTrue(svc.contains("if (MainActivity.listeningActive || app.voiceCallActive) {"))
@@ -667,9 +667,9 @@ class Version181Test {
     @Test
     fun versionBumpedTo181() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=82"))
-        assertTrue(props.contains("versionName=1.0.82"))
-        assertEquals(82, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=83"))
+        assertTrue(props.contains("versionName=1.0.83"))
+        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.81"))
         assertTrue(readme.indexOf("## NOX 1.0.81") < readme.indexOf("## NOX 1.0.80"))
