@@ -112,7 +112,7 @@ class Version178Test {
         val finishStart = e.indexOf("private fun finish(\n        goal: String, text: String, status: String")
         assertTrue(finishStart > 0)
         val finish = e.substring(finishStart, e.indexOf("private fun nowText()", finishStart))
-        val finishSayAt = finish.indexOf("app.speaker.say(if (app.voiceCallActive) VoiceTuning.trimForSpeech(spokenText, VoiceTuning.VOICE_CALL_MAX_CHARS) else spokenText, flush = true, onDone = { afterSpeech() })")
+        val finishSayAt = finish.indexOf("app.speaker.say(if (app.voiceCallActive) VoiceTuning.trimForSpeech(brief, VoiceTuning.VOICE_CALL_MAX_CHARS) else brief, flush = true, onDone = { afterSpeech() })")
         val addAt = finish.indexOf("addChat(ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, answer")
         val histAt = finish.indexOf("app.history.add(TaskRecord(")
         assertTrue("finish 안에 say 가 있어야 한다", finishSayAt > 0)
@@ -179,8 +179,10 @@ class Version178Test {
         val svc = serviceSrc()
         val ask = svc.substring(svc.indexOf("private suspend fun askAgentAndWait("), svc.indexOf("private suspend fun awaitSpeechDone("))
         assertTrue(ask.contains("ContinuousVoiceFlow.shouldSpeakFiller(\n                    command = command,"))
-        assertTrue(ask.contains("ContinuousVoiceFlow.pickFillerFor(command)"))
-        assertTrue(ask.contains("if (filler.isNotBlank()) {"))
+        // 1.0.85 — 중간 필러 발화 금지: 플래그만 세우고 소리·자막으로 중계하지 않는다
+        assertFalse(ask.contains("ContinuousVoiceFlow.pickFillerFor(command)"))
+        assertFalse(ask.contains("app.speaker.sayFiller(filler)"))
+        assertTrue(ask.contains("fillerSpoken = true"))
     }
 
     // ─────────── ③ 상시 마이크 · 작은 목소리 · 화면 꺼짐 ───────────
@@ -327,8 +329,8 @@ class Version178Test {
     @Test
     fun versionBumpedTo178() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=84"))
-        assertTrue(props.contains("versionName=1.0.84"))
+        assertTrue(props.contains("versionCode=85"))
+        assertTrue(props.contains("versionName=1.0.85"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.78"))
         assertTrue(readme.contains("Version178Test.kt"))

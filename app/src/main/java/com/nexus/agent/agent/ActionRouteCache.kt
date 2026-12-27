@@ -29,10 +29,18 @@ object CapturePolicy {
         hasWebViewOrCanvas: Boolean,
         lastFailed: Boolean,
         lastNoChange: Boolean,
+        /** 1.0.85 — 글자·뷰ID 힌트가 없는 클릭 가능 요소 수 (라벨 없는 커스텀 뷰·아이콘·VITA·카메라·게임) */
+        unlabeledClickable: Int = 0,
+        /** 1.0.85 — 직전 탭이 화면 변화를 만들지 못했을 때 다음 스텝은 스크린샷(Vision)을 함께 보낸다 */
+        lastTapUnchanged: Boolean = false,
+        /** 1.0.85 — 없는 번호(1000 등)를 찍거나 재클릭 금지로 막혔을 때 강제로 Vision 스크린샷 첨부 */
+        forceVision: Boolean = false,
     ): Boolean {
-        if (lastFailed || lastNoChange) return true
+        if (lastFailed || lastNoChange || lastTapUnchanged || forceVision) return true
         if (totalElements < MIN_CLICKABLE_ELEMENTS || clickableElements < MIN_CLICKABLE_ELEMENTS) return true
         if (hasWebViewOrCanvas) return true
+        // 1.0.85 — 클릭 가능한 요소의 절반 이상에 글자·뷰ID 힌트가 없으면(라벨 없는 아이콘 버튼·커스텀 뷰) 스크린샷을 함께 보낸다
+        if (clickableElements > 0 && unlabeledClickable * 2 >= clickableElements) return true
         return false
     }
 }

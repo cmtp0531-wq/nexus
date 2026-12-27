@@ -523,6 +523,27 @@ class Settings(context: Context) {
         get() = p.getInt("floating_button_y", -1)
         set(v) { p.edit().putInt("floating_button_y", v).apply(); bump() }
 
+    // ───────── 1.0.85: 시선 마우스 (비표시 전면 카메라 눈동자 시선 + 눈 2번 깜박임 클릭) ─────────
+
+    /**
+     * 1.0.85 — 시선 마우스 (기본 꺼짐).
+     * 켜면 전면 카메라를 미리보기 없이 백그라운드로 켜서 눈동자(홍채) 움직임만으로 커서를 옮기고,
+     * 눈을 두 번 연속 깜박이면 그 자리를 클릭한다. 고개를 움직일 필요 없다.
+     */
+    var gazeCursorEnabled: Boolean
+        get() = p.getBoolean("gaze_cursor_enabled", GAZE_CURSOR_ENABLED_DEFAULT)
+        set(v) { p.edit().putBoolean("gaze_cursor_enabled", v).apply(); bump() }
+
+    /** 1.0.85 — 5점 시선 보정 값 (JSON: 중앙·좌상·우상·좌하·우하에서 잰 눈동자 좌표). 빈 문자열이면 기본 휴리스틱 */
+    var gazeCalibration: String
+        get() = p.getString("gaze_calibration", "") ?: ""
+        set(v) { p.edit().putString("gaze_calibration", cleanGazeCalibration(v)).apply(); bump() }
+
+    /** 1.0.85 — 고개 미세 보정 비율 (0 = 순수 눈동자 100% · 0~0.30). 기본 0 이라 고개를 움직이지 않는다 */
+    var gazeHeadMix: Float
+        get() = clampGazeHeadMix(p.getFloat("gaze_head_mix", GAZE_HEAD_MIX_DEFAULT))
+        set(v) { p.edit().putFloat("gaze_head_mix", clampGazeHeadMix(v)).apply(); bump() }
+
     /**
      * 1.0.56 — 호출어로 깨우기 (기본 켜짐).
      * 켜 두면 화자 확인을 통과한 소리가 호출어("헤이 녹스" · "녹스야" · "녹스")를 부를 때만 앱을 깨운다.
@@ -681,6 +702,9 @@ class Settings(context: Context) {
             autoWakeDb = autoWakeDb,
             floatingCallButton = floatingCallButton,
             floatingButtonEnabled = floatingButtonEnabled,
+            gazeCursorEnabled = gazeCursorEnabled,
+            gazeCalibration = gazeCalibration,
+            gazeHeadMix = gazeHeadMix,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
             voiceContextCorrection = voiceContextCorrection,
@@ -752,6 +776,9 @@ class Settings(context: Context) {
         e.putBoolean("auto_wake_db", c.autoWakeDb)
         e.putBoolean("floating_call_button", c.floatingCallButton)
         e.putBoolean("floating_button_enabled", c.floatingButtonEnabled)
+        e.putBoolean("gaze_cursor_enabled", c.gazeCursorEnabled)
+        e.putString("gaze_calibration", cleanGazeCalibration(c.gazeCalibration))
+        e.putFloat("gaze_head_mix", clampGazeHeadMix(c.gazeHeadMix))
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
         e.putBoolean("voice_context_correction", c.voiceContextCorrection)
@@ -880,6 +907,25 @@ class Settings(context: Context) {
         const val FLOATING_CALL_BUTTON_DEFAULT = false
         /** 1.0.84 — 앱 모양 플로팅 버튼 기본 켜짐 (언제든 탭해서 녹스 호출) */
         const val FLOATING_BUTTON_ENABLED_DEFAULT = true
+
+        /** 1.0.85 — 시선 마우스 기본 꺼짐 (설정에서 켜거나 "시선마우스 켜" 인라인 명령으로 켠다) */
+        const val GAZE_CURSOR_ENABLED_DEFAULT = false
+        /** 1.0.85 — 고개 미세 보정 비율 기본 0 (순수 눈동자 100%) · 최대 30% */
+        const val GAZE_HEAD_MIX_DEFAULT = 0f
+        const val GAZE_HEAD_MIX_MAX = 0.30f
+        fun clampGazeHeadMix(v: Float): Float =
+            if (v.isNaN() || v.isInfinite()) GAZE_HEAD_MIX_DEFAULT else v.coerceIn(0f, GAZE_HEAD_MIX_MAX)
+
+        /** 1.0.85 — 5점 보정 JSON 정리: 비어 있으면 "", JSON 객체이고 samples 가 4개 이상일 때만 저장 */
+        fun cleanGazeCalibration(v: String?): String {
+            val t = v.orEmpty().trim().take(4000)
+            if (t.isEmpty() || !t.startsWith("{")) return ""
+            val ok = runCatching {
+                val o = JSONObject(t)
+                (o.optJSONArray("samples")?.length() ?: 0) >= 4
+            }.getOrDefault(false)
+            return if (ok) t else ""
+        }
 
         /** 1.0.56 — 호출어 기본값·사용 여부 (기본 켜짐 · 호출어 "녹스") */
         const val WAKE_WORD_DEFAULT = "녹스"

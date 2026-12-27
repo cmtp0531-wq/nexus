@@ -418,8 +418,12 @@ object VoiceAudioPolicy {
     const val EFFECT_ECHO_CANCELER = "AcousticEchoCanceler"
     const val EFFECT_AUTO_GAIN = "AutomaticGainControl"
 
-    /** 열어 볼 AudioRecord 소스 종류 */
-    enum class Source { VOICE_COMMUNICATION, VOICE_RECOGNITION }
+    /**
+     * 열어 볼 AudioRecord 소스 종류.
+     * 1.0.85 — "녹스 깐 이후로 자꾸 유튜브가 멈추는데": 대기 감시에서는 VOICE_COMMUNICATION 을 절대 쓰지 않는다.
+     * 삼성 One UI 가 VOICE_COMMUNICATION 녹음을 통화 상태로 오인해 유튜브·음악을 일시정지시켰다.
+     */
+    enum class Source { VOICE_RECOGNITION, MIC }
 
     /** 기기에서 가능한 이펙트를 켤 순서: 노이즈 억제 → 에코 제거 → 자동 게인 */
     fun effectsToEnable(nsAvailable: Boolean, aecAvailable: Boolean, agcAvailable: Boolean): List<String> = buildList {
@@ -428,10 +432,16 @@ object VoiceAudioPolicy {
         if (agcAvailable) add(EFFECT_AUTO_GAIN)
     }
 
-    /** 소스 우선순위: AEC+NS 모두 가능하면 VOICE_COMMUNICATION 우선, 아니면 VOICE_RECOGNITION 우선 (실패 시 두 번째로 폴백) */
-    fun sourceOrder(aecAvailable: Boolean, nsAvailable: Boolean): List<Source> =
-        if (aecAvailable && nsAvailable) listOf(Source.VOICE_COMMUNICATION, Source.VOICE_RECOGNITION)
-        else listOf(Source.VOICE_RECOGNITION, Source.VOICE_COMMUNICATION)
+    /**
+     * 소스 우선순위: 언제나 VOICE_RECOGNITION 우선, 실패하면 MIC 폴백.
+     * 1.0.85 — VOICE_COMMUNICATION 은 대기 감시에서 완전히 제외한다 (통화 중에만 쓰는 소스).
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun sourceOrder(aecAvailable: Boolean = false, nsAvailable: Boolean = false): List<Source> =
+        listOf(Source.VOICE_RECOGNITION, Source.MIC)
+
+    /** 1.0.85 — 대기 감시 루프가 마이크(AudioRecord)를 열어도 되는가: 상시 마이크가 켜져 있을 때만 (플로팅 버튼만으로는 절대 안 연다) */
+    fun canOpenWakeMic(alwaysOnVoice: Boolean, floatingButtonEnabled: Boolean): Boolean = alwaysOnVoice
 
     /** 세션에 실제로 켜진 이펙트가 하나라도 있으면 음성처리가 붙은 것으로 본다 */
     fun voiceProcessingAttached(attached: List<String>): Boolean = attached.isNotEmpty()
@@ -801,6 +811,25 @@ class AlwaysOnVoiceService : Service() {
                 delay(200L)
                 continue
             }
+            // 1.0.85 — 채팅 입력창에 타이핑 중이면 타자 소리·주변 소음으로 마이크를 열지 않는다
+            //          (타이핑이 끝나거나 전송한 뒤 3초 뒤 자동 복구 — ChatTypingPause.RESUME_DELAY_MS)
+            if (ChatTypingPause.shouldPause(chatTypingPaused, chatTypingAt, SystemClock.elapsedRealtime())) {
+                releaseRecorder()
+                if ((settings.floatingCallButton || settings.floatingButtonEnabled) &&
+                    SystemClock.elapsedRealtime() - lastRestingEnsureAt > 1_000L) {
+                    ensureRestingOverlay()
+                }
+                delay(150L)
+                continue
+            }
+            // 1.0.85 — 상시 마이크(alwaysOnVoice)가 꺼져 있으면 플로팅 버튼 때문에 서비스가 살아 있어도
+            //          AudioRecord·SpeechRecognizer 를 절대 열지 않는다 (유튜브·음악 재생을 멈추지 않게)
+            if (!settings.alwaysOnVoice) {
+                releaseRecorder()
+                if (settings.floatingCallButton || settings.floatingButtonEnabled) ensureRestingOverlay()
+                delay(400L)
+                continue
+            }
             // 1.0.71 — 플로팅 호출 버튼 모드: 평소엔 마이크를 절대 열지 않고(초록 점 없음) 작은 NOX 버튼만 유지
             if (!ContinuousVoiceFlow.shouldOpenMicAtRest(settings.alwaysOnVoice, settings.floatingCallButton)) {
                 releaseRecorder()
@@ -989,61 +1018,20 @@ class AlwaysOnVoiceService : Service() {
                 // 1.0.84 — 미디어(영상·음악) 재생 중에도 온디바이스 템플릿만으로는 절대 깨우지 않는다:
                 //          강한 후보(templateOk)일 때만 SpeechRecognizer 로 "헤이 녹스"를 직접 확인하고,
                 //          인식기가 인식 자체를 못 한 오류일 때만 엄격 기준(strictFallbackOk)으로 예외 허용한다.
+                // 1.0.85 — "초록점이 안 떠도 유튜브가 멈춤": 미디어(유튜브·음악) 재생 중(isMusicActive)에는
+                //          SpeechRecognizer 를 절대 열지 않는다. 짧게 열렸다 닫혀도 삼성 One UI 가 유튜브를 일시정지시킨다.
+                //          미디어 재생 중에는 사용자가 앱 모양 플로팅 버튼을 직접 눌러 호출하게 한다.
                 if (mediaActive) {
-                    if (templateOk) {
-                        releaseRecorder()
-                        val check = listenForWakeWord(settings.wakeWord)
-                        val confirmed = check != null && !check.unavailable
-                        if (confirmed) {
-                            if (app.settings.alwaysOnVoice) wakeApp(check!!.query)
-                            calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
-                            misfireStreak = 0
-                            WakeDiag.record(
-                                WakeDiagnostics(
-                                    atMillis = System.currentTimeMillis(), db = db,
-                                    speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
-                                    result = WakeDiag.RESULT_WOKE_RECOGNIZER, heard = check.heard,
-                                    reason = "미디어 재생 중 · 호출어 인식기 확인됨",
-                                )
-                            )
-                            delay(WakeGate.COOLDOWN_MS)
-                        } else if (check?.unavailable == true && strictFallbackOk) {
-                            if (app.settings.alwaysOnVoice) wakeApp("")
-                            calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
-                            misfireStreak = 0
-                            WakeDiag.record(
-                                WakeDiagnostics(
-                                    atMillis = System.currentTimeMillis(), db = db,
-                                    speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
-                                    result = WakeDiag.RESULT_WOKE_TEMPLATE,
-                                    reason = "미디어 재생 중 · 인식기 사용 불가 오류 · 엄격한 온디바이스 일치",
-                                )
-                            )
-                            delay(WakeGate.COOLDOWN_MS)
-                        } else {
-                            noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)
-                            WakeDiag.record(
-                                WakeDiagnostics(
-                                    atMillis = System.currentTimeMillis(), db = db,
-                                    speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
-                                    result = WakeDiag.RESULT_PENDING,
-                                    reason = "미디어 재생 중 · 호출어 인식기 미확인 · 온디바이스 일치만으로는 깨우지 않음",
-                                )
-                            )
-                            delay(WakeGate.MEDIA_NON_WAKE_COOLDOWN_MS)
-                        }
-                    } else {
-                        // 1.0.82 — 깨우지 못한 배경 음악 소리도 주변 소음 바닥에 반영해 음악에 맞춘 문턱을 유지한다
-                        noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)
-                        WakeDiag.record(
-                            WakeDiagnostics(
-                                atMillis = System.currentTimeMillis(), db = db,
-                                speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
-                                result = WakeDiag.RESULT_PENDING, reason = "미디어 재생 중 · 호출어 템플릿 미일치 · 음성인식기 열지 않음",
-                            )
+                    noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)
+                    WakeDiag.record(
+                        WakeDiagnostics(
+                            atMillis = System.currentTimeMillis(), db = db,
+                            speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                            result = WakeDiag.RESULT_PENDING,
+                            reason = "미디어 재생 중 · SpeechRecognizer 열지 않음(유튜브 정지 방지) · 플로팅 버튼으로 호출",
                         )
-                        delay(WakeGate.MEDIA_NON_WAKE_COOLDOWN_MS)
-                    }
+                    )
+                    delay(WakeGate.MEDIA_NON_WAKE_COOLDOWN_MS)
                     continue
                 }
 
@@ -1457,8 +1445,9 @@ class AlwaysOnVoiceService : Service() {
         val agcAvailable = runCatching { AutomaticGainControl.isAvailable() }.getOrDefault(false)
         for (source in VoiceAudioPolicy.sourceOrder(aecAvailable, nsAvailable)) {
             val src = when (source) {
-                VoiceAudioPolicy.Source.VOICE_COMMUNICATION -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                // 1.0.85 — VOICE_COMMUNICATION 대신 VOICE_RECOGNITION(폴백 MIC)만 — 통화 상태 오인으로 유튜브가 멈추지 않게
                 VoiceAudioPolicy.Source.VOICE_RECOGNITION -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+                VoiceAudioPolicy.Source.MIC -> MediaRecorder.AudioSource.MIC
             }
             val r = runCatching {
                 AudioRecord(
@@ -1470,13 +1459,8 @@ class AlwaysOnVoiceService : Service() {
                 runCatching { r.release() }
                 continue
             }
-            val attached = attachVoiceEffects(r.audioSessionId)
-            if (source == VoiceAudioPolicy.Source.VOICE_COMMUNICATION && !VoiceAudioPolicy.voiceProcessingAttached(attached)) {
-                // 통화 소스인데 에코·소음 억제가 하나도 안 붙으면 음성인식 소스로 다시 시도한다
-                releaseVoiceEffects()
-                runCatching { r.release() }
-                continue
-            }
+            // 하드웨어 이펙트는 VOICE_RECOGNITION 세션에 붙일 수 있는 것만 켠다 (통화 오디오 소스는 열지 않는다)
+            attachVoiceEffects(r.audioSessionId)
             runCatching { r.startRecording() }
             recorder = r
             return r
@@ -1753,7 +1737,7 @@ class AlwaysOnVoiceService : Service() {
                 if (VoiceTracks.needsBackgroundWorker(command) && !VoiceTracks.isInstantInlineOnly(command) && workerJob?.isActive != true) {
                     FloatingVoiceUi.update(ContinuousVoiceFlow.onFinalUser(FloatingVoiceUi.state, command))
                     startBackgroundWorker(app, command)
-                    speakTrackNotice(app, VoiceTracks.WORKER_ACK)
+                    // 1.0.85 — "작업 과정은 말로 하지마": 위임 안내(WORKER_ACK)를 말하지 않고 조용히 실행한다 (완료 시에만 보고)
                     if (!callActive) break
                     FloatingVoiceUi.update(ContinuousVoiceFlow.onTtsDone(FloatingVoiceUi.state))
                     continue
@@ -1988,7 +1972,8 @@ class AlwaysOnVoiceService : Service() {
                     FloatingVoiceUi.update(synced)
                 }
             }
-            // 1.0.73 — 1초 넘게 답이 안 오면 사람처럼 짧은 추임새(필러)를 먼저 말한다 (본 답변 오디오는 필러 뒤에 자연스럽게 이어짐)
+            // 1.0.85 — "작업 과정은 말로 하지마": 중간 추임새(필러)·진행 멘트를 TTS 로 읽지 않는다.
+            //          조용히 실행하고 최종 완료(또는 실패) 시점에만 짧게 보고한다.
             val elapsed = SystemClock.elapsedRealtime() - startedAt
             if (!silent && ContinuousVoiceFlow.shouldSpeakFiller(
                     command = command,
@@ -1998,12 +1983,8 @@ class AlwaysOnVoiceService : Service() {
                     alreadySpoke = fillerSpoken,
                 )
             ) {
-                val filler = ContinuousVoiceFlow.pickFillerFor(command)
-                if (filler.isNotBlank()) {
-                    fillerSpoken = true
-                    FloatingVoiceUi.update(ContinuousVoiceFlow.onFiller(FloatingVoiceUi.state, filler))
-                    runCatching { app.speaker.sayFiller(filler) }
-                }
+                // 1.0.85 — 중간 발화 금지: fillerSpoken 플래그만 세우고 소리·자막으로 중계하지 않는다
+                fillerSpoken = true
             }
             if (sawRunning && !running) break
             if (!sawRunning && SystemClock.elapsedRealtime() - startedAt > 8_000L) break
@@ -2335,6 +2316,33 @@ class AlwaysOnVoiceService : Service() {
         // 1.0.79 — 대기 중 SpeechRecognizer 연속 리스닝(1.0.78 RECOGNIZER_RESTART_DELAY_MS · RECOGNIZER_RETRY_MS) 완전 제거:
         //          영상·음악 재생이 멈추지 않도록 대기 중에는 SpeechRecognizer 를 절대 열지 않는다.
 
+        /** 1.0.85 — 채팅 입력창 타이핑 일시정지 상태 (앱 프로세스 공용) */
+        @Volatile private var chatTypingPaused: Boolean = false
+        @Volatile private var chatTypingAt: Long = 0L
+
+        /**
+         * 1.0.85 — 채팅 입력창에 타이핑 중이거나 포커스·초안이 있을 때 상시 마이크 감시를 잠시 멈춘다.
+         * 타자 소리·주변 소음으로 마이크를 켜지 않도록 녹음기를 바로 놓고, 끝나면 3초 뒤 자동 복구된다.
+         */
+        fun setChatTypingPaused(paused: Boolean) {
+            chatTypingPaused = paused
+            chatTypingAt = SystemClock.elapsedRealtime()
+            if (paused) runningInstance?.releaseRecorderNow()
+            // 앱 포그라운드에서는 플로팅 버튼이 숨겨지므로 상태 변화를 바로 반영한다
+            refreshFloatingOverlay()
+        }
+
+        /** 지금 상시 마이크 감시가 타이핑 때문에 멈춰 있는가 */
+        fun isChatTypingPaused(): Boolean =
+            ChatTypingPause.shouldPause(chatTypingPaused, chatTypingAt, SystemClock.elapsedRealtime())
+
+        /** 1.0.85 — 앱 포그라운드/타이핑 변화 때 앱 모양 플로팅 버튼 표시를 다시 맞춘다 (NOX 앱 포그라운드에서는 숨김) */
+        fun refreshFloatingOverlay() {
+            runningInstance?.mainHandler?.post {
+                runningInstance?.overlay?.render(FloatingVoiceUi.state)
+            }
+        }
+
         /** 1.0.71 — 서비스 내부 연속 음성통화가 진행 중인지 (MainActivity 가 listenRequests 를 무시하는 데 쓴다) */
         fun isContinuousCallActive(): Boolean = runningInstance?.callActive == true
 
@@ -2372,6 +2380,8 @@ class AlwaysOnVoiceService : Service() {
                 // 1.0.82 — 앱으로 돌아오면(MainActivity.onResume) 워치독과 알림을 바로 갱신해 영구 유지 상태를 확인한다
                 runningInstance?.restartWatchdog()
                 runningInstance?.refreshNotification()
+                // 1.0.85 — 앱이 앞으로 나오면 앱 모양 플로팅 버튼을 숨기고, 뒤로 가면 다시 띄운다
+                refreshFloatingOverlay()
             } else stop()
         }
 

@@ -207,9 +207,11 @@ class Version173Test {
         assertTrue(ask.contains("val stream = st.streamText"))
         assertTrue(ask.contains("ContinuousVoiceFlow.onStreaming(FloatingVoiceUi.state, stream)"))
         assertTrue(ask.contains("ContinuousVoiceFlow.shouldSpeakFiller("))
-        assertTrue(ask.contains("ContinuousVoiceFlow.pickFillerFor(command)"))
-        assertTrue(ask.contains("ContinuousVoiceFlow.onFiller(FloatingVoiceUi.state, filler)"))
-        assertTrue(ask.contains("app.speaker.sayFiller(filler)"))
+        // 1.0.85 — "작업 과정은 말로 하지마": 중간 추임새(필러)를 TTS 로 읽지 않는다 (조용히 실행)
+        assertFalse(ask.contains("ContinuousVoiceFlow.pickFillerFor(command)"))
+        assertFalse(ask.contains("ContinuousVoiceFlow.onFiller(FloatingVoiceUi.state, filler)"))
+        assertFalse(ask.contains("app.speaker.sayFiller(filler)"))
+        assertTrue(ask.contains("fillerSpoken = true"))
         assertTrue(ask.contains("delay(AGENT_POLL_MS)"))
         assertFalse(ask.contains("delay(100L)"))
         // 기존 자막·답변 계약 유지
@@ -474,9 +476,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=84"))
-        assertTrue(props.contains("versionName=1.0.84"))
-        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=85"))
+        assertTrue(props.contains("versionName=1.0.85"))
+        assertEquals(85, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

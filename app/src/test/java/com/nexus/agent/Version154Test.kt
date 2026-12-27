@@ -69,22 +69,25 @@ class Version154Test {
         val claude = ChainItem("anthropic", "claude-haiku-4-5", vision = true)
         val now = 1_000_000L
 
-        // 실측 지연: Cerebras 가 4초로 느렸다면 빠른 Groq(0.4초)이 앞으로 온다
+        // 1.0.85 — 기기 조작 등급: 비전 모델(claude haiku)이 텍스트 전용·소형(8b groq)보다 먼저, 소형은 맨 뒤
         val measured = FastIntentRouter.orderDevice(
             listOf(cerebras, groq, claude),
             ewmaMs = mapOf(cerebras.key to 4_000L, groq.key to 400L),
             nowMs = now,
         )
-        assertEquals(groq, measured.first())
-        assertTrue(FastIntentRouter.deviceScore(cerebras, ewma = 4_000L, nowMs = now) < FastIntentRouter.deviceScore(groq, ewma = 400L, nowMs = now))
+        assertEquals(claude, measured.first())
+        assertEquals(groq, measured.last()) // llama-3.1-8b-instant 는 소형 모델로 뒤로
+        assertTrue(FastIntentRouter.deviceScore(ChainItem("groq", "llama-3.1-8b-instant", vision = false), ewma = 400L, nowMs = now) < FastIntentRouter.deviceScore(ChainItem("cerebras", "llama-3.3-70b", vision = false), ewma = 4_000L, nowMs = now))
 
-        // 최근 첫 글자가 늦었던 모델(slowUntil)은 뒤로 밀린다
+        // 최근 첫 글자가 늦었던 모델(slowUntil)은 같은 등급 안에서 뒤로 밀린다 (텍스트 전용 대형 모델끼리 비교)
+        val cerebrasBig = ChainItem("cerebras", "gpt-oss-120b", vision = false)
+        val groqBig = ChainItem("groq", "openai/gpt-120b", vision = false)
         val slow = FastIntentRouter.orderDevice(
-            listOf(cerebras, groq),
-            slowUntil = mapOf(cerebras.key to now + 60_000L),
+            listOf(cerebrasBig, groqBig),
+            slowUntil = mapOf(cerebrasBig.key to now + 60_000L),
             nowMs = now,
         )
-        assertEquals(groq, slow.first())
+        assertEquals(groqBig, slow.first())
 
         // 스크린샷 첨부 스텝(visionFirst): 비전 모델이 먼저, 비전 모델 안에서는 더 빠른 모델이 먼저
         val vision = FastIntentRouter.orderDevice(
@@ -110,7 +113,7 @@ class Version154Test {
     @Test fun screenControlTuningConstantsAndSource() {
         assertEquals(1_200L, AgentEngine.FAST_STEP_HEDGE_MS)
         assertEquals(1_800L, AgentEngine.SCREEN_STICKY_FAST_MS)
-        assertEquals(2_000L, AgentEngine.PLAN_LABEL_WAIT_MS)
+        assertEquals(400L, AgentEngine.PLAN_LABEL_WAIT_MS)
         assertEquals(120L, AgentEngine.SCREEN_MID_IDLE_MAX_MS)
         assertEquals(250L, AgentEngine.SCREEN_STEP_IDLE_MAX_MS)
         assertEquals(180L, NexusAccessibilityService.MIN_SHOT_GAP_MS)
@@ -128,7 +131,9 @@ class Version154Test {
         assertFalse(e.contains("quietMs = 70, maxMs = 350)"))
         // 화면 조작 프롬프트 경량화: projectSuffix 제거(프로젝트 지시는 코딩·글쓰기 등 다른 경로에만)
         // 1.0.57 — 사용자 기억 주입(memorySuffix)은 화면 조작 프롬프트에도 붙는다
-        assertTrue(e.contains("system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + vaultPromptSuffix() + memorySuffix(),"))
+        // 1.0.85 — system 은 deviceStepSystem(전체+초간결 지시 / 2스텝째부터 초간결) 으로 감싼다
+        assertTrue(e.contains("Prompt.deviceStepSystem("))
+        assertTrue(e.contains("Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem),"))
         assertFalse(e.contains("agentNameOr(), gem) + projectSuffix() + vaultPromptSuffix()"))
         assertTrue(e.contains("projectSuffix()")) // 다른 경로에서는 그대로 사용한다
 
@@ -307,8 +312,8 @@ class Version154Test {
     @Test fun versionIs154() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=84"))
-        assertTrue(props.contains("versionName=1.0.84"))
+        assertTrue(props.contains("versionCode=85"))
+        assertTrue(props.contains("versionName=1.0.85"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.54"))
         assertTrue(readme.contains("Version154Test.kt"))

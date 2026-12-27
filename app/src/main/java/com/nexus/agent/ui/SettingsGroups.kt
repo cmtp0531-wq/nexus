@@ -35,9 +35,9 @@ object SettingsGroups {
     )
     val SECURITY = SettingsGroup(
         id = "security",
-        title = "얼굴인식 · 보안",
-        summary = "앱 잠금(생체인증) · 자체 얼굴 학습 · 잠금 감도",
-        keywords = "앱 잠금 얼굴 인식 생체 인증 지문 잠금 해제 자체 얼굴 학습 감도 보안",
+        title = "얼굴인식 · 보안 · 시선 마우스",
+        summary = "앱 잠금(생체인증) · 자체 얼굴 학습 · 잠금 감도 · 시선 마우스(눈동자 + 2번 깜박임)",
+        keywords = "앱 잠금 얼굴 인식 생체 인증 지문 잠금 해제 자체 얼굴 학습 감도 보안 시선 마우스 눈동자 홍채 깜박임 더블블링크 커서 보정 카메라 센서 5점",
         count = 2,
     )
     val WAKE = SettingsGroup(

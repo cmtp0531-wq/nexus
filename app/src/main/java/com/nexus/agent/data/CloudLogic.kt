@@ -87,6 +87,12 @@ data class SettingsSnapshot(
     val floatingCallButton: Boolean = Settings.FLOATING_CALL_BUTTON_DEFAULT,
     /** 1.0.84 — 앱 모양 플로팅 버튼 (계정 동기화) */
     val floatingButtonEnabled: Boolean = Settings.FLOATING_BUTTON_ENABLED_DEFAULT,
+    /** 1.0.85 — 시선 마우스 (비표시 전면 카메라 눈동자 시선 + 눈 2번 깜박임 클릭) */
+    val gazeCursorEnabled: Boolean = Settings.GAZE_CURSOR_ENABLED_DEFAULT,
+    /** 1.0.85 — 5점 시선 보정 JSON (빈 문자열이면 기본 감도) */
+    val gazeCalibration: String = "",
+    /** 1.0.85 — 고개 미세 보정 비율 (0 = 순수 눈동자 100%, 최대 0.30) */
+    val gazeHeadMix: Float = Settings.GAZE_HEAD_MIX_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
     val wakeWord: String = Settings.WAKE_WORD_DEFAULT,
     /** 1.0.81 — 음성인식 맥락 자동 교정 토글 */
@@ -159,6 +165,9 @@ data class SettingsSnapshot(
             .put("autoWakeDb", autoWakeDb)
             .put("floatingCallButton", floatingCallButton)
             .put("floatingButtonEnabled", floatingButtonEnabled)
+            .put("gazeCursorEnabled", gazeCursorEnabled)
+            .put("gazeCalibration", gazeCalibration)
+            .put("gazeHeadMix", gazeHeadMix.toDouble())
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
             .put("voiceContextCorrection", voiceContextCorrection)
@@ -199,6 +208,8 @@ data class SettingsSnapshot(
         wakeDbThreshold = Settings.clampWakeDb(wakeDbThreshold),
         wakeWord = Settings.cleanWakeWord(wakeWord),
         wakeCalibrationOffsetDb = Settings.clampWakeCalibrationOffset(wakeCalibrationOffsetDb),
+        gazeCalibration = Settings.cleanGazeCalibration(gazeCalibration),
+        gazeHeadMix = Settings.clampGazeHeadMix(gazeHeadMix),
     )
 
     companion object {
@@ -270,6 +281,9 @@ data class SettingsSnapshot(
                 autoWakeDb = o.optBoolean("autoWakeDb", Settings.AUTO_WAKE_DB_DEFAULT),
                 floatingCallButton = o.optBoolean("floatingCallButton", Settings.FLOATING_CALL_BUTTON_DEFAULT),
                 floatingButtonEnabled = o.optBoolean("floatingButtonEnabled", Settings.FLOATING_BUTTON_ENABLED_DEFAULT),
+                gazeCursorEnabled = o.optBoolean("gazeCursorEnabled", Settings.GAZE_CURSOR_ENABLED_DEFAULT),
+                gazeCalibration = Settings.cleanGazeCalibration(o.optString("gazeCalibration", "")),
+                gazeHeadMix = Settings.clampGazeHeadMix(o.optDouble("gazeHeadMix", Settings.GAZE_HEAD_MIX_DEFAULT.toDouble()).toFloat()),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),
                 voiceContextCorrection = o.optBoolean("voiceContextCorrection", Settings.VOICE_CONTEXT_CORRECTION_DEFAULT),

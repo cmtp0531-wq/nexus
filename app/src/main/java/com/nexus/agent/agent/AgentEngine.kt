@@ -340,6 +340,11 @@ class AgentEngine(private val app: NexusApp) {
     private var lastWasTask by PerRoom(false)
     /** 1.0.52 — 직전 요청이 **화면 조작** 이었는지 (글쓰기·검색 뒤의 "다시" 를 화면 조작으로 보내지 않게) */
     private var lastWasDevice by PerRoom(false)
+
+    // 1.0.85 — 네이티브 앱 화면 전환 전 사용자 확인 대기 상태
+    //  "이 작업은 앱 화면을 띄워야 조작할 수 있는데, 지금 열어서 진행할까?" → 사용자가 승인하면 그대로 실행한다
+    private var pendingScreenSwitchGoal: String? = null
+    private var screenSwitchApprovedGoal: String? = null
     /** 1.0.52 — 배경에서 일하는 방들의 진행 상태. 다시 그 방을 열면 하던 단계 그대로 보인다 */
     private val roomStates = java.util.concurrent.ConcurrentHashMap<Long, AgentState>()
     /** 1.0.52 — 화면은 하나뿐이므로 태블릿 조작은 방이 여럿이어도 한 번에 하나씩 한다 */
@@ -517,6 +522,17 @@ class AgentEngine(private val app: NexusApp) {
                 is InlineCommandParser.Command.Alarm -> DeviceTools.setAlarm(app, cmd.hour, cmd.minute, "NOX 알람").second
                 is InlineCommandParser.Command.Timer -> DeviceTools.setTimer(app, cmd.seconds, "NOX 타이머").second
                 is InlineCommandParser.Command.Torch -> quick(QuickCommands.Cmd.Torch(cmd.on)) ?: "손전등을 바꾸지 못했어요."
+                // 1.0.85 — 시선 마우스 인라인 명령: gaze on|off · 시선마우스 켜|꺼
+                is InlineCommandParser.Command.GazeCursor -> {
+                    app.settings.gazeCursorEnabled = cmd.on
+                    if (cmd.on) {
+                        if (com.nexus.agent.gaze.GazeCursorService.start(app)) "시선 마우스를 켰어요. 눈동자로 커서를 움직이고, 눈을 두 번 깜박이면 클릭해요."
+                        else "시선 마우스를 켜지 못했어요 — 카메라 권한과 '다른 앱 위에 표시' 권한을 확인해 주세요."
+                    } else {
+                        com.nexus.agent.gaze.GazeCursorService.stop(app)
+                        "시선 마우스를 껐어요."
+                    }
+                }
                 is InlineCommandParser.Command.Media -> {
                     val m = when (cmd.action) {
                         "pause" -> QuickCommands.Media.PAUSE
@@ -1239,7 +1255,33 @@ class AgentEngine(private val app: NexusApp) {
     private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "", voiceInput: Boolean = false) {
         // 1.0.57 — 전송 시 자동 치환(✨ 프롬프트 자동수정 토글) 제거.
         //          입력창의 자동수정 버튼을 누를 때만 rewritePromptNow() 로 다듬어 입력창에 채워 준다.
-        startInternal(goal, attachments, echoUser, replyToId, replyToSender, replyToText, voiceInput)
+        // 1.0.85 — 직전 "지금 열어서 진행할까?" 확인 질문에 대한 응답이면 승인/거절을 처리한다
+        val pendingSwitch = pendingScreenSwitchGoal
+        var resolvedGoal = goal
+        if (pendingSwitch != null) {
+            pendingScreenSwitchGoal = null
+            screenSwitchApprovedGoal = null
+            if (WorkPolicy.isApproval(goal)) {
+                // 승인 → 원래 요청을 확인 질문 없이 바로 실행한다
+                resolvedGoal = pendingSwitch
+                screenSwitchApprovedGoal = pendingSwitch
+            } else if (WorkPolicy.isRejection(goal)) {
+                // 거절 → 화면을 띄우지 않고 짧게 답한다
+                val now = System.currentTimeMillis()
+                addChat(ChatItem(Role.USER, goal))
+                addChat(ChatItem(Role.NEXUS, WorkPolicy.DECLINE_REPLY, model = "빠른 처리"))
+                set {
+                    it.copy(
+                        running = false, chatting = false, status = "완료", lastStatus = "done",
+                        finishedAt = now, responseMood = Mood.COMPLETE, responseMoodAt = now, stageMood = null,
+                    )
+                }
+                if (app.settings.voiceFeedback != "off") app.speaker.say(WorkPolicy.DECLINE_REPLY, flush = true)
+                return
+            }
+            // 그 밖의 새 말이면 확인만 취소하고 새 요청을 그대로 처리한다
+        }
+        startInternal(resolvedGoal, attachments, echoUser, replyToId, replyToSender, replyToText, voiceInput)
     }
 
     /**
@@ -1795,10 +1837,33 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 1.0.52 — 태블릿 조작은 한 번에 하나씩. 다른 방이 조작 중이면 끝날 때까지 기다린다 */
     private suspend fun runDevice(goal: String, conversation: String, maxSteps: Int, backgroundWeb: Boolean = false) {
+        // 1.0.85 — 네이티브 앱 화면을 띄워야 조작할 수 있는 작업은 갑자기 화면을 덮어쓰지 않고 먼저 확인한다.
+        //          (사용자가 "지금 열어"·"독스 열어서 해" 라고 명시했거나 승인한 경우는 바로 실행)
+        val nativeScreen = !backgroundWeb && WorkPolicy.requiresNativeScreen(goal)
+        if (screenSwitchApprovedGoal != goal && WorkPolicy.needsScreenSwitchConfirm(goal, nativeAppTask = nativeScreen, viewingOtherApp = !NexusApp.isAppInForeground)) {
+            askScreenSwitchConfirm(goal)
+            return
+        }
+        screenSwitchApprovedGoal = null
         // 1.0.53 — 화면 조작·도구 실행은 복잡한 작업 → 사고과정 카드 표시 대상
         set { it.copy(screenControl = true) }
         if (screenLock.isLocked) set { it.copy(status = "다른 대화방의 화면 작업이 끝나길 기다리는 중…") }
         screenLock.withLock { run(goal, conversation, maxSteps, backgroundHint = backgroundWeb) }
+    }
+
+    /** 1.0.85 — 네이티브 앱 화면 전환 전 사용자 확인: 채팅으로 한마디 묻고 목표를 기억한다 */
+    private fun askScreenSwitchConfirm(goal: String) {
+        pendingScreenSwitchGoal = goal
+        val now = System.currentTimeMillis()
+        val q = WorkPolicy.CONFIRM_SCREEN_SWITCH
+        addChat(ChatItem(Role.NEXUS, q, model = "확인"))
+        set {
+            it.copy(
+                running = false, chatting = false, status = "확인 중", lastStatus = "done",
+                finishedAt = now, pendingQuestion = q, responseMood = Mood.INTERESTED, responseMoodAt = now, stageMood = null,
+            )
+        }
+        if (app.settings.voiceFeedback != "off") app.speaker.say(q, flush = true)
     }
 
     /** 1.0.52 — 애매한 요청: 가장 빠른 AI 에게 분류만 시키고(최대 1.2초) 전문 경로로 넘긴다. 못 받으면 규칙으로 정한다 */
@@ -4186,8 +4251,8 @@ class AgentEngine(private val app: NexusApp) {
         const val FAST_STEP_HEDGE_MS = 1_200L
         /** 1.0.54 — 계획 스텝 응답이 이 시간 안에 오면 그 모델을 sticky 로 유지한다. 1.8초 넘게 걸린 모델은 다음 스텝에서 더 빠른 모델을 다시 고른다 */
         const val SCREEN_STICKY_FAST_MS = 1_800L
-        /** 1.0.54 — 계획의 라벨 타겟이 화면에 나타날 때까지 짧게 기다리는 최대 시간 */
-        const val PLAN_LABEL_WAIT_MS = 2_000L
+        /** 1.0.54 — 계획의 라벨 타겟이 화면에 나타날 때까지 짧게 기다리는 최대 시간 (1.0.85 — 2000ms → 400ms: 화면 변화 감지 즉시 다음 스텝) */
+        const val PLAN_LABEL_WAIT_MS = 400L
         /** 1.0.62 — 화면 조작 묶음 중간 idle 대기 상한 (220ms → 120ms, Freefall 스타일) */
         const val SCREEN_MID_IDLE_MAX_MS = 120L
         /** 1.0.62 — 화면 조작 스텝 뒤 idle 대기 상한 (450ms → 250ms, Freefall 스타일) */
@@ -4462,6 +4527,9 @@ class AgentEngine(private val app: NexusApp) {
         var replanning = false
         // 1.0.84 — 클릭 후 변화 검증: 화면이 안 바뀌었는데 성공으로 처리한 탭이 연속으로 이어진 횟수
         var unverifiedStreak = 0
+        // 1.0.85 — 동일 요소·A→B→A 왕복 반복 클릭 차단 + 존재하지 않는 번호·루프 차단 뒤 Vision 스크린샷 강제
+        val loopGuard = LoopGuard.History()
+        var forceVisionNext = false
         /** 1.0.54 — 계획을 세운 화면의 signature ([번호]가 무효해졌는지 판단) */
         var planBaseSig: Int? = null
         var progress = ""
@@ -4556,6 +4624,10 @@ class AgentEngine(private val app: NexusApp) {
                             hasWebViewOrCanvas = webOrCanvas,
                             lastFailed = last?.ok == false,
                             lastNoChange = last?.observation?.contains("화면 변화 없음") == true,
+                            // 1.0.85 — 라벨 없는 커스텀 뷰(VITA·카메라·게임) · 직전 탭 무변화 · 없는 번호/루프 차단 뒤에는 스크린샷(Vision) 첨부
+                            unlabeledClickable = snap.elements.count { it.clickable && it.text.isBlank() && it.viewId.isBlank() },
+                            lastTapUnchanged = lastTapAction != null && !lastTapChanged,
+                            forceVision = forceVisionNext,
                         )
 
                     val userPrompt = Prompt.buildUser(
@@ -4568,7 +4640,7 @@ class AgentEngine(private val app: NexusApp) {
                         screenText, n, maxSteps, nowText(), warnings, hasImage = false, progress = progress,
                         recentActions = recentActions,
                         conversationContext = conversationContext,
-                    )
+                    ) + loopGuard.promptBlock()
                     val shotLock = Mutex()
                     var shot: String? = null
                     var shotTried = false
@@ -4623,10 +4695,14 @@ class AgentEngine(private val app: NexusApp) {
                         } else null
                         LlmRequest(
                             // 1.0.54 — 화면 조작 프롬프트 경량화: 코딩·글쓰기 프로젝트 지시(projectSuffix)는 붙이지 않는다
-                            system = Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem) + vaultPromptSuffix() + memorySuffix(),
+                            // 1.0.85 — 2스텝째부터는 초간결 기기 조작 전용 시스템 프롬프트(토큰 절약 → 스텝당 지연 최소화) + {reason, action} 만 출력 지시
+                            system = Prompt.deviceStepSystem(
+                                Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem),
+                                n, app.settings.agentNameOr(), app.settings.personalityInstruction(),
+                            ) + vaultPromptSuffix() + memorySuffix(),
                             user = if (img != null) userPrompt.replace(
                                 "\n다음 행동을 JSON 으로 출력하라.",
-                                "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다.)\n다음 행동을 JSON 으로 출력하라."
+                                "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다. 라벨 없는 버튼·아이콘(+ 등)·타임라인 클립·게임 버튼은 이미지에서 실제 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 눌러라.)\n다음 행동을 JSON 으로 출력하라."
                             ) else userPrompt,
                             imagesJpegB64 = listOfNotNull(img),
                             maxTokens = FAST_ACTION_MAX_TOKENS,
@@ -4640,6 +4716,8 @@ class AgentEngine(private val app: NexusApp) {
                     replyMs = reply.ms
                     set { it.copy(activeModel = reply.item.modelId) }
                     }
+                    // 1.0.85 — 스크린샷을 이번 스텝에 첨부했으면 Vision 강제 플래그를 내린다
+                    if (wantShot) forceVisionNext = false
                     // 1.0.62 — 이번 스텝에서 캡처한 직전 화면의 16×16 픽셀 그리드 (트리 무변화 때 보조 비교용)
                     val beforePixelGrid = if (shotTaken) svc?.lastShotGridCopy() else null
 
@@ -4749,7 +4827,7 @@ class AgentEngine(private val app: NexusApp) {
                             )
                         }
                         if (app.settings.voiceFeedback == "progress" && headThought.isNotBlank() && head.name !in setOf("done", "fail")) {
-                            app.speaker.say(headThought.take(60), flush = true)
+                            // 1.0.85 — "작업 과정은 말로 하지마": 중간 사고 과정(추론…·진행…·click→…)을 TTS 로 읽지 않는다 (조용히 실행, 최종 보고만)
                         }
                     }
 
@@ -4789,7 +4867,21 @@ class AgentEngine(private val app: NexusApp) {
                         // 이미 끝낸 요청이면 다시 하지 않는다
                         val dKey = dedupeKey(action)
                         val prev = dKey?.let { doneCache[it] }
-                        var result = if (prev != null) {
+                        // 1.0.85 — 동일 요소 반복·왕복(A→닫기→A) 클릭 차단 및 존재하지 않는 번호 감지
+                        val loopSig = LoopGuard.clickSignature(action)
+                        val loopLabel = LoopGuard.displayLabel(action)
+                        val loopBlocked = loopSig != null && loopGuard.isBlocked(loopSig)
+                        val actId = LoopGuard.optId(action)
+                        if (action.name in setOf("click", "long_click", "type", "scroll") && LoopGuard.isInvalidId(actId, curSnap?.elements?.size ?: 0)) {
+                            // 없는 번호(예: 1000)를 찍었다 → 다음 스텝은 Vision 스크린샷을 첨부해 실제 버튼 위치를 보게 한다
+                            forceVisionNext = true
+                        }
+                        var result = if (loopBlocked) {
+                            // 1.0.85 — A→B→A 왕복·동일 요소 반복은 실행하지 않고 재클릭 금지 목록에 남긴다
+                            forceVisionNext = true
+                            loopGuard.recordFailure(loopLabel)
+                            ExecResult(false, loopGuard.blockedBanner(loopLabel), targetMissing = false)
+                        } else if (prev != null) {
                             if (action.name in readOnlyTools) ExecResult(true, "(단계 ${prev.first} 에서 이미 같은 요청을 했다. 그 결과를 다시 보여 준다 — 반복하지 말고 다음 일로 넘어가라)\n" + prev.second)
                             else ExecResult(true, "단계 ${prev.first} 에서 이미 완료한 일이라 다시 실행하지 않았다. 남은 일을 하거나 done.")
                         } else if (fromPlan && PlanFirst.staleIdTarget(
@@ -4807,6 +4899,8 @@ class AgentEngine(private val app: NexusApp) {
                                 "create_schedule", "delete_schedule" -> doneCache.keys.removeAll { it.startsWith("schedlist|") }
                             }
                         }
+                        // 1.0.85 — 실제로 누른 클릭 계열 행동을 기록한다 (차단된 행동은 기록하지 않음)
+                        if (loopSig != null) loopGuard.record(loopSig, loopLabel, logN)
                         result.file?.let { f -> if (outFiles.none { it.path == f.path }) outFiles += f }
                         var obs = result.observation
 
@@ -5141,8 +5235,13 @@ class AgentEngine(private val app: NexusApp) {
         //          (말풍선 저장·기록·화면 상태 갱신·복귀 같은 후처리보다 먼저 speaker.say() 를 호출한다)
         if (!isStaleBackgroundCall() && status != "stopped" && app.settings.voiceFeedback != "off" && !app.voiceWorkerTrack) {
             val spokenText = VoiceTuning.stripForSpeech(safeSpeech)
-            if (spokenText.isNotBlank()) {
-                app.speaker.say(if (app.voiceCallActive) VoiceTuning.trimForSpeech(spokenText, VoiceTuning.VOICE_CALL_MAX_CHARS) else spokenText, flush = true, onDone = { afterSpeech() })
+            // 1.0.85 — 기기 조작·자동화 작업은 조용히 실행하고 최종 보고만 짧은 1~2문장으로 읽는다
+            val automationTask = steps.any {
+                it.action in PlanFirst.TAP_ACTIONS || it.action in setOf("open_app", "open_url", "type", "paste_text", "set_text", "scroll", "swipe", "key", "back", "home")
+            }
+            val brief = if (automationTask) VoiceTuning.shortReport(spokenText) else spokenText
+            if (brief.isNotBlank()) {
+                app.speaker.say(if (app.voiceCallActive) VoiceTuning.trimForSpeech(brief, VoiceTuning.VOICE_CALL_MAX_CHARS) else brief, flush = true, onDone = { afterSpeech() })
             }
         }
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다
@@ -5658,6 +5757,9 @@ class AgentEngine(private val app: NexusApp) {
                         ?: return ExecResult(
                             false,
                             if (label.isNotBlank()) "'$label' 요소를 현재 화면에서 찾지 못함. 현재 화면 목록의 번호나 글자를 다시 확인하라."
+                            else if (LoopGuard.isInvalidId(intArg("id", "index"), snap?.elements?.size ?: 0))
+                                // 1.0.85 — 없는 번호(예: 1000)를 찍은 경우: 다음 스텝에 Vision 스크린샷을 첨부하고 좌표 탭을 안내
+                                "번호 ${args.opt("id")} 은(는) 현재 화면 범위를 벗어남 — 현재 화면 요소는 [0]~[${(snap?.elements?.size ?: 1) - 1}]. 다음 스텝은 현재 화면 스크린샷을 함께 보니, 이미지에서 실제 버튼(+, ⋮, 아이콘)의 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 누르라."
                             else "번호 ${args.opt("id")} 요소가 현재 화면에 없음. 현재 화면 목록의 번호를 다시 확인하라.",
                             targetMissing = label.isNotBlank(),
                         )
@@ -5709,8 +5811,35 @@ class AgentEngine(private val app: NexusApp) {
                     if (el == null && label.isNotBlank()) {
                         return ExecResult(false, "입력창 '$label'을(를) 현재 화면에서 찾지 못함. 현재 화면을 확인하라.", targetMissing = true)
                     }
-                    val (ok, msg0) = svc!!.smartType(el, effectiveText, args.optBoolean("append"), args.optBoolean("submit"), vaultSecret = hasVault)
+                    val (ok, msg0) = svc!!.smartType(
+                        el, effectiveText, args.optBoolean("append"), args.optBoolean("submit"), vaultSecret = hasVault,
+                        // 1.0.85 — 긴 글·문서는 paste:true 또는 40자 이상·줄바꿈이면 클립보드 붙여넣기(ACTION_PASTE) 우선
+                        pasteFirst = args.optBoolean("paste", args.optBoolean("paste_mode", false)),
+                    )
                     val msg = if (hasVault) app.vault.scrub(msg0) + " (금고 자리표시자 " + VaultStore.maskText(rawText).take(80) + " → ••••)" else msg0
+                    ExecResult(ok, msg, uiAction = true)
+                }
+                // 1.0.85 — 문서·긴 글 입력: 클립보드에 넣고 ACTION_PASTE 로 한 번에 붙여넣기 (구글 독스·노션·메모·메일)
+                "paste_text", "set_text" -> {
+                    needSvc()?.let { return it }
+                    val rawText = args.optString("text", args.optString("content", ""))
+                    if (rawText.isEmpty()) return ExecResult(false, "paste_text 에는 붙여넣을 text 가 필요해요.")
+                    val entries = app.vault.entries()
+                    val hasVault = VaultStore.hasPlaceholder(rawText)
+                    val missing = if (hasVault) VaultStore.missingSites(rawText, entries) else emptyList()
+                    if (missing.isNotEmpty()) {
+                        return ExecResult(false, "금고에 '${missing.joinToString(", ")}' 로그인 정보가 없어요. 설정 → 암호화 금고에서 먼저 저장해 주세요.")
+                    }
+                    val effectiveText = if (hasVault) VaultStore.resolveText(rawText, entries) else rawText
+                    val label = strArg("label", "hint", "target", "field")
+                    val idEl = elementAt(snap, intArg("id", "index"))
+                    val labelEl = if (idEl == null && label.isNotBlank()) ScreenActions.awaitLabel(svc!!, label, snap, PLAN_LABEL_WAIT_MS)?.second else null
+                    val el = idEl ?: labelEl ?: (if (label.isBlank()) snap?.elements?.firstOrNull { it.editable } else null)
+                    if (el == null && label.isNotBlank()) {
+                        return ExecResult(false, "붙여넣을 입력칸 '$label'을(를) 현재 화면에서 찾지 못함. 먼저 본문 입력칸을 눌러 포커스를 잡아라.", targetMissing = true)
+                    }
+                    val (ok, msg0) = svc!!.smartType(el, effectiveText, args.optBoolean("append"), args.optBoolean("submit"), vaultSecret = hasVault, pasteFirst = true)
+                    val msg = if (hasVault) app.vault.scrub(msg0) else msg0
                     ExecResult(ok, msg, uiAction = true)
                 }
                 "scroll" -> {
@@ -5785,6 +5914,13 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     private suspend fun clickNode(svc: NexusAccessibilityService, el: UiElement): Boolean {
+        // 1.0.85 — 실제 손가락 터치(svc.tap)를 먼저 실행한다.
+        //          VITA·커스텀 뷰·웹뷰·게임은 ACTION_CLICK 이 아무 동작 없이 true 만 돌려주는 껍데기 성공이 많다.
+        val cx = el.bounds.exactCenterX()
+        val cy = el.bounds.exactCenterY()
+        val hasBounds = el.bounds.width() > 1 && el.bounds.height() > 1 && cx >= 0f && cy >= 0f
+        if (hasBounds && runCatching { svc.tap(cx, cy) }.getOrDefault(false)) return true
+        // 좌표 터치가 실패하거나 좌표가 유효하지 않을 때만 접근성 ACTION_CLICK 으로 폴백한다
         var n: android.view.accessibility.AccessibilityNodeInfo? = el.node
         var depth = 0
         while (n != null && depth < 6) {
@@ -5795,8 +5931,7 @@ class AgentEngine(private val app: NexusApp) {
             n = n.parent
             depth++
         }
-        // 클릭 동작이 없는 요소(웹뷰 등)는 실제 손가락처럼 그 위치를 누른다
-        return svc.tap(el.bounds.exactCenterX(), el.bounds.exactCenterY())
+        return false
     }
 
     private suspend fun scroll(svc: NexusAccessibilityService, el: UiElement?, snap: ScreenSnapshot?, dir: String): Boolean {

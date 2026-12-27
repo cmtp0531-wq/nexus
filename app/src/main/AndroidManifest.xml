@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- 1.0.49 — 다른 앱을 열어도 AI 응답·TTS·자동화 작업이 백그라운드에서 계속되도록 dataSync 포그라운드 서비스 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 1.0.85 — 시선 마우스: 미리보기 없이 전면 카메라로 눈동자를 읽는 포그라운드 서비스(camera) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
@@ -79,6 +81,14 @@
             </intent-filter>
         </activity>
 
+        <!-- 1.0.85 — 시선 마우스 5점 보정 화면 (중앙·좌상·우상·좌하·우하를 순서대로 1초씩 쳐다보면 자동 저장) -->
+        <activity
+            android:name=".ui.GazeCalibrationActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Nexus"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode" />
+
         <!-- 1.0.71 — 잠금화면·화면 꺼짐에서도 작은 플로팅 아이콘 + 자막만 보여 주는 투명 액티비티 (전체 앱 화면 아님) -->
         <activity
             android:name=".ui.FloatingVoiceActivity"
@@ -116,6 +126,13 @@
             android:name=".agent.AgentWorkService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 1.0.85 — 시선 마우스: Preview 없이 ImageAnalysis 만 전면 카메라에 묶어 미리보기 없이 눈동자 시선을 읽는다 -->
+        <service
+            android:name=".gaze.GazeCursorService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="camera" />
 
         <!-- 1.0.52 — 로컬 AI 엔진: 별도 프로세스라서 엔진이 죽어도 앱은 꺼지지 않는다 -->
         <service

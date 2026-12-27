@@ -544,16 +544,16 @@ class Version169Test {
 
         val gradle = rootFile("app/build.gradle.kts").let { if (it.exists()) it else rootFile("build.gradle.kts") }.readText()
         assertTrue(gradle.contains("org.tensorflow:tensorflow-lite:2.16.1"))
-        assertTrue(gradle.contains("noCompress += \"tflite\""))
+        assertTrue(gradle.contains("noCompress += listOf(\"tflite\", \"task\")"))
 
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=84"))
-        assertTrue(props.contains("versionName=1.0.84"))
+        assertTrue(props.contains("versionCode=85"))
+        assertTrue(props.contains("versionName=1.0.85"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.69"))
         assertTrue(readme.contains("Version169Test.kt"))
         assertTrue(readme.contains("## NOX 1.0.68"))
         assertTrue(readme.contains("mobilefacenet.tflite"))
-        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertEquals(85, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
     }
 }

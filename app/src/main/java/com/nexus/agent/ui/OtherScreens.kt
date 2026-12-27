@@ -447,6 +447,10 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     var floatingCallButtonDraft by remember { mutableStateOf(s.floatingCallButton) }
     // 1.0.84 — 앱 모양 플로팅 버튼 (평소에도 화면 가장자리에 떠 있고 탭하면 바로 호출 · 기본 켜짐)
     var floatingButtonDraft by remember { mutableStateOf(s.floatingButtonEnabled) }
+    // 1.0.85 — 시선 마우스 (전면 카메라 미리보기 없이 눈동자 시선 + 눈 2번 깜박임 클릭)
+    var gazeDraft by remember { mutableStateOf(s.gazeCursorEnabled) }
+    var gazeHeadDraft by remember { mutableFloatStateOf(s.gazeHeadMix) }
+    var gazeSaved by remember { mutableStateOf(false) }
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
     var wakeWordDraft by remember { mutableStateOf(s.wakeWord) }
@@ -824,6 +828,80 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 "지금 설정: " + (if (s.customFaceLockEnabled) {
                     if (faceProfile != null) "켜짐 — 자체 학습 얼굴로 잠금 해제" else "켜짐이지만 미등록이라 잠기지 않음"
                 } else "꺼짐") + " · 감도 ${FaceSensitivity.fromId(s.faceSensitivity).label}(${FaceSensitivity.fromId(s.faceSensitivity).thresholdPercent}%)",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        // 1.0.85 — 화면 제어/센서: 시선 마우스 (눈동자 시선 + 눈 2번 깜박임 클릭)
+        SectionCard(
+            "화면 제어 · 센서 — 시선 마우스 (눈동자 + 2번 깜박임)",
+            "전면 카메라를 미리보기 없이 켜서 홍채(눈동자) 움직임만으로 커서를 옮기고, 눈을 두 번 연속 깜박이면 그 자리를 클릭해요. 고개를 움직일 필요 없어요(기본은 순수 눈동자 100%)."
+        ) {
+            ToggleRow(
+                "시선 마우스 (눈동자 + 2번 깜박임)",
+                "전면 카메라로 눈동자만 읽어 커서를 움직여요. 화면에 카메라 미리보기는 전혀 보이지 않아요. 눈을 두 번 깜박이면 첫 깜박임 직전에 고정한 위치를 클릭해요. 접근성 화면 제어 + 카메라 + 다른 앱 위에 표시 권한이 필요해요",
+                gazeDraft,
+            ) { gazeDraft = it }
+            Text(
+                "고개 미세 보정 ${kotlin.math.round(gazeHeadDraft * 100)}% (기본 0% = 순수 눈동자만)",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 8.dp),
+            )
+            Slider(
+                value = gazeHeadDraft,
+                onValueChange = { v -> gazeHeadDraft = AgentSettings.clampGazeHeadMix(v) },
+                valueRange = 0f..AgentSettings.GAZE_HEAD_MIX_MAX,
+            )
+            Text(
+                "0%면 고개를 전혀 움직이지 않고 눈동자만으로 커서를 움직여요. 필요할 때만 조금 섞어 보세요(최대 30%).",
+                fontSize = 11.5.sp, color = NexusColors.Faint,
+            )
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    if (gazeDraft) {
+                        if (activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            activity.permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                            activity.toast("카메라 권한을 허용한 뒤 다시 [저장]을 눌러 주세요")
+                            return@Button
+                        }
+                        if (!runCatching { Settings.canDrawOverlays(activity) }.getOrDefault(false)) {
+                            runCatching { activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))) }
+                            activity.toast("'다른 앱 위에 표시' 권한을 허용한 뒤 다시 [저장]을 눌러 주세요")
+                            return@Button
+                        }
+                    }
+                    s.gazeCursorEnabled = gazeDraft
+                    s.gazeHeadMix = gazeHeadDraft
+                    runCatching { com.nexus.agent.gaze.GazeCursorService.sync(activity) }
+                    gazeSaved = true
+                    activity.toast("저장됐어요")
+                }) { Text("저장") }
+                OutlinedButton(onClick = {
+                    if (activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        activity.permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                        activity.toast("먼저 카메라 권한을 허용해 주세요")
+                        return@OutlinedButton
+                    }
+                    if (!s.gazeCursorEnabled) {
+                        activity.toast("먼저 시선 마우스를 켜고 [저장]을 눌러 주세요")
+                        return@OutlinedButton
+                    }
+                    if (runCatching { com.nexus.agent.gaze.GazeCursorService.start(activity) }.getOrDefault(false)) {
+                        runCatching { activity.startActivity(Intent(activity, GazeCalibrationActivity::class.java)) }
+                    } else {
+                        activity.toast("시선 마우스를 시작하지 못했어요 — 카메라·다른 앱 위에 표시 권한을 확인해 주세요")
+                    }
+                }) { Text("시선 5점 보정하기") }
+                if (s.gazeCalibration.isNotBlank()) {
+                    val cal = remember(s.gazeCalibration) { com.nexus.agent.gaze.GazeCalibration.fromJson(s.gazeCalibration) }
+                    Badge(if (cal != null) "5점 보정됨" else "기본 감도", if (cal != null) NexusColors.Green else NexusColors.Amber)
+                    TextButton(onClick = { s.gazeCalibration = ""; activity.toast("보정을 지웠어요 (기본 감도로 동작)") }) { Text("보정 지우기") }
+                }
+                if (gazeSaved) Badge("저장됐어요", NexusColors.Green)
+            }
+            Text(
+                "지금 설정: " + (if (s.gazeCursorEnabled) "시선 마우스 켜짐" else "시선 마우스 꺼짐") +
+                    " · " + (if (s.gazeCalibration.isNotBlank()) "5점 보정 저장됨" else "기본 감도(보정 전)") +
+                    " · 고개 보정 ${kotlin.math.round(s.gazeHeadMix * 100)}%",
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }

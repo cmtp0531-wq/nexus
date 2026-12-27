@@ -83,21 +83,17 @@ class Version184Test {
     }
 
     @Test
-    fun mediaPlaybackAlsoRequiresRecognizerConfirmation() {
+    fun mediaPlaybackNeverOpensRecognizer() {
         val svc = serviceSrc()
-        // 1.0.84 — 미디어 재생 중에도 온디바이스 템플릿만으로는 깨우지 않는다: 강한 후보일 때만 인식기로 직접 확인
-        assertTrue(svc.contains("// 1.0.84 — 미디어(영상·음악) 재생 중에도 온디바이스 템플릿만으로는 절대 깨우지 않는다:"))
-        val mediaIdx = svc.indexOf("if (mediaActive) {\n                    if (templateOk) {")
+        // 1.0.85 — 미디어(유튜브·음악) 재생 중에는 templateOk 여도 SpeechRecognizer 를 절대 열지 않는다
+        assertTrue(svc.contains("// 1.0.85 — \"초록점이 안 떠도 유튜브가 멈춤\""))
+        val mediaIdx = svc.indexOf("if (mediaActive) {\n                    noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)")
         assertTrue("미디어 분기 존재", mediaIdx > 0)
         val mediaBlock = svc.substring(mediaIdx, svc.indexOf("val confirm = ShortArray(shortLen)", mediaIdx))
-        assertTrue(mediaBlock.contains("val check = listenForWakeWord(settings.wakeWord)"))
-        assertTrue(mediaBlock.contains("val confirmed = check != null && !check.unavailable"))
-        assertTrue(mediaBlock.contains("RESULT_WOKE_RECOGNIZER"))
-        assertTrue(mediaBlock.contains("else if (check?.unavailable == true && strictFallbackOk) {"))
-        assertTrue(mediaBlock.contains("RESULT_WOKE_TEMPLATE"))
-        assertTrue(mediaBlock.contains("온디바이스 일치만으로는 깨우지 않음"))
-        // 예전처럼 templateOk 만으로 바로 깨우지 않는다
-        assertFalse(mediaBlock.contains("미디어 재생 중 · 온디바이스 호출어 템플릿 일치"))
+        assertTrue(mediaBlock.contains("SpeechRecognizer 열지 않음(유튜브 정지 방지)"))
+        assertFalse(mediaBlock.contains("listenForWakeWord"))
+        assertFalse(mediaBlock.contains("RESULT_WOKE_RECOGNIZER"))
+        assertFalse(mediaBlock.contains("if (templateOk) {"))
     }
 
     @Test
@@ -183,7 +179,7 @@ class Version184Test {
         assertTrue(overlay.contains("FloatingButtonSpec.restorePosition(s?.floatingButtonX ?: -1, s?.floatingButtonY ?: -1, sw, sh, sizePx, marginPx)"))
         // 상태 동기화: 통화 중이면 시리식 패널, 평상시에는 앱 모양 버튼 하나만
         assertTrue(overlay.contains("if (state.inCall) {\n            removeButton()\n            ensurePanel(state)"))
-        assertTrue(overlay.contains("if (FloatingButtonSpec.shouldShowIdle(enabled, inCall = false)) ensureButton() else removeButton()"))
+        assertTrue(overlay.contains("if (FloatingButtonSpec.shouldShowIdle(enabled, inCall = false, appInForeground = appFront, chatInputActive = typing)) ensureButton() else removeButton()"))
 
         val svc = serviceSrc()
         // 평소(IDLE)에 앱 모양 버튼을 유지하고, 끄면 숨긴다
@@ -341,9 +337,9 @@ class Version184Test {
     @Test
     fun versionBumpedTo184() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=84"))
-        assertTrue(props.contains("versionName=1.0.84"))
-        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=85"))
+        assertTrue(props.contains("versionName=1.0.85"))
+        assertEquals(85, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.84"))
         assertTrue(readme.indexOf("## NOX 1.0.84") < readme.indexOf("## NOX 1.0.83"))

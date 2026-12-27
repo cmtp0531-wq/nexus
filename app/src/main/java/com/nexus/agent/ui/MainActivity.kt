@@ -257,6 +257,8 @@ class MainActivity : FragmentActivity() {
         else if ((!lockAllowed || (!customFaceActive && !app.settings.biometricLock)) && locked.value) { locked.value = false; customFaceLock.value = false }
         // 1.0.41 — 상시 마이크 대기 설정·마이크 권한에 맞춰 서비스를 유지/종료한다
         runCatching { AlwaysOnVoiceService.sync(this) }
+        // 1.0.85 — 시선 마우스 설정이 켜져 있으면 서비스를 유지/시작하고, 꺼져 있으면 종료한다
+        runCatching { com.nexus.agent.gaze.GazeCursorService.sync(this) }
         // 1.0.41 — 상시 대기가 깨운 앱이면(잠금이 풀린 상태) 바로 듣기 시작
         handleWakeIntent(intent)
         tryConsumeVoiceWake()

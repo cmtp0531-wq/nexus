@@ -118,7 +118,7 @@ class Version137Test {
 
         // AgentEngine type 도구: 자리표시자만 복호화, 평문 비밀번호는 차단, 로그엔 ••••
         val e = engineSrc()
-        val typePart = e.substring(e.indexOf("\"type\" -> {"), e.indexOf("\"type\" -> {") + 2200)
+        val typePart = e.substring(e.indexOf("\"type\" -> {"), e.indexOf("\"type\" -> {") + 3000)
         assertTrue(typePart.contains("VaultStore.hasPlaceholder(rawText)"))
         assertTrue(typePart.contains("VaultStore.containsPlainSecret(rawText, entries)"))
         assertTrue(typePart.contains("VaultStore.missingSites(rawText, entries)"))

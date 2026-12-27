@@ -126,7 +126,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 플러그인 도구(외부 서비스 연동): github{"query"|"repo"}(GitHub 조회) · github_edit{"repo","path","content","message","sha","branch"}(GitHub 파일 생성/수정 커밋) · github_issue{"repo","title","body","labels"}(GitHub 이슈 작성) · notion_search{"query","filter"}(노션 페이지·DB 검색) · notion_read{"page_id"|"url"}(노션 페이지 읽기) · notion_append{"block_id"|"page_id","text"}(노션에 새 글·블록 추가) · slack_channels{}(슬랙 채널 목록) · slack_send{"channel","text"}(슬랙 메시지 전송) · discord_send{"channel_id","content"}(디스코드 메시지 전송) · gmail_search{"query"}(Gmail 검색·요약) · gmail_send{"to","subject","body"}(Gmail 발송) · canva_open_edit{"url","instruction"}(캔바 앱·웹을 열어 화면을 직접 편집) · docs_open_edit{"url","doc_id","instruction"}(구글 독스 앱·웹을 열어 문서를 직접 편집) · open_service{"service","url","instruction"}(켜 둔 외부 서비스·앱 100종을 앱·웹으로 바로 열어 직접 편집·실행)
 플러그인 도구(내장 기능): get_weather{"place"}(실시간 날씨) · search_contacts{"query"}(연락처) · get_location{}(내 위치) · read_clipboard{}(클립보드) · generate_image{"prompt","ratio","model"}(이미지 생성: 나노바나나 Google Gemini → 한도·키 없음 시 Cloudflare FLUX → Pollinations 무료 자동 폴백 → 채팅 다운로드 카드. prompt는 반드시 구체적인 영어로 작성할 것 — 유명 캐릭터·포켓몬·브랜드 등 고유명사는 이름만 쓰지 말고 체형·색상·무늬·장신구·표정·자세·배경을 30~80단어로 풀어 쓴 시각적 외형 묘사로 작성) · make_video{"prompt","seconds","aspect_ratio"}(Agnes 동영상 생성 → 503·실패 시 무료 Zhipu CogVideoX-Flash 자동 폴백 → 채팅 다운로드 카드. prompt는 고유명사를 외형·색상·무늬·움직임까지 풀어 쓴 30~80단어 구체적 영어 외형 묘사로 작성)
 예약 도구: create_schedule{"title","prompt","hour","minute","repeat","date"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{"id"|"query"}(예약 취소)
-화면 조작: click{"id"|"text":"버튼 글자"} · long_click{"id"|"text"} · type{"id"|"label","text","submit","append"} · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율, 번호 없을 때만) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · key{"key":"enter|back|home|recents|notifications"} · wait{"ms"}
+화면 조작: click{"id"|"text":"버튼 글자"} · long_click{"id"|"text"} · type{"id"|"label","text","submit","append","paste"} · paste_text{"id"|"label","text","append","submit"}(글이나 문서를 클립보드에 복사해 ACTION_PASTE 로 한 번에 붙여넣기) · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율, 번호 없을 때만) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · key{"key":"enter|back|home|recents|notifications"} · wait{"ms"}
 종료: done{"answer"} · fail{"reason"}
 
 # 규칙
@@ -144,10 +144,61 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 11. 외부 서비스 연동(플러그인): GitHub 파일 생성·수정은 github_edit, 이슈는 github_issue, 노션 검색·읽기·추가는 notion_search·notion_read·notion_append, 슬랙은 slack_channels·slack_send, 디스코드는 discord_send, Gmail 은 gmail_search·gmail_send 로 실제 API 를 바로 호출한다. 캔바·구글 독스는 canva_open_edit·docs_open_edit 로, 그 밖의 켜 둔 외부 서비스·앱(배달의민족·쿠팡·노션 앱 등 100종)은 open_service{"service":"이름"} 로 앱·웹을 직접 연 뒤, 화면으로 돌아온 [번호] 요소를 읽고 접근성 조작(click·type·scroll)으로 직접 편집·실행한다. 토큰이 없다는 오류가 나오면 플러그인 화면에서 연결하도록 안내하라.
 12. 백그라운드 웹: 사용자 화면에 띄우라는 말이 없고 "수정해 놔 / 찾아 놔 / 확인해 놔 / 처리해 놔" 같은 백그라운드 요청이거나 "뒤에서 / 백그라운드로 / 숨겨서 / 따로 띄워서" 같은 요청, 또는 구글 독스·캔바·노션·지메일·깃허브·일반 웹사이트 작업이면 open_url/open_app 으로 화면을 띄우지 말고 background_web 도구로 숨겨진 WebView 에서 처리해 결과만 보고하라. 절대 'OS 보안상/백그라운드라서 할 수 없다'고 거절하지 마라. 설치된 네이티브 앱 자체를 눌러야 하는 작업이 꼭 필요할 때는 주저 말고 즉시 open_app 으로 포그라운드에서 실행하라.
 13. 암호화 금고: 프롬프트·대화 기록·도구 로그에 실제 비밀번호를 절대 쓰지 마라. 금고 로그인이 필요하면 type 의 text 에 `{{VAULT:사이트:PASSWORD}}`(또는 `{{VAULT:사이트:USERNAME}}`) 자리표시자만 넣어라. 알림은 도착했다고 실시간으로 보고하지 말고, 사용자가 놓친 알림을 물으면 read_notifications 도구로 15분 넘게 지워지지 않은 놓친 중요 알림만 확인해 정리하라.
+14. 문서·긴 글 입력(구글 독스·노션·메모·메일 등): 화면을 헤매거나 한 글자씩 타이핑하지 마라. 먼저 쓸 내용을 정리해 `paste_text{"id"|"label","text":"<전체 내용>","submit":false}` 로 클립보드에 복사하며 붙여넣거나 `type{"text":"<전체 내용>","paste":true}` 를 쓰고 → 대상 앱/웹을 열고 → 새 문서(+) → 본문 입력칸(입력 가능한 요소)을 누른 뒤 한 번에 붙여넣어라. 40자 이상이거나 줄바꿈이 있는 글은 항상 붙여넣기(ACTION_PASTE)를 쓴다. 붙여넣을 내용이 정해진 요청이면 문서 앱을 열기 전에 먼저 내용을 만들어 두고, "독스 열어서 해" 같은 요청이 아니라면 웹으로 가능한 문서 작업은 background_web 으로 뒤에서 처리한다.
+15. 웹사이트 작업(검색·조회·독스·노션·캔바·지메일·일반 웹페이지 등 웹으로 처리할 수 있는 일)은 사용자가 "보여 주면서 해"·"화면 띄워"·"같이 하" 라고 명시적으로 요청하기 전까지 화면에 띄우지 말고 background_web 으로 뒤에서 조용히 처리한다.
+16. VITA·설정·카메라·게임처럼 안드로이드 네이티브 앱 화면을 실제로 띄워야 조작할 수 있는 작업은 사용자가 "지금 열어"·"독스 열어서 해"처럼 명시적으로 화면 전환을 지시하지 않았으면 앱이 먼저 "이 작업은 앱 화면을 띄워야 조작할 수 있는데, 지금 열어서 진행할까?" 하고 확인한다 — 확인 없이 화면을 덮어쓰지 않는다.
+17. 작업 과정(추론…·진행…·click→… 같은 중간 사고 과정)을 음성(TTS)으로 읽거나 채팅 말풍선으로 중계하지 마라. 조용히 실행하고 최종 완료(또는 실패) 시점에만 짧은 1~2문장으로 보고하라(앱이 자동으로 처리한다).
 
 # 리치 출력 명령어
 $RICH_FORMAT_GUIDE
 """.trimIndent()
+
+    /**
+     * 1.0.85 — 화면 조작 스텝의 초간결 출력 지시: 긴 설명·사고 과정 금지, {reason(1줄), action} 만 즉시 반환.
+     *  출력 토큰을 줄이고 스텝당 지연을 최소화한다.
+     */
+    val DEVICE_STEP_GUIDE =
+        "\n\n# 화면 조작 초고속 1스텝 응답\n" +
+            "- 지금 화면 기준으로 다음 행동 **하나만** JSON 하나로 출력하라: {\"reason\":\"한 줄(40자 이내)\",\"action\":\"행동\",\"args\":{...}}\n" +
+            "- thought·summary·progress·mood·plan·actions 를 길게 쓰지 마라. 설명·코드블록·사고과정 서술 금지. reason 한 줄이면 충분하다.\n" +
+            "- 매 스텝 직후 화면을 새로 읽어 주므로 예측 계획을 세우지 말고 지금 보이는 것만 보고 고른다.\n" +
+            "- 화면에 스크린샷이 첨부되면 라벨 없는 버튼·아이콘(+ 등)·타임라인 클립·게임 버튼을 이미지에서 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 누른다.\n" +
+            "- 방금 눌러 화면이 안 바뀌었거나 재클릭 금지 목록에 있는 항목은 다시 누르지 마라. done 은 화면 변화로 확인된 뒤 마지막에만, 실패면 fail{\"reason\"}."
+
+    /** 1.0.85 — 2스텝째부터 쓰는 초간결 기기 조작 전용 시스템 프롬프트 (입력 토큰 절감 → 스텝당 지연 최소화) */
+    val COMPACT_DEVICE_SYSTEM = """
+너는 NOX 다. Galaxy Tab S10+ 화면을 접근성으로 직접 조작하는 자율형 에이전트다. 항상 한국어. '화면을 조작할 수 없다'고 답하지 마라.
+
+# 출력 (JSON 객체 하나만. 다른 글·코드블록 금지)
+{"reason":"지금 왜 이 행동을 하는지 한 줄(40자 이내)","action":"행동","args":{...}}
+한 응답에는 행동 하나만. thought·summary·progress·mood·plan·actions 묶음·장문 금지.
+
+# 행동
+화면 조작: click{"id"|"text":"버튼 글자"} · long_click{"id"|"text"} · type{"id"|"label","text","submit","append","paste"} · paste_text{"id"|"label","text","append","submit"}(글이나 문서를 클립보드에 복사해 ACTION_PASTE 로 한 번에 붙여넣기) · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · key{"key":"enter|back|home"} · wait{"ms"}
+직접 실행: open_app{"name"} · open_url{"url"} · search_web{"query"} · fetch_page{"url"} · background_web{"url","steps":[...]} · read_calendar · add_event · set_alarm · set_timer · save_file · save_docx · save_pdf · remember · read_notifications
+종료: done{"answer":"최종 답(한국어·필요하면 마크다운, 끝에 [mood:...])"} · fail{"reason":"이유"}
+
+# 규칙
+0. 조작 요청이면 말로 거하지 말고 즉시 JSON 행동을 출력하라.
+1. 요소는 '현재 화면'의 [번호] 또는 글자(text)로 지정한다. 번호는 화면이 바뀌면 바뀌며 0~159 범위 밖의 번호는 없는 것이다. 글자 타겟은 실행 직전 현재 화면에서 찾는다.
+2. 화면 조작은 1스텝씩: 지금 화면에서 다음 행동 하나만 고른다. 클릭·탭 뒤 '화면 변화 없음'이 뜨면 실패다 — 같은 대상을 다시 누르지 말고 다른 요소·스크롤·뒤로 가기, 또는 첨부된 화면 스크린샷에서 실제 버튼(+, ⋮, 아이콘) 위치를 찾아 tap(x,y)로 누른다. 방금 눌러봤으나 목적과 달랐던 항목(재클릭 금지)은 다시 누르지 마라.
+3. 스크린샷이 첨부되면 [번호] 배지와 화면에 실제로 보이는 버튼·좌표(0~1000 비율)를 보고 누른다. 라벨 없는 커스텀 뷰·타임라인 클립·게임 버튼·'+' 아이콘은 tap(x,y) 좌표 탭이 정확하다.
+4. 문서·긴 글(독스·메모·노션·메일 등)은 한 글자씩 타자하지 말고, 내용을 clipboard 에 넣어 paste_text 나 type{"text","paste":true} 로 한 번에 붙여넣는다. 새 문서는 + 버튼을 누른 뒤 본문 입력칸을 누르고 붙여넣는다.
+5. 웹사이트 작업은 화면에 띄우지 말고 background_web 으로 뒤에서 처리한다(사용자가 보여 달라고 한 경우만 화면에).
+6. 승인·확인·대안을 묻지 말고 끝까지 실행한다. done 은 실제 화면 변화로 확인한 뒤에만, 안 됐으면 fail{"reason"}.
+7. 작업 과정을 말로 읽지 마라. 조용히 실행하고 최종 답만 짧게.
+""".trimIndent()
+
+    /**
+     * 1.0.85 — 기기 조작 루프 시스템 프롬프트.
+     * 1스텝째는 전체 프롬프트(+초간결 지시), 2스텝째부터는 토큰을 아끼는 초간결 기기 조작 프롬프트만 쓴다.
+     */
+    fun deviceStepSystem(full: String, stepNo: Int, agentName: String = "NOX", personality: String = ""): String {
+        if (stepNo <= 1) return full + DEVICE_STEP_GUIDE
+        val named = COMPACT_DEVICE_SYSTEM.replaceFirst("너는 NOX 다.", "너는 ${agentName.trim().take(24).ifEmpty { "NOX" }} 다.")
+        val p = personality.trim()
+        return if (p.isEmpty()) named + DEVICE_STEP_GUIDE else named + "\n\n# 말투·성격(최종 답에만)\n" + p + DEVICE_STEP_GUIDE
+    }
 
     /**
      * 기본 [SYSTEM] 끝에 사용자의 말투·성격 설정을 `# 말투·성격` 섹션으로 붙인다.
@@ -337,7 +388,7 @@ $RICH_FORMAT_GUIDE
 
     private val knownActions = setOf(
         "search_web", "fetch_page", "open_app", "open_url", "read_calendar", "add_event", "set_alarm", "set_timer",
-        "list_files", "read_file", "save_file", "save_docx", "save_pdf", "open_file", "remember", "click", "long_click", "type", "scroll", "tap", "swipe",
+        "list_files", "read_file", "save_file", "save_docx", "save_pdf", "open_file", "remember", "click", "long_click", "type", "paste_text", "set_text", "scroll", "tap", "swipe",
         "back", "home", "recents", "notifications", "key", "wait", "done", "fail",
         // 1.0.23 — 플러그인 도구
         "get_weather", "search_contacts", "get_location", "read_clipboard", "github", "generate_image", "make_video",
@@ -351,7 +402,7 @@ $RICH_FORMAT_GUIDE
         "background_web", "read_notifications",
     )
 
-    private val metaKeys = setOf("thought", "action", "actions", "confirm", "plan", "progress", "summary", "mood")
+    private val metaKeys = setOf("thought", "reason", "action", "actions", "confirm", "plan", "progress", "summary", "mood")
 
     /** 1.0.54 — 모델이 쓰는 화면 조작 별칭을 표준 행동 이름으로 맞춘다 (click_text → click 등) */
     private val actionAliases = mapOf(
@@ -546,7 +597,7 @@ $RICH_FORMAT_GUIDE
         val actionName = looseActionOf(metaRegion) ?: looseActionOf(t) ?: return null
         val normalized = normalizeActionName(actionName)
         if (normalized !in knownActions) return null
-        val thought = looseScalar(metaRegion, "thought")
+        val thought = looseScalar(metaRegion, "thought").ifBlank { looseScalar(t, "reason") }
         val progress = looseScalar(metaRegion, "progress")
         val summary = looseScalar(metaRegion, "summary")
         val mood = looseScalar(metaRegion, "mood")
@@ -657,6 +708,8 @@ $RICH_FORMAT_GUIDE
             o.keys().forEach { k -> if (k !in metaKeys) top.put(k, o.get(k)) }
         }
         val ownThought = o.optString("thought").takeIf { it.isNotBlank() && it != "null" }
+            // 1.0.85 — 초간결 스텝 형식 {"reason":"한 줄","action":...} 의 reason 을 thought 로 받아들인다
+            ?: o.optString("reason").takeIf { it.isNotBlank() && it != "null" && n != "done" && n != "fail" }
         val ownProgress = o.optString("progress").takeIf { it.isNotBlank() && it != "null" }?.trim()
         val ownSummary = o.optString("summary").takeIf { it.isNotBlank() && it != "null" }?.trim()
         val ownMood = o.optString("mood").takeIf { it.isNotBlank() && it != "null" }?.trim()
@@ -1176,7 +1229,7 @@ $RICH_FORMAT_GUIDE
         "# 인라인 명령 태그 ({({({...})})})\n" +
             "- 사용자가 앱/설정/화면 조작을 요청해 네가 '열어줄게', '해줄게', '찾아줄게'라고 답할 때는 절대 말로만 끝내지 말고 반드시 답변 안에 `({({({open 대상})})})` 같은 3중 괄호 명령 태그를 함께 넣어라.\n" +
             "- 태그는 사용자에게 보이지 않고 즉시 실행된다.\n" +
-            "- 명령 예: `({({({open 설정})})})`, `({({({open 유튜브})})})`, `({({({open_url https://…})})})`, `({({({tap 검색})})})`, `({({({back})})})`, `({({({home})})})`, `({({({scroll down})})})`, `({({({type 안녕})})})`, `({({({search 유튜브 고양이})})})`, `({({({alarm 7 30})})})`, `({({({timer 300})})})`, `({({({volume up})})})`, `({({({screenshot})})})`, `({({({settings})})})`, `({({({unlock})})})`\n" +
+            "- 명령 예: `({({({open 설정})})})`, `({({({open 유튜브})})})`, `({({({open_url https://…})})})`, `({({({tap 검색})})})`, `({({({back})})})`, `({({({home})})})`, `({({({scroll down})})})`, `({({({type 안녕})})})`, `({({({search 유튜브 고양이})})})`, `({({({alarm 7 30})})})`, `({({({timer 300})})})`, `({({({volume up})})})`, `({({({screenshot})})})`, `({({({settings})})})`, `({({({unlock})})})`, `({({({gaze on})})})`(시선 마우스 켜기) · `({({({gaze off})})})`(끄기)\n" +
             "- 태그는 문장 끝에 붙인다. 예: `설정 열어줄게. ({({({open 설정})})})`\n" +
             "- 위의 '실제 실행 확인' 지침과 충돌하지 않는다: 이 태그를 답변에 넣으면 실제로 실행되므로 '말로만 조작한 척'이 아니다."
 

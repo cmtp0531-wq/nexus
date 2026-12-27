@@ -190,17 +190,17 @@ class Version182Test {
         assertEquals("AcousticEchoCanceler", VoiceAudioPolicy.EFFECT_ECHO_CANCELER)
         assertEquals("AutomaticGainControl", VoiceAudioPolicy.EFFECT_AUTO_GAIN)
 
-        // AEC+NS 모두 가능한 기기 → VOICE_COMMUNICATION 우선 (통화용 음성처리)
+        // 1.0.85 갱신 — 대기 감시 AudioRecord 에서 VOICE_COMMUNICATION 완전 제거 (유튜브 일시정지 원인):
+        //  언제나 VOICE_RECOGNITION 우선, 실패 시 MIC 폴백
         assertEquals(
-            listOf(VoiceAudioPolicy.Source.VOICE_COMMUNICATION, VoiceAudioPolicy.Source.VOICE_RECOGNITION),
+            listOf(VoiceAudioPolicy.Source.VOICE_RECOGNITION, VoiceAudioPolicy.Source.MIC),
             VoiceAudioPolicy.sourceOrder(aecAvailable = true, nsAvailable = true),
         )
-        // 하나라도 없으면 VOICE_RECOGNITION 우선, 실패 시 VOICE_COMMUNICATION 폴백
         for ((aec, ns) in listOf(true to false, false to true, false to false)) {
             val order = VoiceAudioPolicy.sourceOrder(aecAvailable = aec, nsAvailable = ns)
             assertEquals(2, order.size)
             assertEquals(VoiceAudioPolicy.Source.VOICE_RECOGNITION, order[0])
-            assertEquals(VoiceAudioPolicy.Source.VOICE_COMMUNICATION, order[1])
+            assertEquals(VoiceAudioPolicy.Source.MIC, order[1])
         }
 
         // 이펙트가 하나라도 붙어야 음성처리 완료로 본다
@@ -233,11 +233,12 @@ class Version182Test {
         // releaseRecorder 가 이펙트도 함께 해제
         val releaseFn = svc.substring(svc.indexOf("private fun releaseRecorder()"), svc.indexOf("private fun releaseVoiceEffects()"))
         assertTrue(releaseFn.contains("releaseVoiceEffects()"))
-        // AEC+NS 가능하면 VOICE_COMMUNICATION 우선, 아니면 VOICE_RECOGNITION — 두 소스 모두 시도
+        // 1.0.85 갱신 — 대기 감시는 VOICE_RECOGNITION(폴백 MIC)만 사용하고 VOICE_COMMUNICATION 은 절대 쓰지 않는다
         assertTrue(svc.contains("VoiceAudioPolicy.sourceOrder(aecAvailable, nsAvailable)"))
-        assertTrue(svc.contains("VoiceAudioPolicy.Source.VOICE_COMMUNICATION -> MediaRecorder.AudioSource.VOICE_COMMUNICATION"))
         assertTrue(svc.contains("VoiceAudioPolicy.Source.VOICE_RECOGNITION -> MediaRecorder.AudioSource.VOICE_RECOGNITION"))
-        assertTrue(svc.contains("if (source == VoiceAudioPolicy.Source.VOICE_COMMUNICATION && !VoiceAudioPolicy.voiceProcessingAttached(attached))"))
+        assertTrue(svc.contains("VoiceAudioPolicy.Source.MIC -> MediaRecorder.AudioSource.MIC"))
+        assertFalse(svc.contains("MediaRecorder.AudioSource.VOICE_COMMUNICATION"))
+        assertFalse(svc.contains("Source.VOICE_COMMUNICATION"))
         // BargeInMonitor 도 자동 게인까지 붙인다
         val barge = mainSrc("voice/BargeIn.kt")
         assertTrue(barge.contains("AcousticEchoCanceler.create(rec.audioSessionId)"))
@@ -412,9 +413,9 @@ class Version182Test {
     @Test
     fun versionBumpedTo182() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=84"))
-        assertTrue(props.contains("versionName=1.0.84"))
-        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=85"))
+        assertTrue(props.contains("versionName=1.0.85"))
+        assertEquals(85, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.82"))
         assertTrue(readme.indexOf("## NOX 1.0.82") < readme.indexOf("## NOX 1.0.81"))

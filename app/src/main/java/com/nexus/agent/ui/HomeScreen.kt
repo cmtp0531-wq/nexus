@@ -436,6 +436,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
         replyTarget = null
         input = ""
         attachments = emptyList()
+        // 1.0.85 — 전송한 뒤에는 3초 뒤 상시 마이크 감시가 자동으로 복구된다
+        com.nexus.agent.voice.AlwaysOnVoiceService.setChatTypingPaused(false)
     }
 
     fun openCall() {
@@ -2143,6 +2145,10 @@ fun InputBar(
 ) {
     var focused by remember { mutableStateOf(false) }
     val borderAlpha by animateFloatAsState(if (focused) 0.30f else 0.0f, NexusMotion.easeOut(260), label = "border")
+    // 1.0.85 — 채팅 입력창을 떠나면(화면 전환 등) 타이핑 일시정지를 해제한다 (끝난 뒤 3초 뒤 자동 복구)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { com.nexus.agent.voice.AlwaysOnVoiceService.setChatTypingPaused(false) }
+    }
     val shape = RoundedCornerShape(24.dp)
     Row(
         Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 46.dp)
@@ -2160,7 +2166,9 @@ fun InputBar(
         BasicTextField(
             value = input,
             // 1.0.29 — 엔터 두 번(끝이 \n\n / \r\n\r\n)이면 즉시 전송. 내용 없는 엔터 두 번은 공백만 정리.
+            // 1.0.85 — 타자 칠 때마다 상시 마이크 감시를 잠시 멈춘다 (타자 소리·주변 소음으로 마이크를 켜지 않게)
             onValueChange = { next ->
+                com.nexus.agent.voice.AlwaysOnVoiceService.setChatTypingPaused(true)
                 when {
                     ComposerHelper.shouldSendOnDoubleEnter(input, next) -> {
                         onInput(ComposerHelper.stripTrailingNewlines(next))
@@ -2170,7 +2178,14 @@ fun InputBar(
                     else -> onInput(next)
                 }
             },
-            modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 8.dp).onFocusChanged { focused = it.isFocused },
+            modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 8.dp).onFocusChanged {
+                // 1.0.85 — 입력창에 포커스가 있는 동안(키보드 올라옴)도 상시 마이크를 잠시 멈춘다
+                val nowFocused = it.isFocused
+                if (nowFocused != focused) {
+                    focused = nowFocused
+                    com.nexus.agent.voice.AlwaysOnVoiceService.setChatTypingPaused(nowFocused)
+                }
+            },
             textStyle = TextStyle(color = NexusColors.Text, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = (-0.15).sp),
             cursorBrush = SolidColor(NexusColors.Mist),
             maxLines = 5,

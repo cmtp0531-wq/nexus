@@ -74,8 +74,10 @@ android {
 
     // 1.0.69 — MobileFaceNet TFLite 모델(assets/mobilefacenet.tflite, 5.2MB)을 압축 없이 APK 에 그대로 넣는다.
     //  (압축되면 AssetManager.openFd 로 바로 mmap 할 수 없다 · Interpreter 가 파일을 직접 매핑)
+    // 1.0.85 — MediaPipe FaceLandmarker 모델(assets/face_landmarker.task, 3.7MB · 블렌드셰이프+홍채 468~477)도
+    //  압축 없이 그대로 넣어 mmap 으로 바로 읽게 한다.
     androidResources {
-        noCompress += "tflite"
+        noCompress += listOf("tflite", "task")
     }
 
     lint {
@@ -169,6 +171,8 @@ dependencies {
 
     // 1.0.40 — 온디바이스 로컬 AI (MediaPipe LLM Inference · .task 모델을 API 키·인터넷 없이 실행)
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
+    // 1.0.85 — 시선 마우스: MediaPipe FaceLandmarker (얼굴 478 랜드마크 + 홍채 468~477 + eyeBlink 블렌드셰이프)
+    implementation("com.google.mediapipe:tasks-vision:0.10.35")
     // 1.0.52 — .litertlm 모델(Gemma 4 등)은 전용 엔진으로 실행한다.
     //  2026-12-14 에 바뀐 Gemma 4 파일은 0.18 이하에서 열리지 않고, 0.20 부터는 JDK 25 클래스라 0.19.1 을 쓴다
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")

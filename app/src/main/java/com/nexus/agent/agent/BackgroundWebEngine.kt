@@ -103,9 +103,14 @@ object BackgroundWebPolicy {
     fun shouldUseBackground(goal: String): Boolean {
         val t = goal.trim()
         if (t.isEmpty()) return false
+        // 1.0.85 — "웹사이트가 있는건 무조건 뒤에서 하고 사용자가 따로 요청하면 보여주면서 같이하고":
+        //          사용자가 "보여 주면서 해"·"화면 띄워"·"같이 하"·"지금 열어" 라고 명시하기 전까지는 웹 작업을 백그라운드로 처리한다
+        if (WorkPolicy.wantsVisibleWeb(t) || WorkPolicy.explicitlyOpensNow(t)) return false
         if (needsNativeApp(t)) return false
-        if (isBackgroundRequest(t) && !isExplicitForeground(t)) return true
-        if (isWebServiceWork(t) && !isExplicitForeground(t) && !hasForegroundVerb(t)) return true
+        if (isBackgroundRequest(t)) return true
+        if (isExplicitForeground(t)) return false
+        // 웹 서비스·사이트 작업(독스·노션·캔바·지메일·일반 웹페이지 등)은 화면에 띄우는 동사가 있어도 명시적 화면 공유 요청 전까지 뒤에서 조용히 처리한다
+        if (isWebServiceWork(t)) return true
         return false
     }
 

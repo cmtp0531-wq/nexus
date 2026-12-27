@@ -74,8 +74,16 @@ object FloatingButtonSpec {
     /** 둥근 사각형 배경색 (0.72 alpha → 0xB8) */
     fun bgColor(): Int = (255 * BG_ALPHA).roundToInt() shl 24
 
-    /** 평소(IDLE)에 앱 모양 버튼을 보여 줄지 — 설정이 켜져 있고 통화 중이 아닐 때만 */
-    fun shouldShowIdle(floatingButtonEnabled: Boolean, inCall: Boolean): Boolean = floatingButtonEnabled && !inCall
+    /** 평소(IDLE)에 앱 모양 버튼을 보여 줄지 — 설정이 켜져 있고 통화 중이 아니며,
+     *  1.0.85 — NOX 앱이 포그라운드거나 채팅 입력창/키보드가 활성이면 타자 치는 손가락에 잘못 눌리지 않게 숨김 */
+    fun shouldShowIdle(
+        floatingButtonEnabled: Boolean,
+        inCall: Boolean,
+        appInForeground: Boolean = false,
+        chatInputActive: Boolean = false,
+        imeVisible: Boolean = false,
+    ): Boolean = floatingButtonEnabled && !inCall &&
+        !ChatTypingPause.hidesFloatingButton(appInForeground, chatInputActive, imeVisible)
 
     /** 화면 밖으로 나가지 않게 x/y 를 화면 안(+가장자리 여백)으로 보정 */
     fun clamp(x: Int, y: Int, screenW: Int, screenH: Int, sizePx: Int, marginPx: Int): Pair<Int, Int> {
@@ -389,6 +397,19 @@ class FloatingAppButtonView(context: Context) : FrameLayout(context) {
  *  - 잠금화면·화면 꺼짐에는 잠금화면 아래에 깔리므로 대신 투명 [com.nexus.agent.ui.FloatingVoiceActivity] 를 쓴다.
  */
 class FloatingVoiceOverlay(private val context: Context) {
+    companion object {
+        /** 1.0.85 — 살아 있는 오버레이들. 제스처·화면 캡처 중 잠시 터치 불가·투명으로 숨기기 위한 레지스트리 */
+        private val live = CopyOnWriteArraySet<FloatingVoiceOverlay>()
+
+        /**
+         * 1.0.85 — dispatchGesture·화면 캡처 중에는 상단 배지/앱 모양 플로팅 버튼 창이 터치를 가로채지 않게
+         * FLAG_NOT_TOUCHABLE + 투명(alpha 0)으로 잠시 숨겼다가 복구한다.
+         */
+        fun setGestureHidden(hidden: Boolean) {
+            live.forEach { ov -> runCatching { ov.applyGestureHidden(hidden) } }
+        }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val wm = context.getSystemService(WindowManager::class.java)
     private var panel: FloatingVoicePanel? = null
@@ -398,6 +419,28 @@ class FloatingVoiceOverlay(private val context: Context) {
     private val listener: (CaptionState) -> Unit = { st -> main.post { sync(st) } }
 
     val isShown: Boolean get() = panel != null || button != null
+
+    init { live.add(this) }
+
+    /** 1.0.85 — 제스처·캡처 중 플로팅 창 임시 숨김/복구 */
+    private fun applyGestureHidden(hidden: Boolean) {
+        fun apply(view: View?, lp: WindowManager.LayoutParams?) {
+            val v = view ?: return
+            val p = lp ?: return
+            if (hidden) {
+                p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                v.alpha = 0f
+            } else {
+                p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                v.alpha = 1f
+            }
+            runCatching { wm?.updateViewLayout(v, p) }
+        }
+        main.post {
+            apply(panel, params)
+            apply(button, buttonParams)
+        }
+    }
 
     private fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
     private fun settings(): Settings? = (context.applicationContext as? NexusApp)?.settings
@@ -412,6 +455,7 @@ class FloatingVoiceOverlay(private val context: Context) {
             FloatingVoiceUi.removeListener(listener)
             removePanel()
             removeButton()
+            live.remove(this)
         }
     }
 
@@ -427,7 +471,10 @@ class FloatingVoiceOverlay(private val context: Context) {
         } else {
             removePanel()
             val enabled = settings()?.floatingButtonEnabled ?: FloatingButtonSpec.DEFAULT_ENABLED
-            if (FloatingButtonSpec.shouldShowIdle(enabled, inCall = false)) ensureButton() else removeButton()
+            // 1.0.85 — NOX 앱 포그라운드·채팅 입력 중엔 타자 치는 손가락에 잘못 눌리지 않게 앱 모양 버튼을 숨긴다
+            val appFront = runCatching { NexusApp.isAppInForeground }.getOrDefault(false)
+            val typing = AlwaysOnVoiceService.isChatTypingPaused()
+            if (FloatingButtonSpec.shouldShowIdle(enabled, inCall = false, appInForeground = appFront, chatInputActive = typing)) ensureButton() else removeButton()
         }
         panel?.render(state)
     }

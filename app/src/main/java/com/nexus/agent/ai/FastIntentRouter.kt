@@ -295,6 +295,43 @@ object FastIntentRouter {
      * ([slowUntil]) 후순위를 합쳐 가장 빠른 모델을 맨 앞으로 보낸다.
      * [visionFirst] 가 true(스크린샷을 첨부하는 스텝)면 비전 모델을 먼저 둔다 — 비전 모델이 실패하면 텍스트 모델이 폴백으로 남는다.
      */
+    /**
+     * 1.0.85 — 기기 조작(화면 조작)에 부적합한 소형·저능 모델인가 (예: allam-2-7b · 1~9B 소형 · tiny/lfm).
+     *  "계획은 잘 세우는데 클릭이 안 돼" — 소형 모델이 화면 조작 스텝을 맡으며 느리고 정확도도 떨어지던 문제를 막는다.
+     */
+    fun isWeakSmallDeviceModel(providerId: String, modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        val p = providerId.trim().lowercase()
+        if (m.contains("allam")) return true
+        // Gemini Flash·Flash-Lite 는 작은 파라미터라도 화면 조작 비전 성능이 좋으므로 제외
+        if (p == "gemini" || m.contains("gemini")) return false
+        if (Regex("(^|[/\\-_.:])(1b|2b|3b|4b|7b|8b|9b|12b)([/\\-_.:]|$)").containsMatchIn(m)) return true
+        if (m.contains("tiny") || m.contains("lfm") || m.contains("smollm") || m.contains("phi-3-mini")) return true
+        return false
+    }
+
+    /** 1.0.85 — Gemini Flash 계열(빠르고 똑똑한 비전 모델)인가 — 화면 조작 최우선 */
+    fun isGeminiFlashFast(item: ChainItem): Boolean {
+        val p = item.providerId.trim().lowercase()
+        val m = item.modelId.trim().lowercase()
+        val gemini = p == "gemini" || m.contains("gemini")
+        return gemini && m.contains("flash") && !m.contains("lite")
+    }
+
+    /**
+     * 1.0.85 — 기기 조작 전용 모델 등급 (낮을수록 우선 · 순수 로직):
+     *  0 = Gemini Flash 계열 (화면 조작 주력 — 빠른 비전 고지능)
+     *  1 = 빠른 비전·고지능 모델 (Flash-Lite · GPT mini/4o · Claude Haiku · Llama 비전 등)
+     *  2 = 기타 일반 모델 (텍스트 전용 포함)
+     *  3 = 소형·저능 모델 (allam-2-7b 등) — 화면 조작에서 뒤로 미룬다
+     */
+    fun deviceControlTier(item: ChainItem): Int {
+        if (isWeakSmallDeviceModel(item.providerId, item.modelId)) return 3
+        if (isGeminiFlashFast(item)) return 0
+        if (item.vision) return 1
+        return 2
+    }
+
     fun orderDevice(
         items: List<ChainItem>,
         ewmaMs: Map<String, Long> = emptyMap(),
@@ -303,18 +340,21 @@ object FastIntentRouter {
         visionFirst: Boolean = false,
     ): List<ChainItem> {
         if (items.size <= 1) return items
+        fun weak(item: ChainItem): Int = if (isWeakSmallDeviceModel(item.providerId, item.modelId)) 1 else 0
         fun visionTier(item: ChainItem): Int = if (visionFirst && !item.vision) 1 else 0
         fun recentSlow(item: ChainItem): Int = if ((slowUntil[item.key] ?: 0L) > nowMs) 1 else 0
         return items.map { it to deviceScore(it, ewmaMs[it.key], slowUntil[it.key] ?: 0L, nowMs) }
             .sortedWith(
-                compareBy<Pair<ChainItem, Int>> { visionTier(it.first) }
+                compareBy<Pair<ChainItem, Int>> { weak(it.first) }
+                    .thenBy { visionTier(it.first) }
+                    .thenBy { deviceControlTier(it.first) }
                     .thenBy { recentSlow(it.first) }
                     .thenByDescending { it.second }
                     .thenBy { ewmaMs[it.first.key] ?: Long.MAX_VALUE }
             ).map { it.first }
     }
 
-    /** 화면 조작용 실측 보정 속도 점수: 정적 speedScore + 실측 지연 보정 - 최근 느렸던 모델 감점 */
+    /** 화면 조작용 실측 보정 속도 점수: 정적 speedScore + 실측 지연 보정 - 최근 느렸던 모델 감점 - 소형 모델 감점 */
     fun deviceScore(item: ChainItem, ewma: Long? = null, slowUntil: Long = 0L, nowMs: Long = System.currentTimeMillis()): Int {
         var s = speedScore(item.providerId, item.modelId)
         if (ewma != null && ewma > 0L) {
@@ -327,6 +367,8 @@ object FastIntentRouter {
             }
         }
         if (slowUntil > nowMs) s -= 100
+        // 1.0.85 — allam-2-7b 같은 소형·저능 모델은 화면 조작에서 사실상 제외한다
+        if (isWeakSmallDeviceModel(item.providerId, item.modelId)) s -= 200
         return s
     }
 

@@ -211,12 +211,16 @@ class NexusApp : Application() {
             override fun onActivityStarted(activity: Activity) {
                 startedActivities.incrementAndGet()
                 isAppInForeground = startedActivities.get() > 0
+                // 1.0.85 — NOX 앱이 앞으로 나오면 앱 모양 플로팅 버튼을 숨긴다 (타자 치는 손가락에 잘못 눌리지 않게)
+                runCatching { com.nexus.agent.voice.AlwaysOnVoiceService.refreshFloatingOverlay() }
             }
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
             override fun onActivityStopped(activity: Activity) {
                 val left = startedActivities.updateAndGet { (it - 1).coerceAtLeast(0) }
                 isAppInForeground = left > 0
+                // 1.0.85 — 앱이 뒤로 가면 앱 모양 플로팅 버튼을 다시 띄운다
+                runCatching { com.nexus.agent.voice.AlwaysOnVoiceService.refreshFloatingOverlay() }
                 // 1.0.77 — 앱이 완전히 백그라운드로 가면 대기 중인 설정·API 키 업로드를 지금 바로 올린다
                 if (left == 0) runCatching { if (::sync.isInitialized) sync.onBackground() }
             }

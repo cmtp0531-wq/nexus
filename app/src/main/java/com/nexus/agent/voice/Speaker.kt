@@ -314,6 +314,31 @@ object VoiceTuning {
         return window.trimEnd()
     }
 
+    /**
+     * 1.0.85 — "작업 과정은 말로 하지마 … 최종 완료(또는 실패) 시점에만 짧은 1~2문장으로 보고하라":
+     * 기기 조작·자동화 작업의 최종 음성 보고를 첫 1~2문장·최대 [maxChars] 안으로 짧게 자른다.
+     */
+    const val SHORT_REPORT_MAX_CHARS = 140
+    fun shortReport(text: String, maxSentences: Int = 2, maxChars: Int = SHORT_REPORT_MAX_CHARS): String {
+        val t = text.trim().replace(Regex("\\s+"), " ")
+        if (t.isEmpty()) return ""
+        val out = StringBuilder()
+        var sentences = 0
+        var i = 0
+        while (i < t.length && sentences < maxSentences && out.length < maxChars) {
+            val ch = t[i]
+            out.append(ch)
+            if (ch in SENTENCE_TERMINATORS) {
+                // 문장 끝 부호 다음이 끝이거나 공백·줄바꿈이면 문장 완료로 본다
+                val next = t.getOrNull(i + 1)
+                if (next == null || next == ' ' || next == '\n') sentences++
+            }
+            i++
+        }
+        val s = out.toString().trim()
+        return if (s.length > maxChars) trimForSpeech(s, maxChars) else trimForSpeech(s, maxChars)
+    }
+
     /** 설정 모델이 비어 있거나 구형 `eleven_multilingual_v2` 면 저지연 flash 모델로 */
     fun effectiveModel(configured: String): String {
         val m = configured.trim()

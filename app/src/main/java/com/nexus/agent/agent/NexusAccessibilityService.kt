@@ -46,8 +46,8 @@ class NexusAccessibilityService : AccessibilityService() {
         /** 1.0.54 — 연속 캡처 최소 간격 (400ms → 180ms) */
         const val MIN_SHOT_GAP_MS = 180L
 
-        /** 1.0.62 — Freefall 스타일 빠른 탭: 일반 탭 제스처 길이 50ms */
-        const val TAP_DURATION_MS = 50L
+        /** 1.0.62 — Freefall 스타일 빠른 탭. 1.0.85 — 50ms → 75ms: 삼성 One UI·커스텀 뷰에서 너무 짧은 터치가 씹히지 않게 */
+        const val TAP_DURATION_MS = 75L
 
         /** 1.0.62 — 길게 누르기 제스처 길이 (롱프레스 타임아웃보다 길게) */
         const val LONG_PRESS_DURATION_MS = 800L
@@ -63,6 +63,9 @@ class NexusAccessibilityService : AccessibilityService() {
         const val TAP_SETTLE_MIN_MS = 200L
         const val TAP_SETTLE_QUIET_MS = 90L
         const val TAP_SETTLE_MAX_MS = 900L
+
+        /** 1.0.85 — 이 길이 이상이거나 줄바꿈이 있는 글은 클립보드 붙여넣기(ACTION_PASTE)를 우선한다 */
+        const val PASTE_MIN_CHARS = 40
     }
 
     @Volatile
@@ -250,8 +253,10 @@ class NexusAccessibilityService : AccessibilityService() {
      *   2) ACTION_SET_TEXT 를 시도하되, false 를 반환하거나 true 여도 실제 글자에 반영되지 않으면
      *   3) 클립보드에 넣고 ACTION_PASTE 로 붙여넣는 폴백을 자동으로 실행한다.
      * [submit] 이 true 면 ACTION_IME_ENTER 로 제출하고, 실패하면 화면의 검색·전송 버튼을 누른다.
+     * 1.0.85 — 긴 글·문서(40자 이상 또는 줄바꿈 포함)나 [pasteFirst]=true(붙여넣기 도구)는 한 글자씩 넣지 않고
+     *   **클립보드에 넣고 ACTION_PASTE 로 한 번에 붙여넣기**를 먼저 시도한다 (구글 독스·노션·메모·메일 대응).
      */
-    suspend fun smartType(el: UiElement?, text: String, append: Boolean, submit: Boolean, vaultSecret: Boolean = false): Pair<Boolean, String> {
+    suspend fun smartType(el: UiElement?, text: String, append: Boolean, submit: Boolean, vaultSecret: Boolean = false, pasteFirst: Boolean = false): Pair<Boolean, String> {
         var target: AccessibilityNodeInfo = el?.node
             ?: runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
             ?: return false to "글을 넣을 입력창을 찾지 못함. 먼저 입력창을 눌러라."
@@ -283,10 +288,12 @@ class NexusAccessibilityService : AccessibilityService() {
         }
 
         // 2) ACTION_SET_TEXT 시도 + 실제 반영 검증
+        // 1.0.85 — 긴 글·문서 입력은 처음부터 클립보드 + ACTION_PASTE 로 한 번에 붙여넣는다
+        val preferPaste = pasteFirst || text.length >= PASTE_MIN_CHARS || text.contains('\n')
         val before = freshText(target)
         val full = if (append) before + text else text
-        val setRet = setNodeText(target, full)
-        var ok = setRet && textReflected(target, text, append)
+        val setRet = if (preferPaste) false else setNodeText(target, full)
+        var ok = !preferPaste && setRet && textReflected(target, text, append)
         var how = "입력함"
 
         // 3) 실패(또는 반영 안 됨) → 클립보드 붙여넣기 폴백
@@ -321,6 +328,15 @@ class NexusAccessibilityService : AccessibilityService() {
                     how = "붙여넣기로 입력함"
                 }
                 restoreClipboard(cm!!, old)
+            }
+        }
+
+        // 3b) 1.0.85 — 붙여넣기도 실패했으면 마지막으로 ACTION_SET_TEXT 를 시도한다
+        if (!ok && preferPaste) {
+            val retry = setNodeText(target, full)
+            if (retry && textReflected(target, text, append)) {
+                ok = true
+                how = "입력함"
             }
         }
 
@@ -365,7 +381,20 @@ class NexusAccessibilityService : AccessibilityService() {
 
     // ─────────── 제스처 ───────────
 
-    private suspend fun dispatch(g: GestureDescription): Boolean = overlay.hiddenWhile {
+    /**
+     * 1.0.85 — 제스처·화면 캡처 동안 NOX 오버레이(Overlay + 상단 배지/앱 모양 플로팅 버튼)를 모두 잠시 숨긴다.
+     *  FloatingVoiceOverlay 창이 상단(뒤로가기·내보내기·1080p)이나 가장자리 버튼 터치를 가로채 dispatchGesture 가 씹히는 문제를 막는다.
+     */
+    private suspend fun <T> withOverlaysHidden(block: suspend () -> T): T {
+        com.nexus.agent.voice.FloatingVoiceOverlay.setGestureHidden(true)
+        try {
+            return overlay.hiddenWhile { block() }
+        } finally {
+            com.nexus.agent.voice.FloatingVoiceOverlay.setGestureHidden(false)
+        }
+    }
+
+    private suspend fun dispatch(g: GestureDescription): Boolean = withOverlaysHidden {
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 val ok = dispatchGesture(g, object : GestureResultCallback() {
@@ -382,9 +411,76 @@ class NexusAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 1.0.85 — 손가락 터치: 좌표를 화면 안(1..screenW-1, 1..screenH-1)으로 안전하게 클램프한 뒤 탭 제스처를 보낸다.
+     * 화면 밖 좌표나 가장자리(0, width) 좌표로 제스처가 취소되는 것을 막는다.
+     */
     suspend fun tap(x: Float, y: Float, durationMs: Long = TAP_DURATION_MS): Boolean {
-        val p = Path().apply { moveTo(x, y) }
+        val (w, h) = screenSize()
+        val cx = x.coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
+        val cy = y.coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
+        val p = Path().apply { moveTo(cx, cy) }
         return dispatch(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, durationMs)).build())
+    }
+
+    /**
+     * 1.0.85 — 시선 마우스(눈 2번 깜박임) 클릭: 좌표를 클램프해 dispatchGesture 로 탭하고 완료되면 [onDone] 을 부른다.
+     * 호출 스레드와 무관하게 메인 스레드에서 실행한다.
+     */
+    fun performGazeClick(x: Float, y: Float, onDone: (Boolean) -> Unit = {}) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val (w, h) = screenSize()
+            val cx = x.coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
+            val cy = y.coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
+            val p = Path().apply { moveTo(cx, cy) }
+            val g = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(p, 0, TAP_DURATION_MS)).build()
+            var done = false
+            fun finish(ok: Boolean) {
+                if (done) return
+                done = true
+                onDone(ok)
+            }
+            runCatching {
+                dispatchGesture(g, object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
+                    override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
+                }, null)
+            }.onFailure { finish(false) }
+        }
+    }
+
+    /**
+     * 1.0.85 — 시선 마우스 자석 스냅용: 현재 접근성 트리에서 클릭 가능한 노드(isClickable)의 화면 bounds 를 모은다.
+     * (작은 아이콘은 시선을 가져가면 반경 GazeSnap.DEFAULT_RADIUS_DP 안에서 중심으로 당겨진다)
+     */
+    fun clickableRects(): List<Rect> {
+        val out = mutableListOf<Rect>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 30 || out.size >= 80) return
+            if (!runCatching { n.isVisibleToUser }.getOrDefault(false)) return
+            if (n.isClickable || n.isLongClickable) {
+                val r = Rect(); n.getBoundsInScreen(r)
+                if (r.width() > 1 && r.height() > 1) out += r
+            }
+            val cnt = runCatching { n.childCount }.getOrDefault(0)
+            for (i in 0 until cnt) {
+                val c = runCatching { n.getChild(i) }.getOrNull() ?: continue
+                walk(c, depth + 1)
+                if (out.size >= 80) return
+            }
+        }
+        runCatching {
+            val roots = mutableListOf<AccessibilityNodeInfo>()
+            rootInActiveWindow?.let { roots += it }
+            runCatching { windows }.getOrNull()?.forEach { w ->
+                if (w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    runCatching { w.root }.getOrNull()?.let { it2 -> if (roots.none { r -> r === it2 }) roots += it2 }
+                }
+            }
+            roots.forEach { walk(it, 0) }
+        }
+        return out
     }
 
     suspend fun longPress(x: Float, y: Float): Boolean = tap(x, y, LONG_PRESS_DURATION_MS)
@@ -508,7 +604,7 @@ class NexusAccessibilityService : AccessibilityService() {
         hideTapIndicatorForCapture()
         val gap = SystemClock.uptimeMillis() - lastShotAt
         if (gap < MIN_SHOT_GAP_MS) delay(MIN_SHOT_GAP_MS - gap)
-        val bmp: Bitmap? = overlay.hiddenWhile {
+        val bmp: Bitmap? = withOverlaysHidden {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     try {
@@ -579,7 +675,7 @@ class NexusAccessibilityService : AccessibilityService() {
         hideTapIndicatorForCapture()
         val gap = SystemClock.uptimeMillis() - lastShotAt
         if (gap < MIN_SHOT_GAP_MS) delay(MIN_SHOT_GAP_MS - gap)
-        val bmp: Bitmap? = overlay.hiddenWhile {
+        val bmp: Bitmap? = withOverlaysHidden {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     try {

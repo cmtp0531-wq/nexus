@@ -56,6 +56,8 @@ object InlineCommandParser {
         data class Torch(val on: Boolean) : Command
         /** 미디어: `play|pause|next|prev` */
         data class Media(val action: String) : Command
+        /** 1.0.85 — 시선 마우스: `gaze on|off` · `시선마우스 켜|꺼` · `시선 마우스 켜|꺼` */
+        data class GazeCursor(val on: Boolean) : Command
     }
 
     /** 태그 하나의 원문 위치와 파싱 결과 */
@@ -121,6 +123,7 @@ object InlineCommandParser {
             "torch", "flash", "손전등" -> parseTorch(rest.lowercase())
             "search", "검색" -> parseSearch(rest, hasSiteToken = true)
             "play", "pause", "next", "prev", "previous", "재생", "일시정지", "다음곡", "이전곡" -> parseMedia(head, rest.lowercase())
+            "gaze", "gaze_cursor", "gazecursor", "시선마우스", "시선" -> parseGaze(rest.lowercase())
             "open_settings" -> Command.OpenSettings
             "화면열어", "화면열기" -> Command.Unlock
             else -> {
@@ -130,6 +133,8 @@ object InlineCommandParser {
                     lower.startsWith("잠금해제") || lower.startsWith("잠금 해제") || lower.startsWith("unlock") -> Command.Unlock
                     lower.startsWith("화면 열어") || lower.startsWith("화면열어") -> Command.Unlock
                     lower.startsWith("설정 열") || lower == "설정 설정" -> Command.OpenSettings
+                    // 1.0.85 — 시선마우스켜 · 시선마우스꺼 처럼 붙여 쓴 인라인 명령
+                    lower.startsWith("시선마우스") || lower.startsWith("시선 마우스") || lower.startsWith("gaze") -> parseGaze(lower)
                     lower.startsWith("검색 ") -> parseSearch(rest.takeIf { false } ?: body.substring(2).trim(), hasSiteToken = false)
                     else -> null
                 }
@@ -198,6 +203,13 @@ object InlineCommandParser {
     private fun parseTorch(rest: String): Command? = when {
         rest.startsWith("on") || rest.contains("켜") -> Command.Torch(true)
         rest.startsWith("off") || rest.contains("꺼") -> Command.Torch(false)
+        else -> null
+    }
+
+    /** 1.0.85 — 시선 마우스 인라인 명령: "gaze on/off" · "시선마우스 켜/꺼" · "시선 마우스 켜줘" */
+    private fun parseGaze(rest: String): Command? = when {
+        rest.contains("off") || rest.contains("꺼") || rest.contains("끄") || rest.contains("정지") || rest.contains("중지") -> Command.GazeCursor(false)
+        rest.contains("on") || rest.contains("켜") || rest.contains("시작") || rest.contains("실행") -> Command.GazeCursor(true)
         else -> null
     }
 
