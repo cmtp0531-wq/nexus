@@ -505,6 +505,25 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("floating_call_button", v).apply(); bump() }
 
     /**
+     * 1.0.84 — 앱 모양 플로팅 버튼 (기본 켜짐).
+     * 평소에도 화면 가장자리에 앱 아이콘 모양(NOX 얼굴 둥근 사각형 배지) 버튼이 떠 있어서, 언제든 한 번 누르면 바로 녹스를 부른다.
+     * 끌어서 위치를 옮길 수 있고 위치를 기억한다. 켜 두면 상시 마이크를 꺼도 서비스가 유지된다.
+     */
+    var floatingButtonEnabled: Boolean
+        get() = p.getBoolean("floating_button_enabled", FLOATING_BUTTON_ENABLED_DEFAULT)
+        set(v) { p.edit().putBoolean("floating_button_enabled", v).apply(); bump() }
+
+    /** 1.0.84 — 앱 모양 플로팅 버튼의 마지막 x 좌표 (px · -1 이면 기본 위치 = 화면 오른쪽 가장자리) */
+    var floatingButtonX: Int
+        get() = p.getInt("floating_button_x", -1)
+        set(v) { p.edit().putInt("floating_button_x", v).apply(); bump() }
+
+    /** 1.0.84 — 앱 모양 플로팅 버튼의 마지막 y 좌표 (px · -1 이면 기본 위치) */
+    var floatingButtonY: Int
+        get() = p.getInt("floating_button_y", -1)
+        set(v) { p.edit().putInt("floating_button_y", v).apply(); bump() }
+
+    /**
      * 1.0.56 — 호출어로 깨우기 (기본 켜짐).
      * 켜 두면 화자 확인을 통과한 소리가 호출어("헤이 녹스" · "녹스야" · "녹스")를 부를 때만 앱을 깨운다.
      * 끄면 예전처럼 내 목소리로 큰 소리가 나면 바로 깨운다.
@@ -661,6 +680,7 @@ class Settings(context: Context) {
             wakeDbThreshold = wakeDbThreshold,
             autoWakeDb = autoWakeDb,
             floatingCallButton = floatingCallButton,
+            floatingButtonEnabled = floatingButtonEnabled,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
             voiceContextCorrection = voiceContextCorrection,
@@ -731,6 +751,7 @@ class Settings(context: Context) {
         e.putInt("wake_db_threshold", clampWakeDb(c.wakeDbThreshold))
         e.putBoolean("auto_wake_db", c.autoWakeDb)
         e.putBoolean("floating_call_button", c.floatingCallButton)
+        e.putBoolean("floating_button_enabled", c.floatingButtonEnabled)
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
         e.putBoolean("voice_context_correction", c.voiceContextCorrection)
@@ -857,6 +878,8 @@ class Settings(context: Context) {
         const val ALWAYS_ON_VOICE_DEFAULT = true
         /** 1.0.71 — 상시 플로팅 호출 버튼 기본 꺼짐 */
         const val FLOATING_CALL_BUTTON_DEFAULT = false
+        /** 1.0.84 — 앱 모양 플로팅 버튼 기본 켜짐 (언제든 탭해서 녹스 호출) */
+        const val FLOATING_BUTTON_ENABLED_DEFAULT = true
 
         /** 1.0.56 — 호출어 기본값·사용 여부 (기본 켜짐 · 호출어 "녹스") */
         const val WAKE_WORD_DEFAULT = "녹스"

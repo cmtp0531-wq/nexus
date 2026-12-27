@@ -425,7 +425,7 @@ class Version180Test {
         val engine = mainSrc("agent/AgentEngine.kt")
         assertTrue(engine.contains("private fun think(line: String)"))
         assertTrue(engine.contains("thinkingLog = next.takeLast(THINKING_LOG_MAX_CHARS)"))
-        assertTrue(engine.contains("withThinking(ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed))"))
+        assertTrue(engine.contains("withThinking(ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != \"done\")))"))
         assertTrue(engine.contains("IntentRouter.thoughtFor(route, goal)"))
         assertTrue(mainSrc("data/HistoryStore.kt").contains("thinkingLog"))
         val home = mainSrc("ui/HomeScreen.kt")
@@ -539,9 +539,9 @@ class Version180Test {
     @Test
     fun version80AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
-        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
+        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.80"))
         assertTrue(readme.indexOf("## NOX 1.0.80") < readme.indexOf("## NOX 1.0.79"))

@@ -445,6 +445,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     // 1.0.71 — 자동 dB 감도 · 상시 플로팅 호출 버튼(마이크 OFF)
     var autoWakeDbDraft by remember { mutableStateOf(s.autoWakeDb) }
     var floatingCallButtonDraft by remember { mutableStateOf(s.floatingCallButton) }
+    // 1.0.84 — 앱 모양 플로팅 버튼 (평소에도 화면 가장자리에 떠 있고 탭하면 바로 호출 · 기본 켜짐)
+    var floatingButtonDraft by remember { mutableStateOf(s.floatingButtonEnabled) }
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
     var wakeWordDraft by remember { mutableStateOf(s.wakeWord) }
@@ -947,6 +949,12 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 "평소엔 마이크를 전혀 열지 않고(초록 점 없음) 화면 구석에 작은 NOX 버튼만 띄워 둬요. 버튼을 한 번 누르면 '왜?' 하고 바로 연속 음성통화가 시작돼요",
                 floatingCallButtonDraft,
             ) { floatingCallButtonDraft = it }
+            // 1.0.84 — 앱 모양 플로팅 버튼: 평소에도 가장자리에 앱 아이콘 모양(NOX 얼굴) 버튼이 떠 있고 누르면 바로 녹스를 부른다
+            ToggleRow(
+                "앱 모양 플로팅 버튼",
+                "평소에도 화면 가장자리에 NOX 앱 아이콘 모양(둥근 사각형 얼굴) 버튼이 떠 있어요. 끌어서 위치를 옮기고(가장자리에 붙어 기억), 한 번 누르면 바로 녹스를 불러요",
+                floatingButtonDraft,
+            ) { floatingButtonDraft = it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     val micGranted = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -958,6 +966,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                     s.wakeDbThreshold = wakeDbDraft.toInt()
                     s.autoWakeDb = autoWakeDbDraft
                     s.floatingCallButton = floatingCallButtonDraft
+                    s.floatingButtonEnabled = floatingButtonDraft
                     s.alwaysOnVoice = alwaysOnDraft
                     s.wakeWordEnabled = wakeWordEnabledDraft
                     s.wakeWord = wakeWordDraft
@@ -973,6 +982,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 "지금 설정: " + (if (s.alwaysOnVoice) "상시 마이크 켜짐" else "상시 마이크 꺼짐") +
                     " · " + (if (s.autoWakeDb) "자동 dB 감도" else "고정 ${s.wakeDbThreshold}dB 이상") +
                     (if (s.alwaysOnVoice && s.wakeWordEnabled) " · 호출어 '${s.wakeWord}'로 깨우기" else if (s.alwaysOnVoice) " · 바로 깨우기" else "") +
+                    (if (s.floatingButtonEnabled) " · 앱 모양 플로팅 버튼 켜짐" else " · 앱 모양 플로팅 버튼 꺼짐") +
                     (if (s.floatingCallButton) " · 플로팅 호출 버튼 켜짐" else ""),
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )

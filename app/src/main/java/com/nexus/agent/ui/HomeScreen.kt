@@ -1574,7 +1574,7 @@ fun Bubble(
                 ) {
                     // 1.0.80 — 클로드식 '생각 과정' 카드: 완료 후에도 접힌 1줄로 남고 누르면 전체 사고 로그가 펼쳐진다
                     if (item.thinkingLog.isNotBlank()) {
-                        ChatThinkingCard(item.thinkingLog, running = false, modifier = Modifier.padding(bottom = 6.dp))
+                        ChatThinkingCard(item.thinkingLog, running = false, failed = item.thinkingFailed, modifier = Modifier.padding(bottom = 6.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 타자 모션 동안 NOX 로고가 계속 굴러가고, 완료되면 부드럽게 제자리로 멈춘다
@@ -1881,7 +1881,7 @@ private fun Spinner(color: Color, size: Dp) {
  *  - 기본은 1줄 요약(마지막 사고 한 줄) + 회전 인디케이터, 탭하면 전체 사고·판단·도구 실행 로그가 펼쳐진다.
  */
 @Composable
-private fun ChatThinkingCard(log: String, running: Boolean, modifier: Modifier = Modifier) {
+private fun ChatThinkingCard(log: String, running: Boolean, failed: Boolean = false, modifier: Modifier = Modifier) {
     var expanded by remember(log.hashCode()) { mutableStateOf(false) }
     val lines = remember(log) { log.lines().map { it.trim() }.filter { it.isNotEmpty() } }
     val shape = RoundedCornerShape(14.dp)
@@ -1896,7 +1896,7 @@ private fun ChatThinkingCard(log: String, running: Boolean, modifier: Modifier =
             if (running) Spinner(NexusColors.Mist, 13.dp) else GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 13.dp)
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text("생각 과정" + if (running) " · 사고 중" else " · 완료", color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1)
+                Text("생각 과정" + when { running -> " · 사고 중"; failed -> " · 실패"; else -> " · 완료" }, color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1)
                 Text(
                     lines.lastOrNull().orEmpty().take(80), color = NexusColors.Text.copy(alpha = 0.86f),
                     fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,

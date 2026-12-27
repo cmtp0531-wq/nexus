@@ -72,7 +72,8 @@ class Version165Test {
     @Test fun wakeWordServiceListensImmediatelyWithoutFullCapture() {
         val svc = voiceSrc("AlwaysOnVoiceService.kt")
         val wakeIdx = svc.indexOf("if (settings.wakeWordEnabled)")
-        val listenIdx = svc.indexOf("listenForWakeWord(settings.wakeWord)", wakeIdx)
+        // 1.0.84 — 미디어 재생 중 분기(templateOk 후보일 때만 인식기 확인) 뒤의 정상 호출어 경로 인식 지점
+        val listenIdx = svc.indexOf("listenForWakeWord(settings.wakeWord)", svc.indexOf("val confirm = ShortArray(shortLen)", wakeIdx))
         assertTrue("호출어 분기 존재", wakeIdx > 0)
         assertTrue("0.3초 확인 샘플 길이를 먼저 만든다", svc.contains("val shortLen = WakeGate.shortConfirmSamples()"))
         assertTrue("호출어 분기에서 0.3초 확인 샘플을 쓴다", svc.contains("val confirm = ShortArray(shortLen)"))
@@ -508,8 +509,8 @@ class Version165Test {
 
     @Test fun versionBumpedTo165() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.65"))
         assertTrue(readme.contains("## NOX 1.0.64"))

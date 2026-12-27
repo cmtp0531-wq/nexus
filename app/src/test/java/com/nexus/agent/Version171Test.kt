@@ -115,33 +115,35 @@ class Version171Test {
         assertTrue("인식기 성공 분기가 있어야 한다", recIdx >= 0)
         assertTrue("인식기 성공 분기 안에서만 wakeApp(check.query)", queryIdx > recIdx)
 
-        // 1.0.81 — “헤이 녹스”만 부르고 멈춰 인식기가 놓쳐도(NO_MATCH), 화자+템플릿(templateOk)으로 확정되면 깨운다
-        // 1.0.83 — 단, 템플릿 0.86+ · 유효 프레임 6+ (noMatchFallbackOk)인 정말 확실한 경우에만 폴백 구제
-        val fbIdx = svc.indexOf("else if (templateOk && noMatchFallbackOk) {", wakeBranchAt)
+        // 1.0.84 — “음성인식기가 '헤이 녹스를' 못 들었으면 절대 깨우지 않는다”:
+        //          NO_MATCH·다른 문장·타임아웃(check == null)으로는 온디바이스 templateOk 만으로 깨우지 않고,
+        //          인식기 사용 불가 오류(check?.unavailable == true)일 때만 엄격 기준(strictFallbackOk)으로 예외 허용
+        val fbIdx = svc.indexOf("else if (check?.unavailable == true && strictFallbackOk) {", recIdx)
         val fbWake = svc.indexOf("wakeApp(\"\")", fbIdx)
-        assertTrue("폴백 분기는 엄격 기준 통과 + 인식기 실패일 때만", fbIdx > recIdx)
+        assertTrue("폴백 분기는 인식기 사용 불가 오류 + 엄격 기준 통과일 때만", fbIdx > recIdx)
         assertTrue("폴백에서만 wakeApp(\"\")", fbWake > fbIdx)
         assertTrue(svc.contains("WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)"))
-        assertTrue(svc.contains("WakeGate.noMatchFallbackAllowed(template, sample.frames)"))
+        assertTrue(svc.contains("WakeGate.recognizerFallbackAllowed(true, speaker, template, sample.frames)"))
+        assertFalse("NO_MATCH 폴백(noMatchFallbackOk)은 1.0.84에서 제거됐다", svc.contains("noMatchFallbackOk"))
 
         // 예전처럼 템플릿 루프 안에서 바로 깨우지 않는다 (fastWoke / break 즉시 wakeApp 제거)
         assertFalse("템플릿 루프에서 즉시 깨우면 안 된다", svc.contains("if (fastWoke) {"))
-        // 1.0.79 — 템플릿 분석 루프(미디어 재생 중 직접 깨우는 분기 앞까지)에는 wakeApp 호출이 없어야 한다
+        // 1.0.79 — 템플릿 분석 루프(미디어 재생 중 분기 앞까지)에는 wakeApp 호출이 없어야 한다
         val templateAt = svc.indexOf("if (profile != null && profile.wakeTemplates.isNotEmpty())", wakeBranchAt)
-        val mediaDirectAt = svc.indexOf("// 1.0.79 — 미디어(영상·음악) 재생 중에는 SpeechRecognizer", templateAt)
+        val mediaDirectAt = svc.indexOf("// 1.0.84 — 미디어(영상·음악) 재생 중에도 온디바이스 템플릿만으로는 절대 깨우지 않는다:", templateAt)
         assertTrue(templateAt > 0 && mediaDirectAt > templateAt)
         val analysisBlock = svc.substring(templateAt, mediaDirectAt)
         assertFalse("템플릿 분석 블록 안에 wakeApp 호출이 없어야 한다", analysisBlock.contains("wakeApp("))
         assertTrue("템플릿은 후보(templateOk)로만 기록", svc.contains("templateOk = true"))
 
-        // 1.0.78 — 화면 꺼짐(!isInteractive)에서는 인식기가 실패·무응답이어도 온디바이스 템플릿 매칭으로 바로 깨운다
+        // 1.0.78 — 화면 꺼짐(!isInteractive)에서도 인식기 사용 불가 오류일 때만 엄격 기준으로 깨운다
         assertTrue(svc.contains("val screenOff = runCatching { getSystemService(PowerManager::class.java)?.isInteractive != true }.getOrDefault(false)"))
-        assertTrue(svc.contains("else if (templateOk && noMatchFallbackOk) {"))
-        assertTrue(svc.contains("호출어 인식이 놓침(NO_MATCH) · 온디바이스 템플릿 일치"))
+        assertTrue(svc.contains("else if (check?.unavailable == true && strictFallbackOk) {"))
+        assertTrue(svc.contains("호출어 인식기 사용 불가 오류"))
 
-        // 인식기 실패는 별도 표시(unavailable) — 무음·못 알아들음(NO_MATCH/SPEECH_TIMEOUT)은 폴백 대상이 아니다
+        // 인식기 실패는 별도 표시(unavailable+errorCode) — 무음·못 알아들음(NO_MATCH/SPEECH_TIMEOUT)은 폴백 대상이 아니다
         assertTrue(svc.contains("var unavailable = false"))
-        assertTrue(svc.contains("if (!silence) unavailable = true"))
+        assertTrue(svc.contains("if (!silence) { unavailable = true; lastError = error }"))
         assertTrue(svc.contains("unavailable = true\n                    finish(null)"))
 
         // 호출어 OFF 경로 + 내 목소리 프로필 없음: dB 초과만으로 깨우지 않고 호출어 텍스트 확인을 거친다
@@ -450,9 +452,9 @@ class Version171Test {
     @Test
     fun version71AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
-        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
+        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.71"))
         assertTrue(readme.contains("Version171Test.kt"))

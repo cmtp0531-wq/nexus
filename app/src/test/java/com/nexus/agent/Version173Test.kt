@@ -197,7 +197,7 @@ class Version173Test {
         // 1.0.72 자기회복 루프·상시 마이크 유지는 그대로
         assertTrue(svc.contains("private fun startWakeLoop()"))
         assertTrue(svc.contains("const val WAKE_LOOP_RESTART_DELAY_MS = 600L"))
-        assertTrue(svc.contains("if (app.settings.alwaysOnVoice || app.settings.floatingCallButton) startWakeLoop()"))
+        assertTrue(svc.contains("if (app.settings.alwaysOnVoice || app.settings.floatingCallButton || app.settings.floatingButtonEnabled) startWakeLoop()"))
     }
 
     @Test
@@ -464,7 +464,7 @@ class Version173Test {
         assertTrue(ContinuousVoiceFlow.shouldKeepService(alwaysOnVoice = true, floatingCallButton = true))
         // 서비스는 상시 마이크면 통화 종료·루프 예외 뒤에도 계속 감시한다
         val svc = src("${voice}AlwaysOnVoiceService.kt")
-        assertTrue(svc.contains("if (app.settings.alwaysOnVoice || app.settings.floatingCallButton) startWakeLoop()"))
+        assertTrue(svc.contains("if (app.settings.alwaysOnVoice || app.settings.floatingCallButton || app.settings.floatingButtonEnabled) startWakeLoop()"))
         assertTrue(svc.contains("if (settings.alwaysOnVoice) acquirePartialWakeLock()"))
         assertTrue(svc.contains("if (app.settings.alwaysOnVoice) wakeApp(check.query)"))
     }
@@ -474,9 +474,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
-        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
+        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

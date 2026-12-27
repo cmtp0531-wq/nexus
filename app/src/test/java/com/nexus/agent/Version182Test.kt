@@ -351,7 +351,7 @@ class Version182Test {
 
         // 워치독: 루프가 꺼졌거나 멈췄으면 녹음기를 정리하고 다시 켠다
         val watchFn = svc.substring(svc.indexOf("private val watchdog = object : Runnable"), svc.indexOf("private fun restartWatchdog()"))
-        assertTrue(watchFn.contains("if (!ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton)) return"))
+        assertTrue(watchFn.contains("if (!ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton) && !s.floatingButtonEnabled) return"))
         assertTrue(watchFn.contains("AlwaysOnKeep.shouldRestartLoop(loopActive, sinceTick)"))
         assertTrue(watchFn.contains("releaseRecorder()"))
         assertTrue(watchFn.contains("startWakeLoop()"))
@@ -412,9 +412,9 @@ class Version182Test {
     @Test
     fun versionBumpedTo182() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
-        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
+        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.82"))
         assertTrue(readme.indexOf("## NOX 1.0.82") < readme.indexOf("## NOX 1.0.81"))

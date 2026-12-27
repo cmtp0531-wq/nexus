@@ -141,8 +141,8 @@ class Version153Test {
         assertTrue(e.contains("replyStreamed = writeStream.streamed"))
         assertTrue(e.contains("replyStreamed = webStream.streamed"))
         assertTrue(e.contains("streamed = replyStreamed"))
-        assertTrue(e.contains("sources = sources, streamed = streamed)"))
-        assertTrue(e.contains("sources = if (last) sources else emptyList(), streamed = streamed)"))
+        assertTrue(e.contains("sources = sources, streamed = streamed, thinkingFailed = status != \"done\")"))
+        assertTrue(e.contains("sources = if (last) sources else emptyList(), streamed = streamed, thinkingFailed = status != \"done\")"))
 
         // Speaker: 발화 종료 시각(speechEndedAt)으로 "이미 다 읽고 끝났다"를 구분
         val sp = speakerSrc()
@@ -338,8 +338,8 @@ class Version153Test {
     @Test fun versionIs153() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
         assertTrue(File(root, "README.md").readText().contains("## NOX 1.0.53"))
     }
 }

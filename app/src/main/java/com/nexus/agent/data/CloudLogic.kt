@@ -85,6 +85,8 @@ data class SettingsSnapshot(
     val wakeDbThreshold: Int = Settings.WAKE_DB_DEFAULT,
     val autoWakeDb: Boolean = Settings.AUTO_WAKE_DB_DEFAULT,
     val floatingCallButton: Boolean = Settings.FLOATING_CALL_BUTTON_DEFAULT,
+    /** 1.0.84 — 앱 모양 플로팅 버튼 (계정 동기화) */
+    val floatingButtonEnabled: Boolean = Settings.FLOATING_BUTTON_ENABLED_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
     val wakeWord: String = Settings.WAKE_WORD_DEFAULT,
     /** 1.0.81 — 음성인식 맥락 자동 교정 토글 */
@@ -156,6 +158,7 @@ data class SettingsSnapshot(
             .put("wakeDbThreshold", wakeDbThreshold)
             .put("autoWakeDb", autoWakeDb)
             .put("floatingCallButton", floatingCallButton)
+            .put("floatingButtonEnabled", floatingButtonEnabled)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
             .put("voiceContextCorrection", voiceContextCorrection)
@@ -266,6 +269,7 @@ data class SettingsSnapshot(
                 wakeDbThreshold = Settings.clampWakeDb(o.optInt("wakeDbThreshold", Settings.WAKE_DB_DEFAULT)),
                 autoWakeDb = o.optBoolean("autoWakeDb", Settings.AUTO_WAKE_DB_DEFAULT),
                 floatingCallButton = o.optBoolean("floatingCallButton", Settings.FLOATING_CALL_BUTTON_DEFAULT),
+                floatingButtonEnabled = o.optBoolean("floatingButtonEnabled", Settings.FLOATING_BUTTON_ENABLED_DEFAULT),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),
                 voiceContextCorrection = o.optBoolean("voiceContextCorrection", Settings.VOICE_CONTEXT_CORRECTION_DEFAULT),

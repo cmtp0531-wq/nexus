@@ -159,7 +159,7 @@ class Version162Test {
         assertTrue(noted.contains("직전 동작 실행은 성공했으나 화면 트리가 그대로일 수 있음"))
         assertTrue(noted.contains("같은 버튼·같은 좌표를 다시 누르지 말고"))
         assertTrue(noted.contains("남은 계획"))
-        assertTrue(noted.contains("새 plan"))
+        assertTrue(noted.contains("다음 행동 1개만"))
 
         val e = engineSrc()
         assertTrue(e.contains("PlanFirst.replanNote(planDone + 1, planTotal, action, why, pendingPlan.drop(1), actionSucceeded = result.ok)"))
@@ -237,8 +237,8 @@ class Version162Test {
     @Test fun versionIs162() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.62"))
         assertTrue(readme.contains("Version162Test.kt"))

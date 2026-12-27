@@ -143,11 +143,13 @@ class Version154Test {
 
     @Test fun promptSupportsPlanArrayAndLabelTargets() {
         val sys = Prompt.SYSTEM
-        assertTrue(sys.contains("\"plan\":["))
-        assertTrue(sys.contains("plan 은 요청을 끝내기까지의 명령을"))
+        // 1.0.84 — 1스텝 실시간 루프: plan 배열 일괄 계획 금지 지시로 바뀜 (parsePlan 파서는 호환용으로 유지)
+        assertTrue(sys.contains("1스텝 실시간 루프"))
+        assertTrue(sys.contains("한 응답에는 행동 **하나만**"))
+        assertTrue(sys.contains("plan 배열로 여러 단계를 미리 계획하거나 actions 묶음으로 한꺼번에 밀어붙이지 마라"))
         assertTrue(sys.contains("click{\"text\""))
         assertTrue(sys.contains("key{\"key\":\"enter"))
-        assertTrue(sys.contains("plan 배열에 전부 미리 세워"))
+        assertFalse(sys.contains("plan 배열에 전부 미리 세워"))
         assertTrue(Prompt.UI_ACTION_NAMES.contains("key"))
 
         // 사용자 지시 예시 그대로(평평한 인자 + click_text 별칭 + key) 파싱
@@ -250,21 +252,27 @@ class Version154Test {
         val note = PlanFirst.replanNote(2, 4, clickSearch, "'검색' 요소를 찾지 못함", listOf(typeText))
         assertTrue(note.contains("계획 2/4 단계"))
         assertTrue(note.contains("남은 계획"))
-        assertTrue(note.contains("새 plan"))
+        assertTrue(note.contains("다음 행동 1개만"))
         assertTrue(PlanFirst.confirmNote(4).contains("4단계"))
         assertTrue(PlanFirst.confirmNote(4).contains("done"))
+        // 1.0.84 — 1스텝 실시간 루프: 여러 단계를 보내도 첫 1단계만 남긴다
+        assertTrue(PlanFirst.SINGLE_STEP_REALTIME_LOOP)
+        assertEquals(1, PlanFirst.singleStepOnly(listOf(clickSearch, typeText, clickId)).size)
+        assertEquals("click", PlanFirst.singleStepOnly(listOf(clickSearch, typeText, clickId)).first().name)
+        assertEquals(1, PlanFirst.singleStepOnly(listOf(clickSearch, clickLabel, clickId)).size)
+        assertTrue(PlanFirst.singleStepOnly(emptyList()).isEmpty())
     }
 
     // ─────────── ⑤ AgentEngine Plan-First 연결 + 라벨 실행기 ───────────
 
     @Test fun engineRunsPlanWithoutAiAndReplansOnlyOnError() {
         val e = engineSrc()
-        // 계획 큐 상태와 루프
+        // 계획 큐 상태와 루프 (1.0.84 — plan·actions 모두 첫 1단계만 실행한다)
         assertTrue(e.contains("val pendingPlan = ArrayDeque<AgentAction>()"))
         assertTrue(e.contains("val fromPlan = pendingPlan.isNotEmpty()"))
-        assertTrue(e.contains("val planItems = Prompt.parsePlan(replyText)"))
+        assertTrue(e.contains("val planItems = PlanFirst.singleStepOnly(Prompt.parsePlan(replyText))"))
         assertTrue(e.contains("pendingPlan.addAll(planItems)"))
-        assertTrue(e.contains("val actions = if (fromPlan) listOf(pendingPlan.first()) else Prompt.parseBatch(replyText)"))
+        assertTrue(e.contains("val actions = if (fromPlan) listOf(pendingPlan.first()) else PlanFirst.singleStepOnly(Prompt.parseBatch(replyText))"))
         // 계획 수립/수정 · 계획 n/N 실행 · 재계획 판정 로그
         assertTrue(e.contains("\"계획 수립\""))
         assertTrue(e.contains("\"계획 수정\""))
@@ -278,7 +286,7 @@ class Version154Test {
         assertTrue(e.contains("warnings += PlanFirst.confirmNote(planTotal)"))
         assertTrue(e.contains("PlanFirst.staleIdTarget("))
         assertTrue(e.contains("var planBaseSig: Int? = null"))
-        assertTrue(e.contains("\"예상과 달라 계획 수정 중\""))
+        assertTrue(e.contains("\"예상과 달라 다시 판단 중\""))
         // 계획 스텝에서는 AI 를 부르지 않고, 계획 성공 스텝을 캐시에도 저장한다
         assertTrue(e.contains("// AI 호출 0회 — 이미 세워 둔 계획의 다음 명령"))
         assertTrue(e.contains("if (!fromPlan && !cachedRun && cacheKey != null && executed > 0)"))
@@ -299,8 +307,8 @@ class Version154Test {
     @Test fun versionIs154() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.54"))
         assertTrue(readme.contains("Version154Test.kt"))

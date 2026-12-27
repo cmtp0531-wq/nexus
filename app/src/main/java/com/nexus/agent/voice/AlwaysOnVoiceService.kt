@@ -110,8 +110,8 @@ object WakeGate {
     /** 보정 오프셋 안전 범위 (dB): 이 범위를 벗어나지 않는다 */
     const val CALIBRATION_OFFSET_MIN = -6f
     const val CALIBRATION_OFFSET_MAX = 8f
-    /** 보정 후 최종 문턱 안전 범위 (dB) */
-    const val CALIBRATED_DB_MIN = 30
+    /** 보정 후 최종 문턱 안전 범위 (dB) — 1.0.84: 하한 30 → 36(= MIN_WAKE_DB). 자동 보정이 문턱을 36 밑으로 깎아 내리지 못한다 */
+    const val CALIBRATED_DB_MIN = 36
     const val CALIBRATED_DB_MAX = 58
     /** 호출어가 SpeechRecognizer 로 확인됐을 때 내리는 폭 (문턱 근처 −1.0 · 여유 있을 때 −0.5) */
     const val CALIBRATION_SUCCESS_STEP = -1.0f
@@ -151,10 +151,11 @@ object WakeGate {
         }
     }
 
-    /** 보정 오프셋을 최종 문턱에 반영 (안전 범위 30..58dB) */
-    fun applyCalibration(thresholdDb: Int, calibrationOffsetDb: Float): Int =
-        if (calibrationOffsetDb == 0f) thresholdDb
-        else (thresholdDb + calibrationOffsetDb.toDouble().let { kotlin.math.round(it).toInt() }).coerceIn(CALIBRATED_DB_MIN, CALIBRATED_DB_MAX)
+    /** 보정 오프셋을 최종 문턱에 반영 (1.0.84 — 안전 범위 36..58dB: 오프셋이 0 이어도 36 미만으로 내려가지 않는다) */
+    fun applyCalibration(thresholdDb: Int, calibrationOffsetDb: Float): Int {
+        val off = if (calibrationOffsetDb.isNaN()) 0f else calibrationOffsetDb
+        return (thresholdDb + off.toDouble().let { kotlin.math.round(it).toInt() }).coerceIn(CALIBRATED_DB_MIN, CALIBRATED_DB_MAX)
+    }
 
     /** 1.0.81 — 보정 오프셋까지 반영한 실제 문턱 dB (자동 감도 + 미디어 마진 + 자동 보정) */
     fun effectiveThresholdDb(
@@ -347,19 +348,38 @@ object WakeGate {
             speakerSimilarity != null && speakerSimilarity >= speakerThreshold &&
             templateSimilarity != null && templateSimilarity >= templateThreshold
 
-    // ─────────── 1.0.83 — 무음·잡음 오작동 차단 (문턱·템플릿 기준 보강) ───────────
-    /**
-     * 1.0.83 — SpeechRecognizer 확인이 NO_MATCH(아무 말도 못 들음)로 끝났을 때 온디바이스 템플릿으로 구제할 수 있는
-     * 엄격한 기준. 일반 templateOk(0.83)보다 높은 0.86 + 유효 프레임 6+ 를 모두 만족할 때만 깨운다.
-     */
-    const val NO_MATCH_FALLBACK_TEMPLATE = 0.86f
-    const val NO_MATCH_FALLBACK_MIN_FRAMES = 6
+    // ─────────── 1.0.84 — "음성인식 안 했는데도 깨는" 오작동 완전 차단 ───────────
+    /** 1.0.84 — 인식기가 인식 자체를 못 한 오류일 때만 허용하는 엄격한 온디바이스 폴백 기준 (템플릿 0.88+ · 화자 0.65+ · 유효 프레임 7+) */
+    const val FALLBACK_TEMPLATE_THRESHOLD = 0.88f
+    const val FALLBACK_SPEAKER_THRESHOLD = 0.65f
+    const val FALLBACK_MIN_FRAMES = 7
     /** 1.0.83 — 호출어 OFF 경로에서 깨우기 전에 요구하는 최소 유성음(피치 있는 발화) 프레임 수 */
     const val OFF_PATH_VOICED_MIN_FRAMES = 4
 
-    /** 1.0.83 — 인식기 NO_MATCH 뒤 템플릿 폴백 구제: 정말 확실한 경우(템플릿 0.86+ · 유효 프레임 6+)에만 허용 */
-    fun noMatchFallbackAllowed(templateSimilarity: Float?, validFrames: Int): Boolean =
-        templateSimilarity != null && templateSimilarity >= NO_MATCH_FALLBACK_TEMPLATE && validFrames >= NO_MATCH_FALLBACK_MIN_FRAMES
+    /**
+     * 1.0.84 — SpeechRecognizer 가 "인식 자체를 할 수 없는" 오류인가 (네트워크·오프라인·서버·바쁨·클라이언트·오디오).
+     *  - ERROR_NO_MATCH · ERROR_SPEECH_TIMEOUT 은 인식기가 실제로 동작한 것이므로 여기에 넣지 않는다 → 절대 폴백으로 깨우지 않는다.
+     */
+    fun isRecognizerUnavailableError(error: Int): Boolean = when (error) {
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER,
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_AUDIO -> true
+        else -> false
+    }
+
+    /**
+     * 1.0.84 — "음성인식기가 '헤이 녹스'를 못 들었으면 절대 깨우지 않는다".
+     *  - [recognizerUnavailable] 은 인식기가 네트워크/오프라인/서버/바쁨 등으로 인식 자체를 못 했을 때만 true 다.
+     *    NO_MATCH · 다른 문장 인식 · 타임아웃처럼 인식기가 실제로 동작한 경우에는 false 라 폴백으로 깨우지 않는다.
+     *  - 예외적으로 허용하는 경우에도 템플릿 0.88+ · 화자 0.65+ · 유효 프레임 7+ 를 모두 만족해야 한다.
+     */
+    fun recognizerFallbackAllowed(
+        recognizerUnavailable: Boolean,
+        speakerSimilarity: Float?,
+        templateSimilarity: Float?,
+        validFrames: Int,
+    ): Boolean = recognizerUnavailable && validFrames >= FALLBACK_MIN_FRAMES &&
+        speakerSimilarity != null && speakerSimilarity >= FALLBACK_SPEAKER_THRESHOLD &&
+        templateSimilarity != null && templateSimilarity >= FALLBACK_TEMPLATE_THRESHOLD
 
     /** 1.0.83 — 호출어 OFF 경로 유성음 검사: 단순 쿵·문 닫힘·잡음처럼 피치 있는 발화 프레임이 부족하면 깨우지 않는다 */
     fun offPathVoicedAllowed(voicedFrames: Int): Boolean = voicedFrames >= OFF_PATH_VOICED_MIN_FRAMES
@@ -531,9 +551,11 @@ class AlwaysOnVoiceService : Service() {
         if (intent?.action == ACTION_STOP) {
             settings.alwaysOnVoice = false
             settings.floatingCallButton = false
+            settings.floatingButtonEnabled = false
         }
         // 1.0.71 — 상시 마이크가 꺼져 있어도 플로팅 호출 버튼만 켜져 있으면 서비스를 유지한다 (마이크는 열지 않음)
-        if (!foreground || !ContinuousVoiceFlow.shouldKeepService(settings.alwaysOnVoice, settings.floatingCallButton)) {
+        // 1.0.84 — 앱 모양 플로팅 버튼이 켜져 있어도 서비스를 유지한다
+        if (!foreground || (!ContinuousVoiceFlow.shouldKeepService(settings.alwaysOnVoice, settings.floatingCallButton) && !settings.floatingButtonEnabled)) {
             shutDown()
             return START_NOT_STICKY
         }
@@ -555,7 +577,8 @@ class AlwaysOnVoiceService : Service() {
         super.onTaskRemoved(rootIntent)
         val keep = runCatching {
             val settings = (application as NexusApp).settings
-            AlwaysOnKeep.shouldKeepAfterTaskRemoved(settings.alwaysOnVoice, settings.floatingCallButton, micGranted(this))
+            AlwaysOnKeep.shouldKeepAfterTaskRemoved(settings.alwaysOnVoice, settings.floatingCallButton, micGranted(this)) ||
+                settings.floatingButtonEnabled
         }.getOrDefault(false)
         if (keep) {
             // 1.0.82 — 앱 화면이 최근 목록에서 사라져도 절대 멈추지 않게: wake lock 재획득 + 서비스 재시작 요청 + 루프·워치독 복구
@@ -637,7 +660,7 @@ class AlwaysOnVoiceService : Service() {
                 }
                 // 여기까지 왔거나 예외로 끊겼다면, 서비스 유지 조건과 마이크 권한을 다시 보고 계속 켜 둔다
                 val s = runCatching { (application as NexusApp).settings }.getOrNull() ?: break
-                if (!ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton)) break
+                if (!ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton) && !s.floatingButtonEnabled) break
                 if (s.alwaysOnVoice && !micGranted(this@AlwaysOnVoiceService)) break
                 releaseRecorder()
                 delay(WAKE_LOOP_RESTART_DELAY_MS)
@@ -652,7 +675,7 @@ class AlwaysOnVoiceService : Service() {
     private val watchdog = object : Runnable {
         override fun run() {
             val s = runCatching { (application as NexusApp).settings }.getOrNull() ?: return
-            if (!ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton)) return
+            if (!ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton) && !s.floatingButtonEnabled) return
             if (s.alwaysOnVoice && micGranted(this@AlwaysOnVoiceService)) {
                 acquirePartialWakeLock()
                 val loopActive = loopJob?.isActive == true
@@ -694,7 +717,7 @@ class AlwaysOnVoiceService : Service() {
         mainHandler.post {
             val on = runCatching {
                 val s = (application as NexusApp).settings
-                if (s.alwaysOnVoice) micGranted(this) else s.floatingCallButton
+                if (s.alwaysOnVoice) micGranted(this) else (s.floatingCallButton || s.floatingButtonEnabled)
             }.getOrDefault(false)
             if (!on) shutDown()
         }
@@ -768,7 +791,7 @@ class AlwaysOnVoiceService : Service() {
             // 1.0.82 — 영구 유지: 30분 wake lock 이 만료되기 전(15분마다) 루프에서 갱신한다
             if (settings.alwaysOnVoice && AlwaysOnKeep.wakeLockNeedsRenewal(partialWakeLock?.isHeld == true, lastLoopTickAt - lastWakeLockAt)) acquirePartialWakeLock()
             // 1.0.71 — 상시 마이크가 꺼져 있어도 플로팅 호출 버튼만 켜져 있으면 서비스는 유지한다
-            if (!ContinuousVoiceFlow.shouldKeepService(settings.alwaysOnVoice, settings.floatingCallButton)) {
+            if (!ContinuousVoiceFlow.shouldKeepService(settings.alwaysOnVoice, settings.floatingCallButton) && !settings.floatingButtonEnabled) {
                 requestStopIfOff()
                 return
             }
@@ -785,8 +808,10 @@ class AlwaysOnVoiceService : Service() {
                 delay(400L)
                 continue
             }
-            if (settings.floatingCallButton) ensureRestingOverlay()
-            else if (FloatingVoiceUi.state.phase == CaptionPhase.IDLE) hideOverlay()
+            if (settings.floatingCallButton || settings.floatingButtonEnabled) {
+                // 1.0.84 — 200ms 폴링마다 메인 스레드로 post 하지 않게 1초에 한 번만 확인한다
+                if (SystemClock.elapsedRealtime() - lastRestingEnsureAt > 1_000L) ensureRestingOverlay()
+            } else if (FloatingVoiceUi.state.phase == CaptionPhase.IDLE) hideOverlay()
             // 1.0.81 — 마이크 꺼짐·켜짐 깜빡임 제거:
             //   SpeechRecognizer 가 마이크를 쓰는 동안(앱이 듣는 중·통화 중)에만 AudioRecord 를 놓는다.
             //   AI 가 말하는 중 / 에이전트 작업 중에는 녹음기를 그대로 유지하고, 들어오는 소리만 읽어 버린다.
@@ -875,10 +900,12 @@ class AlwaysOnVoiceService : Service() {
                 // 1.0.71 — 평소(미디어 아님)에는 템플릿 일치(templateOk)가 '제한적 폴백 후보'이고,
                 //  기본 경로는 반드시 SpeechRecognizer 가 실제로 호출어 텍스트("헤이 녹스")를 들었을 때만 깨운다.
                 //  (예전에는 소리만 나면 템플릿만으로 바로 깨워 잡음·기침·주변 말소리에도 켜졌다)
-                // 1.0.79 — 미디어 재생 중에는 반대로 templateOk(fastWakeAllowed)일 때만 바로 깨운다.
+                // 1.0.84 — 인식기가 실제로 동작해 호출어를 못 들었으면(NO_MATCH·다른 문장·타임아웃) templateOk 만으로는
+                //          절대 깨우지 않는다. 인식기가 인식 자체를 못 한 오류일 때만 strictFallbackOk(엄격 기준)로 예외 허용.
                 var templateOk = false
-                // 1.0.83 — 인식기 NO_MATCH 뒤 템플릿으로 구제해도 되는지 (템플릿 0.86+ · 유효 프레임 6+ 를 모두 넘은 경우만)
-                var noMatchFallbackOk = false
+                // 1.0.84 — 인식기가 인식 자체를 못 한 오류(네트워크·서버·바쁨 등)일 때만 허용하는 엄격한 온디바이스 일치
+                //          (템플릿 0.88+ · 화자 0.65+ · 유효 프레임 7+ 를 모두 넘은 경우만)
+                var strictFallbackOk = false
                 var lastSpeaker: Float? = null
                 var lastTemplate: Float? = null
                 var postSamples = 0
@@ -913,6 +940,7 @@ class AlwaysOnVoiceService : Service() {
                                 minFrames = mediaPolicy.minVoicedFrames,
                             )
                         ) templateOk = true
+                        if (WakeGate.recognizerFallbackAllowed(true, lastSpeaker, lastTemplate, mediaFrames)) strictFallbackOk = true
                     } else {
                         // 1.0.71/1.0.78 — 평소: 호출어 인식기를 빨리 열기 위해 후속 오디오는 200ms 한 조각만 더 모은다
                         val analysisPost = minOf(postLen, pollLen)
@@ -928,11 +956,11 @@ class AlwaysOnVoiceService : Service() {
                             lastSpeaker = speaker
                             lastTemplate = template
                             // 1.0.83 — 온디바이스 기준(템플릿 0.83 · 화자 0.62 · 유효 프레임 6+)을 모두 통과해야 templateOk
-                            //  NO_MATCH 뒤 구제는 더 엄격한 기준(템플릿 0.86+ · 유효 프레임 6+)을 넘은 경우만 허용한다
+                            // 1.0.84 — templateOk 는 이제 '후보'일 뿐이다. 인식기가 호출어를 못 들었으면 깨우지 않는다
                             if (WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)) {
                                 templateOk = true
-                                if (WakeGate.noMatchFallbackAllowed(template, sample.frames)) noMatchFallbackOk = true
                             }
+                            if (WakeGate.recognizerFallbackAllowed(true, speaker, template, sample.frames)) strictFallbackOk = true
                         }
                         postSamples = post
                     }
@@ -958,23 +986,52 @@ class AlwaysOnVoiceService : Service() {
                     )
                 }
 
-                // 1.0.79 — 미디어(영상·음악) 재생 중에는 SpeechRecognizer 확인 창을 절대 열지 않는다:
-                //          온디바이스 호출어 템플릿(fastWakeAllowed)이 확정됐을 때만 바로 깨우고, 아니면 조용히 넘긴다.
+                // 1.0.84 — 미디어(영상·음악) 재생 중에도 온디바이스 템플릿만으로는 절대 깨우지 않는다:
+                //          강한 후보(templateOk)일 때만 SpeechRecognizer 로 "헤이 녹스"를 직접 확인하고,
+                //          인식기가 인식 자체를 못 한 오류일 때만 엄격 기준(strictFallbackOk)으로 예외 허용한다.
                 if (mediaActive) {
                     if (templateOk) {
                         releaseRecorder()
-                        if (app.settings.alwaysOnVoice) wakeApp("")
-                        // 1.0.81 — 템플릿으로 확정된 깨우기도 성공 피드백으로 감도를 보정하고 템플릿을 점진 갱신
-                        calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
-                        misfireStreak = 0
-                        WakeDiag.record(
-                            WakeDiagnostics(
-                                atMillis = System.currentTimeMillis(), db = db,
-                                speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
-                                result = WakeDiag.RESULT_WOKE_TEMPLATE, reason = "미디어 재생 중 · 온디바이스 호출어 템플릿 일치",
+                        val check = listenForWakeWord(settings.wakeWord)
+                        val confirmed = check != null && !check.unavailable
+                        if (confirmed) {
+                            if (app.settings.alwaysOnVoice) wakeApp(check!!.query)
+                            calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
+                            misfireStreak = 0
+                            WakeDiag.record(
+                                WakeDiagnostics(
+                                    atMillis = System.currentTimeMillis(), db = db,
+                                    speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                                    result = WakeDiag.RESULT_WOKE_RECOGNIZER, heard = check.heard,
+                                    reason = "미디어 재생 중 · 호출어 인식기 확인됨",
+                                )
                             )
-                        )
-                        delay(WakeGate.COOLDOWN_MS)
+                            delay(WakeGate.COOLDOWN_MS)
+                        } else if (check?.unavailable == true && strictFallbackOk) {
+                            if (app.settings.alwaysOnVoice) wakeApp("")
+                            calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
+                            misfireStreak = 0
+                            WakeDiag.record(
+                                WakeDiagnostics(
+                                    atMillis = System.currentTimeMillis(), db = db,
+                                    speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                                    result = WakeDiag.RESULT_WOKE_TEMPLATE,
+                                    reason = "미디어 재생 중 · 인식기 사용 불가 오류 · 엄격한 온디바이스 일치",
+                                )
+                            )
+                            delay(WakeGate.COOLDOWN_MS)
+                        } else {
+                            noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)
+                            WakeDiag.record(
+                                WakeDiagnostics(
+                                    atMillis = System.currentTimeMillis(), db = db,
+                                    speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                                    result = WakeDiag.RESULT_PENDING,
+                                    reason = "미디어 재생 중 · 호출어 인식기 미확인 · 온디바이스 일치만으로는 깨우지 않음",
+                                )
+                            )
+                            delay(WakeGate.MEDIA_NON_WAKE_COOLDOWN_MS)
+                        }
                     } else {
                         // 1.0.82 — 깨우지 못한 배경 음악 소리도 주변 소음 바닥에 반영해 음악에 맞춘 문턱을 유지한다
                         noiseFloorDb = WakeGate.learnMediaNoiseFloor(noiseFloorDb, db)
@@ -1013,8 +1070,8 @@ class AlwaysOnVoiceService : Service() {
                     if (fullTemplate != null) lastTemplate = fullTemplate
                     if (WakeGate.fastWakeAllowed(fullSpeaker, fullTemplate, hasProfile = true, validFrames = fullSample.frames)) {
                         templateOk = true
-                        if (WakeGate.noMatchFallbackAllowed(fullTemplate, fullSample.frames)) noMatchFallbackOk = true
                     }
+                    if (WakeGate.recognizerFallbackAllowed(true, fullSpeaker, fullTemplate, fullSample.frames)) strictFallbackOk = true
                 }
                 // 1.0.82 — 짧은 조각 화자 확인을 먼저 하고, SpeechRecognizer·통화로 마이크를 실제로 넘길 때만 녹음기를 놓는다
                 //          (타인 목소리로 거절된 경우에는 AudioRecord 를 그대로 유지해 불필요한 마이크 꺼짐·재오픈을 없앤다)
@@ -1043,26 +1100,24 @@ class AlwaysOnVoiceService : Service() {
                         calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
                         misfireStreak = 0
                         woke = true
-                    } else if (templateOk && noMatchFallbackOk) {
-                        // 1.0.83 — "헤이 녹스"만 딱 부르고 멈춰 인식기가 이미 발화를 놓친(NO_MATCH) 경우에도,
-                        //          템플릿 0.86+ · 유효 프레임 6+ 로 정말 확실한 소리일 때만 화면 상태와 무관하게 바로 깨운다.
-                        //          (0.83~0.86 사이의 잡음은 더 이상 구제하지 않는다 · 발화가 끝난 뒤 ERROR_NO_MATCH 가 나도 온디바이스가 깨운다)
+                    } else if (check?.unavailable == true && strictFallbackOk) {
+                        // 1.0.84 — 인식기가 네트워크·오프라인·서버·바쁨 등으로 "인식 자체를 못 한" 오류일 때만,
+                        //          엄격 기준(템플릿 0.88+ · 화자 0.65+ · 유효 프레임 7+)을 모두 넘은 경우에만 예외로 깨운다.
+                        //          NO_MATCH·다른 문장 인식·타임아웃처럼 인식기가 동작한 경우(check == null)는 절대 깨우지 않는다.
                         if (app.settings.alwaysOnVoice) wakeApp("")
                         WakeDiag.record(
                             WakeDiagnostics(
                                 atMillis = System.currentTimeMillis(), db = db,
                                 speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
                                 result = WakeDiag.RESULT_WOKE_TEMPLATE,
-                                reason = when {
-                                    check?.unavailable == true -> "호출어 인식기 사용 불가 · 온디바이스 템플릿 일치"
-                                    else -> "호출어 인식이 놓침(NO_MATCH) · 온디바이스 템플릿 일치"
-                                },
+                                reason = "호출어 인식기 사용 불가 오류(${check.errorCode ?: ""}) · 엄격한 온디바이스 일치 (템플릿 0.88+ · 화자 0.65+ · 7프레임+)",
                             )
                         )
                         calibrateOnWakeSuccess(app, db, thresholdDb, ring, profile)
                         misfireStreak = 0
                         woke = true
                     } else {
+                        // 1.0.84 — 인식기가 실제로 동작했는데 "헤이 녹스"를 못 들었으면(NO_MATCH·다른 문장·타임아웃) 절대 깨우지 않는다.
                         // 1.0.81 — 문턱을 넘어 인식기를 열었는데 NO_MATCH·비호출어(check == null)가 연속 3회 이상이면
                         //          감도 오프셋을 +1.5 올려 주변 잡음 오작동을 줄인다 (인식기 사용 불가 unavailable 는 제외)
                         if (check == null) {
@@ -1087,7 +1142,20 @@ class AlwaysOnVoiceService : Service() {
                                         atMillis = System.currentTimeMillis(), db = db,
                                         speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
                                         result = WakeDiag.RESULT_RECOGNIZER_FAIL,
-                                        reason = "음성인식이 호출어를 알아듣지 못했어요 (${misfireStreak}/${WakeGate.CALIBRATION_MISFIRE_STREAK})",
+                                        reason = "음성인식이 호출어를 알아듣지 못했어요 — 온디바이스 일치만으로는 깨우지 않음 (${misfireStreak}/${WakeGate.CALIBRATION_MISFIRE_STREAK})",
+                                    )
+                                )
+                            }
+                        } else if (check?.unavailable == true) {
+                            // 1.0.84 — 인식기 오류지만 엄격 기준(템플릿 0.88+ · 화자 0.65+ · 7프레임+) 미달 → 깨우지 않는다
+                            misfireStreak++
+                            if (profile != null && profile.wakeTemplates.isNotEmpty()) {
+                                WakeDiag.record(
+                                    WakeDiagnostics(
+                                        atMillis = System.currentTimeMillis(), db = db,
+                                        speakerSimilarity = lastSpeaker, templateSimilarity = lastTemplate,
+                                        result = WakeDiag.RESULT_RECOGNIZER_FAIL,
+                                        reason = "인식기 사용 불가 오류(${check.errorCode ?: ""}) · 엄격 기준 미달 — 깨우지 않음",
                                     )
                                 )
                             }
@@ -1255,8 +1323,8 @@ class AlwaysOnVoiceService : Service() {
         }
     }
 
-    /** 호출어 확인 결과 (들은 문장 · 호출어 뒤에 이어진 명령 · 인식기 사용 불가 여부) */
-    private data class WakeWordCheck(val heard: String, val query: String, val unavailable: Boolean = false)
+    /** 호출어 확인 결과 (들은 문장 · 호출어 뒤에 이어진 명령 · 인식기 사용 불가 여부 · 오류 코드) */
+    private data class WakeWordCheck(val heard: String, val query: String, val unavailable: Boolean = false, val errorCode: Int? = null)
 
     /**
      * 1.0.56 — 메인 스레드에서 짧은 1회 [SpeechRecognizer] 인식으로 호출어 포함 여부를 확인한다.
@@ -1273,6 +1341,8 @@ class AlwaysOnVoiceService : Service() {
         suspendCancellableCoroutine<WakeWordCheck?> { cont ->
             val finished = AtomicBoolean(false)
             var unavailable = false
+            // 1.0.84 — 인식기 오류 코드 (진단용). ERROR_NETWORK·ERROR_SERVER·ERROR_RECOGNIZER_BUSY 등 인식 자체가 불가한 오류만 unavailable=true 가 된다
+            var lastError: Int? = null
             // 1.0.82 — 배경 음악·일시적 인식기 오류로 호출어 확인이 끊기면 140ms 뒤 한 번 더 짧게 듣는다
             var retried = false
             var recognizer: SpeechRecognizer? = null
@@ -1286,7 +1356,7 @@ class AlwaysOnVoiceService : Service() {
                     runCatching { current.destroy() }
                     recognizer = null
                 }
-                val out = result ?: if (unavailable) WakeWordCheck("", "", unavailable = true) else null
+                val out = result ?: if (unavailable) WakeWordCheck("", "", unavailable = true, errorCode = lastError) else null
                 if (cont.isActive) cont.resume(out)
             }
             timeout = Runnable { finish(null) }
@@ -1318,7 +1388,7 @@ class AlwaysOnVoiceService : Service() {
                             return
                         }
                         // 1.0.71 — 무음·못 알아들음이 아닌 오류(네트워크·바인딩 등)만 '인식기 실패'로 표시
-                        if (!silence) unavailable = true
+                        if (!silence) { unavailable = true; lastError = error }
                         finish(null)
                     }
                     override fun onResults(results: Bundle?) {
@@ -1465,7 +1535,7 @@ class AlwaysOnVoiceService : Service() {
     private fun wakeAppOnMain(initialQuery: String = "") {
         val app = application as? NexusApp ?: return
         if (callActive) return
-        if (!ContinuousVoiceFlow.shouldKeepService(app.settings.alwaysOnVoice, app.settings.floatingCallButton)) return
+        if (!ContinuousVoiceFlow.shouldKeepService(app.settings.alwaysOnVoice, app.settings.floatingCallButton) && !app.settings.floatingButtonEnabled) return
         if (!micGranted(this)) {
             showWakeNotification(initialQuery)
             return
@@ -1539,7 +1609,7 @@ class AlwaysOnVoiceService : Service() {
 
     private fun postStopCall(closeFloating: Boolean) {
         mainHandler.post {
-            finishCallOnMain(keepResting = !closeFloating && (application as NexusApp).settings.floatingCallButton)
+            finishCallOnMain(keepResting = !closeFloating && ((application as NexusApp).settings.floatingCallButton || (application as NexusApp).settings.floatingButtonEnabled))
         }
     }
 
@@ -1564,7 +1634,7 @@ class AlwaysOnVoiceService : Service() {
         app.voiceCallActive = prevVoiceCallActive
         FloatingVoiceUi.update(ContinuousVoiceFlow.onEnded())
         FloatingVoiceActivity.finishIfOpen()
-        if (keepResting && ContinuousVoiceFlow.shouldShowRestingButton(app.settings.floatingCallButton, false)) {
+        if (keepResting && (ContinuousVoiceFlow.shouldShowRestingButton(app.settings.floatingCallButton, false) || app.settings.floatingButtonEnabled)) {
             lastRestingEnsureAt = 0L
             ensureRestingOverlay()
         } else {
@@ -1574,7 +1644,7 @@ class AlwaysOnVoiceService : Service() {
         if (wasActive) refreshNotification()
         // 1.0.72 — 통화가 끝나면 상시 마이크 감시 루프가 반드시 다시 돌아가게 한다
         //          (플로팅 버튼 모드에서만 마이크를 열지 않고, 상시 대기면 즉시 다시 연다)
-        if (app.settings.alwaysOnVoice || app.settings.floatingCallButton) startWakeLoop()
+        if (app.settings.alwaysOnVoice || app.settings.floatingCallButton || app.settings.floatingButtonEnabled) startWakeLoop()
     }
 
     private sealed class ListenOutcome {
@@ -2119,7 +2189,7 @@ class AlwaysOnVoiceService : Service() {
         o.render(FloatingVoiceUi.state)
     }
 
-    /** 대기 중 작은 NOX 호출 버튼 — 1.0.76 부터 평소 대기에는 아무 아이콘도 띄우지 않는다. 통화 중일 때만 배지를 보이고 IDLE 이면 숨김 */
+    /** 대기 중 플로팅 UI — 1.0.84: 평소(IDLE)에는 설정이 켜져 있으면 화면 가장자리에 앱 모양 플로팅 버튼을 띄운다. 통화 중일 때만 상단 중앙 배지·대본 */
     private fun ensureRestingOverlay() {
         val app = application as NexusApp
         // 1.0.76 — 시리식: 호출어로 통화가 시작(callActive && inCall)된 동안에만 상단 중앙 배지를 띄운다
@@ -2128,10 +2198,9 @@ class AlwaysOnVoiceService : Service() {
             return
         }
         if (FloatingVoiceUi.state.phase != CaptionPhase.IDLE) FloatingVoiceUi.update(ContinuousVoiceFlow.onEnded())
-        // 평소 대기(IDLE): 어떤 플로팅 버튼/아이콘도 남기지 않는다
-        hideOverlay()
+        // 1.0.84 — 평소(IDLE): 앱 모양 플로팅 버튼이 켜져 있으면 가장자리에 버튼을 유지한다. 끄면 모두 숨김
+        if (app.settings.floatingButtonEnabled) ensureOverlay() else hideOverlay()
         lastRestingEnsureAt = SystemClock.elapsedRealtime()
-        runCatching { app.settings.floatingCallButton }
     }
 
     private fun hideOverlay() {
@@ -2195,9 +2264,9 @@ class AlwaysOnVoiceService : Service() {
         )
         val s = runCatching { (application as NexusApp).settings }.getOrNull()
         val threshold = s?.wakeDbThreshold ?: Settings.WAKE_DB_DEFAULT
-        val floatingOnly = s != null && !s.alwaysOnVoice && s.floatingCallButton
+        val floatingOnly = s != null && !s.alwaysOnVoice && (s.floatingCallButton || s.floatingButtonEnabled)
         val text = if (floatingOnly) {
-            "플로팅 호출 버튼 대기 중 · 버튼을 한 번 누르면 '왜?' 하고 바로 연속 음성통화 (마이크 꺼짐)"
+            "플로팅 버튼 대기 중 · 가장자리의 NOX 앱 모양 아이콘을 한 번 누르면 바로 연속 음성통화 (마이크 꺼짐)"
         } else {
             WakeGate.notificationText(
                 thresholdDb = threshold,
@@ -2295,9 +2364,9 @@ class AlwaysOnVoiceService : Service() {
         fun sync(context: Context) {
             val app = context.applicationContext as? NexusApp ?: return
             val s = app.settings
-            val keep = ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton)
+            val keep = ContinuousVoiceFlow.shouldKeepService(s.alwaysOnVoice, s.floatingCallButton) || s.floatingButtonEnabled
             // 상시 마이크는 마이크 권한 필요, 플로팅 버튼만 켜면 마이크 없이도 서비스 유지
-            val canRun = if (s.alwaysOnVoice) micGranted(context) else s.floatingCallButton
+            val canRun = if (s.alwaysOnVoice) micGranted(context) else (s.floatingCallButton || s.floatingButtonEnabled)
             if (keep && canRun) {
                 start(context)
                 // 1.0.82 — 앱으로 돌아오면(MainActivity.onResume) 워치독과 알림을 바로 갱신해 영구 유지 상태를 확인한다
@@ -2315,7 +2384,7 @@ class AlwaysOnVoiceService : Service() {
         fun restoreFromBackground(context: Context): Boolean {
             val app = context.applicationContext as? NexusApp ?: return false
             val s = app.settings
-            if (!AlwaysOnKeep.shouldRestoreOnBoot(s.alwaysOnVoice, s.floatingCallButton, micGranted(context))) return false
+            if (!AlwaysOnKeep.shouldRestoreOnBoot(s.alwaysOnVoice, s.floatingCallButton, micGranted(context)) && !s.floatingButtonEnabled) return false
             val intent = Intent(context, AlwaysOnVoiceService::class.java)
             val fg = runCatching { ContextCompat.startForegroundService(context, intent) }.isSuccess
             if (fg) return true

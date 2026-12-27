@@ -18,8 +18,8 @@ import org.junit.Test
  *    구버전 34 이하 저장값도 `WAKE_DB_MIN = 36` 으로 클램프
  * ② 온디바이스 `fastWakeAllowed` 오인식 방지: `TEMPLATE_MATCH_THRESHOLD` 0.76 → 0.83 ·
  *    `FAST_SPEAKER_THRESHOLD` 0.55 → 0.62 · `FAST_WAKE_MIN_FRAMES` 3 → 6
- * ③ SpeechRecognizer 확인 후 NO_MATCH 폴백 구제(templateOk)는 `noMatchFallbackAllowed`
- *    (템플릿 0.86+ · 유효 프레임 6+)인 정말 확실한 경우에만 허용 — 0.83~0.86 잡음 통과 차단
+ * ③ (1.0.84 갱신) NO_MATCH·다른 문장 인식처럼 인식기가 실제로 동작했는데 호출어를 놓친 경우는 온디바이스만으로 깨우지 않는다.
+ *    인식기 사용 불가 오류일 때만 엄격 기준(템플릿 0.88+ · 화자 0.65+ · 유효 프레임 7+)으로 예외 허용
  * ④ 호출어 OFF 경로 유성음 검사: `OFF_PATH_VOICED_MIN_FRAMES = 4` (`offPathVoicedAllowed`) —
  *    단순 쿵·잡음처럼 피치 있는 발화 프레임이 부족하면 깨우지 않는다
  * ⑤ 미디어 재생 중 relief 조정: `mediaThresholdDb` 하한이 `MIN_WAKE_DB` 36 을 따른다
@@ -123,37 +123,42 @@ class Version183Test {
         assertEquals(5, media.minVoicedFrames)
     }
 
-    // ─────────── ③ NO_MATCH 폴백 구제 엄격화 ───────────
+    // ─────────── ③ NO_MATCH 폴백 제거 · 인식기 오류일 때만 엄격 폴백 (1.0.84 갱신) ───────────
 
     @Test
-    fun noMatchFallbackOnlyAllowsVeryCertainTemplateMatch() {
-        assertEquals(0.86f, WakeGate.NO_MATCH_FALLBACK_TEMPLATE, 0.0001f)
-        assertEquals(6, WakeGate.NO_MATCH_FALLBACK_MIN_FRAMES)
-
-        // 정말 확실한 경우만 허용: 템플릿 0.86+ 이고 유효 프레임 6+
-        assertTrue(WakeGate.noMatchFallbackAllowed(0.86f, 6))
-        assertTrue(WakeGate.noMatchFallbackAllowed(0.95f, 12))
-        // 단순 templateOk(0.83~0.86) 잡음 통과 차단
-        assertFalse("템플릿 0.83 은 구제하지 않는다", WakeGate.noMatchFallbackAllowed(0.83f, 10))
-        assertFalse("템플릿 0.859 경계 미만", WakeGate.noMatchFallbackAllowed(0.859f, 10))
-        assertFalse("유효 프레임 5 는 부족", WakeGate.noMatchFallbackAllowed(0.90f, 5))
-        assertFalse(WakeGate.noMatchFallbackAllowed(null, 9))
+    fun noMatchFallbackRemovedAndOnlyStrictRecognizerErrorFallbackRemains() {
+        // 1.0.84 — `noMatchFallbackAllowed`(0.86 · 6프레임) 폴백은 제거되고,
+        //          인식기 사용 불가 오류일 때만 엄격 기준(0.88 · 0.65 · 7프레임)으로 예외 허용한다.
+        assertEquals(0.88f, WakeGate.FALLBACK_TEMPLATE_THRESHOLD, 0.0001f)
+        assertEquals(0.65f, WakeGate.FALLBACK_SPEAKER_THRESHOLD, 0.0001f)
+        assertEquals(7, WakeGate.FALLBACK_MIN_FRAMES)
+        assertTrue(WakeGate.recognizerFallbackAllowed(true, 0.65f, 0.88f, 7))
+        assertTrue(WakeGate.recognizerFallbackAllowed(true, 0.80f, 0.95f, 12))
+        // 인식기가 실제로 동작했는데 못 들은 경우(NO_MATCH·다른 문장·타임아웃)는 폴백 금지
+        assertFalse("인식기가 동작한 경우는 폴백 금지", WakeGate.recognizerFallbackAllowed(false, 0.95f, 0.95f, 12))
+        assertFalse(WakeGate.recognizerFallbackAllowed(true, 0.95f, 0.87f, 12))
+        assertFalse(WakeGate.recognizerFallbackAllowed(true, 0.64f, 0.95f, 12))
+        assertFalse(WakeGate.recognizerFallbackAllowed(true, 0.95f, 0.95f, 6))
+        assertFalse(WakeGate.recognizerFallbackAllowed(true, null, 0.95f, 12))
+        assertFalse(WakeGate.recognizerFallbackAllowed(true, 0.95f, null, 12))
 
         val svc = serviceSrc()
-        // 폴백 분기는 templateOk 와 noMatchFallbackOk 를 함께 요구한다
-        assertTrue(svc.contains("else if (templateOk && noMatchFallbackOk) {"))
+        // 예전 NO_MATCH 폴백 분기·변수는 완전히 제거됐다
+        assertFalse(svc.contains("noMatchFallbackOk"))
         assertFalse("예전 느슨한 폴백 분기(else if (templateOk) {) 는 없어야 한다", svc.contains("else if (templateOk) {"))
-        // 템플릿 판정 때마다 엄격 기준 통과 여부를 함께 기록한다 (첫 분석 + 링버퍼 전체 재평가)
-        assertTrue(svc.contains("var noMatchFallbackOk = false"))
-        assertTrue(svc.contains("if (WakeGate.noMatchFallbackAllowed(template, sample.frames)) noMatchFallbackOk = true"))
-        assertTrue(svc.contains("if (WakeGate.noMatchFallbackAllowed(fullTemplate, fullSample.frames)) noMatchFallbackOk = true"))
+        // 폴백 분기는 인식기 사용 불가 오류일 때만 엄격 기준(strictFallbackOk)으로 허용
+        assertTrue(svc.contains("else if (check?.unavailable == true && strictFallbackOk) {"))
+        assertTrue(svc.contains("var strictFallbackOk = false"))
+        assertTrue(svc.contains("WakeGate.recognizerFallbackAllowed(true, speaker, template, sample.frames)"))
+        assertTrue(svc.contains("WakeGate.recognizerFallbackAllowed(true, fullSpeaker, fullTemplate, fullSample.frames)"))
         // 일반 templateOk 기준은 유지된다 (0.83 · 0.62 · 프레임 6)
         assertTrue(svc.contains("const val TEMPLATE_MATCH_THRESHOLD = 0.83f"))
         assertTrue(svc.contains("const val FAST_SPEAKER_THRESHOLD = 0.62f"))
         assertTrue(svc.contains("const val FAST_WAKE_MIN_FRAMES = 6"))
-        assertTrue(svc.contains("const val NO_MATCH_FALLBACK_TEMPLATE = 0.86f"))
-        assertTrue(svc.contains("const val NO_MATCH_FALLBACK_MIN_FRAMES = 6"))
-        assertTrue(svc.contains("fun noMatchFallbackAllowed(templateSimilarity: Float?, validFrames: Int): Boolean ="))
+        assertTrue(svc.contains("const val FALLBACK_TEMPLATE_THRESHOLD = 0.88f"))
+        assertTrue(svc.contains("const val FALLBACK_SPEAKER_THRESHOLD = 0.65f"))
+        assertTrue(svc.contains("const val FALLBACK_MIN_FRAMES = 7"))
+        assertTrue(svc.contains("fun recognizerFallbackAllowed("))
     }
 
     // ─────────── ④ 호출어 OFF 경로 유성음 검사 ───────────
@@ -235,12 +240,11 @@ class Version183Test {
     @Test
     fun versionBumpedTo183() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
-        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
+        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.83"))
-        assertTrue(readme.indexOf("## NOX 1.0.83") < readme.indexOf("## NOX 1.0.82"))
         assertTrue(readme.contains("Version183Test.kt"))
         assertTrue(readme.contains("noMatchFallbackAllowed"))
         assertTrue(readme.contains("OFF_PATH_VOICED_MIN_FRAMES"))

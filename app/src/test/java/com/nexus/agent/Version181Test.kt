@@ -389,10 +389,11 @@ class Version181Test {
         // 상하한 클램핑 (−6 .. +8)
         assertEquals(-6f, WakeGate.autoCalibrateThreshold(-5.5f, WakeGate.WakeCalibration.CONFIRMED, 0, db = 40.0, thresholdDb = 40), 0.001f)
         assertEquals(8f, WakeGate.autoCalibrateThreshold(7.5f, WakeGate.WakeCalibration.MISS, 3, db = 45.0, thresholdDb = 40), 0.001f)
-        // 최종 문턱 안전 범위 30~58dB
-        assertEquals(30, WakeGate.applyCalibration(34, -6f))
+        // 최종 문턱 안전 범위 36~58dB (1.0.84 — 하한 30 → 36: 자동 보정이 MIN_WAKE_DB 밑으로 깎지 못한다)
+        assertEquals(36, WakeGate.CALIBRATED_DB_MIN)
+        assertEquals(36, WakeGate.applyCalibration(34, -6f))
         assertEquals(58, WakeGate.applyCalibration(60, 8f))
-        assertEquals(34, WakeGate.applyCalibration(34, 0f))
+        assertEquals(36, WakeGate.applyCalibration(34, 0f))
         assertEquals(38, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -2f))
         // 보정 토글 기본값
         assertTrue(Settings.VOICE_AUTO_CALIBRATE_DEFAULT)
@@ -405,9 +406,9 @@ class Version181Test {
         assertTrue(svc.contains("misfireStreak >= WakeGate.CALIBRATION_MISFIRE_STREAK"))
         assertTrue(svc.contains("app.voiceProfile.calibrateWakeTemplate(window, WakeGate.SAMPLE_RATE, 0.15f)"))
         assertTrue(svc.contains("if (settings.voiceAutoCalibrate) settings.wakeCalibrationOffsetDb else 0f"))
-        // 인식기가 놓쳐도 온디바이스 템플릿으로 깨우는 폴백 + 링버퍼 전체 재평가 + 마이크 깜빡임 제거 주석 흐름
-        assertTrue(svc.contains("else if (templateOk && noMatchFallbackOk) {"))
-        assertTrue(svc.contains("호출어 인식이 놓침(NO_MATCH)"))
+        // 1.0.84 — 인식기가 놓쳤을 때의 온디바이스 폴백은 인식기 사용 불가 오류일 때만 엄격 기준(strictFallbackOk)으로 허용 + 링버퍼 전체 재평가
+        assertTrue(svc.contains("else if (check?.unavailable == true && strictFallbackOk) {"))
+        assertTrue(svc.contains("호출어 인식기 사용 불가 오류"))
         assertTrue(svc.contains("val fullWindow = ring.snapshotLast"))
         assertTrue(svc.contains("if (MainActivity.listeningActive || app.voiceCallActive) {"))
         // 설정·클라우드 동기화
@@ -667,9 +668,9 @@ class Version181Test {
     @Test
     fun versionBumpedTo181() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
-        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
+        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.81"))
         assertTrue(readme.indexOf("## NOX 1.0.81") < readme.indexOf("## NOX 1.0.80"))

@@ -17,6 +17,18 @@ object PlanFirst {
     /** 한 번에 계획으로 받아들이는 최대 단계 (Prompt.MAX_PLAN 과 같은 값) */
     const val MAX_PLAN = 12
 
+    /**
+     * 1.0.84 — 1스텝 실시간 루프(See → Act → Verify): 미리 계획한 여러 단계를 한꺼번에 밀어붙이지 않는다 (항상 켜짐).
+     * 모델이 plan 배열로 8단계를 미리 세워 보내도 첫 1단계만 실행하고, 매 스텝 직후 현재 화면을 새로 읽어
+     * 다음 1개 행동만 다시 정한다. VITA 처럼 타임라인 클립을 먼저 눌러야 하위 메뉴가 뜨는 앱에서
+     * 보지도 않은 화면을 기준으로 계획을 밀어붙이다 멈추는 문제를 막는다.
+     */
+    const val SINGLE_STEP_REALTIME_LOOP = true
+
+    /** 1.0.84 — plan 배열·actions 묶음에서도 첫 1단계만 남긴다 (나머지는 버린다) */
+    fun singleStepOnly(steps: List<AgentAction>): List<AgentAction> =
+        if (SINGLE_STEP_REALTIME_LOOP) steps.take(1) else steps
+
     /** 화면 변화 없음이 이만큼 이어지면 AI 재계획 */
     const val NO_CHANGE_REPLAN = 2
 
@@ -233,10 +245,10 @@ object PlanFirst {
             else " 직전 동작 실행은 성공했으나 화면 트리가 그대로일 수 있음 — 같은 버튼·같은 좌표를 다시 누르지 말고 화면을 다시 확인하라."
         } else ""
         return "계획 $step/$total 단계(${describe(failed)})가 예상과 달랐다: ${why.take(120)}.$succeededHint " +
-            "지금 화면을 보고 남은 계획을 고쳐 새 plan 을 내라. 남은 계획: $rem"
+            "지금 화면을 보고 다음 행동 1개만 골라 출력하라. 남은 계획: $rem"
     }
 
     /** 계획을 모두 실행한 뒤 확인용 AI 호출에 넣는 안내 */
     fun confirmNote(total: Int): String =
-        "계획한 ${total}단계를 모두 실행했다. 현재 화면을 확인해 요청이 끝났으면 done, 더 할 일이 있으면 새 plan 을 내라."
+        "방금 실행한 ${total}단계의 결과를 화면에서 확인했다. 요청이 실제로 끝났으면 done, 더 할 일이 있으면 지금 화면을 보고 다음 행동 1개만 출력하라 (plan·actions 묶음 금지)."
 }

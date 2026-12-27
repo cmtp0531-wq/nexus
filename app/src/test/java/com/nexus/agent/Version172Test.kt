@@ -178,7 +178,7 @@ class Version172Test {
 
         // 통화 종료 정리에서도 상시 대기·플로팅 버튼 모드면 루프를 다시 켜고, alwaysOn 이면 wake lock 을 놓지 않는다
         val finish = svc.substring(svc.indexOf("private fun finishCallOnMain("), svc.indexOf("private sealed class ListenOutcome"))
-        assertTrue(finish.contains("if (app.settings.alwaysOnVoice || app.settings.floatingCallButton) startWakeLoop()"))
+        assertTrue(finish.contains("if (app.settings.alwaysOnVoice || app.settings.floatingCallButton || app.settings.floatingButtonEnabled) startWakeLoop()"))
         assertTrue(finish.contains("if (!app.settings.alwaysOnVoice) releasePartialWakeLock()"))
         assertTrue(finish.contains("app.voiceCallActive = prevVoiceCallActive"))
 
@@ -211,9 +211,9 @@ class Version172Test {
     @Test
     fun version72AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
-        assertEquals(83, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
+        assertEquals(84, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

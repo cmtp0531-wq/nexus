@@ -145,23 +145,28 @@ class Version179Test {
         assertTrue(mediaAnalysis.contains("WakeGate.fastWakeAllowed("))
         assertFalse("재생 중 템플릿 분석 중에는 인식기를 열지 않는다", mediaAnalysis.contains("listenForWakeWord"))
 
-        // 재생 중 전용 분기: templateOk 일 때만 바로 깨우고, 아니면 조용히 넘긴다 (SpeechRecognizer 미오픈)
-        val mediaBlockStart = wakeBranch.indexOf("// 1.0.79 — 미디어(영상·음악) 재생 중에는 SpeechRecognizer 확인 창을 절대 열지 않는다:")
+        // 1.0.84 — 재생 중 전용 분기: 온디바이스 템플릿(templateOk)만으로는 깨우지 않고,
+        //          강한 후보일 때만 SpeechRecognizer 로 "헤이 녹스"를 직접 확인해 깨운다(인식기 사용 불가 오류일 때만 엄격 기준 예외).
+        val mediaBlockStart = wakeBranch.indexOf("// 1.0.84 — 미디어(영상·음악) 재생 중에도 온디바이스 템플릿만으로는 절대 깨우지 않는다:")
         assertTrue("미디어 전용 분기가 있어야 한다", mediaBlockStart > 0)
         val confirmStart = wakeBranch.indexOf("val confirm = ShortArray(shortLen)", mediaBlockStart)
         assertTrue(confirmStart > mediaBlockStart)
         val mediaBlock = wakeBranch.substring(mediaBlockStart, confirmStart)
         assertTrue(mediaBlock.contains("if (mediaActive) {"))
         assertTrue(mediaBlock.contains("if (templateOk) {"))
-        assertTrue(mediaBlock.contains("wakeApp(\"\")"))
+        assertTrue(mediaBlock.contains("val check = listenForWakeWord(settings.wakeWord)"))
+        assertTrue(mediaBlock.contains("RESULT_WOKE_RECOGNIZER"))
+        assertTrue(mediaBlock.contains("미디어 재생 중 · 호출어 인식기 확인됨"))
+        assertTrue(mediaBlock.contains("else if (check?.unavailable == true && strictFallbackOk) {"))
         assertTrue(mediaBlock.contains("RESULT_WOKE_TEMPLATE"))
-        assertTrue(mediaBlock.contains("미디어 재생 중 · 온디바이스 호출어 템플릿 일치"))
+        assertTrue(mediaBlock.contains("미디어 재생 중 · 인식기 사용 불가 오류 · 엄격한 온디바이스 일치"))
+        assertTrue(mediaBlock.contains("미디어 재생 중 · 호출어 인식기 미확인 · 온디바이스 일치만으로는 깨우지 않음"))
         assertTrue(mediaBlock.contains("미디어 재생 중 · 호출어 템플릿 미일치 · 음성인식기 열지 않음"))
+        assertFalse("1.0.84 — 템플릿 일치만으로 바로 깨우지 않는다", mediaBlock.contains("미디어 재생 중 · 온디바이스 호출어 템플릿 일치"))
         assertTrue(mediaBlock.contains("continue"))
-        assertFalse("재생 중 분기 안에서는 SpeechRecognizer 를 열지 않는다", mediaBlock.contains("listenForWakeWord"))
-        // 호출어 인식(listenForWakeWord)은 이 미디어 보호 분기가 끝난 뒤에만 나온다
+        // 호출어 인식(listenForWakeWord)은 미디어 보호 분기 안에서 templateOk 후보일 때만 나온다
         val firstListenAt = wakeBranch.indexOf("listenForWakeWord(settings.wakeWord)", mediaBlockStart)
-        assertTrue("listenForWakeWord 는 미디어 보호 분기 뒤에만 있다", firstListenAt > confirmStart)
+        assertTrue("listenForWakeWord 는 미디어 보호 분기 안에 있다", firstListenAt in mediaBlockStart until confirmStart)
 
         // 호출어 OFF 경로도 재생 중에는 mediaWakeAllowed 로만 깨우고 listenForWakeWord 를 열지 않는다
         val offBranch = svc.substring(svc.indexOf("// ── 호출어 OFF"), svc.indexOf("private data class WakeWordCheck"))
@@ -219,8 +224,8 @@ class Version179Test {
     @Test
     fun versionBumpedTo179() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.79"))
         assertTrue(readme.contains("Version179Test.kt"))

@@ -125,6 +125,8 @@ data class ChatItem(
     val refinedPrompt: String = "",
     /** 1.0.80 — 클로드식 실시간 사고 과정 로그 (완료 후에도 접힌 '생각 과정' 카드로 남아 눌러서 펼쳐 본다) */
     val thinkingLog: String = "",
+    /** 1.0.84 — 이 작업이 실패·미완료로 끝났는지 (생각 과정 카드에 '완료' 대신 '실패'로 표시 — 거짓 완료 방지) */
+    val thinkingFailed: Boolean = false,
 )
 
 data class AgentState(
@@ -3816,11 +3818,11 @@ class AgentEngine(private val app: NexusApp) {
             val bubbles = if (status == "done") Prompt.splitBubbles(display) else listOf(display)
             val role = if (status == "done") Role.NEXUS else Role.SYSTEM
             if (bubbles.size <= 1) {
-                addChat(withThinking(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed)))
+                addChat(withThinking(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != "done")))
             } else {
                 bubbles.forEachIndexed { idx, b ->
                     val last = idx == bubbles.lastIndex
-                    addChat(withThinking(ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList(), streamed = streamed)))
+                    addChat(withThinking(ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList(), streamed = streamed, thinkingFailed = status != "done")))
                     if (!last) {
                         set { it.copy(typing = true) }
                         delay(BUBBLE_DELAY_MS)
@@ -4458,6 +4460,8 @@ class AgentEngine(private val app: NexusApp) {
         var lastTapAction: AgentAction? = null
         var lastTapChanged = true
         var replanning = false
+        // 1.0.84 — 클릭 후 변화 검증: 화면이 안 바뀌었는데 성공으로 처리한 탭이 연속으로 이어진 횟수
+        var unverifiedStreak = 0
         /** 1.0.54 — 계획을 세운 화면의 signature ([번호]가 무효해졌는지 판단) */
         var planBaseSig: Int? = null
         var progress = ""
@@ -4639,9 +4643,10 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.62 — 이번 스텝에서 캡처한 직전 화면의 16×16 픽셀 그리드 (트리 무변화 때 보조 비교용)
                     val beforePixelGrid = if (shotTaken) svc?.lastShotGridCopy() else null
 
-                    // 3) 응답 해석 — 1.0.54 선계획(plan) 우선, 기존 단일 {"action":...} · 묶음 {"actions":[...]} 도 호환
+                    // 3) 응답 해석 — 1.0.84 1스텝 실시간 루프: plan 배열로 여러 단계가 와도 첫 1단계만 실행하고 나머지는 버린다
+                    //    (매 스텝 직후 현재 화면을 새로 읽고 다음 1개 행동만 다시 정한다). 기존 단일 {"action":...} 형식도 호환
                     if (!fromPlan) {
-                        val planItems = Prompt.parsePlan(replyText)
+                        val planItems = PlanFirst.singleStepOnly(Prompt.parsePlan(replyText))
                         if (planItems.isNotEmpty()) {
                             pendingPlan.clear()
                             pendingPlan.addAll(planItems)
@@ -4655,7 +4660,7 @@ class AgentEngine(private val app: NexusApp) {
                             val planTitle = if (wasReplan) "계획 수정" else "계획 수립"
                             steps += StepLog(
                                 n,
-                                VoiceTuning.stripAudioTags(headP.thought).trim().ifBlank { "요청을 끝내기까지의 명령을 미리 계획했다" },
+                                VoiceTuning.stripAudioTags(headP.thought).trim().ifBlank { "지금 화면에서 다음 1스텝을 정했다" },
                                 planTitle, "plan ${planItems.size}단계", PlanFirst.describePlan(planItems),
                                 modelLabel, replyMs, true,
                             )
@@ -4663,13 +4668,14 @@ class AgentEngine(private val app: NexusApp) {
                             if (headP.progress.isNotBlank()) progress = VoiceTuning.stripAudioTags(headP.progress).replace(Regex("\\s+"), " ").trim()
                             if (headP.summary.isNotBlank()) requestSummary = VoiceTuning.stripAudioTags(headP.summary).replace(Regex("\\s+"), " ").trim().take(160)
                             warnings.clear()
-                            set { it.copy(status = "$planTitle · ${planItems.size}단계", stageMood = Mood.FOCUSED) }
-                            // 다음 루프부터 AI 호출 없이 계획 1단계 실행
+                            set { it.copy(status = "$planTitle · 1스텝", stageMood = Mood.FOCUSED) }
+                            // 다음 루프에서 이 1단계를 실행하고, 실행 직후 화면을 새로 읽어 다시 판단한다
                             continue
                         }
                         replanning = false
                     }
-                    val actions = if (fromPlan) listOf(pendingPlan.first()) else Prompt.parseBatch(replyText)
+                    // 1.0.84 — actions 묶음도 첫 1개만 실행한다 (한 번에 여러 행동을 밀어붙이지 않는다)
+                    val actions = if (fromPlan) listOf(pendingPlan.first()) else PlanFirst.singleStepOnly(Prompt.parseBatch(replyText))
                     if (actions.isEmpty()) {
                         val (cleanReply, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(replyText))
                         val plain = cleanReply
@@ -4783,7 +4789,7 @@ class AgentEngine(private val app: NexusApp) {
                         // 이미 끝낸 요청이면 다시 하지 않는다
                         val dKey = dedupeKey(action)
                         val prev = dKey?.let { doneCache[it] }
-                        val result = if (prev != null) {
+                        var result = if (prev != null) {
                             if (action.name in readOnlyTools) ExecResult(true, "(단계 ${prev.first} 에서 이미 같은 요청을 했다. 그 결과를 다시 보여 준다 — 반복하지 말고 다음 일로 넘어가라)\n" + prev.second)
                             else ExecResult(true, "단계 ${prev.first} 에서 이미 완료한 일이라 다시 실행하지 않았다. 남은 일을 하거나 done.")
                         } else if (fromPlan && PlanFirst.staleIdTarget(
@@ -4806,6 +4812,8 @@ class AgentEngine(private val app: NexusApp) {
 
                         // 5) 화면 변화 확인 (보고서 6.1 '화면 변화 감지')
                         var after: ScreenSnapshot? = null
+                        // 1.0.84 — 탭 검증 실패 시 넣을 경고 (다른 후보 안내)
+                        var unverifiedWarning: String? = null
                         if (result.uiAction && svc != null) {
                             // 앱 열기·주소 열기는 최소 대기만 두고, 화면이 실제로 바뀔 때까지 짧게 더 기다린다
                             val fastSwitch = action.name == "open_app" || action.name == "open_url"
@@ -4850,17 +4858,55 @@ class AgentEngine(private val app: NexusApp) {
                                     }
                                 }
                                 if (!changedNow) obs += " (화면 변화 없음)"
+
+                                // 1.0.84 — 클릭 후 변화 검증: 탭 계열 동작이 화면을 바꾸지 못했으면 '성공'으로 치지 않는다.
+                                //          같은 위치 직접 터치 → 가로/세로 스크롤 순서로 안전한 대안을 시도해 보고,
+                                //          그래도 그대로면 실패(ok=false)로 기록해 거짓 완료를 막는다.
+                                var verifiedTapFailure = false
+                                if (result.ok && action.name in PlanFirst.TAP_ACTIONS && !changedNow && !PlanFirst.isOneShotAction(action)) {
+                                    val rec = tapRecoveryAfterNoChange(svc, action, curSnap, after)
+                                    if (rec.directTapWorked) {
+                                        changedNow = true
+                                        obs += " · 같은 위치 직접 터치로 화면 바뀜"
+                                        if (rec.snapshot != null) after = rec.snapshot
+                                    } else {
+                                        verifiedTapFailure = true
+                                        val triedText = rec.tried.joinToString("→").ifBlank { "없음" }
+                                        if (rec.probeChanged && rec.snapshot != null) {
+                                            after = rec.snapshot
+                                            obs += " · ⚠️ 누르기 실패(화면 변화 없음) → 성공 아님. 대안($triedText)으로 화면을 옮겨 새 후보를 보여 줌"
+                                        } else {
+                                            obs += " · ⚠️ 누르기 실패(화면 변화 없음) → 성공 아님 (대안 $triedText 모두 무변화)"
+                                        }
+                                        unverifiedWarning = ScreenVerify.unverifiedTapWarning(action.name, rec.tried, rec.hasHorizontalScroll, rec.hasVerticalScroll)
+                                        warnings.clear()
+                                        warnings += unverifiedWarning!!
+                                    }
+                                }
                                 changedAfterAction = changedNow
                                 if (action.name in PlanFirst.TAP_ACTIONS) {
                                     lastTapAction = action
                                     lastTapChanged = changedNow
+                                    if (verifiedTapFailure) {
+                                        unverifiedStreak++
+                                        // 1.0.84 — 화면 변화가 검증되지 않은 탭은 성공으로 치지 않는다 (StepLog ok=false → 거짓 완료 차단)
+                                        result = ExecResult(false, obs, uiAction = true)
+                                    } else if (changedNow) {
+                                        unverifiedStreak = 0
+                                    }
                                 } else if (changedNow) {
                                     lastTapChanged = true
+                                    unverifiedStreak = 0
                                 }
                                 preSnap = after
                             } else if (action.name in PlanFirst.TAP_ACTIONS) {
                                 lastTapAction = action
                                 lastTapChanged = false
+                                // 1.0.84 — 화면을 읽지 못해 변화를 확인할 수 없으면 성공으로 치지 않는다
+                                if (result.ok && !PlanFirst.isOneShotAction(action)) {
+                                    unverifiedStreak++
+                                    result = ExecResult(false, obs + " · 화면을 읽지 못해 누르기 결과를 확인할 수 없음", uiAction = true)
+                                }
                             }
                             // 1.0.36 — 캐시 실행 후 화면 변화가 없거나 실패하면 즉시 캐시를 무효화하고 다음 턴에 모델 호출로 전환
                             if (cachedRun && cacheKey != null && (!result.ok || after == null || curSnap == null || after.signature == curSnap.signature)) {
@@ -4924,11 +4970,37 @@ class AgentEngine(private val app: NexusApp) {
                                 finalMood = Mood.APOLOGETIC
                                 return@withTimeout
                             }
+                            // 1.0.84 — 마지막 탭 계열 시도가 검증 실패(화면 변화 없음)인데 done 으로 완료 보고하면 받지 않는다 (거짓 완료 차단)
+                            if (action.name == "done" && ScreenVerify.blocksDoneAfterUnverified(steps.dropLast(1))) {
+                                falseDoneGuards++
+                                set { it.copy(stageMood = Mood.CAUTIOUS) }
+                                steps[steps.lastIndex] = log.copy(
+                                    action = "거짓완료", ok = false,
+                                    observation = "화면 변화를 확인하지 못한 채 완료 보고함: " + ans.take(160),
+                                )
+                                publishSteps(steps)
+                                warnings.clear()
+                                warnings += ScreenVerify.FALSE_DONE_UNVERIFIED_WARNING
+                                if (falseDoneGuards <= ScreenVerify.MAX_FALSE_DONE) break
+                                // 두 번 넘게 검증 없는 완료 보고를 반복하면 완료로 포장하지 않고 정직하게 실패로 마무리한다
+                                finalText = ScreenVerify.unverifiedStopMessage(steps.dropLast(1))
+                                status = "failed"
+                                finalMood = Mood.APOLOGETIC
+                                return@withTimeout
+                            }
                             finalText = ans
                             status = if (action.name == "done") "done" else "failed"
                             finalMood = tagMood ?: Prompt.moodOf(action.mood)
                                 ?: if (action.name == "done") Mood.COMPLETE else Mood.APOLOGETIC
                             leftApp = steps.dropLast(1).lastOrNull()?.action in setOf("open_app", "open_url")
+                            return@withTimeout
+                        }
+
+                        // 1.0.84 — 화면 변화가 검증되지 않는 탭이 연속으로 이어지면 더 붙잡지 않고 정직하게 실패로 멈춘다 (거짓 완료 없음)
+                        if (!result.terminal && ScreenVerify.shouldAbortUnverified(unverifiedStreak)) {
+                            finalText = ScreenVerify.unverifiedStopMessage(steps)
+                            status = "failed"
+                            finalMood = Mood.APOLOGETIC
                             return@withTimeout
                         }
 
@@ -4968,10 +5040,12 @@ class AgentEngine(private val app: NexusApp) {
                                     warnings.clear()
                                     // 1.0.62 — 실행은 성공했는데 트리가 그대로일 수 있음을 알려 같은 버튼 무한 재클릭을 막는다
                                     warnings += PlanFirst.replanNote(planDone + 1, planTotal, action, why, pendingPlan.drop(1), actionSucceeded = result.ok)
+                                    // 1.0.84 — 탭 검증 실패면 다른 후보 안내를 함께 남긴다
+                                    unverifiedWarning?.let { warnings += it }
                                     pendingPlan.clear()
                                     planNoChange = 0
                                     replanning = true
-                                    set { it.copy(status = "예상과 달라 계획 수정 중", stageMood = Mood.CAUTIOUS) }
+                                    set { it.copy(status = "예상과 달라 다시 판단 중", stageMood = Mood.CAUTIOUS) }
                                 }
                             }
                             // 이번 루프에서는 계획 한 단계만 실행한다 (다음 루프에서 AI 호출 없이 다음 단계 / 재계획 호출)
@@ -5073,7 +5147,7 @@ class AgentEngine(private val app: NexusApp) {
         }
         // 이번 작업에서 실제로 실행한 핵심 행동을 요약해 둔다 — 다음 턴에 모델이 바뀌어도 이 맥락을 함께 받는다
         summarizeActions(steps).takeIf { it.isNotBlank() }?.let { recentActions = it }
-        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty(), generatedFiles = files.toList()))
+        addChat(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty(), generatedFiles = files.toList(), thinkingFailed = status != "done"))
         app.history.add(TaskRecord(System.currentTimeMillis(), goal, answer, status, steps.toList(), startedAt, System.currentTimeMillis()))
 
         val svc = NexusAccessibilityService.instance
@@ -5752,5 +5826,89 @@ class AgentEngine(private val app: NexusApp) {
             "right" -> svc.swipe(cx + dx, cy, cx - dx, cy)
             else -> svc.swipe(cx, cy + dy, cx, cy - dy)
         }
+    }
+
+    /** 1.0.84 — 탭 후 화면 변화 검증 + 대안 시도 결과 */
+    private data class TapRecoveryResult(
+        /** 같은 위치 직접 터치로 화면이 바뀌었는지 (원래 누르기가 실제로 먹혔다는 증거) */
+        val directTapWorked: Boolean,
+        /** 대안 스크롤로 화면이 바뀌었는지 (원래 누르기는 먹히지 않았지만 새 후보를 보여 준 것) */
+        val probeChanged: Boolean,
+        val snapshot: ScreenSnapshot?,
+        val tried: List<String>,
+        val hasHorizontalScroll: Boolean,
+        val hasVerticalScroll: Boolean,
+    )
+
+    /**
+     * 1.0.84 — 클릭·탭 뒤 화면이 그대로일 때 시도하는 안전한 대안 (See → Act → Verify 의 Verify).
+     *  ① 같은 위치를 손가락으로 직접 터치 (접근성 클릭을 무시하는 커스텀 뷰·타임라인 대응)
+     *  ② 가로로 스크롤되는 영역이 있으면 왼쪽으로 밀어 숨은 항목(타임라인 클립·가로 메뉴)을 드러낸다
+     *  ③ 세로로 스크롤되는 영역이 있으면 아래로 스크롤
+     * 뒤로 가기는 화면을 떠날 수 있어 자동으로 하지 않고, 모델에게 후보로 알려 준다.
+     */
+    private suspend fun tapRecoveryAfterNoChange(
+        svc: NexusAccessibilityService,
+        action: AgentAction,
+        before: ScreenSnapshot?,
+        after: ScreenSnapshot?,
+    ): TapRecoveryResult {
+        val base = after ?: before
+        val scrollables = base?.elements?.filter { it.scrollable }.orEmpty()
+        val hasHorizontal = scrollables.any { it.bounds.width() > it.bounds.height() * 1.4f }
+        val hasVertical = scrollables.any { it.bounds.height() >= it.bounds.width() }
+        val tried = mutableListOf<String>()
+        fun changedSinceBefore(s: ScreenSnapshot?): Boolean = s != null && before != null &&
+            (s.packageName != before.packageName || s.signature != before.signature)
+        suspend fun settleAndSnap(): ScreenSnapshot? {
+            runCatching { svc.awaitTapSettle(NexusAccessibilityService.TAP_SETTLE_MIN_MS) }
+            return runCatching { svc.snapshot() }.getOrNull()
+        }
+        // ① 같은 위치 직접 터치 (좌표 탭이 아니라 요소 클릭이었을 때만)
+        if (action.name == "click" && base != null) {
+            val id = action.args.optString("id", action.args.optString("index")).trim().toDoubleOrNull()?.toInt()
+            val label = PlanFirst.targetLabel(action).orEmpty()
+            val target = elementAt(base, id) ?: (if (label.isNotBlank()) ScreenActions.find(base, label) else null)
+            if (target != null) {
+                tried += ScreenVerify.RECOVERY_DIRECT_TAP
+                svc.tap(target.bounds.exactCenterX(), target.bounds.exactCenterY())
+                val snap = settleAndSnap()
+                if (changedSinceBefore(snap)) {
+                    return TapRecoveryResult(true, false, snap, tried.toList(), hasHorizontal, hasVertical)
+                }
+            }
+        }
+        // ② 가로 스크롤 (타임라인 클립·가로 메뉴의 숨은 항목)
+        if (hasHorizontal) {
+            val region = scrollables.filter { it.bounds.width() > it.bounds.height() * 1.4f }.maxByOrNull { it.bounds.width() }
+            if (region != null) {
+                val cx = region.bounds.exactCenterX()
+                val cy = region.bounds.exactCenterY()
+                val half = region.bounds.width() * 0.30f
+                tried += ScreenVerify.RECOVERY_SCROLL_HORIZONTAL
+                svc.swipe(cx + half, cy, cx - half, cy, 220)
+                val snap = settleAndSnap()
+                if (changedSinceBefore(snap)) {
+                    return TapRecoveryResult(false, true, snap, tried.toList(), hasHorizontal, hasVertical)
+                }
+            }
+        }
+        // ③ 세로 스크롤
+        if (hasVertical) {
+            val region = scrollables.filter { it.bounds.height() >= it.bounds.width() }
+                .maxByOrNull { it.bounds.width() * it.bounds.height() }
+            if (region != null) {
+                val cx = region.bounds.exactCenterX()
+                val cy = region.bounds.exactCenterY()
+                val half = region.bounds.height() * 0.30f
+                tried += ScreenVerify.RECOVERY_SCROLL_VERTICAL
+                svc.swipe(cx, cy + half, cx, cy - half, 220)
+                val snap = settleAndSnap()
+                if (changedSinceBefore(snap)) {
+                    return TapRecoveryResult(false, true, snap, tried.toList(), hasHorizontal, hasVertical)
+                }
+            }
+        }
+        return TapRecoveryResult(false, false, null, tried.toList(), hasHorizontal, hasVertical)
     }
 }

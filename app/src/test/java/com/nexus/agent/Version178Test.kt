@@ -246,11 +246,12 @@ class Version178Test {
         assertFalse(svc.contains("const val RECOGNIZER_RETRY_MS"))
         assertTrue(svc.contains("val ring = RingBuffer(WakeGate.ringSamples())"))
 
-        // 화면 꺼짐(!isInteractive) + 인식기 실패·무응답: 온디바이스 링버퍼·템플릿 매칭으로 즉시 깨운다
+        // 1.0.84 — 화면 꺼짐에서도 인식기 사용 불가 오류일 때만 엄격 기준으로 예외 허용 (NO_MATCH·다른 문장은 깨우지 않는다)
         assertTrue(svc.contains("val screenOff = runCatching { getSystemService(PowerManager::class.java)?.isInteractive != true }.getOrDefault(false)"))
         val wakeBranch = svc.substring(svc.indexOf("if (settings.wakeWordEnabled) {"), svc.indexOf("// ── 호출어 OFF"))
-        assertTrue(wakeBranch.contains("else if (templateOk && noMatchFallbackOk) {"))
-        assertTrue(wakeBranch.contains("호출어 인식이 놓침(NO_MATCH) · 온디바이스 템플릿 일치"))
+        assertTrue(wakeBranch.contains("else if (check?.unavailable == true && strictFallbackOk) {"))
+        assertTrue(wakeBranch.contains("호출어 인식기 사용 불가 오류"))
+        assertFalse(wakeBranch.contains("else if (templateOk && noMatchFallbackOk) {"))
         assertTrue(wakeBranch.contains("ring.snapshotLast(pre + post)"))
         assertTrue(wakeBranch.contains("WakeGate.fastWakeAllowed(speaker, template, hasProfile = true, validFrames = sample.frames)"))
 
@@ -326,8 +327,8 @@ class Version178Test {
     @Test
     fun versionBumpedTo178() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=83"))
-        assertTrue(props.contains("versionName=1.0.83"))
+        assertTrue(props.contains("versionCode=84"))
+        assertTrue(props.contains("versionName=1.0.84"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.78"))
         assertTrue(readme.contains("Version178Test.kt"))
