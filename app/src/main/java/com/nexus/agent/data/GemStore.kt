@@ -465,6 +465,9 @@ object GemPolicy {
             "search_web", "fetch_page",
             // 1.0.25 — 외부 서비스 API 커넥터 도구(자료 조사·외부 편집)
             "github", "github_edit", "github_issue", "notion_search", "notion_read", "notion_append",
+            // 1.0.86 — GitHub 전권 에이전트 도구 + 백그라운드 웹 자동화 도구
+            "gh_list_repos", "gh_tree", "gh_read_file", "gh_commit_file", "gh_list_runs", "gh_run_status", "gh_dispatch_workflow", "gh_create_issue", "gh_create_pr",
+            "web_task", "web_open", "web_map", "web_click", "web_type", "web_scroll", "web_eval", "web_screenshot", "web_find", "web_read",
             "slack_channels", "slack_send", "discord_send", "gmail_search", "gmail_send",
         ),
         "deviceControl" to listOf(

@@ -276,9 +276,12 @@ class Version178Test {
         assertTrue(store.contains("fun hasDeviceUnlockPin(): Boolean"))
         assertTrue(store.contains("fun clearDeviceUnlockPin()"))
         // AES-GCM 암호화 저장 경로(putInternal)를 그대로 쓰고, 동기화 목록(key_*)에서는 제외
-        assertTrue(store.contains(".filter { it.startsWith(\"key_\") && it != KEY_DEVICE_UNLOCK_PIN }.toSet()"))
-        assertTrue(store.contains("if (name.startsWith(\"key_\") && name != KEY_DEVICE_UNLOCK_PIN) {"))
-        assertTrue(store.contains("if (name.startsWith(\"key_\") && name != KEY_DEVICE_UNLOCK_PIN) {\n                putInternal(name, value.takeIf { it.isNotBlank() })"))
+        // 1.0.86 — syncedKeyName(key_* 전부 + github_token, PIN 제외) 으로 동기화 목록을 판단한다
+        assertTrue(store.contains("fun syncedKeyName(name: String): Boolean"))
+        assertTrue(store.contains("(name.startsWith(\"key_\") && name != KEY_DEVICE_UNLOCK_PIN) || name == KEY_GITHUB_TOKEN"))
+        assertTrue(store.contains(".filter { syncedKeyName(it) }.toSet()"))
+        assertTrue(store.contains("if (syncedKeyName(name)) {"))
+        assertTrue(store.contains("if (syncedKeyName(name)) {\n                putInternal(name, value.takeIf { it.isNotBlank() })"))
 
         // 설정 UI: CloudScreen 에 PIN/비밀번호 입력·저장·삭제 + 이 기기에만 암호화 저장 안내
         val cloud = mainSrc("ui/CloudScreen.kt")
@@ -329,8 +332,8 @@ class Version178Test {
     @Test
     fun versionBumpedTo178() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=85"))
-        assertTrue(props.contains("versionName=1.0.85"))
+        assertTrue(props.contains("versionCode=86"))
+        assertTrue(props.contains("versionName=1.0.86"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.78"))
         assertTrue(readme.contains("Version178Test.kt"))

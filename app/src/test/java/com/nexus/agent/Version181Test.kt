@@ -533,7 +533,7 @@ class Version181Test {
 
     @Test
     fun settingsScreenIsGroupedCollapsibleAndSearchable() {
-        assertEquals(6, SettingsGroups.ALL.size)
+        assertEquals(7, SettingsGroups.ALL.size) // 1.0.86 — AI · 연동 그룹 추가
         assertEquals(setOf("basic"), SettingsGroups.defaultOpen())
         assertEquals(setOf("wake"), SettingsGroups.visibleIds("all", "호출어"))
         assertEquals(setOf("voice"), SettingsGroups.visibleIds("voice", ""))
@@ -541,7 +541,7 @@ class Version181Test {
         assertTrue(SettingsGroups.visibleIds("all", "없는검색어xyz").isEmpty())
         assertTrue(SettingsGroups.autoOpenOnSearch(emptySet(), "호출어", "all").contains("wake"))
         val other = mainSrc("ui/OtherScreens.kt")
-        assertEquals(6, Regex("SettingsGroupCard\\(SettingsGroups\\.").findAll(other).count())
+        assertEquals(7, Regex("SettingsGroupCard\\(SettingsGroups\\.").findAll(other).count()) // 1.0.86 — AI · 연동 그룹 추가
         assertTrue(other.contains("설정 검색 — 예: 호출어, 얼굴, 음성, API 키, 글씨"))
         assertTrue(other.contains("AnimatedVisibility(visible = open, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(160)))"))
         assertTrue(other.contains("openGroups = if (id in openGroups) openGroups - id else openGroups + id"))
@@ -668,9 +668,9 @@ class Version181Test {
     @Test
     fun versionBumpedTo181() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=85"))
-        assertTrue(props.contains("versionName=1.0.85"))
-        assertEquals(85, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=86"))
+        assertTrue(props.contains("versionName=1.0.86"))
+        assertEquals(86, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.81"))
         assertTrue(readme.indexOf("## NOX 1.0.81") < readme.indexOf("## NOX 1.0.80"))

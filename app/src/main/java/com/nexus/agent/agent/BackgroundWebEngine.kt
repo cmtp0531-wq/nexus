@@ -2,14 +2,19 @@ package com.nexus.agent.agent
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.nexus.agent.ai.await
+import com.nexus.agent.web.WebDomMap
+import com.nexus.agent.web.WebNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -117,9 +122,11 @@ object BackgroundWebPolicy {
     /** 백그라운드 작업일 때 에이전트 프롬프트에 넣는 지시 */
     const val PROMPT_HINT =
         "이 요청은 화면을 띄우지 않고 뒤에서 처리하는 백그라운드 작업이다. 절대 'OS 보안상/백그라운드라서 할 수 없다'고 거절하지 마라. " +
-            "웹으로 가능한 일은 즉시 background_web{url, steps:[{action:'read'|'click'|'type'|'wait'|'goto'|'scroll', selector, text, submit, ms, url}]} 을 호출해 " +
-            "페이지를 불러오고 읽고 클릭·입력·편집한 뒤 결과만 보고하라. 설치된 네이티브 앱 조작이 꼭 필요할 때는 주저 말고 즉시 " +
-            "open_app 으로 포그라운드에서 실행하라. 어떤 경우에도 실행 없이 할 수 없다는 말로 끝내지 마라."
+            "웹으로 가능한 일은 숨은 오프스크린 WebView(쿠키·세션 유지)를 쓰는 도구로 해라: 페이지 하나만 읽을 때는 background_web{url, steps:[...]}, " +
+            "여러 단계를 직접 이어서 조작할 때는 web_open{url} → web_map{} (DOM 인터랙티브 맵 [번호]) → web_click{id|selector|text} → web_type{id|text,submit} → " +
+            "web_scroll{dir} → web_eval{js} → web_screenshot{} → web_find{text} 로 See → Act → Verify 를 반복하라. " +
+            "목표가 복잡해 스스로 여러 스텝을 판단해야 하면 web_task{goal, start_url} 로 뒤에서 최대 15스텝 완주 루프를 돌려라. " +
+            "설치된 네이티브 앱 조작이 꼭 필요할 때는 주저 말고 즉시 open_app 으로 포그라운드에서 실행하라. 어떤 경우에도 실행 없이 할 수 없다는 말로 끝내지 마라."
 
     /** 1.0.55 — 백그라운드 작업이 거절 문구를 내면 다시 실행을 재촉하는 경고 */
     const val REFUSAL_WARNING =
@@ -128,8 +135,10 @@ object BackgroundWebPolicy {
 
     /** 백그라운드 웹 도구 설명 (SYSTEM 프롬프트용) */
     const val TOOL_DESC =
-        "background_web{\"url\",\"steps\":[{\"action\":\"read|click|type|wait|goto|scroll\",\"selector\",\"text\",\"submit\",\"ms\",\"url\"}],\"max_chars\"}" +
-            "(사용자 화면에 띄우지 않는 숨겨진 WebView 로 쿠키·세션을 유지한 채 페이지 로드·DOM 읽기·클릭·입력·편집 후 결과만 보고)"
+        "background_web{\"url\",\"steps\":[{\"action\":\"read|click|type|wait|goto|scroll\",\"selector\",\"text\",\"submit\",\"ms\",\"url\"}],\"max_chars\"} · " +
+            "web_task{\"goal\",\"start_url\",\"max_steps\"}(뒤에서 최대 15스텝 See→Act→Verify 완주) · web_open{\"url\"} · web_map{} · web_click{\"id\"|\"selector\"|\"text\"} · " +
+            "web_type{\"id\",\"text\",\"submit\"} · web_scroll{\"dir\"} · web_eval{\"js\"} · web_screenshot{} · web_find{\"text\"} · web_read{\"max_chars\"}" +
+            "(사용자 화면에 띄우지 않는 숨겨진 WebView 로 쿠키·세션을 유지한 채 페이지 로드·DOM 인터랙티브 맵·클릭·입력·스크롤·JS·스크린샷 후 결과만 보고)"
 }
 
 /** 백그라운드 웹 요청의 단계 하나 */
@@ -189,6 +198,8 @@ class BackgroundWebEngine(
         // 1.0.55 — 절대 화면에 붙이지 않되 GONE(0×0 레이아웃 소멸) 대신 INVISIBLE 로 가상 화면 크기를 유지한다.
         //   offsetParent === null / getBoundingClientRect 0×0 이면 React·SPA 의 click·type·innerText 가 전부 NOT_FOUND 가 된다.
         w.visibility = View.INVISIBLE
+        // 1.0.86 — 화면에 붙지 않은 WebView 도 소프트웨어 Canvas 로 그려 오프스크린 스크린샷(web_screenshot)을 만들 수 있게 한다
+        runCatching { w.setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
         applyVirtualViewport(w)
         runCatching {
             CookieManager.getInstance().apply {
@@ -291,6 +302,104 @@ class BackgroundWebEngine(
                 cont.resume(value)
             }
         }.onFailure { if (cont.isActive) cont.resume("") }
+    }
+
+    // ─────────── 1.0.86 — 풀 스텝 웹 자동화: DOM 인터랙티브 맵 · 웹 액션 · 오프스크린 스크린샷 ───────────
+
+    /** 현재 페이지 URL */
+    suspend fun currentUrl(): String = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext ""
+        evalJs(w, "location.href || ''").trim()
+    }
+
+    /** 현재 페이지 제목 */
+    suspend fun currentTitle(): String = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext ""
+        evalJs(w, "document.title || ''").trim()
+    }
+
+    /**
+     * 1.0.86 — DOM 인터랙티브 맵: 화면에 보이는 링크·버튼·입력창·선택창·contenteditable 에 번호를 매겨 돌려준다.
+     *  각 요소에 data-nox-ai="nox{번호}" 를 붙이므로 [clickTarget]/[typeTarget] 이 번호로 바로 찾는다.
+     */
+    suspend fun domMap(): List<WebNode> = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext emptyList()
+        val raw = evalJs(w, mapJs())
+        WebDomMap.parse(raw)
+    }
+
+    /** 번호(id) 또는 CSS 셀렉터 또는 글자(text)로 클릭 */
+    suspend fun clickTarget(id: Int? = null, selector: String = "", text: String = ""): String = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext "실패: 페이지가 열려 있지 않음"
+        val res = if (id != null) evalJs(w, clickByIdJs(id)) else evalJs(w, clickJs(selector, text))
+        delay(500L)
+        res
+    }
+
+    /** 번호(id) 또는 셀렉터/라벨로 입력창 찾아 입력 */
+    suspend fun typeTarget(id: Int? = null, selector: String = "", text: String = "", submit: Boolean = false): String = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext "실패: 페이지가 열려 있지 않음"
+        val res = if (id != null) evalJs(w, typeByIdJs(id, text, submit)) else evalJs(w, typeJs(selector, text, submit))
+        delay(450L)
+        res
+    }
+
+    /** 방향 스크롤 (up/down/top/bottom/left/right) — 뷰포트 80% 씩 */
+    suspend fun scrollDir(dir: String = "down"): String = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext "실패: 페이지가 열려 있지 않음"
+        val js = when (dir.trim().lowercase()) {
+            "up" -> "(function(){var y=Math.max(400,window.innerHeight*0.8);window.scrollBy(0,-y);return 'SCROLL:up';})()"
+            "top" -> "(function(){window.scrollTo(0,0);return 'SCROLL:top';})()"
+            "bottom" -> "(function(){window.scrollTo(0,document.body?document.body.scrollHeight:99999);return 'SCROLL:bottom';})()"
+            "left" -> "(function(){window.scrollBy(-Math.max(400,window.innerWidth*0.8),0);return 'SCROLL:left';})()"
+            "right" -> "(function(){window.scrollBy(Math.max(400,window.innerWidth*0.8),0);return 'SCROLL:right';})()"
+            else -> "(function(){var y=Math.max(400,window.innerHeight*0.8);window.scrollBy(0,y);return 'SCROLL:down';})()"
+        }
+        val res = evalJs(w, js)
+        delay(350L)
+        res
+    }
+
+    /** 임의 JS 실행 (숨은 WebView 안에서만) — 결과를 문자열로 돌려준다 */
+    suspend fun evalPublic(js: String): String = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext "실패: 페이지가 열려 있지 않음"
+        evalJs(w, "(function(){\n" + js + "\n})()")
+    }
+
+    /**
+     * 1.0.86 — 오프스크린 Canvas 스크린샷(JPEG Base64) → Vision 모델에 전달.
+     *  숨은 WebView 를 소프트웨어 레이어로 그려 비트맵에 담고 최대 변 [maxDim] 으로 줄여 JPEG 로 압축한다.
+     */
+    suspend fun screenshotJpegB64(maxDim: Int = SCREENSHOT_MAX_DIM, quality: Int = SCREENSHOT_QUALITY): String? = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext null
+        return@withContext runCatching {
+            applyVirtualViewport(w)
+            val sw = w.width.coerceAtLeast(VIRTUAL_WIDTH)
+            val sh = w.height.coerceAtLeast(VIRTUAL_HEIGHT)
+            val scale = (maxDim.toFloat() / maxOf(sw, sh)).coerceAtMost(1f)
+            val bw = (sw * scale).toInt().coerceAtLeast(1)
+            val bh = (sh * scale).toInt().coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            canvas.scale(bw.toFloat() / sw, bh.toFloat() / sh)
+            w.draw(canvas)
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(20, 90), out)
+            bmp.recycle()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    /** 페이지에서 글자가 들어간 요소만 간단히 찾아 목록으로 (web_find) */
+    suspend fun findTextNodes(query: String): String = withContext(Dispatchers.Main) {
+        val w = web ?: return@withContext "실패: 페이지가 열려 있지 않음"
+        evalJs(w, "(function(){var q=" + jsQuote(query) + ";var out=[];var all=document.querySelectorAll('a,button,span,div,p,li,h1,h2,h3,h4,td,label');" +
+            "for(var i=0;i<all.length&&out.length<20;i++){var e=all[i];var t=((e.innerText||'')+'').trim();if(!t||t.length>140)continue;if(t.toLowerCase().indexOf(q.toLowerCase())<0)continue;" +
+            "var r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)continue;" +
+            "var inter=e.closest('a,button,[role=button]');" +
+            "if(inter){var fid=900+out.length;if(!inter.getAttribute('data-nox-ai'))inter.setAttribute('data-nox-ai','nox'+fid);out.push('['+fid+'] '+inter.tagName.toLowerCase()+' \"'+t.slice(0,80)+'\" → '+(inter.href||''));}" +
+            "else out.push('· '+t.slice(0,100));}return out.length?out.slice(0,20).join('\\n'):'FOUND_NONE';})()")
     }
 
     suspend fun click(selector: String = "", text: String = ""): String = withContext(Dispatchers.Main) {
@@ -397,6 +506,53 @@ class BackgroundWebEngine(
         const val VIRTUAL_HEIGHT = 1920
         /** 1.0.55 — SPA 초기 렌더 DOM 안정 대기 최대 시간 */
         const val DOM_SETTLE_MS = 2_500L
+        /** 1.0.86 — 오프스크린 스크린샷 최대 변·JPEG 품질 */
+        const val SCREENSHOT_MAX_DIM = 720
+        const val SCREENSHOT_QUALITY = 60
+        /** 1.0.86 — DOM 인터랙티브 맵에서 요소에 붙이는 속성 이름 */
+        const val NODE_ATTR = "data-nox-ai"
+
+        /**
+         * 1.0.86 — DOM 인터랙티브 맵 JS: 보이는 링크·버튼·입력창·선택창·contenteditable 을 훑어
+         * 번호(id)·역할·라벨·placeholder·value·href·중심좌표를 JSON 배열로 돌려주고, 요소에는 data-nox-ai="nox{id}" 를 붙인다.
+         */
+        fun mapJs(): String =
+            "(function(){var sel='a[href],button,input:not([type=hidden]),textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[contenteditable=true],[onclick],summary';" +
+                "var all=document.querySelectorAll(sel);var out=[];var n=0;" +
+                "function vis(e){try{var r=e.getBoundingClientRect();var s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'&&s.opacity!=='0';}catch(x){return false;}}" +
+                "for(var i=0;i<all.length&&out.length<60;i++){var e=all[i];if(!vis(e))continue;" +
+                "var r=e.getBoundingClientRect();var tag=e.tagName.toLowerCase();var type=(e.getAttribute('type')||'').toLowerCase();" +
+                "var role=tag==='a'?'링크':(tag==='button'||type==='button'||type==='submit')?'버튼':(tag==='input'&&(type==='checkbox'||type==='radio'))?'선택':(tag==='input'||tag==='textarea'||e.isContentEditable)?'입력창':tag==='select'?'드롭다운':'요소';" +
+                "var lab=((e.innerText||e.value||e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.getAttribute('title')||'')+'').trim().replace(/\\s+/g,' ').slice(0,80);" +
+                "e.setAttribute('data-nox-ai','nox'+n);" +
+                "out.push({id:n,role:role,tag:tag,text:lab,value:(e.value||'').toString().slice(0,60),placeholder:(e.getAttribute('placeholder')||'').slice(0,60),href:(e.href||e.getAttribute('href')||'').toString().slice(0,140),x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});n++;}" +
+                "return JSON.stringify(out);})()"
+
+        /** 1.0.86 — data-nox-ai 노드(id)를 찾아 PointerEvent+MouseEvent+click() 로 누르는 JS (React·SPA 호환) */
+        fun clickByIdJs(id: Int): String =
+            "(function(){var el=document.querySelector('[data-nox-ai=nox$id]');" +
+                "if(!el)return 'NOT_FOUND';try{el.scrollIntoView({block:'center',inline:'center'});}catch(e){}try{if(el.focus)el.focus();}catch(e){}" +
+                "var r=el.getBoundingClientRect();var o={bubbles:true,cancelable:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0};" +
+                "try{if(typeof PointerEvent!=='undefined')el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(e){}" +
+                "try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(e){}" +
+                "try{if(typeof PointerEvent!=='undefined')el.dispatchEvent(new PointerEvent('pointerup',o));}catch(e){}" +
+                "try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(e){}" +
+                "try{if(typeof el.click==='function'){el.click();}else{el.dispatchEvent(new MouseEvent('click',o));}}catch(e){return 'CLICK_ERROR:'+e;}" +
+                "return 'CLICKED:'+((el.innerText||el.value||el.tagName||'').slice(0,40).trim());})()"
+
+        /** 1.0.86 — data-nox-ai 노드(id) 입력창에 값을 넣고 input·change(+submit) 이벤트를 쏘는 JS */
+        fun typeByIdJs(id: Int, text: String, submit: Boolean): String =
+            "(function(){var el=document.querySelector('[data-nox-ai=nox$id]');var v=" + jsQuote(text) + ";" +
+                "if(!el)return 'NOT_FOUND';try{el.focus();}catch(e){}" +
+                "if(el.isContentEditable){try{el.textContent=v;}catch(e){el.innerText=v;}}" +
+                "else{var proto=el.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:el.tagName==='SELECT'?window.HTMLSelectElement.prototype:window.HTMLInputElement.prototype;" +
+                "var d=Object.getOwnPropertyDescriptor(proto,'value');if(d&&d.set){d.set.call(el,v);}else{el.value=v;}}" +
+                "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}" +
+                "el.dispatchEvent(new Event('change',{bubbles:true}));" +
+                (if (submit) "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));" +
+                    "el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));" +
+                    "try{if(el.form){var sb=el.form.querySelector('button[type=submit],input[type=submit]');if(sb){sb.click();}else{el.form.submit();}}}catch(e){}" else "") +
+                "return 'TYPED:'+(el.tagName||'EL')+':'+v.length;})()"
 
         /** JS 문자열 리터럴로 안전하게 감싼다 */
         fun jsQuote(s: String): String = JSONObject.quote(s)

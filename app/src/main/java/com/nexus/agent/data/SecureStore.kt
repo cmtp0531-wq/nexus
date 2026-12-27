@@ -38,7 +38,7 @@ class SecureStore(context: Context) {
     /** 한 번이라도 저장된(key_*) 이름들 — 삭제 후에도 남겨 두어 동기화에서 삭제 표시("")를 보낼 수 있게 한다
      *  1.0.78 — 기기 잠금해제 PIN(key_device_unlock_pin)은 이 기기 로컬 전용이라 동기화 목록에서 뺀다 */
     fun knownKeyNames(): Set<String> = prefs.getStringSet(namesKey, emptySet()).orEmpty()
-        .filter { it.startsWith("key_") && it != KEY_DEVICE_UNLOCK_PIN }.toSet()
+        .filter { syncedKeyName(it) }.toSet()
 
     private fun secretKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -74,7 +74,7 @@ class SecureStore(context: Context) {
             cacheValues[name] = v
             cacheAbsent.remove(name)
         }
-        if (name.startsWith("key_") && name != KEY_DEVICE_UNLOCK_PIN) {
+        if (syncedKeyName(name)) {
             prefs.edit().putStringSet(namesKey, knownKeyNames() + name).apply()
         }
     }
@@ -106,7 +106,8 @@ class SecureStore(context: Context) {
         var changed = false
         entries.forEach { (name, value) ->
             // 1.0.78 — 기기 잠금해제 PIN 은 클라우드 동기화로 받지 않는다 (이 기기 로컬 전용)
-            if (name.startsWith("key_") && name != KEY_DEVICE_UNLOCK_PIN) {
+            // 1.0.86 — github_token(GitHub 전권 에이전트 토큰)도 계정 동기화 대상에 포함한다
+            if (syncedKeyName(name)) {
                 putInternal(name, value.takeIf { it.isNotBlank() })
                 changed = true
             }
@@ -169,5 +170,11 @@ class SecureStore(context: Context) {
     companion object {
         /** 1.0.78 — 기기 잠금해제 PIN/비밀번호 저장 키 (이 기기 로컬 SecureStore 에만 암호화 저장 · Firebase 동기화와 분리) */
         const val KEY_DEVICE_UNLOCK_PIN = "key_device_unlock_pin"
+        /** 1.0.86 — GitHub 전권 에이전트 토큰 키 (AES-GCM 암호화 저장 · CloudLogic 계정 동기화 포함) */
+        const val KEY_GITHUB_TOKEN = "github_token"
+
+        /** 1.0.86 — 계정 동기화(keyEntries/applyKeyEntries)에 실리는 키인지: key_* 전부 + github_token */
+        fun syncedKeyName(name: String): Boolean =
+            (name.startsWith("key_") && name != KEY_DEVICE_UNLOCK_PIN) || name == KEY_GITHUB_TOKEN
     }
 }

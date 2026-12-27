@@ -16,7 +16,8 @@ import java.util.Random
 
 /**
  * 같은 계정의 기기끼리 동기화하는 설정 전체. 기기 고유값(ID·이름·신뢰 상태)은 넣지 않는다.
- * keys 는 SecureStore 의 "key_*" 값들이며, 빈 문자열("")은 삭제 표시(묘비)다.
+ * keys 는 SecureStore 의 "key_*" 값들과 1.0.86 GitHub 전권 에이전트 토큰(github_token)이며, 빈 문자열("")은 삭제 표시(묘비)다.
+ * 1.0.86 — [SettingsSync.syncedKeyName] 으로 github_token 도 key_* 와 함께 계정 기기끼리 동기화한다.
  */
 data class SettingsSnapshot(
     val agentName: String = Settings.AGENT_NAME_DEFAULT,
@@ -297,6 +298,9 @@ data class SettingsSnapshot(
 }
 
 object SettingsSync {
+    /** 1.0.86 — 계정 동기화에 실리는 키: SecureStore 의 key_* 전부 + GitHub 토큰(github_token). 기기 잠금해제 PIN 은 제외 */
+    fun syncedKeyName(name: String): Boolean = SecureStore.syncedKeyName(name)
+
     /**
      * 로컬과 클라우드 스냅샷을 합친다.
      * - 설정 값: updatedAt 이 더 최신인 쪽이 이긴다 (같으면 클라우드).

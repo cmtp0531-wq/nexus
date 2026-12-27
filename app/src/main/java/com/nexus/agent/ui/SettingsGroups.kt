@@ -54,6 +54,14 @@ object SettingsGroups {
         keywords = "elevenlabs typecast fish audio api 키 음성 목소리",
         count = 3,
     )
+    /** 1.0.86 — AI · 연동: GitHub 전권 에이전트(코드 수정·커밋·빌드) 토큰 */
+    val INTEGRATION = SettingsGroup(
+        id = "integration",
+        title = "AI · 연동",
+        summary = "GitHub 연동 (코드 수정 · 커밋 · 빌드) · 토큰 연결 상태 테스트",
+        keywords = "github 깃허브 토큰 연동 코드 수정 커밋 빌드 레포 저장소 액션 actions 워크플로 연동",
+        count = 1,
+    )
     val INFO = SettingsGroup(
         id = "info",
         title = "진단 · 정보",
@@ -62,7 +70,7 @@ object SettingsGroups {
         count = 2,
     )
 
-    val ALL: List<SettingsGroup> = listOf(BASIC, VOICE, SECURITY, WAKE, VOICE_API, INFO)
+    val ALL: List<SettingsGroup> = listOf(BASIC, VOICE, SECURITY, WAKE, VOICE_API, INTEGRATION, INFO)
 
     /** 검색어·필터 칩으로 보여 줄 그룹 id 목록. 필터가 "all" 이고 검색어가 비면 전체 */
     fun visibleIds(filter: String, query: String): Set<String> {

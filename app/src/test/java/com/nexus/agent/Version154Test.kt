@@ -56,9 +56,9 @@ class Version154Test {
 
         // Router 가 화면 조작에 DEVICE 의도를 넘기고, 실측 지연까지 반영해 정렬한다
         val e = engineSrc()
-        assertTrue(e.contains("intent = IntentKind.DEVICE,"))
+        assertTrue(e.contains("intent = if (premiumTask) null else IntentKind.DEVICE,")) // 1.0.86 — 프리미엄 작업은 최상위 모델 직결
         val r = routerSrc()
-        assertTrue(r.contains("FastIntentRouter.orderDevice(byIntent, ewmaMs, slowUntil, nowMs)"))
+        assertTrue(r.contains("FastIntentRouter.orderDevice(noWeak, ewmaMs, slowUntil, nowMs)")) // 1.0.86 — 소형 모델 제외 후 정렬
         assertTrue(r.contains("noteLatency(item.key, ms)"))
     }
 
@@ -312,8 +312,8 @@ class Version154Test {
     @Test fun versionIs154() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=85"))
-        assertTrue(props.contains("versionName=1.0.85"))
+        assertTrue(props.contains("versionCode=86"))
+        assertTrue(props.contains("versionName=1.0.86"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.54"))
         assertTrue(readme.contains("Version154Test.kt"))

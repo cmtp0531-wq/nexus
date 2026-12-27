@@ -372,6 +372,75 @@ object FastIntentRouter {
         return s
     }
 
+    // ─────────── 1.0.86 — 최상위 모델 우선 직결 (저성능 소형 모델 후보 제외) ───────────
+
+    /**
+     * 1.0.86 — 코딩·GitHub 수정·멀티 스텝 웹 자동화·화면 조작에서 아예 후보에서 빼야 하는 소형·저능 모델인가.
+     *  allam-2-7b · 1~9B · 12B · tiny/lfm/smollm/phi-3-mini · groq/cerebras 의 70B 미만 소형 모델.
+     *  단, Gemini Flash/Flash-Lite 는 작은 파라미터라도 추론·비전 성능이 좋아 제외하지 않는다.
+     */
+    fun isWeakSmallModel(providerId: String, modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        val p = providerId.trim().lowercase()
+        if (isWeakSmallDeviceModel(providerId, modelId)) return true
+        if (p == "gemini" || m.contains("gemini")) return false
+        // groq · cerebras 의 초고속 소형(70B 미만) 오픈 모델 — gpt-oss-120b · qwen 235b · llama-3.3-70b · kimi · glm 만 남긴다
+        val bigOpen = m.contains("120b") || m.contains("235b") || m.contains("480b") || m.contains("70b") || m.contains("72b") ||
+            m.contains("kimi") || m.contains("glm-") || m.contains("deepseek") || m.contains("qwen3-max") || m.contains("r1")
+        if ((p == "groq" || p == "cerebras") && !bigOpen) return true
+        if (Regex("(^|[/\\-_.:])(1b|2b|3b|4b|5b|6b|7b|8b|9b|12b|13b|14b|20b|24b|27b|32b|34b)([/\\-_.:]|$)").containsMatchIn(m) &&
+            !m.contains("coder") && !m.contains("devstral") && !m.contains("qwen3") && !m.contains("qwq")
+        ) return true
+        return false
+    }
+
+    /**
+     * 1.0.86 — 최상위 가용 모델 등급 (낮을수록 우선 · 순수 로직):
+     *  0 = Gemini Pro (최상위 추론)
+     *  1 = Claude (Opus · Sonnet)
+     *  2 = GPT (OpenAI · ChatGPT 상위)
+     *  3 = Gemini Flash (빠른 비전 고지능)
+     *  4 = Groq/Cerebras 70B+ · DeepSeek · Qwen 대형 · GLM · Kimi · 기타 코딩 특화
+     *  5 = 기타 일반 모델
+     *  9 = 저성능 소형 모델 (allam-2-7b 등 — 후보에서 제외)
+     */
+    fun premiumTier(item: ChainItem): Int {
+        if (isWeakSmallModel(item.providerId, item.modelId)) return 9
+        val p = item.providerId.trim().lowercase()
+        val m = item.modelId.trim().lowercase()
+        val gemini = p == "gemini" || m.contains("gemini")
+        if (gemini && hasPart(m, "pro")) return 0
+        if (isClaude(item)) return 1
+        if (isGpt(item)) return 2
+        if (gemini) return 3
+        if (m.contains("70b") || m.contains("72b") || m.contains("120b") || m.contains("235b") || m.contains("480b") ||
+            m.contains("deepseek") || m.contains("qwen") || m.contains("glm-") || m.contains("kimi") || m.contains("coder") || m.contains("devstral")
+        ) return 4
+        return 5
+    }
+
+    /** 1.0.86 — 저성능 소형 모델을 후보에서 제외한다 (전부 소형이면 원래 목록 유지 — 빈 후보 방지) */
+    fun dropWeakSmall(items: List<ChainItem>): List<ChainItem> {
+        val strong = items.filter { !isWeakSmallModel(it.providerId, it.modelId) }
+        return strong.ifEmpty { items }
+    }
+
+    /**
+     * 1.0.86 — 코딩·GitHub 수정·멀티 스텝 웹 자동화·화면 조작용 최상위 모델 우선 정렬.
+     *  소형 모델(allam-2-7b · 1~9B)은 아예 빠지고, Gemini Pro → Claude → GPT → Gemini Flash → Groq 70B+ 순으로 직결한다.
+     */
+    fun orderPremium(items: List<ChainItem>): List<ChainItem> =
+        dropWeakSmall(items).sortedWith(compareBy<ChainItem> { premiumTier(it) })
+
+    /** 1.0.86 — 이 요청이 최상위 모델을 직결해야 하는 작업(코딩·GitHub·웹 자동화)인가 */
+    fun needsPremiumModel(goal: String): Boolean {
+        val t = goal.lowercase()
+        if (com.nexus.agent.github.GitHubPolicy.isGitHubWork(goal)) return true
+        val web = listOf("웹사이트", "사이트", "홈페이지", "웹에서", "웹으로", "브라우저", "로그인해서", "폼", "양식", "예약 페이지", "주문", "결제")
+        if (web.any { t.contains(it) } && (codingWords.any { t.contains(it) } || listOf("해 줘", "해줘", "해 놔", "해놔", "수정", "입력", "작성", "올려", "찾아", "확인").any { t.contains(it) })) return true
+        return codingWords.any { t.contains(it) }
+    }
+
     /** API 도메인(업무/학습/글쓰기/코딩)을 기존 TaskDomain 으로 옮긴다 */
     fun domainFor(intent: IntentKind): TaskDomain = when (intent) {
         IntentKind.SMALL_TALK -> TaskDomain.FAST

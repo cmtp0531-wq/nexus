@@ -45,6 +45,10 @@ import com.nexus.agent.data.VaultEntry
 import com.nexus.agent.data.VaultStore
 import com.nexus.agent.device.NoxNotice
 import com.nexus.agent.device.NoxNotificationListener
+import com.nexus.agent.github.GitHubPolicy
+import com.nexus.agent.github.GitHubTools
+import com.nexus.agent.web.WebAgentLoop
+import com.nexus.agent.web.WebDomMap
 import com.nexus.agent.schedule.ScheduleAlarm
 import com.nexus.agent.ui.MainActivity
 import com.nexus.agent.voice.LiveSpeech
@@ -1594,8 +1598,10 @@ class AgentEngine(private val app: NexusApp) {
         //  (plan 은 start() 위쪽에서 만든 CapabilityPlan 을 그대로 쓴다)
         // 1.0.37 — "수정해 놔/찾아 놔/확인해 놔/처리해 놔" 또는 웹 서비스(독스·캔바·노션·지메일·깃허브 등) 작업인데
         //          화면에 띄우라는 말이 없으면 숨겨진 백그라운드 웹(background_web)으로 처리한다
-        val backgroundWeb = attachments.isEmpty() && !scheduleIntent && BackgroundWebPolicy.shouldUseBackground(goal) &&
-            (gate != IntentGate.Gate.CHAT || BackgroundWebPolicy.isBackgroundRequest(goal)) && !CodingFlow.isCodingRequest(goal)
+        // 1.0.86 — GitHub 코드 수정·커밋·빌드 요청("내 레포 코드 고쳐서 빌드해 줘")은 코딩 아티팩트가 아니라 GitHub 전권 에이전트 도구 루프로 보낸다
+        val githubWork = attachments.isEmpty() && !scheduleIntent && GitHubPolicy.isGitHubWork(goal)
+        val backgroundWeb = attachments.isEmpty() && !scheduleIntent && (githubWork || (BackgroundWebPolicy.shouldUseBackground(goal) &&
+            (gate != IntentGate.Gate.CHAT || BackgroundWebPolicy.isBackgroundRequest(goal)) && !CodingFlow.isCodingRequest(goal)))
         // 1.0.36 — 앱/웹 열기·조작 요청("열어", "들어가", "접속", "띄워", "실행", "켜")은 검색·일반 채팅으로 새지 않고 반드시 run() 도구 루프로 보낸다
         val openIntent = attachments.isEmpty() && !scheduleIntent && Prompt.isOpenRequest(goal) && gate != IntentGate.Gate.CHAT
         // 1.0.37 — 백그라운드 웹 요청도 검색·일반 대화로 새지 않고 도구 루프(run)로 보낸다
@@ -4504,6 +4510,8 @@ class AgentEngine(private val app: NexusApp) {
         val warnings = mutableListOf<String>()
         // 1.0.37 — 백그라운드 웹 작업 힌트 (화면에 띄우지 말고 background_web 도구로)
         if (backgroundHint) warnings += BackgroundWebPolicy.PROMPT_HINT
+        // 1.0.86 — GitHub 코드 수정·커밋·빌드 작업 힌트 (gh_* 도구로 끝까지 완주)
+        if (GitHubPolicy.isGitHubWork(goal)) warnings += GitHubPolicy.PROMPT_HINT
         var finalText = ""
         var status = "failed"
         var parseFails = 0
@@ -4673,13 +4681,15 @@ class AgentEngine(private val app: NexusApp) {
                     //    스크린샷을 첨부하는 스텝(wantShot)은 비전 모델을 먼저 쓰고, 텍스트 트리만으로 충분한 스텝은 비전 없는 초고속 모델까지 앞에 둔다
                     //    sticky 는 직전 응답이 빨랐을 때만 쓰고, 스크린샷 스텝에서는 비전 모델일 때만 쓴다
                     if (wantShot && !stickyVision) sticky = null
+                    // 1.0.86 — GitHub 수정·멀티 스텝 웹 자동화·코딩 작업은 저성능 소형 모델을 빼고 최상위 가용 모델(Gemini Pro/Flash · Claude · GPT · Groq 70B+)로 직결
+                    val premiumTask = GitHubPolicy.isGitHubWork(goal) || BackgroundWebPolicy.isBackgroundRequest(goal) || FastIntentRouter.needsPremiumModel(goal)
                     val reply = app.router.complete(
                         prefer = gemPrefer() ?: sticky,
                         visionFirst = wantShot,
                         hedgeAfterMs = FAST_STEP_HEDGE_MS,
                         attemptTimeoutMs = 75_000L,
-                        domain = TaskDomain.FAST,
-                        intent = IntentKind.DEVICE,
+                        domain = if (premiumTask) TaskDomain.CODING else TaskDomain.FAST,
+                        intent = if (premiumTask) null else IntentKind.DEVICE,
                         onPick = { reason -> set { it.copy(status = reason) } },
                         onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
                     ) { item ->
@@ -5304,6 +5314,42 @@ class AgentEngine(private val app: NexusApp) {
         } else null
     }
 
+    /** 1.0.86 — GitHub 전권 에이전트 토큰: 설정(SecureStore github_token) → 기존 플러그인 토큰(key_github) 순 */
+    private fun githubToken(): String =
+        (app.secure.get(GitHubTools.KEY_GITHUB_TOKEN) ?: app.secure.get(PluginRegistry.KEY_GITHUB)).orEmpty().trim()
+
+    /**
+     * 1.0.86 — 백그라운드 웹 작업 완주 루프(최대 15스텝 See → Act → Verify).
+     *  숨은 오프스크린 WebView 의 DOM 인터랙티브 맵(+필요 시 Canvas 스크린샷)을 최상위 모델에 보여 주고
+     *  web_open/click/type/scroll/eval 을 반복해 화면을 뺏지 않고 끝까지 끝낸다.
+     */
+    private suspend fun runWebTaskAgent(goal: String, startUrl: String = "", maxSteps: Int = WebDomMap.MAX_STEPS): String {
+        val loop = WebAgentLoop(
+            engine = app.backgroundWeb,
+            ask = { system, user, images ->
+                val reply = app.router.complete(
+                    hedgeAfterMs = 2_500L,
+                    attemptTimeoutMs = 60_000L,
+                    domain = TaskDomain.CODING,
+                    visionFirst = images.isNotEmpty(),
+                    onPick = { reason -> set { it.copy(status = reason.take(80)) } },
+                    onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
+                ) { item ->
+                    set { it.copy(stageMood = Mood.THINKING) }
+                    LlmRequest(
+                        system = system + vaultPromptSuffix() + memorySuffix(),
+                        user = user,
+                        imagesJpegB64 = if (item.vision) images else emptyList(),
+                        maxTokens = 2048,
+                    )
+                }
+                reply.text
+            },
+            onStatus = { s -> set { it.copy(status = s.take(80), stageMood = Mood.WORKING) } },
+        )
+        return loop.run(goal, startUrl, maxSteps)
+    }
+
     private suspend fun execute(a: AgentAction, snap: ScreenSnapshot?): ExecResult {
         val args = a.args
         val svc = NexusAccessibilityService.instance
@@ -5698,6 +5744,187 @@ class AgentEngine(private val app: NexusApp) {
                     ScheduleAlarm.cancel(app, target.id)
                     app.schedules.delete(target.id)
                     ExecResult(true, "예약 취소 완료 — #${target.id} \"${target.title}\" (${ScheduleMath.timeText(target)} · ${target.repeat.label}). 사용자에게 취소됐다고 알려 주고 done 으로 마무리하라.")
+                }
+
+                // ── 1.0.86 GitHub 전권 에이전트 (코드 읽기 → 수정 커밋 → Actions 빌드 → 릴리스 링크) ──
+                "gh_list_repos" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    set { it.copy(status = "GitHub 저장소 목록 조회 중") }
+                    val out = runCatching {
+                        GitHubTools.listRepos(app.http, token, strArg("query", "q"), (intArg("limit") ?: 10).coerceIn(1, 30))
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 오류: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "gh_tree" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    if (!repo.contains('/')) return ExecResult(false, "어느 저장소인지 repo(owner/repo)를 알려 주세요.")
+                    set { it.copy(status = "GitHub 파일 트리 조회 중: ${repo.take(40)}") }
+                    val out = runCatching {
+                        GitHubTools.tree(app.http, token, repo, strArg("branch", "ref").ifBlank { null }, (intArg("limit") ?: 200).coerceIn(20, 500))
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 오류: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "gh_read_file" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    val path = strArg("path", "file", "filename")
+                    if (!repo.contains('/') || path.isBlank()) return ExecResult(false, "repo(owner/repo)와 path 가 필요해요.")
+                    set { it.copy(status = "GitHub 파일 읽는 중: ${path.take(40)}") }
+                    val f = runCatching {
+                        GitHubTools.readFile(app.http, token, repo, path, strArg("ref", "branch").ifBlank { null })
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 오류: ${e.message?.take(200)}") }
+                        ?: return ExecResult(false, "파일을 찾지 못했어요: $repo/$path")
+                    ExecResult(true, "파일 ${f.path} · sha=${f.sha} · ${f.size}자\n" + f.content.take(60_000))
+                }
+                "gh_commit_file" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    if (!repo.contains('/')) return ExecResult(false, "어느 저장소인지 repo(owner/repo)를 알려 주세요.")
+                    val singleContent = if (args.has("content") && !args.isNull("content")) args.optString("content") else null
+                    val changes = GitHubTools.parseChanges(
+                        args.optJSONArray("files"), strArg("path", "file", "filename"), singleContent, args.optBoolean("delete", false),
+                    )
+                    if (changes.isEmpty()) return ExecResult(false, "커밋할 파일(files:[{path,content}] 또는 path+content)이 필요해요.")
+                    val branch = strArg("branch", "ref").ifBlank { null }
+                    val message = strArg("message", "commit_message").ifBlank { "NOX: update ${changes.joinToString(", ") { it.path }.take(80)}" }
+                    set { it.copy(status = "GitHub 커밋·푸시 중: ${changes.size}개 파일") }
+                    val res = runCatching {
+                        GitHubTools.commitFiles(app.http, token, repo, branch, message, changes)
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 커밋 실패: ${e.message?.take(240)}") }
+                    ExecResult(true, "GitHub 커밋·푸시 완료: ${repo} @ ${branch ?: "기본 브랜치"} · 커밋 ${res.sha.take(7)} · ${res.files}개 파일 · ${res.url}")
+                }
+                "gh_list_runs" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    if (!repo.contains('/')) return ExecResult(false, "어느 저장소인지 repo(owner/repo)를 알려 주세요.")
+                    set { it.copy(status = "GitHub Actions 실행 목록 조회 중") }
+                    val out = runCatching {
+                        GitHubTools.listRuns(app.http, token, repo, strArg("workflow", "file").ifBlank { null }, (intArg("limit") ?: 5).coerceIn(1, 20))
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 오류: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "gh_run_status" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    if (!repo.contains('/')) return ExecResult(false, "어느 저장소인지 repo(owner/repo)를 알려 주세요.")
+                    val runId = args.opt("run_id")?.toString()?.trim()?.toLongOrNull() ?: args.opt("id")?.toString()?.trim()?.toLongOrNull()
+                    val wait = args.optBoolean("wait", false) || args.optString("wait") == "true"
+                    val timeoutMs = (intArg("timeout_sec") ?: 180).coerceIn(0, 540) * 1000L
+                    set { it.copy(status = "GitHub Actions 빌드 상태 확인 중") }
+                    val out = runCatching {
+                        GitHubTools.runStatus(app.http, token, repo, runId, wait, timeoutMs) { tick -> set { it.copy(status = tick.take(80)) } }
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 오류: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "gh_dispatch_workflow" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    if (!repo.contains('/')) return ExecResult(false, "어느 저장소인지 repo(owner/repo)를 알려 주세요.")
+                    val workflow = strArg("workflow", "file").ifBlank { GitHubTools.DEFAULT_WORKFLOW }
+                    val ref = strArg("ref", "branch").ifBlank { "main" }
+                    val inputs = args.optJSONObject("inputs")?.let { o -> o.keys().asSequence().associateWith { o.optString(it) } }.orEmpty()
+                    set { it.copy(status = "GitHub Actions 빌드 트리거: ${workflow.take(30)}") }
+                    val out = runCatching {
+                        GitHubTools.dispatchWorkflow(app.http, token, repo, workflow, ref, inputs)
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 워크플로 실패: ${e.message?.take(240)}") }
+                    ExecResult(true, out)
+                }
+                "gh_create_issue" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    val title = strArg("title", "name")
+                    if (!repo.contains('/') || title.isBlank()) return ExecResult(false, "repo 와 이슈 title 이 필요해요.")
+                    val labels = args.optJSONArray("labels")?.let { a -> (0 until a.length()).map { a.optString(it) } }
+                        ?: strArg("labels").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    set { it.copy(status = "GitHub 이슈 작성 중") }
+                    val out = runCatching {
+                        GitHubTools.createIssue(app.http, token, repo, title, args.optString("body").ifBlank { args.optString("content") }, labels)
+                    }.getOrElse { e -> return ExecResult(false, "GitHub 이슈 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+                "gh_create_pr" -> {
+                    val token = githubToken()
+                    if (token.isBlank()) return ExecResult(false, GitHubPolicy.NO_TOKEN_MESSAGE)
+                    val repo = strArg("repo").ifBlank { GitHubEditApi.repoOf(_state.value.goal).orEmpty() }
+                    if (!repo.contains('/')) return ExecResult(false, "어느 저장소인지 repo(owner/repo)를 알려 주세요.")
+                    set { it.copy(status = "GitHub PR 생성 중") }
+                    val out = runCatching {
+                        GitHubTools.createPr(
+                            app.http, token, repo, strArg("title", "name"), strArg("head", "from", "source"),
+                            strArg("base", "into").ifBlank { "main" }, args.optString("body").ifBlank { args.optString("content") }, args.optBoolean("draft", false),
+                        )
+                    }.getOrElse { e -> return ExecResult(false, "GitHub PR 실패: ${e.message?.take(200)}") }
+                    ExecResult(true, out)
+                }
+
+                // ── 1.0.86 풀 스텝 백그라운드 웹 자동화 (숨은 WebView · DOM 인터랙티브 맵 · 오프스크린 스크린샷) ──
+                "web_task" -> {
+                    val g = strArg("goal", "task", "instruction").ifBlank { _state.value.goal }
+                    val start = strArg("start_url", "url")
+                    val maxSteps = (intArg("max_steps") ?: WebDomMap.MAX_STEPS).coerceIn(1, WebDomMap.MAX_STEPS)
+                    set { it.copy(status = "백그라운드 웹 작업 시작", stageMood = Mood.WORKING) }
+                    val out = runWebTaskAgent(g, start, maxSteps)
+                    val safe = app.vault.scrub(out)
+                    val ok = !safe.startsWith("실패:")
+                    ExecResult(ok, "백그라운드 웹 완주 결과 (화면에 띄우지 않음):\n" + safe.take(7000))
+                }
+                "web_open" -> {
+                    val url = strArg("url", "link", "address")
+                    if (url.isBlank()) return ExecResult(false, "web_open 에는 url 이 필요해요.")
+                    set { it.copy(status = "백그라운드 웹 여는 중: ${url.take(50)}") }
+                    val ok = runCatching { app.backgroundWeb.open(url) }.getOrDefault(false)
+                    ExecResult(ok, if (ok) "백그라운드 웹 열기 완료(화면에 띄우지 않음): $url\n다음에 web_map 으로 [번호] 요소를 확인하거나 web_click/web_type 을 이어서 실행하세요." else "실패: 페이지를 불러오지 못했어요 ($url)")
+                }
+                "web_map" -> {
+                    val nodes = runCatching { app.backgroundWeb.domMap() }.getOrDefault(emptyList())
+                    val u = runCatching { app.backgroundWeb.currentUrl() }.getOrDefault("")
+                    val t = runCatching { app.backgroundWeb.currentTitle() }.getOrDefault("")
+                    if (nodes.isEmpty() && u.isBlank()) return ExecResult(false, "열린 백그라운드 웹 페이지가 없어요. 먼저 web_open{url} 로 여세요.")
+                    ExecResult(true, "URL: $u\n제목: $t\n\n[DOM 인터랙티브 맵]\n" + WebDomMap.render(nodes))
+                }
+                "web_click" -> {
+                    val r = runCatching { app.backgroundWeb.clickTarget(intArg("id", "index"), strArg("selector", "css"), strArg("text", "label", "target")) }
+                        .getOrElse { e -> return ExecResult(false, "백그라운드 웹 실패: ${e.message?.take(160)}") }
+                    ExecResult(r != "NOT_FOUND", if (r == "NOT_FOUND") "NOT_FOUND: 해당 요소를 백그라운드 웹에서 찾지 못함 — web_map 의 번호를 다시 확인하세요." else r)
+                }
+                "web_type" -> {
+                    val r = runCatching {
+                        app.backgroundWeb.typeTarget(intArg("id", "index"), strArg("selector", "css"), strArg("text", "value"), args.optBoolean("submit", false))
+                    }.getOrElse { e -> return ExecResult(false, "백그라운드 웹 실패: ${e.message?.take(160)}") }
+                    ExecResult(r != "NOT_FOUND", if (r == "NOT_FOUND") "NOT_FOUND: 해당 입력창을 찾지 못함 — web_map 의 번호를 다시 확인하세요." else r)
+                }
+                "web_scroll" -> {
+                    val r = runCatching { app.backgroundWeb.scrollDir(strArg("dir", "direction").ifBlank { "down" }) }.getOrDefault("ERROR")
+                    ExecResult(!r.startsWith("ERROR"), r)
+                }
+                "web_eval" -> {
+                    val js = strArg("js", "script", "code", "expr")
+                    if (js.isBlank()) return ExecResult(false, "web_eval 에는 js 가 필요해요.")
+                    val r = runCatching { app.backgroundWeb.evalPublic(js) }.getOrElse { e -> return ExecResult(false, "백그라운드 웹 JS 실패: ${e.message?.take(160)}") }
+                    ExecResult(true, r.take(3000))
+                }
+                "web_screenshot" -> {
+                    val b64 = runCatching { app.backgroundWeb.screenshotJpegB64() }.getOrNull()
+                    if (b64 == null) return ExecResult(false, "실패: 백그라운드 웹 스크린샷을 만들지 못했어요. 먼저 web_open{url} 로 여세요.")
+                    ExecResult(true, "오프스크린 스크린샷 캡처 완료 (${b64.length}자 JPEG). web_task 안에서는 Vision 모델에 이미지로 전달됩니다.")
+                }
+                "web_find" -> {
+                    val q = strArg("text", "query", "q")
+                    val r = runCatching { app.backgroundWeb.findTextNodes(q) }.getOrDefault("FOUND_NONE")
+                    ExecResult(r != "FOUND_NONE", if (r == "FOUND_NONE") "'$q' 글자가 있는 요소를 찾지 못했어요." else r)
+                }
+                "web_read" -> {
+                    val r = runCatching { app.backgroundWeb.readText((intArg("max_chars", "maxChars") ?: 4000).coerceIn(400, 12_000)) }.getOrElse { e -> return ExecResult(false, "백그라운드 웹 실패: ${e.message?.take(160)}") }
+                    ExecResult(r.isNotBlank(), app.vault.scrub(r).ifBlank { "페이지 내용이 비어 있어요. 먼저 web_open{url} 로 여세요." })
                 }
 
                 // ── 1.0.37 숨겨진 백그라운드 웹 자동화 (화면 방해 없음) ──

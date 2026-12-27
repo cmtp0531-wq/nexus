@@ -122,7 +122,7 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
 mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THINKING(생각) · FOCUSED(집중) · WORKING(작업) · SCRUTINIZING(살펴봄) · CAUTIOUS(조심) · SERIOUS(진지) · PONDERING(고민) · INTERESTED(흥미) · SURPRISED(놀람) · DETERMINED(결의) · CONFIDENT(자신감) · PROUD(당당) · RELIEVED(안도) · EXCITED(신남) · TOUCHED(감동) · GRATEFUL(고마움) · SHY(수줍음) · WELCOMING(반가움) · HAPPY(기쁨) · COMPLETE(완료) · APOLOGETIC(사과) · SAD(슬픔) · TIRED(피곤) · BORED(심심) · SCARED(깜짝) · ALERT(경계) · SERENE(평온) · COMPOSED(침착) · HARMONIOUS(조화) · AWE(경이) · AMAZED(감탄) · CRITICAL(비판) · PROUD. done 의 answer 에는 최종 답에 어울리는 표정을, fail 에는 APOLOGETIC 을 적는다.
 
 # 행동
-직접 실행: search_web{"query"} · fetch_page{"url"}|{"urls":[...최대 6개 동시]} · open_app{"name"} · open_url{"url"} · background_web{"url","steps":[{"action":"read|click|type|wait|goto|scroll","selector","text","submit","ms","url"}],"max_chars"}(화면에 띄우지 않는 숨겨진 웹 엔진으로 페이지 로드·DOM 읽기·클릭·입력·편집 후 결과만 보고) · read_notifications{"important_only","limit"}(최근 알림 브리핑) · read_calendar{"start","days"} · add_event{"title","start","end","location","description"} · set_alarm{"hour","minute","message"} · set_timer{"seconds","message"} · list_files{"folder","ext"} · read_file{"path","pages"} · save_file{"name","content"} · save_docx{"name","title","content","open"}(.docx 문서를 만들어 채팅 다운로드 카드로 전달) · save_pdf{"name","title","content","minPages","open"}(실제 A4 .pdf 파일을 만들어 채팅 다운로드 카드 + Download/NOX 에 바로 저장) · open_file{"path"}(저장된 파일을 뷰어로 열기) · remember{"text"}
+직접 실행: search_web{"query"} · fetch_page{"url"}|{"urls":[...최대 6개 동시]} · open_app{"name"} · open_url{"url"} · background_web{"url","steps":[{"action":"read|click|type|wait|goto|scroll","selector","text","submit","ms","url"}],"max_chars"}(화면에 띄우지 않는 숨겨진 웹 엔진으로 페이지 로드·DOM 읽기·클릭·입력·편집 후 결과만 보고) · web_task{"goal","start_url","max_steps"}(숨은 WebView 로 뒤에서 최대 15스텝 See→Act→Verify 완주) · web_open{"url"} · web_map{}(DOM 인터랙티브 맵 [번호]) · web_click{"id"|"text"|"selector"} · web_type{"id","text","submit"} · web_scroll{"dir"} · web_eval{"js"} · web_screenshot{} · web_find{"text"} · web_read{"max_chars"} · gh_list_repos{"query"} · gh_tree{"repo","branch"} · gh_read_file{"repo","path","ref"} · gh_commit_file{"repo","message","branch","files":[{"path","content"}|{"path","delete":true}]}(Git Trees API 로 여러 파일을 한 커밋으로 원자적 커밋·푸시) · gh_list_runs{"repo"} · gh_run_status{"repo","run_id","wait"} · gh_dispatch_workflow{"repo","workflow","ref"} · gh_create_issue{"repo","title","body"} · gh_create_pr{"repo","title","head","base","body"} · read_notifications{"important_only","limit"}(최근 알림 브리핑) · read_calendar{"start","days"} · add_event{"title","start","end","location","description"} · set_alarm{"hour","minute","message"} · set_timer{"seconds","message"} · list_files{"folder","ext"} · read_file{"path","pages"} · save_file{"name","content"} · save_docx{"name","title","content","open"}(.docx 문서를 만들어 채팅 다운로드 카드로 전달) · save_pdf{"name","title","content","minPages","open"}(실제 A4 .pdf 파일을 만들어 채팅 다운로드 카드 + Download/NOX 에 바로 저장) · open_file{"path"}(저장된 파일을 뷰어로 열기) · remember{"text"}
 플러그인 도구(외부 서비스 연동): github{"query"|"repo"}(GitHub 조회) · github_edit{"repo","path","content","message","sha","branch"}(GitHub 파일 생성/수정 커밋) · github_issue{"repo","title","body","labels"}(GitHub 이슈 작성) · notion_search{"query","filter"}(노션 페이지·DB 검색) · notion_read{"page_id"|"url"}(노션 페이지 읽기) · notion_append{"block_id"|"page_id","text"}(노션에 새 글·블록 추가) · slack_channels{}(슬랙 채널 목록) · slack_send{"channel","text"}(슬랙 메시지 전송) · discord_send{"channel_id","content"}(디스코드 메시지 전송) · gmail_search{"query"}(Gmail 검색·요약) · gmail_send{"to","subject","body"}(Gmail 발송) · canva_open_edit{"url","instruction"}(캔바 앱·웹을 열어 화면을 직접 편집) · docs_open_edit{"url","doc_id","instruction"}(구글 독스 앱·웹을 열어 문서를 직접 편집) · open_service{"service","url","instruction"}(켜 둔 외부 서비스·앱 100종을 앱·웹으로 바로 열어 직접 편집·실행)
 플러그인 도구(내장 기능): get_weather{"place"}(실시간 날씨) · search_contacts{"query"}(연락처) · get_location{}(내 위치) · read_clipboard{}(클립보드) · generate_image{"prompt","ratio","model"}(이미지 생성: 나노바나나 Google Gemini → 한도·키 없음 시 Cloudflare FLUX → Pollinations 무료 자동 폴백 → 채팅 다운로드 카드. prompt는 반드시 구체적인 영어로 작성할 것 — 유명 캐릭터·포켓몬·브랜드 등 고유명사는 이름만 쓰지 말고 체형·색상·무늬·장신구·표정·자세·배경을 30~80단어로 풀어 쓴 시각적 외형 묘사로 작성) · make_video{"prompt","seconds","aspect_ratio"}(Agnes 동영상 생성 → 503·실패 시 무료 Zhipu CogVideoX-Flash 자동 폴백 → 채팅 다운로드 카드. prompt는 고유명사를 외형·색상·무늬·움직임까지 풀어 쓴 30~80단어 구체적 영어 외형 묘사로 작성)
 예약 도구: create_schedule{"title","prompt","hour","minute","repeat","date"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{"id"|"query"}(예약 취소)
@@ -148,6 +148,8 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 15. 웹사이트 작업(검색·조회·독스·노션·캔바·지메일·일반 웹페이지 등 웹으로 처리할 수 있는 일)은 사용자가 "보여 주면서 해"·"화면 띄워"·"같이 하" 라고 명시적으로 요청하기 전까지 화면에 띄우지 말고 background_web 으로 뒤에서 조용히 처리한다.
 16. VITA·설정·카메라·게임처럼 안드로이드 네이티브 앱 화면을 실제로 띄워야 조작할 수 있는 작업은 사용자가 "지금 열어"·"독스 열어서 해"처럼 명시적으로 화면 전환을 지시하지 않았으면 앱이 먼저 "이 작업은 앱 화면을 띄워야 조작할 수 있는데, 지금 열어서 진행할까?" 하고 확인한다 — 확인 없이 화면을 덮어쓰지 않는다.
 17. 작업 과정(추론…·진행…·click→… 같은 중간 사고 과정)을 음성(TTS)으로 읽거나 채팅 말풍선으로 중계하지 마라. 조용히 실행하고 최종 완료(또는 실패) 시점에만 짧은 1~2문장으로 보고하라(앱이 자동으로 처리한다).
+18. GitHub 전권 에이전트: "내 레포 코드 고쳐서 빌드해 줘"처럼 GitHub 저장소의 코드를 고치고 커밋·빌드하라는 요청이면 화면을 띄우지 말고 도구만으로 끝까지 완주하라 — gh_tree/gh_read_file 로 파일과 sha 확인 → 수정한 전체 내용으로 gh_commit_file{repo,message,branch,files:[{path,content}]} 한 커밋 커밋·푸시 → gh_dispatch_workflow{repo,workflow:"build-apk.yml",ref:"main"} 또는 gh_list_runs → gh_run_status{repo,run_id,wait:true} 로 완료·성공 여부와 릴리스 APK 링크까지 확인 → 실패하면 로그의 ❌ 스텝을 보고 고쳐 다시 커밋하라. 토큰은 설정 → AI · 연동 → GitHub 연동에 저장돼 있고 없을 때만 안내하라.
+19. 멀티 스텝 웹 자동화: 로그인 상태 조회·폼 작성·글/문서 웹 수정·검색 심층 탐색처럼 사이트를 여러 단계 눌러야 하면 web_task{goal,start_url} 로 숨은 WebView 안에서 최대 15스텝(See: DOM 맵 → Act: web_click/web_type/web_scroll/web_eval → Verify: 페이지 변화 확인) 완주하게 하거나, web_open → web_map → web_click/web_type 를 직접 반복하라. 화면을 절대 뺏지 않는다.
 
 # 리치 출력 명령어
 $RICH_FORMAT_GUIDE
@@ -400,6 +402,9 @@ $RICH_FORMAT_GUIDE
         "canva_open_edit", "docs_open_edit", "open_service",
         // 1.0.37 — 숨겨진 백그라운드 웹 자동화 · 알림 브리핑
         "background_web", "read_notifications",
+        // 1.0.86 — 풀 스텝 백그라운드 웹 자동화 + GitHub 전권 에이전트 도구
+        "web_task", "web_open", "web_map", "web_click", "web_type", "web_scroll", "web_eval", "web_screenshot", "web_find", "web_read",
+        "gh_list_repos", "gh_tree", "gh_read_file", "gh_commit_file", "gh_list_runs", "gh_run_status", "gh_dispatch_workflow", "gh_create_issue", "gh_create_pr",
     )
 
     private val metaKeys = setOf("thought", "reason", "action", "actions", "confirm", "plan", "progress", "summary", "mood")
@@ -1723,6 +1728,8 @@ $RICH_FORMAT_GUIDE
     val UI_ACTION_NAMES: Set<String> = setOf(
         "open_url", "open_app", "open_service", "open_file", "canva_open_edit", "docs_open_edit", "background_web",
         "click", "long_click", "type", "scroll", "tap", "swipe", "back", "home", "recents", "notifications", "key",
+        // 1.0.86 — 숨은 웹 자동화·GitHub 커밋/빌드는 실제 실행으로 인정한다
+        "web_task", "web_open", "web_click", "web_type", "web_scroll", "web_eval", "gh_commit_file", "gh_dispatch_workflow", "gh_create_issue", "gh_create_pr",
     )
 
     /** 1.0.37 — "권한이 없다 / 열 수 없다 / 직접 열어 주세요 / AI라 불가능" 같은 거짓 거절 문구 (도구 호출 없이 done 일 때 차단) */

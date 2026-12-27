@@ -249,8 +249,15 @@ class ModelRouter(private val app: NexusApp) {
         // 1.0.47 — 초고속 의도 분류에 맞는 전문 AI 를 맨 앞으로 (온라인일 때만 재정렬)
         val byIntent = if (online && intent != null && intent != IntentKind.UNKNOWN) FastIntentRouter.order(ordered, intent) else ordered
         // 1.0.54 — 화면 조작(DEVICE)은 정적 속도 등급만으로 부족하다: 실측 지연(ewmaMs)과 최근 느렸던 모델(slowUntil)까지 반영
+        // 1.0.86 — 코딩·화면 조작에서는 allam-2-7b 같은 저성능 소형 모델(1~9B)을 아예 후보에서 빼고 최상위 가용 모델을 직결한다
         val nowMs = System.currentTimeMillis()
-        val tuned = if (online && intent == IntentKind.DEVICE) FastIntentRouter.orderDevice(byIntent, ewmaMs, slowUntil, nowMs) else byIntent
+        val premiumPath = online && (intent == IntentKind.DEVICE || intent == IntentKind.CODING || effDomain == TaskDomain.CODING)
+        val noWeak = if (premiumPath) FastIntentRouter.dropWeakSmall(byIntent) else byIntent
+        val tuned = when {
+            online && intent == IntentKind.DEVICE -> FastIntentRouter.orderDevice(noWeak, ewmaMs, slowUntil, nowMs)
+            premiumPath -> FastIntentRouter.orderPremium(noWeak)
+            else -> noWeak
+        }
         // 1.0.52 — 방금 첫 글자가 늦었던 모델은 일반 대화에서 잠시 뒤로 미룬다
         val quickFirst = if (effDomain == TaskDomain.FAST) tuned.sortedBy { if ((slowUntil[it.key] ?: 0L) > nowMs) 1 else 0 } else tuned
         // 1.0.41 — 오프라인: 온라인 API(Gemini 등)를 불러 타임아웃 나지 않도록 온디바이스·LAN 로컬 서버만 남긴다

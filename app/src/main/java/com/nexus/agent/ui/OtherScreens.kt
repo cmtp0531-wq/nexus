@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.github.GitHubTools
 import com.nexus.agent.data.MemoryScope
 import com.nexus.agent.data.MemoryStore
 import com.nexus.agent.data.OfflineTtsStore
@@ -457,6 +458,10 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     // 1.0.81 — 음성인식 맥락 자동 교정 · 호출어 감도 자동 보정 토글
     var voiceContextDraft by remember { mutableStateOf(s.voiceContextCorrection) }
     var voiceAutoCalibrateDraft by remember { mutableStateOf(s.voiceAutoCalibrate) }
+    // 1.0.86 — GitHub 연동 (코드 수정 · 커밋 · 빌드) 토큰 입력·연결 상태 테스트
+    var githubTokenDraft by remember { mutableStateOf("") }
+    var githubStatus by remember { mutableStateOf("") }
+    var githubTesting by remember { mutableStateOf(false) }
     // 1.0.81 — 설정창 정리: 6개 대분류 접기/펼치기 + 상단 검색·필터
     var openGroups by remember { mutableStateOf(SettingsGroups.defaultOpen()) }
     var groupFilter by remember { mutableStateOf("all") }
@@ -1250,6 +1255,59 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 if (fishLoading) SmallSpinner(NexusColors.Mist, 14.dp)
             }
             if (fishErr.isNotBlank()) Text(fishErr, color = NexusColors.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+        }
+
+        SettingsGroupCard(SettingsGroups.INTEGRATION, visible = SettingsGroups.isVisible(visibleGroupIds, SettingsGroups.INTEGRATION.id), open = SettingsGroups.INTEGRATION.id in openGroups, onToggle = { toggleGroup(SettingsGroups.INTEGRATION.id) }) {
+        SectionCard(
+            "GitHub 연동 (코드 수정 · 커밋 · 빌드)",
+            "GitHub 토큰(PAT)을 넣으면 태블릿 뒤에서 저장소 파일을 읽고 고쳐 커밋·푸시한 뒤 GitHub Actions 빌드를 걸고 완료·릴리스 APK 링크까지 자동으로 확인해요. 필요한 권한: classic PAT 은 repo + workflow, fine-grained PAT 은 Contents·Actions·Pull requests 읽기/쓰기. 토큰은 이 기기에 AES-GCM 으로 암호화 저장되고 같은 계정 기기끼리 동기화돼요."
+        ) {
+            val ghHas = remember(keyVer) { app.secure.has(GitHubTools.KEY_GITHUB_TOKEN) || app.secure.has(com.nexus.agent.data.PluginRegistry.KEY_GITHUB) }
+            val ghMasked = remember(keyVer) { app.secure.masked(GitHubTools.KEY_GITHUB_TOKEN) }
+            if (ghHas) Badge("연결됨 $ghMasked", NexusColors.Green) else Badge("토큰 없음", NexusColors.Red)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedTextField(
+                    value = githubTokenDraft, onValueChange = { githubTokenDraft = it }, singleLine = true, modifier = Modifier.weight(1f),
+                    visualTransformation = PasswordVisualTransformation(), placeholder = { Text("GitHub 토큰 (ghp_… / github_pat_…)") },
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(enabled = githubTokenDraft.isNotBlank(), onClick = {
+                    val v = githubTokenDraft.trim()
+                    githubTokenDraft = ""
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.secure.put(GitHubTools.KEY_GITHUB_TOKEN, v) }
+                        activity.toast("GitHub 토큰을 저장했어요")
+                    }
+                }) { Text("저장") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedButton(enabled = !githubTesting, onClick = {
+                    githubTesting = true
+                    githubStatus = "연결 확인 중…"
+                    scope.launch {
+                        val token = app.secure.get(GitHubTools.KEY_GITHUB_TOKEN) ?: app.secure.get(com.nexus.agent.data.PluginRegistry.KEY_GITHUB)
+                        val res = runCatching { withContext(Dispatchers.IO) { GitHubTools.testConnection(app.http, token.orEmpty()) } }
+                        githubTesting = false
+                        githubStatus = res.getOrElse { e -> "연결 실패: ${e.message?.take(140)}" }
+                    }
+                }) { Text("연결 상태 테스트") }
+                if (ghHas) TextButton(onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.secure.put(GitHubTools.KEY_GITHUB_TOKEN, null) }
+                        githubStatus = ""
+                        activity.toast("GitHub 토큰을 삭제했어요")
+                    }
+                }) { Text("토큰 삭제", color = NexusColors.Red) }
+                if (githubTesting) SmallSpinner(NexusColors.Mist, 14.dp)
+            }
+            if (githubStatus.isNotBlank()) {
+                Text(
+                    githubStatus, fontSize = 12.sp,
+                    color = if (githubStatus.startsWith("연결 실패")) NexusColors.Red else NexusColors.Text,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
         }
 
