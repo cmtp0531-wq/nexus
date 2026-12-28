@@ -24,6 +24,11 @@ enum class HandSide(val label: String, val korean: String) {
 data class HandDetection(val handedness: String?, val x: Float)
 
 object HandDualMath {
+    /** 1.0.92 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 검출만 손으로 채택한다 (낮은 점수 = 손이 아닌 물체 오탐) */
+    const val MIN_HANDEDNESS_SCORE = 0.60f
+
+    fun isConfidentHandedness(score: Float): Boolean = !score.isNaN() && score >= MIN_HANDEDNESS_SCORE
+
     /**
      * MediaPipe HandLandmarker 의 handedness 는 **미러(셀피) 입력을 가정**한다.
      * [HandAirService] 는 전면 카메라 원본(비반전) 프레임을 넣으므로 모델의 Left/Right 를 뒤집어 사용자 기준 손으로 바꾼다.
@@ -87,12 +92,24 @@ data class HandSlotResult(
  *  - 손이 300ms([HandIntentGuard.LOST_GRACE_MS]) 넘게 사라지면 상태를 리셋하고, 500ms([HandAirMath.HIDE_CURSOR_AFTER_MS])
  *    넘게 안 보이면 hidden=true(커서 숨김). 다시 잡히면 즉시 hidden=false.
  *  - 커서 고정은 핀치 클릭 직후 [HandAirMath.CLICK_FREEZE_MS](100ms) 동안만 — 드래그·스크롤·주먹 등 다른 모션 중에도 커서는 손을 계속 따라간다.
+ *
+ * 1.0.92 — 3D 자세 예측·커스텀 손 모양 배선:
+ *  - [pose3d] (`Hand3DPosePredictor`)가 worldLandmarks(있으면)로 가려진 관절을 예측·보정하고 3D 각도로 손가락 펴짐을 판정한다.
+ *  - 스냅샷에 landmarks · worldPoints · predictedJoints · palmNormal · tiltDeg · fingerBendDeg · signature 를 실어
+ *    설정 화면 3D 와이어프레임 프리뷰와 "내 손 모양 잡기" 캡처에 쓴다.
+ *  - [customMatcher] (`CustomHandPoseMatcher`)가 사용자가 등록한 손 모양(포즈)과 유사도(코사인 ≥ 0.94 & 유클리드 ≤ 0.60)를
+ *    비교해 220ms 유지되면 그 포즈의 액션을 실행한다. 기본 제스처가 발동한 프레임에는 suppress 로 이중 발동을 막는다.
+ *  - [block] · process(headBlocked=true)는 머리/얼굴을 만지는 손을 **즉시** 차단한다 (커서 숨김 + 상태 리셋 + 제스처 무시).
  */
 class HandSlot(val side: HandSide) {
     val direct = HandDirectTracker()
     val tracker = HandFingerTracker()
     val guard = HandIntentGuard()
     val detector = HandGestureDetector()
+    /** 1.0.92 — 3D 관절 예측기 (worldLandmarks 기반 가려진 관절 보정 + 3D 각도) */
+    val pose3d = Hand3DPosePredictor()
+    /** 1.0.92 — 사용자 맞춤형 손 모양 실시간 매칭기 */
+    val customMatcher = CustomHandPoseMatcher()
 
     var cursorPos: ScreenPoint = ScreenPoint(0f, 0f)
         private set
@@ -100,17 +117,18 @@ class HandSlot(val side: HandSide) {
         private set
     var lastClickAt: Long = Long.MIN_VALUE / 4
         private set
+    /** 1.0.92 — 이 손의 마지막 20차원 손 모양 특징 벡터 ("내 손 모양 잡기" 캡처용) */
+    var lastSignature: List<Float> = emptyList()
+        private set
 
     private var lastSeenAt: Long = -1L
     private var lostResetDone: Boolean = false
     private var neverSeenSince: Long = 0L
+    private var lastEnrichedSnap: HandJointSnapshot? = null
 
     /** 처음 상태(서비스 시작·재바인딩): 커서를 화면 중앙에 두고 숨긴다 */
     fun resetAt(center: ScreenPoint, hide: Boolean = true) {
-        guard.reset()
-        tracker.reset()
-        detector.reset()
-        direct.reset()
+        resetAllState()
         cursorPos = center
         hidden = hide
         lastSeenAt = -1L
@@ -121,10 +139,7 @@ class HandSlot(val side: HandSide) {
 
     /** "지금 손 위치를 화면 중앙으로 맞추기": 추적 상태를 비우고 커서를 중앙에 표시한다 */
     fun recenter(center: ScreenPoint) {
-        guard.reset()
-        tracker.reset()
-        detector.reset()
-        direct.reset()
+        resetAllState()
         cursorPos = center
         hidden = false
         lastSeenAt = -1L
@@ -132,6 +147,23 @@ class HandSlot(val side: HandSide) {
         neverSeenSince = 0L
         lastClickAt = Long.MIN_VALUE / 4
     }
+
+    private fun resetAllState() {
+        guard.reset()
+        tracker.reset()
+        detector.reset()
+        direct.reset()
+        pose3d.reset()
+        customMatcher.reset()
+        lastSignature = emptyList()
+        lastEnrichedSnap = null
+    }
+
+    /**
+     * 1.0.92 — 머리/얼굴을 만지는 손 등 즉시 차단 — 커서를 바로 숨기고 추적·제스처 상태를 모두 비운다.
+     * (process(headBlocked=true) 와 같은 가지를 타는 편의 함수)
+     */
+    fun block(nowMs: Long): HandSlotResult = process(nowMs, null, 0f, 0f, 0f, null, headBlocked = true)
 
     /** 테스트용 — 핀치 클릭 직후 고정 시각을 직접 설정할 때 쓴다 */
     fun markClickedAt(nowMs: Long) {
@@ -144,8 +176,16 @@ class HandSlot(val side: HandSide) {
         screenW: Float,
         screenH: Float,
         sensitivity: Float,
+        world: List<Vec3>? = null,
+        headBlocked: Boolean = false,
     ): HandSlotResult {
         val before = cursorPos
+        // 1.0.92 — 머리/얼굴 제외 박스에 닿은 손: 그 프레임 즉시 차단 (커서 숨김 + 제스처·클릭 전면 무시)
+        if (headBlocked) {
+            resetAllState()
+            hidden = true
+            return HandSlotResult(side, cursorPos, false, blocked = true)
+        }
         if (!HandAirMath.isUsable(pts) || pts == null) {
             // ── 이 손이 안 보이는 프레임 ──
             if (lastSeenAt < 0L) {
@@ -156,7 +196,7 @@ class HandSlot(val side: HandSide) {
             val gone = nowMs - lastSeenAt
             // 300ms 미만의 짧은 끊김(1~2프레임 가림)은 직전 상태 유지 (커서·마지막 스냅샷 그대로)
             if (gone < HandIntentGuard.LOST_GRACE_MS) {
-                return HandSlotResult(side, cursorPos, !hidden, snap = tracker.lastSnapshot?.copy(sideLabel = side.korean))
+                return HandSlotResult(side, cursorPos, !hidden, snap = lastEnrichedSnap ?: tracker.lastSnapshot?.copy(sideLabel = side.korean))
             }
             var didReset = false
             if (!lostResetDone) {
@@ -166,6 +206,10 @@ class HandSlot(val side: HandSide) {
                 tracker.reset()
                 detector.reset()
                 direct.reset()
+                pose3d.reset()
+                customMatcher.reset()
+                lastSignature = emptyList()
+                lastEnrichedSnap = null
             }
             if (gone >= HandAirMath.HIDE_CURSOR_AFTER_MS) hidden = true
             return HandSlotResult(side, cursorPos, !hidden, reset = didReset)
@@ -181,11 +225,31 @@ class HandSlot(val side: HandSide) {
             tracker.reset()
             detector.reset()
             direct.reset()
+            pose3d.reset()
+            customMatcher.reset()
+            lastSignature = emptyList()
+            lastEnrichedSnap = null
             hidden = true
             return HandSlotResult(side, cursorPos, false, blocked = true)
         }
 
+        // 1.0.92 — INDEX_TAP 이 NONE(기본)이면 검지 까딱 판정을 꺼서 주먹·집기 동작을 막지 않는다
+        tracker.indexTapEnabled = detector.map.actionFor(HandTrigger.INDEX_TAP) != HandActionType.NONE
         val snap = tracker.update(nowMs, pts)?.copy(sideLabel = side.korean)
+        // 1.0.92 — 3D 자세 예측(가려진 관절 보정·3D 각도) + 20차원 손 모양 특징 벡터
+        val pose = if (world != null && world.size >= HandAirMath.LANDMARK_COUNT) pose3d.update(nowMs, world) else null
+        val signature = if (snap != null) HandPoseSignature.extract(pts, world, pose) else emptyList()
+        lastSignature = signature
+        val enriched = snap?.copy(
+            landmarks = pts,
+            worldPoints = pose?.joints ?: world?.take(HandAirMath.LANDMARK_COUNT)?.toList().orEmpty(),
+            predictedJoints = pose?.predicted?.toList().orEmpty(),
+            palmNormal = pose?.palmNormal,
+            tiltDeg = pose?.tiltDeg ?: 0f,
+            fingerBendDeg = pose?.fingerBendDeg?.toList().orEmpty(),
+            signature = signature,
+        )
+        if (enriched != null) lastEnrichedSnap = enriched
         val tip = pts[HandAirMath.INDEX_TIP]
         val clickFreeze = nowMs - lastClickAt < HandAirMath.CLICK_FREEZE_MS
         // 1.0.91 — 직접 손가락 추적: 검지 끝이 가리키는 절대 위치 그대로 (핀치 클릭 직후에만 잠깐 고정)
@@ -195,7 +259,7 @@ class HandSlot(val side: HandSide) {
             // 진입 게이트(100ms/3프레임): 커서는 손가락 위치로 미리 맞춰 두되 제스처·클릭만 보류
             cursorPos = predicted
             return HandSlotResult(
-                side = side, cursor = predicted, visible = !hidden, snap = snap,
+                side = side, cursor = predicted, visible = !hidden, snap = enriched,
                 movedPx = hypot(predicted.x - before.x, predicted.y - before.y),
             )
         }
@@ -204,8 +268,15 @@ class HandSlot(val side: HandSide) {
         val intent = guard.update(nowMs, ratio, predicted, cursorPos, frozen = false)
         val next = intent.cursor
         cursorPos = next
-        val action = detector.detect(nowMs, pts, snap, next, blocked = false)
-        when (action) {
+        val action = detector.detect(nowMs, pts, enriched, next, blocked = false)
+        // 1.0.92 — 기본 제스처가 발동하지 않은 프레임에만 커스텀 손 모양(포즈) 매칭을 시도한다
+        val finalAction: HandAction? = if (action != null) {
+            customMatcher.suppress()
+            action
+        } else {
+            customMatcher.update(nowMs, signature, next)
+        }
+        when (finalAction) {
             is HandAction.Click, is HandAction.DoubleClick, is HandAction.LongPress -> lastClickAt = nowMs
             else -> {}
         }
@@ -213,8 +284,8 @@ class HandSlot(val side: HandSide) {
             side = side,
             cursor = next,
             visible = !hidden,
-            snap = snap,
-            action = action,
+            snap = enriched,
+            action = finalAction,
             movedPx = hypot(next.x - before.x, next.y - before.y),
         )
     }

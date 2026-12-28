@@ -1,5 +1,6 @@
 package com.nexus.agent
 
+import com.nexus.agent.gaze.CursorSmoother
 import com.nexus.agent.gaze.GazeCursorOverlay
 import com.nexus.agent.gaze.ScreenPoint
 import com.nexus.agent.hand.Finger
@@ -70,6 +71,18 @@ class Version191Test {
         curl(9, 10, 11, 12, 0.50f, -0.03f)
         curl(13, 14, 15, 16, 0.56f, -0.03f)
         curl(17, 18, 19, 20, 0.62f, -0.03f)
+        // 1.0.92 — 집기(PINCH)는 중지·약지·소지 중 2개 이상이 펴져 있거나 손바닥과 분리돼야 주먹과 구분된다.
+        //   기본 집기 자세 = 엄지-검지 맞닿음 + 중지·약지 펴짐 (OK 사인)
+        if (pinch) {
+            fun extend(mcp: Int, pip: Int, dip: Int, tip: Int, x: Float) {
+                pts[mcp] = HandPoint(x, 0.6f)
+                pts[pip] = HandPoint(x, 0.5f)
+                pts[dip] = HandPoint(x, 0.4f)
+                pts[tip] = HandPoint(x, 0.3f)
+            }
+            extend(9, 10, 11, 12, 0.50f)
+            extend(13, 14, 15, 16, 0.56f)
+        }
         pts[HandAirMath.THUMB_CMC] = HandPoint(0.36f, 0.70f)
         pts[HandAirMath.THUMB_MCP] = HandPoint(0.34f, 0.64f)
         pts[HandAirMath.THUMB_IP] = HandPoint(0.33f, 0.62f)
@@ -100,9 +113,10 @@ class Version191Test {
         assertEquals(0.15f, HandAirMath.DIRECT_MIN_HALF, 0.0001f)
         assertEquals(0.70f, HandAirMath.DIRECT_MAX_HALF, 0.0001f)
         assertEquals(24f, HandAirMath.DIRECT_EDGE_MARGIN_PX, 0.0001f)
-        assertEquals(2.4f, HandAirMath.DIRECT_MIN_CUTOFF, 0.0001f)
-        assertEquals(15f, HandAirMath.DIRECT_BETA, 0.0001f)
-        assertEquals(1.2f, HandAirMath.DIRECT_D_CUTOFF, 0.0001f)
+        // 1.0.92 — 120fps 보간과 맞춘 One Euro Tuning (1.8 · 20 · 1.0)
+        assertEquals(1.8f, HandAirMath.DIRECT_MIN_CUTOFF, 0.0001f)
+        assertEquals(20f, HandAirMath.DIRECT_BETA, 0.0001f)
+        assertEquals(1.0f, HandAirMath.DIRECT_D_CUTOFF, 0.0001f)
         assertEquals(100L, HandAirMath.CLICK_FREEZE_MS)
 
         val t = HandDirectTracker()
@@ -504,29 +518,40 @@ class Version191Test {
         assertTrue(floating.contains("v.alpha = 0f"))
     }
 
-    // ─────────── ⑥ GazeCursorOverlay 60fps 보간 ───────────
+    // ─────────── ⑥ GazeCursorOverlay 보간 (1.0.92: dt 기반 120fps + 속도 예측 · WM IPC 없음) ───────────
 
     @Test
-    fun gazeCursorOverlayInterpolatesAt60fpsAndStopsCallbackOnHide() {
-        assertEquals(0.45f, GazeCursorOverlay.INTERP_FACTOR, 0.0001f)
-        assertEquals(0.8f, GazeCursorOverlay.INTERP_SNAP_PX, 0.0001f)
+    fun gazeCursorOverlayInterpolatesAt120fpsWithDtAndVelocityLookahead() {
+        // 1.0.92 — 고정 계수 0.45(INTERP_FACTOR) 대신 dt 기반 지수 보간(1 - exp(-dt × 26)) + 속도 외삽
+        assertEquals(26f, GazeCursorOverlay.INTERP_RATE, 0.0001f)
+        assertEquals(0.3f, GazeCursorOverlay.INTERP_SNAP_PX, 0.0001f)
         assertEquals(600f, GazeCursorOverlay.JUMP_SNAP_PX, 0.0001f)
+        assertEquals(65f, GazeCursorOverlay.LOOKAHEAD_GAP_MS, 0.0001f)
+        assertEquals(72f, GazeCursorOverlay.LOOKAHEAD_MAX_PX, 0.0001f)
+        assertEquals(CursorSmoother.RATE, GazeCursorOverlay.INTERP_RATE, 0.0001f)
+        assertTrue("dt 독립 계수: 120Hz 프레임 계수", GazeCursorOverlay.FRAME_MS_120HZ in 8.0f..8.4f)
 
         val ov = mainSrc("gaze/GazeCursorOverlay.kt")
-        // Choreographer.FrameCallback 기반 60fps 보간 루프
+        // CursorSmoother 의 dt 보간 + 속도 예측
+        assertTrue(ov.contains("private val smoother = CursorSmoother()"))
+        assertTrue(ov.contains("val pos = smoother.step(SystemClock.uptimeMillis())"))
+        assertTrue(ov.contains("val jumped = smoother.moveTo(now, x, y)"))
+        // 120Hz Choreographer 프레임 콜백 — 정지(settled) 전까지 쉼 없이 이어 간다
         assertTrue(ov.contains("Choreographer.FrameCallback"))
         assertTrue(ov.contains("choreographer.postFrameCallback(frameCallback)"))
-        assertTrue(ov.contains("renderX += (targetX - renderX) * INTERP_FACTOR"))
-        assertTrue(ov.contains("renderY += (targetY - renderY) * INTERP_FACTOR"))
-        assertTrue(ov.contains("if (hypot(dx, dy) < INTERP_SNAP_PX)"))
-        assertTrue(ov.contains("renderX = targetX"))
-        assertTrue(ov.contains("renderY = targetY"))
-        // moveTo 는 target 만 갱신하고 보간 루프를 깨운다
-        val moveFn = ov.substring(ov.indexOf("private fun updateTarget(x: Float, y: Float) {"), ov.indexOf("private fun applyLayout("))
+        assertTrue(ov.contains("if (!smoother.settled) {"))
+        assertTrue(ov.contains("choreographer.removeFrameCallback(frameCallback)"))
+        // 120fps — 매 프레임 WindowManager.updateViewLayout IPC 없이 뷰 안 그리기 좌표만 옮긴다 (invalidate)
+        assertTrue(ov.contains("v.moveCursor(renderX, renderY)"))
+        assertTrue(ov.contains("fun moveCursor(x: Float, y: Float)"))
+        assertFalse("프레임마다 updateViewLayout 을 부르지 않는다", ov.contains("wm.updateViewLayout"))
+        assertTrue("화면 전체 크기 투명 오버레이 창", ov.contains("WindowManager.LayoutParams.MATCH_PARENT"))
+        // moveTo 는 목표만 갱신하고 보간 루프를 깨운다 · 큰 점프는 즉시 이동
+        val moveFn = ov.substring(ov.indexOf("private fun updateTarget(x: Float, y: Float) {"), ov.indexOf("fun setWaiting("))
         assertTrue(moveFn.contains("targetX = x"))
         assertTrue(moveFn.contains("targetY = y"))
         assertTrue(moveFn.contains("choreographer.postFrameCallback(frameCallback)"))
-        assertTrue("큰 점프는 즉시 이동", moveFn.contains("abs(targetX - renderX) > JUMP_SNAP_PX"))
+        assertTrue("큰 점프는 즉시 이동", moveFn.contains("if (jumped) {"))
         // hide()/detach() 시 콜백 해제
         val detachFn = ov.substring(ov.indexOf("private fun detach() {"), ov.indexOf("private fun stopInterpolation()"))
         assertTrue(detachFn.contains("stopInterpolation()"))
@@ -706,9 +731,9 @@ class Version191Test {
     @Test
     fun versionBumpedTo191() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=91"))
-        assertTrue(props.contains("versionName=1.0.91"))
-        assertEquals(91, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=92"))
+        assertTrue(props.contains("versionName=1.0.92"))
+        assertEquals(92, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.91"))
         assertTrue("1.0.91 이 1.0.90 보다 위에 있다", readme.indexOf("## NOX 1.0.91") < readme.indexOf("## NOX 1.0.90"))

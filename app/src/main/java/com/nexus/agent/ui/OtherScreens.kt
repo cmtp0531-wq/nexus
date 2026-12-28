@@ -460,6 +460,38 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     var handMapDraft by remember { mutableStateOf(com.nexus.agent.hand.HandGestureMap.fromJson(s.handGestureMapJson)) }
     var handAirSaved by remember { mutableStateOf(false) }
     val handJoints by com.nexus.agent.hand.HandAirService.latestJoints.collectAsState()
+    // 1.0.92 — 사용자 맞춤형 손 모양(커스텀 포즈) 등록: 이름·액션·2초 카운트다운 캡처·목록 편집
+    var customPosesDraft by remember { mutableStateOf(com.nexus.agent.hand.CustomHandPose.listFromJson(s.handCustomPosesJson)) }
+    val latestSignature by com.nexus.agent.hand.HandAirService.latestSignature.collectAsState()
+    var newPoseName by remember { mutableStateOf("") }
+    var newPoseAction by remember { mutableStateOf(com.nexus.agent.hand.HandActionType.CLICK) }
+    var captureCountdown by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(captureCountdown) {
+        val c = captureCountdown
+        if (c < 0) return@LaunchedEffect
+        if (c == 0) {
+            val sig = latestSignature
+            if (sig == null || sig.isEmpty()) {
+                activity.toast("손이 안 잡혀요 — 손을 카메라에 비추고 다시 시도해 주세요")
+            } else {
+                val name = newPoseName.trim().ifEmpty { "내 손 모양 ${customPosesDraft.size + 1}" }
+                val pose = com.nexus.agent.hand.CustomHandPose(
+                    id = "pose_" + System.currentTimeMillis().toString(36) + "_" + (customPosesDraft.size + 1),
+                    name = name,
+                    signature = sig,
+                    action = newPoseAction,
+                    enabled = true,
+                )
+                customPosesDraft = customPosesDraft + pose
+                newPoseName = ""
+                activity.toast("\"$name\" 손 모양을 등록했어요 — [저장]을 누르면 적용돼요")
+            }
+            captureCountdown = -1
+        } else {
+            kotlinx.coroutines.delay(1000L)
+            captureCountdown = c - 1
+        }
+    }
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
     var wakeWordDraft by remember { mutableStateOf(s.wakeWord) }
@@ -958,7 +990,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
         // 1.0.91 — 화면 제어/센서: 공중 손 제스처 (직접 손가락 추적 · 양손 왼손/오른손 커서 · 손가락 마디 추적 · 나만의 손동작)
         SectionCard(
             "화면 제어 · 센서 — 공중 손 제스처 (에어 마우스)",
-            "검지 끝이 카메라에서 가리키는 위치 그대로 커서가 1:1로 따라가는 직접 손가락 추적이에요. 손을 크게 안 움직여도 화면 모서리까지 다 닿고 화면 밖으로는 절대 나가지 않아요. 전면 카메라로 왼손(하늘색 L)·오른손(분홍색 R) 두 손을 동시에 추적해 커서 2개가 각자 손가락을 따라가고, 각 손의 클릭·제스처도 따로 동작해요. 손가락 21개 마디(MCP·PIP·DIP·TIP)를 각각 추적해 엄지·검지·중지·약지·새끼의 굽힘/펴짐을 히스테리시스로 안정적으로 읽고, 아래 6가지 손동작마다 원하는 동작을 직접 지정할 수 있어요. 엄지+검지를 집으면 0.03초 만에 바로 클릭돼요. 1초 응시 유지 클릭은 없앴어요. 손이 0.5초 넘게 안 보이면 그 손의 커서가 숨고, 다시 손이 잡히면 바로 나타나요. 얼굴 만지기·턱 괴기·코앞 손만 차단해요."
+            "검지 끝이 카메라에서 가리키는 위치 그대로 커서가 1:1로 따라가는 직접 손가락 추적이에요. 1.0.92 — 커서는 120fps로 dt 기반 보간 + 속도 예측으로 미끄러지듯 움직여요. 전면 카메라로 왼손(하늘색 L)·오른손(분홍색 R) 두 손을 동시에 추적하고, 3D 손 관절(worldLandmarks)으로 가려진 관절을 예측 보정하며 3D 각도로 손가락을 읽어요. 기본 제스처는 서로 겹치지 않게 정리했어요 — 집기(엄지+검지, 나머지 중 2개 이상 펴짐/분리)·주먹(네 손가락 모두 굽힘)·두 손가락 스크롤(검지+중지만 펴짐)·손바닥 펴기(네 손가락 모두 펴짐)만 기본으로 동작하고 검지 까딱·세 손가락은 기본 꺼짐이에요. 손이 아닌 물체(얼굴·벽·이불·옷) 오탐을 차단하고, 머리·얼굴을 만지는 손은 얼굴 영역을 감지해 즉시 무시해요. 아래에서 원하는 내 손 모양도 직접 등록할 수 있어요."
         ) {
             ToggleRow(
                 "공중 손 제스처 (에어 마우스)",
@@ -983,8 +1015,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 "검지 끝이 가리키는 위치 그대로 커서가 따라가요. 감도를 올리면 카메라 유효 박스가 좁아져 손을 조금만 움직여도 화면 끝까지 닿아요(기본 1.5×).",
                 fontSize = 11.5.sp, color = NexusColors.Faint,
             )
-            // 실시간 마디 추적 미니 뷰
-            Text("실시간 손가락 마디 추적", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+            // 실시간 마디 추적 미니 뷰 + 1.0.92 3D 손 뼈대 프리뷰
+            Text("실시간 손가락 마디 추적 · 3D 손 뼈대", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
             Card(
                 colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -996,6 +1028,17 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                         else "손이 감지되지 않아요 — 공중 손 제스처를 켜고 손을 카메라에 비춰 보세요",
                         fontSize = 12.sp, color = if (snap?.gesture != null) NexusColors.Green else NexusColors.Dim,
                     )
+                    if (snap != null) {
+                        val predictedCount = snap.predictedJoints.count { it }
+                        Text(
+                            "3D 기울기 ${String.format(Locale.US, "%.0f", snap.tiltDeg)}° · 손가락 펴짐 ${snap.fingerBendDeg.count { it <= com.nexus.agent.hand.Hand3DPoseMath.EXTEND_BEND_MAX_DEG }}/5" +
+                                (if (predictedCount > 0) " · 가려져 예측 보정 관절 ${predictedCount}개(호박색 점선)" else "") +
+                                " · 드래그하면 시점 회전",
+                            fontSize = 11.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    // 1.0.92 — 원근 투영 3D 손 뼈대 (깊이별 굵기·명암·관절 크기 · 예측 관절 점선 · 왼손 하늘/오른손 분홍)
+                    Hand3DPreview(snap, Modifier.padding(top = 6.dp))
                     com.nexus.agent.hand.Finger.ORDER.forEach { f ->
                         val st = snap?.finger(f)
                         Row(
@@ -1024,6 +1067,94 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                                 },
                                 modifier = Modifier.width(74.dp),
                             )
+                        }
+                    }
+                }
+            }
+            // 1.0.92 — 사용자 맞춤형 손 모양 등록 ("내 손 모양 추가")
+            Text("내 손 모양 추가", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Text(
+                        "카메라 앞에서 원하는 손 모양을 2초 카운트다운 동안 잡고 있으면 그 모양(3D 굽힘 각도·손끝 거리 20차원 특징)을 등록해요. 같은 모양을 0.22초 유지하면 연결한 동작이 실행돼요(코사인 유사도 ≥ 0.94).",
+                        fontSize = 11.5.sp, color = NexusColors.Faint,
+                    )
+                    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val sigReady = latestSignature != null
+                        Text(
+                            if (sigReady) "손이 잡혔어요 — 지금 포즈를 잡을 수 있어요" else "손이 안 잡혀요 — 공중 손 제스처를 켜고 손을 카메라에 비춰 주세요",
+                            fontSize = 11.5.sp, color = if (sigReady) NexusColors.Green else NexusColors.Amber,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = newPoseName,
+                        onValueChange = { newPoseName = it.take(com.nexus.agent.hand.CustomHandPose.MAX_NAME_LENGTH) },
+                        label = { Text("포즈 이름 (예: 브이, 엄지척)", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    )
+                    Text("이 포즈에 연결할 동작", fontSize = 11.5.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        com.nexus.agent.hand.HandActionType.ALL.forEach { act ->
+                            FilterChip(
+                                selected = newPoseAction == act,
+                                onClick = { newPoseAction = act },
+                                label = { Text(act.label, fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            if (captureCountdown >= 0) return@Button
+                            captureCountdown = 2
+                            activity.toast("2초 뒤 손 모양을 잡아요 — 손을 원하는 모양으로 카메라에 보여 주세요")
+                        }) {
+                            Text(if (captureCountdown >= 0) "카운트다운 ${captureCountdown}…" else "카메라 보고 포즈 잡기 (2초 카운트다운)")
+                        }
+                        OutlinedButton(onClick = { captureCountdown = 0 }) { Text("지금 바로 잡기") }
+                    }
+                    // 등록된 손 모양 목록 — 액션 변경 · 켜기/끄기 · 삭제
+                    if (customPosesDraft.isNotEmpty()) {
+                        Text("등록된 내 손 모양 ${customPosesDraft.size}개", fontSize = 11.5.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                    }
+                    customPosesDraft.forEach { pose ->
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(pose.name, fontSize = 12.5.sp, color = NexusColors.Text, modifier = Modifier.weight(1f))
+                                Text(if (pose.enabled) "켜짐" else "꺼짐", fontSize = 11.sp, color = if (pose.enabled) NexusColors.Green else NexusColors.Faint)
+                                Switch(
+                                    checked = pose.enabled,
+                                    onCheckedChange = { on ->
+                                        customPosesDraft = customPosesDraft.map { if (it.id == pose.id) it.copy(enabled = on) else it }
+                                    },
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                com.nexus.agent.hand.HandActionType.ALL.forEach { act ->
+                                    FilterChip(
+                                        selected = pose.action == act,
+                                        onClick = {
+                                            customPosesDraft = customPosesDraft.map { if (it.id == pose.id) it.copy(action = act) else it }
+                                        },
+                                        label = { Text(act.label, fontSize = 11.sp) },
+                                    )
+                                }
+                            }
+                            Row(Modifier.padding(top = 2.dp)) {
+                                OutlinedButton(onClick = {
+                                    customPosesDraft = customPosesDraft.filterNot { it.id == pose.id }
+                                    activity.toast("\"${pose.name}\" 손 모양을 지웠어요 — [저장]을 누르면 적용돼요")
+                                }) { Text("삭제") }
+                            }
                         }
                     }
                 }
@@ -1076,6 +1207,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                     s.handAirGestureEnabled = handAirDraft
                     s.handSensitivity = handSensitivityDraft
                     s.handGestureMapJson = handMapDraft.toJson()
+                    s.handCustomPosesJson = com.nexus.agent.hand.CustomHandPose.listToJson(customPosesDraft)
                     if (handAirDraft) {
                         // 1.0.88 — 카메라 단독 점유: 공중 손 제스처를 켜면 시선 마우스는 내리고 토글도 끈다
                         s.gazeCursorEnabled = false
@@ -1100,6 +1232,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 "지금 설정: " + (if (s.handAirGestureEnabled) "공중 손 제스처 켜짐" else "공중 손 제스처 꺼짐") +
                     " · 감도 ${String.format(Locale.US, "%.1f", s.handSensitivity)}×" +
                     " · 왼손 L / 오른손 R 커서" +
+                    " · 내 손 모양 ${com.nexus.agent.hand.CustomHandPose.listFromJson(s.handCustomPosesJson).size}개" +
+                    " · 120fps 보간" +
                     " · 1초 응시 클릭 없음" +
                     " · " + (if (s.gazeCursorEnabled) "시선 마우스 켜짐" else "시선 마우스 꺼짐"),
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),

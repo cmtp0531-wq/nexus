@@ -145,7 +145,7 @@ class Version190Test {
     }
     private fun pointHand(): List<HandPoint> = hand(EXT, CURL, CURL, CURL, CURL)
     private fun fistHand(): List<HandPoint> = hand(CURL, CURL, CURL, CURL, CURL)
-    private fun pinchHand(): List<HandPoint> = hand(EXT, CURL, CURL, CURL, EXT, pinch = true)
+    private fun pinchHand(): List<HandPoint> = hand(EXT, EXT, EXT, CURL, EXT, pinch = true)
 
     // ─────────── ① 상대 이동(터치패드) — HandTouch v10 이식 ───────────
 
@@ -297,14 +297,16 @@ class Version190Test {
     fun gestureMapDefaultsAndJsonRoundTrip() {
         val d = HandGestureMap.default()
         assertEquals(HandActionType.CLICK, d.actionFor(HandTrigger.PINCH))
-        assertEquals(HandActionType.DOUBLE_CLICK, d.actionFor(HandTrigger.INDEX_TAP))
+        // 1.0.92 — INDEX_TAP · THREE_FINGERS 는 기본 매핑 NONE (겹침·오작동 방지 · 원하는 사용자만 켬)
+        assertEquals(HandActionType.NONE, d.actionFor(HandTrigger.INDEX_TAP))
         assertEquals(HandActionType.SCROLL, d.actionFor(HandTrigger.TWO_FINGER_SCROLL))
         assertEquals(HandActionType.BACK, d.actionFor(HandTrigger.FIST))
         assertEquals(HandActionType.NONE, d.actionFor(HandTrigger.THREE_FINGERS))
         assertEquals(HandActionType.WAKE_NOX, d.actionFor(HandTrigger.OPEN_PALM))
         assertEquals(6, HandTrigger.ALL.size)
-        assertEquals(8, HandActionType.ALL.size)
-        listOf("CLICK", "DOUBLE_CLICK", "DRAG", "SCROLL", "BACK", "HOME", "WAKE_NOX", "NONE").forEach { id ->
+        // 1.0.92 — 스크롤 위/아래(SCROLL_UP · SCROLL_DOWN) 추가로 10종
+        assertEquals(10, HandActionType.ALL.size)
+        listOf("CLICK", "DOUBLE_CLICK", "DRAG", "SCROLL", "SCROLL_UP", "SCROLL_DOWN", "BACK", "HOME", "WAKE_NOX", "NONE").forEach { id ->
             assertNotNull("액션 $id", HandActionType.fromId(id))
         }
         listOf("PINCH", "INDEX_TAP", "TWO_FINGER_SCROLL", "THREE_FINGERS", "FIST", "OPEN_PALM").forEach { id ->
@@ -328,19 +330,22 @@ class Version190Test {
     }
 
     @Test
-    fun indexTapBendsAndOpensWithinWindowToTriggerMappedAction() {
-        val detector = HandGestureDetector() // 기본 INDEX_TAP → DOUBLE_CLICK
+    fun indexTapIsDisabledByDefaultAndRunsWhenMapped() {
+        // 1.0.92 — INDEX_TAP 은 기본 매핑 NONE (겹침·오작동 방지) — 그냥 까딱하면 아무 동작도 없다
+        val defaultDetector = HandGestureDetector()
         val cursor = ScreenPoint(420f, 640f)
         val point = pointHand()
         val bent = hand(CURL, CURL, CURL, CURL, CURL)
-        // 검지 하나만 편 자세로 200ms 이상 포인팅
-        assertNullAction(detector.update(0L, point, cursor))
-        assertNullAction(detector.update(100L, point, cursor))
-        assertNullAction(detector.update(200L, point, cursor))
-        // 검지를 굽힌다 (까딱 시작) — 굽힌 동안에는 다른 동작(주먹 포함) 보류
+        listOf(0L, 100L, 200L).forEach { assertNullAction(defaultDetector.update(it, point, cursor)) }
+        assertNullAction(defaultDetector.update(250L, bent, cursor))
+        assertNullAction(defaultDetector.update(300L, bent, cursor))
+        assertNullAction(defaultDetector.update(350L, point, cursor))
+
+        // 설정에서 INDEX_TAP 을 켜면(DOUBLE_CLICK) 굽혔다가 60~600ms 안에 펴면 발동한다
+        val detector = HandGestureDetector(map = HandGestureMap.default().with(HandTrigger.INDEX_TAP, HandActionType.DOUBLE_CLICK))
+        listOf(0L, 100L, 200L).forEach { assertNullAction(detector.update(it, point, cursor)) }
         assertNullAction(detector.update(250L, bent, cursor))
         assertNullAction(detector.update(300L, bent, cursor))
-        // 60~600ms 안에 펴면 INDEX_TAP 완성 → 기본 DOUBLE_CLICK
         val tap = detector.update(350L, point, cursor)
         assertTrue("검지 까딱 → DOUBLE_CLICK (${tap})", tap is HandAction.DoubleClick)
         assertEquals(420f, (tap as HandAction.DoubleClick).x, 0.01f)
@@ -359,7 +364,7 @@ class Version190Test {
         assertNullAction(noneMap.update(350L, point, cursor))
 
         // 600ms 를 넘겨 굽히고 있으면 까딱이 아니다
-        val slow = HandGestureDetector()
+        val slow = HandGestureDetector(map = HandGestureMap.default().with(HandTrigger.INDEX_TAP, HandActionType.DOUBLE_CLICK))
         listOf(0L, 100L, 200L).forEach { slow.update(it, point, cursor) }
         slow.update(250L, bent, cursor)
         slow.update(950L, bent, cursor)
@@ -696,11 +701,13 @@ class Version190Test {
         assertTrue(svc.contains("setDelegate(delegate)"))
         assertTrue(svc.contains("runCatching { buildLandmarker(Delegate.GPU) }"))
         assertTrue(svc.contains(".recoverCatching { buildLandmarker(Delegate.CPU) }"))
-        // 0.4f 신뢰도 3종
-        assertTrue(svc.contains("const val HAND_CONFIDENCE = 0.4f"))
-        assertTrue(svc.contains(".setMinHandDetectionConfidence(HAND_CONFIDENCE)"))
-        assertTrue(svc.contains(".setMinHandPresenceConfidence(HAND_CONFIDENCE)"))
-        assertTrue(svc.contains(".setMinTrackingConfidence(HAND_CONFIDENCE)"))
+        // 0.65 / 0.60 / 0.55 신뢰도 3종 (1.0.92 상향 — 1.0.90: 0.4)
+        assertTrue(svc.contains("const val HAND_DETECTION_CONFIDENCE = 0.65f"))
+        assertTrue(svc.contains("const val HAND_PRESENCE_CONFIDENCE = 0.60f"))
+        assertTrue(svc.contains("const val HAND_TRACKING_CONFIDENCE = 0.55f"))
+        assertTrue(svc.contains(".setMinHandDetectionConfidence(HAND_DETECTION_CONFIDENCE)"))
+        assertTrue(svc.contains(".setMinHandPresenceConfidence(HAND_PRESENCE_CONFIDENCE)"))
+        assertTrue(svc.contains(".setMinTrackingConfidence(HAND_TRACKING_CONFIDENCE)"))
         // 480×360 경량 해상도 · KEEP_ONLY_LATEST · AtomicBoolean handling 으로 밀린 프레임 버리기
         assertTrue(svc.contains("const val ANALYSIS_WIDTH = 480"))
         assertTrue(svc.contains("const val ANALYSIS_HEIGHT = 360"))
@@ -889,9 +896,9 @@ class Version190Test {
     @Test
     fun versionBumpedTo190() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=91"))
-        assertTrue(props.contains("versionName=1.0.91"))
-        assertEquals(91, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=92"))
+        assertTrue(props.contains("versionName=1.0.92"))
+        assertEquals(92, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

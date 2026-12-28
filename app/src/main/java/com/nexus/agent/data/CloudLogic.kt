@@ -102,6 +102,8 @@ data class SettingsSnapshot(
     val handSensitivity: Float = Settings.HAND_SENSITIVITY_DEFAULT,
     /** 1.0.90 — 나만의 손동작 매핑 JSON (트리거 6종 → 액션 8종) */
     val handGestureMapJson: String = com.nexus.agent.hand.HandGestureMap.DEFAULT_JSON,
+    /** 1.0.92 — 사용자 맞춤형 손 모양(커스텀 포즈) 목록 JSON (CustomHandPose 배열) */
+    val handCustomPosesJson: String = "[]",
     /** 1.0.88 — 채팅 2단 응답(초고속 AI 첫 반응 1줄) 토글 */
     val chatQuickAckEnabled: Boolean = Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
@@ -183,6 +185,7 @@ data class SettingsSnapshot(
             .put("handAirGestureEnabled", handAirGestureEnabled)
             .put("handSensitivity", handSensitivity.toDouble())
             .put("handGestureMapJson", handGestureMapJson)
+            .put("handCustomPosesJson", handCustomPosesJson)
             .put("chatQuickAckEnabled", chatQuickAckEnabled)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
@@ -229,6 +232,7 @@ data class SettingsSnapshot(
         gazeClickMode = Settings.cleanGazeClickMode(gazeClickMode),
         handSensitivity = Settings.clampHandSensitivity(handSensitivity),
         handGestureMapJson = Settings.cleanHandGestureMap(handGestureMapJson),
+        handCustomPosesJson = Settings.cleanHandCustomPoses(handCustomPosesJson),
     )
 
     companion object {
@@ -307,6 +311,7 @@ data class SettingsSnapshot(
                 handAirGestureEnabled = o.optBoolean("handAirGestureEnabled", Settings.HAND_AIR_GESTURE_ENABLED_DEFAULT),
                 handSensitivity = Settings.clampHandSensitivity(o.optDouble("handSensitivity", Settings.HAND_SENSITIVITY_DEFAULT.toDouble()).toFloat()),
                 handGestureMapJson = Settings.cleanHandGestureMap(o.optString("handGestureMapJson", com.nexus.agent.hand.HandGestureMap.DEFAULT_JSON)),
+                handCustomPosesJson = Settings.cleanHandCustomPoses(o.optString("handCustomPosesJson", "[]")),
                 chatQuickAckEnabled = o.optBoolean("chatQuickAckEnabled", Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),

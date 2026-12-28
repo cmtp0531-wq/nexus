@@ -120,7 +120,7 @@ class Version188Test {
         assertFalse(HandAirMath.isTwoFingerScroll(open))
         assertTrue(HandAirMath.isTwoFingerScroll(hand(index = true, middle = true)))
 
-        val pinched = hand(index = true, pinch = true)
+        val pinched = hand(index = true, middle = true, ring = true, pinch = true)
         assertTrue(HandAirMath.isPinch(pinched))
 
         val fist = hand(index = false, middle = false, ring = false, pinky = false)
@@ -144,7 +144,7 @@ class Version188Test {
     fun pinchTapClicksWithCooldown() {
         val d = HandGestureDetector()
         val cursor = ScreenPoint(300f, 400f)
-        val pinch = hand(pinch = true)
+        val pinch = hand(middle = true, ring = true, pinch = true)
         val open = hand()
         assertNull(d.update(0L, open, cursor))
         // 집기 시작(누름) — 아직 아무 동작 없음
@@ -171,7 +171,7 @@ class Version188Test {
         val d = HandGestureDetector()
         // 1.0.90 — 길게 집고 이동 드래그는 PINCH 를 DRAG 로 매핑했을 때 동작한다 (기본 PINCH → CLICK)
         d.map = HandGestureMap.default().with(HandTrigger.PINCH, HandActionType.DRAG)
-        val pinch = hand(pinch = true)
+        val pinch = hand(middle = true, ring = true, pinch = true)
         val open = hand()
         val start = ScreenPoint(100f, 100f)
         assertNull(d.update(0L, pinch, start))
@@ -253,7 +253,7 @@ class Version188Test {
     fun handDisappearingCancelsQuickPinchAndEndsDrag() {
         val d = HandGestureDetector()
         val cursor = ScreenPoint(10f, 10f)
-        d.update(0L, hand(pinch = true), cursor)
+        d.update(0L, hand(middle = true, ring = true, pinch = true), cursor)
         // 빠른 핀치 중 손이 화면 밖으로 사라짐 → 클릭하지 않는다
         assertNull(d.update(100L, null, ScreenPoint(50f, 50f)))
         assertFalse(d.dragging)
@@ -261,8 +261,8 @@ class Version188Test {
         // 드래그 중 사라지면 놓은 것으로 처리(DragEnd)
         val d2 = HandGestureDetector()
         d2.map = HandGestureMap.default().with(HandTrigger.PINCH, HandActionType.DRAG)
-        d2.update(0L, hand(pinch = true), ScreenPoint(80f, 80f))
-        assertTrue(d2.update(400L, hand(pinch = true), ScreenPoint(140f, 80f)) is HandAction.DragStart)
+        d2.update(0L, hand(middle = true, ring = true, pinch = true), ScreenPoint(80f, 80f))
+        assertTrue(d2.update(400L, hand(middle = true, ring = true, pinch = true), ScreenPoint(140f, 80f)) is HandAction.DragStart)
         val end = d2.update(500L, null, ScreenPoint(170f, 90f))
         assertTrue(end is HandAction.DragEnd)
         assertFalse(d2.dragging)
@@ -555,9 +555,9 @@ class Version188Test {
     @Test
     fun versionBumpedTo188() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=91"))
-        assertTrue(props.contains("versionName=1.0.91"))
-        assertEquals(91, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=92"))
+        assertTrue(props.contains("versionName=1.0.92"))
+        assertEquals(92, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

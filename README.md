@@ -7,6 +7,44 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.92 — 🖐️ 120fps dt 보간+속도 예측 · 손 오탐 차단(신뢰도 0.65/0.60/0.55 · handedness 0.60 · isPlausibleHand · 연속 3프레임) · 3D 관절 예측+3D 프리뷰 · 겹치지 않는 제스처 · 커스텀 손 모양 등록 · 얼굴/머리 만지기 차단
+
+- **사용자 요청 (2026-12-28 23:17)**: "아니 더 부드럽게 120fps로 하고 손이 아닌데도 손으로 인식될때까 있음. 그리고 3d렌더링으로 카메라에 보이지 않는거 예측하고 지금 모션들이 겹쳐서 다 지금 헷갈리고 있어. 사용자가 원하는 모양 등록도 하게하고" · 추가 지시 (23:20): "그리고 얼굴에 손이 닿는거 감지해서 머리만지거나 얼굴만지는건 인식안하게."
+- **진짜 120fps 초부드러운 커서 (`gaze/CursorSmoother.kt` 신규 · `gaze/GazeCursorOverlay.kt`)**: 고정 계수 0.45(`INTERP_FACTOR`) 지수 보간을 버리고 **dt 기반 지수 보간 + 속도 예측(Velocity Lookahead)** 으로 개편했다.
+  - `CursorSmoother` — 매 프레임 계수 `1 - exp(-dt × 26)`(`RATE = 26f` · 120Hz 8.33ms 에서 19.5% · 60Hz 16.7ms 에서 35.2% 로 **dt 독립**). `moveTo` 가 새 목표를 받으면 직전 목표와의 dt 로 속도 `(vx, vy)` 를 추정해 EMA 0.55(`VEL_EMA`)로 평활하고 9000px/s(`MAX_VEL_PX_S`)로 클램프한다.
+  - 카메라 프레임 사이(최대 `LOOKAHEAD_GAP_MS` 65ms)에는 `target + velocity × 0.038s`(`LOOKAHEAD_SEC`)를 예측 목표로 외삽해(최대 `LOOKAHEAD_MAX_PX` 72px) 추적 지연을 상쇄하고 120Hz Choreographer 프레임마다 쉼 없이 이동한다. 65ms 넘게 목표가 오지 않으면 외삽을 멈추고, 목표와 `INTERP_SNAP_PX` 0.3px 미만 + 속도 40px/s 미만이면 최종 좌표로 스냅(`settled`)하고 콜백을 쉰다. `JUMP_SNAP_PX` 600px 초과 점프는 즉시 이동.
+  - **WindowManager IPC 제거** — 오버레이 창을 화면 전체(`MATCH_PARENT`) 투명 오버레이 하나로 바꾸고, 프레임 콜백은 `CursorView.moveCursor` 로 뷰 안 그리기 좌표만 옮겨 `invalidate()` 한다(매 프레임 `updateViewLayout` 없음). `DETACH`·`hide()` 시 `removeFrameCallback`.
+  - `OneEuroFilter2D` 튜닝 — `DIRECT_MIN_CUTOFF` 2.4→**1.8f** · `DIRECT_BETA` 15→**20f** · `DIRECT_D_CUTOFF` 1.2→**1.0f** (정지 지터는 더 잡고 빠른 이동은 즉각 반응).
+- **손이 아닌 물체 오탐 차단 (`hand/HandAirService.kt` · `hand/HandAirMath.kt` · `hand/HandDualTracker.kt`)**:
+  - MediaPipe `HandLandmarkerOptions` 신뢰도 상향 — `HAND_DETECTION_CONFIDENCE = 0.65f` · `HAND_PRESENCE_CONFIDENCE = 0.60f` · `HAND_TRACKING_CONFIDENCE = 0.55f` (기존 0.4 일괄).
+  - `result.handednesses()` 점수 `HANDEDNESS_MIN_SCORE = 0.60f` 미만 검출은 버린다(`HandDualMath.isConfidentHandedness`).
+  - **해부학적 손 구조 검사 `HandAirMath.isPlausibleHand`** — 손바닥 길이(손목0~중지뿌리9 · 3D) `0.045..0.48`(`PLAUSIBLE_PALM_MIN/MAX`) · 손목·검지MCP·소지MCP 삼각형 비율(가로 폭/손바닥 길이 `0.30..1.30` · 두 변 ≥ 0.45×) · 검지·중지·약지·소지 뼈대 합이 각각 `palmLen×0.35 .. palmLen×3.5` · NaN 검출.
+  - **새 손 진입 게이트 `HandPresenceGate`** — `isPlausibleHand` 를 연속 `REQUIRED_FRAMES = 3` 프레임 통과한 손만 커서를 띄운다(순간 노이즈 오탐 완전 차단 · 한 프레임이라도 실패하면 카운트 0 · 짧은 결손 300ms 유지).
+- **3D worldLandmarks 예측 + 3D 각도 판정 (`hand/Hand3DPose.kt` 신규)**: `Vec3` · `Hand3DPoseMath` · `Hand3DPosePredictor` · `HandPose3D`.
+  - `result.worldLandmarks()`(미터 단위 3D)를 각 손의 `HandSlot.pose3d` 에 넘긴다. **3D 손바닥 평면 법선** `(INDEX_MCP - WRIST) × (PINKY_MCP - WRIST)` 로 기울기를 계산(`palmNormal` · `tiltDeg`: 0°=정면 · 90°=옆).
+  - **가려진 관절 예측·보정** — 관절별 기준 뼈 길이를 첫 프레임에서 잡고, 뼈 길이가 기준의 `OCCLUSION_BONE_RATIO` 0.72 아래로 급감하거나 손바닥 평면에서 `BEHIND_PALM_DEPTH` 3.5cm 넘게 벗어나며 0.92배 아래로 찌그러지면(z 깊이 겹침) 가려짐으로 판정. 이전 프레임 관절 + 관절 속도 EMA(`VEL_EMA` 0.6 · 상한 4m/s) 예측 방향과 **고정 뼈대 길이 제약**(`|보정 자식 - 부모| = 기준 뼈 길이`)으로 보정하고 `predicted[j] = true` 로 표시한다.
+  - **3D 관절 각도** — MCP·PIP·DIP 내접 각도(MCP·PIP·DIP 합 `bendDeg` ≤ 55°(`EXTEND_BEND_MAX_DEG`)면 펴짐)로 손가락 펴짐/굽힘을 판정해 손이 기울어져도 2D 투영 왜곡 없이 정확하다. 스냅샷에 `landmarks` · `worldPoints` · `predictedJoints` · `palmNormal` · `tiltDeg` · `fingerBendDeg` · `signature` 를 싣는다.
+  - **3D 와이어프레임 프리뷰 (`ui/Hand3DPreview.kt` 신규 · `ui/OtherScreens.kt`)** — `Hand3DProjection` 원근 투영(손 중심·손바닥 길이 1 정규화 → yaw/pitch 회전 → `focal/(distance+z)` 원근)으로 설정 화면 실시간 미리보기를 3D 손 뼈대로 업그레이드. 깊이에 따른 선 굵기·명암·관절 구 크기, **가려져 예측 보정된 관절은 호박색 점선 + 하이라이트 링**, 왼손 하늘색/오른손 분홍색, 드래그 시점 회전 + 미세 자동 좌우 회전(`autoYaw ±14°`).
+- **겹치지 않는 기본 모션 재설계 (`hand/HandGestureConfig.kt` · `hand/HandAirMath.kt`)**:
+  - **PINCH** = 엄지-검지 맞닿음 + 중지·약지·소지 중 **최소 2개**(`PINCH_OTHER_MIN = 2`)가 펴졌거나 손바닥에서 분리(`PINCH_SEPARATED_RATIO = 0.72`)돼야 함 → 주먹과 확실히 분리.
+  - **FIST** = 엄지 포함 검지·중지·약지·소지 모두 굽힘(`extendedCount == 0` · 네 손가락 bent).
+  - **TWO_FINGER_SCROLL** = 검지+중지만 확실히 펴짐 + 약지·소지 확실히 굽힘.
+  - **OPEN_PALM** = 검지·중지·약지·소지 4개 모두 확실히 펴짐(`extendedCount == 4`).
+  - **INDEX_TAP**(검지 까딱) · **THREE_FINGERS** 는 기본 매핑을 `NONE` 으로 꺼 두어(설정에서 켜면 다시 동작) 겹침·오작동을 없앴다. 기본: PINCH→CLICK · TWO_FINGER_SCROLL→SCROLL · FIST→BACK · OPEN_PALM→WAKE_NOX. `HandActionType` 에 `SCROLL_UP`(스크롤 위로 · `Scroll(-1)`) · `SCROLL_DOWN`(스크롤 아래로 · `Scroll(+1)`) 를 추가(총 10종).
+  - **제스처 전환 쿨다운** `GESTURE_SWITCH_COOLDOWN_MS = 450L` — 직전에 다른 제스처가 발동한 뒤 450ms 안에는 다른 제스처가 튀어 발동하지 않는다(`fire()` 공통 경로). INDEX_TAP 이 NONE 이면 검지 까딱 판정 자체를 꺼(`indexTapEnabled`) 주먹·집기 동작을 막지 않는다.
+- **사용자 맞춤형 손 모양 등록 (`HandPoseSignature` · `HandPoseMatcher` · `CustomHandPose` · `CustomHandPoseMatcher` · 설정 UI · `Settings`/`CloudLogic`)**:
+  - **20차원 불변 특징 벡터 `HandPoseSignature.extract`** — 5개 손가락 MCP·PIP 굽힘 각도/180(10) + 손가락 끝 정규화 거리 비율 5종(엄지-검지·엄지-중지·엄지-약지·엄지-소지·검지-중지 · /2.5)(5) + 펴짐 상태(1.0/0.15)(5). 위치 이동 · 3D 회전 · 크기 변화에 불변.
+  - **유사도 `HandPoseMatcher`** — 코사인 유사도 ≥ `COSINE_MIN` 0.94 **AND** 유클리드 거리 ≤ `EUCLID_MAX` 0.60 을 모두 만족하면 같은 손 모양.
+  - **저장 `CustomHandPose(id, name, signature, action, enabled)`** — JSON 배열로 `Settings.handCustomPosesJson`(키 `hand_custom_poses`, 깨진 값은 `[]` 로 정리 · 최대 24개 · `CustomHandPose.clean`)에 영구 저장하고 `SettingsSnapshot`·`CloudLogic` 으로 계정 동기화한다.
+  - **실시간 매칭 `CustomHandPoseMatcher`** — 기본 제스처가 발동하지 않은 프레임에서 유사도 임계치를 넘는 가장 비슷한 포즈를 후보로 잡고 `HOLD_MS = 220ms` 연속 유지되면 그 포즈의 액션(`toHandAction`: 클릭·더블클릭·드래그·스크롤 위/아래·뒤로가기·홈·녹스 호출·없음)을 1회 실행(계속 유지해도 중복 없음 · `COOLDOWN_MS = 900ms` · 꺼 둔 포즈 무시 · 기본 제스처 발동 프레임은 `suppress` 로 이중 발동 차단).
+  - **설정 UI "내 손 모양 추가" 카드** — 실시간 3D 프리뷰 아래에서 포즈 이름 입력 + 액션 선택 + **"카메라 보고 포즈 잡기 (2초 카운트다운)"** / "지금 바로 잡기" 버튼(`HandAirService.latestSignature` StateFlow 캡처 · 손이 안 잡히면 "손이 안 잡혀요" 안내), 등록된 포즈 목록에서 액션 변경·켜기/끄기·삭제 → [저장]으로 `handCustomPosesJson` 저장.
+- **얼굴·머리 만지기 차단 (`hand/HandAirMath.kt` `HandHeadFilter`/`HeadExclusionBox` · `hand/HandAirService.kt` · `hand/HandDualTracker.kt`)** — 추가 지시 반영.
+  - 앱에 번들된 `face_landmarker.task` 로 `FaceLandmarker`(LIVE_STREAM · CPU · 얼굴 1명)를 `HandAirService` 에서 함께 돌리되, **5~6프레임마다 1번(약 250ms 간격 · `FACE_DETECT_EVERY_N_FRAMES = 5` · `FACE_DETECT_INTERVAL_MS = 250L`)** 만 얼굴 좌표를 갱신해 `lastHeadBox` 에 캐시한다(유효 `CACHE_TTL_MS = 1500ms` · `currentHeadBox`).
+  - 얼굴 윤곽 `minX..maxX · minY..maxY` 에서 **위 0.45×얼굴높이(`TOP_EXPAND`) · 좌우 0.15×얼굴너비(`SIDE_EXPAND`) · 아래 0.12×얼굴높이(`BOTTOM_EXPAND`)** 확장한 `HeadExclusionBox`(머리·이마·턱·목 포함).
+  - 주요 손 랜드마크(검지 끝 8 · 엄지 끝 4 · 손목 0 · 중지 뿌리 9) 중 하나라도 박스 안에 있고 **얼굴 높이 대비 손바닥 3D 길이 비율이 같은 깊이대(`TOUCH_DEPTH_MIN` 0.25..`TOUCH_DEPTH_MAX` 1.10)** 면 머리/얼굴을 만지는 손 → `HandSlot.process(headBlocked = true)` 로 **그 프레임 즉시 차단**(커서 숨김 + 상태 초기화 + 제스처·클릭 전면 무시).
+  - 얼굴이 카메라에 안 잡히면 `head = null` 이거나 만료되어 차단하지 않고 손만 비춘 것으로 정상 인식한다.
+- **테스트**: `Version192Test.kt` — dt 보간·120Hz 연속 이동·속도 외삽·정지 스냅·점프·클램프, `GazeCursorOverlay` source(`CursorSmoother` · WM IPC 없음 · 전체 화면 창 · OneEuro 1.8/20/1.0), `isPlausibleHand`(비정상 손바닥 길이·찌그러진 삼각형·뭉개진/긴 손가락·NaN 차단 · 정상 6자세 통과), `HandPresenceGate`(연속 3프레임), 서비스 신뢰도·handedness 0.60·게이트 배선, 3D palmNormal/tiltDeg·3D 각도 회전 불변·가려진 관절 예측 + 고정 뼈 길이 제약·z 깊이 겹침, `Hand3DProjection` 원근 투영·깊이 scale·3D 프리뷰 source, 상호 배타 제스처 진리표(PINCH/FIST/TWO/OPEN · thumb-index 주먹은 PINCH 아님 · 포인팅은 null), INDEX_TAP 기본 NONE · 전환 쿨다운, `HandPoseSignature` 불변성·`HandPoseMatcher` 노이즈 허용/다른 자세 거부, `CustomHandPose` JSON 왕복·`Settings`/`CloudLogic` 동기화·UI source, `CustomHandPoseMatcher` 220ms 유지·쿨다운·꺼 둔 포즈·suppress·`HandSlot` 실제 커스텀 액션, `HandHeadFilter.headExclusionBox` 확장 비율·얼굴/머리 접촉 차단·얼굴 아래/코앞 손/얼굴 미감지 통과·1500ms TTL·250ms/5프레임 갱신·서비스 배선·`HandSlot` headBlocked 즉시 숨김, 버전 92 / 1.0.92. 기존 테스트의 버전 단언(91→92)과 `Version188/189/190/191Test` 의 1.0.91 손 제스처·상수 단언을 1.0.92 정책에 맞게 갱신했다.
+
 ## NOX 1.0.91 — 🖐️ 직접 손가락 추적(절대 매핑 · 화면 밖 0 · One Euro 2.4/15/1.2) · 양손 왼손(L)/오른손(R) 커서 2개 · 핀치 즉시 클릭 · 60fps 커서 보간 · 제스처 기준 완화 · 진입 게이트 100ms/3프레임
 
 - **사용자 피드백 (2026-12-28 22:06~22:14)**: "아니 손 움직이는걸 마우스가 옆으로 움직이게가 아니라 걍 손가락 추적이라고. 화면을 벗어날때가 너무 많잖아 그리고 모션 그것도 잘 안돼고" · "그리고 클릭도 잘 안돼" · "그리고 마우스 뚝뚝 끊어지는것도 고쳐" · "그리고 뭐 잡기 그런거 하면 마우스 멈추고 손 안따라오고 그 위치 그대로 되어서 가운데 보정 자꾸해야함" · "그리고 마우스 손터치처럼 2개 만들라고" · "왼손오른손 구분해서".

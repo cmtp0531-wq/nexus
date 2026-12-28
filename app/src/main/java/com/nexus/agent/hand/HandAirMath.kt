@@ -18,6 +18,16 @@ import kotlin.math.sqrt
  *          제스처 기준 완화(PINCH_RATIO 0.50/해제 0.62 · EXT_ON 0.48/EXT_OFF 0.28 · CURL_BENT 0.28/CURL_OPEN 0.48 ·
  *          주먹 0.20초 · 손바닥 0.25초 · 세 손가락 0.22초) · 진입 게이트 100ms/3프레임 · 핀치 즉시 클릭(PINCH_MIN_MS 30ms ·
  *          PINCH_MAX_CLICK_MS 1200ms · pinchStartCursor 에서 1회 발사) · `HandIntentGuard` 핀치 잠금 최대 150ms.
+ * 1.0.92 — **오탐 차단 + 겹치지 않는 제스처**:
+ *          · `OneEuroFilter2D` 를 120fps 보간과 맞춰 튜닝(minCutoff 1.8 · beta 20 · dCutoff 1.0 — 정지 지터는 더 잡고
+ *            빠른 이동은 즉각 반응).
+ *          · 해부학적 손 구조 검증 `isPlausibleHand`(손바닥 길이 0.045~0.48 · 손바닥 삼각형 비율 · 4손가락 뼈 길이 합
+ *            0.35~3.5 × palmLen) + 새 손은 `HandPresenceGate`(연속 3프레임 통과)로만 채택.
+ *          · `HandHeadFilter`/`HeadExclusionBox` — FaceLandmarker 얼굴 영역을 위 0.45 · 좌우 0.15 · 아래 0.12 확장한
+ *            머리/얼굴 제외 박스에 손이 닿으면(깊이 비율 포함) 즉시 차단.
+ *          · 제스처 상호 배타 재설계: PINCH(엄지-검지 + 중지·약지·소지 중 2개 이상 펴짐/분리) · FIST(엄지 포함 모두 굽힘) ·
+ *            TWO_FINGER_SCROLL(검지+중지 펴짐 + 약지·소지 굽힘) · OPEN_PALM(네 손가락 모두 펴짐) · INDEX_TAP/THREE_FINGERS 기본 NONE ·
+ *            제스처 전환 쿨다운 `GESTURE_SWITCH_COOLDOWN_MS`.
  *
  *  - MediaPipe HandLandmarker 의 21개 손 랜드마크(0=손목, 4=엄지 끝, 5=검지 뿌리, 8=검지 끝, 9=중지 뿌리, 12=중지 끝, ...).
  *  - 1.0.91 부터 커서 추적점은 **검지 끝(INDEX_TIP=8)** 이며, 카메라에서 손가락이 가리키는 위치를 화면에 1:1 절대 매핑한다.
@@ -84,10 +94,32 @@ object HandAirMath {
     const val DIRECT_MAX_HALF = 0.70f
     /** 화면 가장자리 여백(px) — 커서는 항상 [24..w-24] × [24..h-24] 안에 머문다 */
     const val DIRECT_EDGE_MARGIN_PX = 24f
-    /** 직접 손가락 추적용 One Euro Filter (정규화 0..1 좌표) — 지터는 잡고 지연 없이 손가락을 바로 따라온다 */
-    const val DIRECT_MIN_CUTOFF = 2.4f
-    const val DIRECT_BETA = 15f
-    const val DIRECT_D_CUTOFF = 1.2f
+    /**
+     * 직접 손가락 추적용 One Euro Filter (정규화 0..1 좌표) — 1.0.92 120fps 보간과 맞춘 튜닝.
+     * 정지 상태의 미세 떨림은 더 세게 잡고(minCutoff 2.4 → 1.8) 빠르게 움직일 때는 더 즉각 반응한다(beta 15 → 20).
+     */
+    const val DIRECT_MIN_CUTOFF = 1.8f
+    const val DIRECT_BETA = 20f
+    const val DIRECT_D_CUTOFF = 1.0f
+
+    // ── 1.0.92 — 해부학적 손 구조 검증(isPlausibleHand) 상수 ──
+    /** 손바닥 길이(손목 0 ~ 중지 뿌리 9) 유효 범위 (3D · 미터/정규화 좌표) */
+    const val PLAUSIBLE_PALM_MIN = 0.045f
+    const val PLAUSIBLE_PALM_MAX = 0.48f
+    /** 손바닥 삼각형(손목·검지MCP·소지MCP) 가로 폭 / 손바닥 길이 비율 범위 */
+    const val PLAUSIBLE_PALM_WIDTH_MIN = 0.30f
+    const val PLAUSIBLE_PALM_WIDTH_MAX = 1.30f
+    /** 손목~검지MCP · 손목~소지MCP 변 길이 / 손바닥 길이 최소 비율 */
+    const val PLAUSIBLE_PALM_SIDE_MIN = 0.45f
+    /** 손가락 뼈대 길이 합(뿌리→중간→끝마디→손끝) / 손바닥 길이 비율 범위 */
+    const val PLAUSIBLE_FINGER_BONE_MIN = 0.35f
+    const val PLAUSIBLE_FINGER_BONE_MAX = 3.5f
+
+    // ── 1.0.92 — 겹치지 않는 제스처 구분 상수 ──
+    /** 집기(PINCH)에서 중지·약지·소지가 "손바닥과 분리" 되었다고 보는 손끝 거리 비율 (중지뿌리 기준) */
+    const val PINCH_SEPARATED_RATIO = 0.72f
+    /** 집기(PINCH)로 인정하려면 중지·약지·소지 중 최소 이만큼은 펴졌거나 분리돼 있어야 주먹과 구분된다 */
+    const val PINCH_OTHER_MIN = 2
 
     /** 한 프레임 최대 이동량 (px) — 1.0.90 상대 이동(터치패드) 레거시 상수 */
     const val MAX_STEP = 85f
@@ -152,7 +184,51 @@ object HandAirMath {
     /** 손가락이 펴졌는지 판정: 끝이 손목에서 PIP 관절보다 이 배수 이상 멀면 편 것 */
     const val EXTEND_RATIO = 1.08f
 
-    fun isUsable(points: List<HandPoint>?): Boolean = points != null && points.size >= LANDMARK_COUNT
+    fun isUsable(points: List<HandPoint>?): Boolean {
+        if (points == null || points.size < LANDMARK_COUNT) return false
+        for (i in 0 until LANDMARK_COUNT) {
+            val p = points[i]
+            if (!p.x.isFinite() || !p.y.isFinite() || !p.z.isFinite()) return false
+        }
+        return true
+    }
+
+    /** 한 손가락 뼈대 길이 합 (MCP→PIP + PIP→DIP + DIP→TIP · 3D) */
+    fun fingerBoneLength(points: List<HandPoint>, finger: Finger): Float =
+        dist3(points[finger.mcp], points[finger.pip]) +
+            dist3(points[finger.pip], points[finger.dip]) +
+            dist3(points[finger.dip], points[finger.tip])
+
+    /**
+     * 1.0.92 — 해부학적 손 구조 검증. 손이 아닌 물체(얼굴·벽·이불·옷 등)를 MediaPipe 가 손으로 잘못 잡은 것을 걸러낸다.
+     *  ① 손바닥 길이(손목 0 ~ 중지 뿌리 9 · 3D)가 `PLAUSIBLE_PALM_MIN(0.045) .. PLAUSIBLE_PALM_MAX(0.48)` 안
+     *  ② 손목·검지MCP·소지MCP 삼각형이 찌그러지지 않음 — 가로 폭(검지MCP~소지MCP) / 손바닥 길이 비율
+     *     `0.30 .. 1.30`, 두 변(손목~검지MCP · 손목~소지MCP) / 손바닥 길이 ≥ 0.45
+     *  ③ 검지·중지·약지·소지의 뼈대 합이 각각 `palmLen × 0.35` 이상, `palmLen × 3.5` 이하
+     */
+    fun isPlausibleHand(points: List<HandPoint>?): Boolean {
+        if (!isUsable(points)) return false
+        val pts = points!!
+        val wrist = pts[WRIST]
+        val palmLen = dist3(wrist, pts[MIDDLE_MCP])
+        if (palmLen < PLAUSIBLE_PALM_MIN || palmLen > PLAUSIBLE_PALM_MAX) return false
+        val width = dist3(pts[INDEX_MCP], pts[PINKY_MCP])
+        val widthRatio = width / palmLen
+        if (widthRatio < PLAUSIBLE_PALM_WIDTH_MIN || widthRatio > PLAUSIBLE_PALM_WIDTH_MAX) return false
+        val sideIndex = dist3(wrist, pts[INDEX_MCP]) / palmLen
+        val sidePinky = dist3(wrist, pts[PINKY_MCP]) / palmLen
+        if (sideIndex < PLAUSIBLE_PALM_SIDE_MIN || sidePinky < PLAUSIBLE_PALM_SIDE_MIN) return false
+        for (f in listOf(Finger.INDEX, Finger.MIDDLE, Finger.RING, Finger.PINKY)) {
+            val bone = fingerBoneLength(pts, f)
+            val ratio = bone / palmLen
+            if (ratio < PLAUSIBLE_FINGER_BONE_MIN || ratio > PLAUSIBLE_FINGER_BONE_MAX) return false
+        }
+        return true
+    }
+
+    /** 손가락 끝이 손바닥 중심(중지 뿌리 9)에서 손바닥 길이의 [ratio] 배 이상 떨어져 있으면 손바닥과 분리된 것 */
+    fun fingerSeparatedFromPalm(points: List<HandPoint>, finger: Finger, ratio: Float = PINCH_SEPARATED_RATIO): Boolean =
+        dist(points[finger.tip], points[MIDDLE_MCP]) / palmSize(points) >= ratio
 
     fun dist(a: HandPoint, b: HandPoint): Float = hypot(a.x - b.x, a.y - b.y)
 
@@ -304,6 +380,141 @@ object HandAirMath {
         val a = points[INDEX_MCP]
         val b = points[MIDDLE_MCP]
         return HandPoint((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
+    }
+}
+
+/**
+ * 1.0.92 — 머리/얼굴 제외 박스 (정규화 카메라 좌표).
+ * FaceLandmarker 얼굴 윤곽(minX..maxX · minY..maxY)을 위 `TOP_EXPAND` 0.45 · 좌우 `SIDE_EXPAND` 0.15 ·
+ * 아래(턱/목) `BOTTOM_EXPAND` 0.12 만큼 확장한 영역. 이 안에 주요 손 랜드마크가 들어오고 깊이 조건을 만족하면
+ * 머리·얼굴을 만지는 손으로 보고 즉시 차단한다.
+ */
+data class HeadExclusionBox(
+    val minX: Float,
+    val minY: Float,
+    val maxX: Float,
+    val maxY: Float,
+    /** 확장 전 얼굴 높이(정규화 y) — 손 깊이(얼굴 대비 손바닥 크기) 비율 판정용 */
+    val faceHeight: Float,
+    /** 확장 전 얼굴 너비(정규화 x) */
+    val faceWidth: Float,
+) {
+    val width: Float get() = maxX - minX
+    val height: Float get() = maxY - minY
+    fun contains(x: Float, y: Float): Boolean = x in minX..maxX && y in minY..maxY
+}
+
+object HandHeadFilter {
+    /** 얼굴 위쪽(이마/머리카락) 확장 — 얼굴 높이의 45% */
+    const val TOP_EXPAND = 0.45f
+    /** 얼굴 좌우 확장 — 얼굴 너비의 15% */
+    const val SIDE_EXPAND = 0.15f
+    /** 얼굴 아래(턱/목) 확장 — 얼굴 높이의 12% */
+    const val BOTTOM_EXPAND = 0.12f
+    /** 얼굴 좌표 캐시(lastHeadBox) 유효 시간 */
+    const val CACHE_TTL_MS = 1500L
+    /** 얼굴 좌표 갱신 주기 — 5~6프레임마다 1번 (약 250~300ms 간격) */
+    const val FACE_UPDATE_EVERY_FRAMES = 5
+    const val FACE_UPDATE_INTERVAL_MS = 250L
+    /** 손이 얼굴을 만지는지 보는 주요 랜드마크 — 검지 끝 8 · 엄지 끝 4 · 손목 0 · 중지 뿌리 9 */
+    val KEY_LANDMARKS: IntArray = intArrayOf(
+        HandAirMath.INDEX_TIP, HandAirMath.THUMB_TIP, HandAirMath.WRIST, HandAirMath.MIDDLE_MCP,
+    )
+    /** 손바닥 3D 길이 / 얼굴 높이 비율 — 이 범위가 얼굴과 같은 깊이대(접촉)다. 이보다 크면 손이 카메라 쪽으로 더 가깝다 */
+    const val TOUCH_DEPTH_MIN = 0.25f
+    const val TOUCH_DEPTH_MAX = 1.10f
+
+    /** 얼굴 윤곽을 머리/이마·턱/목까지 확장한 제외 박스를 만든다 */
+    fun headExclusionBox(faceMinX: Float, faceMinY: Float, faceMaxX: Float, faceMaxY: Float): HeadExclusionBox {
+        val w = (faceMaxX - faceMinX).coerceAtLeast(1e-4f)
+        val h = (faceMaxY - faceMinY).coerceAtLeast(1e-4f)
+        return HeadExclusionBox(
+            minX = faceMinX - w * SIDE_EXPAND,
+            minY = faceMinY - h * TOP_EXPAND,
+            maxX = faceMaxX + w * SIDE_EXPAND,
+            maxY = faceMaxY + h * BOTTOM_EXPAND,
+            faceHeight = h,
+            faceWidth = w,
+        )
+    }
+
+    /** 캐시한 얼굴 박스가 아직 유효한지 (1500ms) */
+    fun isFresh(nowMs: Long, lastBoxAt: Long): Boolean = lastBoxAt > 0L && nowMs - lastBoxAt <= CACHE_TTL_MS
+
+    /** 이번 카메라 프레임에 얼굴 좌표를 갱신할 차례인지 — 5~6프레임마다(250ms 간격) 1번 */
+    fun shouldUpdateFace(frameIndex: Int, nowMs: Long, lastFaceAt: Long): Boolean {
+        if (frameIndex % FACE_UPDATE_EVERY_FRAMES != 0) return false
+        return lastFaceAt <= 0L || nowMs - lastFaceAt >= FACE_UPDATE_INTERVAL_MS
+    }
+
+    /**
+     * 1.0.92 — 손이 머리/얼굴에 닿았는지.
+     *  ① 주요 랜드마크(검지 끝 8 · 엄지 끝 4 · 손목 0 · 중지 뿌리 9) 중 하나라도 [box] 안에 들어 있고
+     *  ② 깊이 조건 — 얼굴 높이 대비 손바닥 3D 길이 비율이 `TOUCH_DEPTH_MIN..TOUCH_DEPTH_MAX` 안(얼굴과 같은 깊이대)이면
+     *     머리·얼굴을 만지는 손으로 본다. 이 비율보다 크면 손이 얼굴보다 카메라 쪽으로 훨씬 가까운 공중 제스처 손,
+     *     작으면 얼굴보다 멀리 있는 손으로 보고 차단하지 않는다.
+     *  얼굴이 카메라에 안 잡혔으면 box 가 null → 항상 false (손만 비추면 정상 인식).
+     */
+    fun isHandTouchingHead(points: List<HandPoint>?, box: HeadExclusionBox?): Boolean {
+        if (box == null || points == null || points.size < HandAirMath.LANDMARK_COUNT) return false
+        val inside = KEY_LANDMARKS.count { k -> box.contains(points[k].x, points[k].y) }
+        if (inside < 1) return false
+        val palm3 = HandAirMath.dist3(points[HandAirMath.WRIST], points[HandAirMath.MIDDLE_MCP])
+        val depthRatio = palm3 / box.faceHeight.coerceAtLeast(1e-4f)
+        return depthRatio in TOUCH_DEPTH_MIN..TOUCH_DEPTH_MAX
+    }
+}
+
+/**
+ * 1.0.92 — 새로 나타난 손 진입 게이트 (순수 Kotlin · 단위 테스트 대상).
+ *  - `isPlausibleHand` 를 연속 [REQUIRED_FRAMES](3) 프레임 통과해야 손으로 채택한다 → 순간적인 노이즈 오탐을 완전 차단.
+ *  - 한 프레임이라도 해부학적 검증에 실패하면 연속 카운트를 0으로 되돌린다.
+ *  - 손이 잠깐(≤ [holdMs] 300ms) 안 잡혀 카메라 프레임이 비어도 이미 채택된 손은 유지한다.
+ */
+class HandPresenceGate(
+    private val requiredFrames: Int = REQUIRED_FRAMES,
+    private val holdMs: Long = HandIntentGuard.LOST_GRACE_MS,
+) {
+    companion object {
+        /** 새 손은 이만큼 연속으로 손 구조 검증을 통과해야 한다 */
+        const val REQUIRED_FRAMES = 3
+    }
+
+    var streak: Int = 0
+        private set
+    var lastFrameAt: Long = -1L
+        private set
+    var admitted: Boolean = false
+        private set
+
+    fun reset() {
+        streak = 0
+        lastFrameAt = -1L
+        admitted = false
+    }
+
+    /** 한 프레임 관찰 — [plausible] 가 이번 프레임 손 구조 검증을 통과했는지 */
+    fun onFrame(nowMs: Long, plausible: Boolean): Boolean {
+        lastFrameAt = nowMs
+        if (!plausible) {
+            streak = 0
+            admitted = false
+            return false
+        }
+        streak++
+        if (streak >= requiredFrames) admitted = true
+        return admitted
+    }
+
+    /** 이번 프레임에 이 손이 안 잡혔을 때 — 유예 시간 안이면 이미 채택된 손을 유지 */
+    fun onAbsent(nowMs: Long): Boolean {
+        if (!admitted) return false
+        if (lastFrameAt >= 0L && nowMs - lastFrameAt > holdMs) {
+            streak = 0
+            admitted = false
+            return false
+        }
+        return admitted
     }
 }
 
@@ -807,6 +1018,8 @@ class HandGestureDetector(
         const val OPEN_PALM_COOLDOWN_MS = 1200L
         /** 검지 까딱 쿨다운 */
         const val TAP_COOLDOWN_MS = 250L
+        /** 1.0.92 — 제스처 전환 쿨다운: 한 동작이 발동한 뒤 이 시간(450ms) 안에는 다른 제스처가 튀어 발동하지 않는다 */
+        const val GESTURE_SWITCH_COOLDOWN_MS = 450L
     }
 
     val tracker = HandFingerTracker()
@@ -833,6 +1046,9 @@ class HandGestureDetector(
     private var scrollAnchorY: Float? = null
     private var scrollStableSince = -1L
     private var scrollFired = false
+    /** 1.0.92 — 마지막으로 발동한 제스처와 시각 (전환 쿨다운용) */
+    private var lastFireTrigger: HandTrigger? = null
+    private var lastFireAt = Long.MIN_VALUE / 4
 
     fun reset() {
         tracker.reset()
@@ -854,6 +1070,23 @@ class HandGestureDetector(
         scrollAnchorY = null
         scrollStableSince = -1L
         scrollFired = false
+        lastFireTrigger = null
+        lastFireAt = Long.MIN_VALUE / 4
+    }
+
+    /**
+     * 1.0.92 — 제스처 발동 공통 경로: 전환 쿨다운을 확인하고 발동을 기록한다.
+     *  - 직전에 **다른** 제스처가 발동한 뒤 [GESTURE_SWITCH_COOLDOWN_MS] 가 지나기 전에는 다른 제스처가 튀어 발동하지 않는다
+     *    (한 동작을 하다가 다른 제스처로 튀는 오작동 방지). 같은 제스처의 반복(스크롤 이어 밀기 등)은 막지 않는다.
+     *  - 매핑이 NONE 이면 null (아무 동작 없음).
+     */
+    private fun fire(trigger: HandTrigger, x: Float, y: Float, nowMs: Long, dir: Int = 0): HandAction? {
+        val prev = lastFireTrigger
+        if (prev != null && prev != trigger && nowMs - lastFireAt < GESTURE_SWITCH_COOLDOWN_MS) return null
+        val act = mapped(trigger, x, y, dir) ?: return null
+        lastFireTrigger = trigger
+        lastFireAt = nowMs
+        return act
     }
 
     /**
@@ -867,6 +1100,8 @@ class HandGestureDetector(
         blocked: Boolean = false,
     ): HandAction? {
         val pts = rawPoints
+        // 1.0.92 — INDEX_TAP 이 NONE(기본)이면 검지 까딱 판정을 꺼서 주먹·집기 동작을 막지 않는다
+        tracker.indexTapEnabled = map.actionFor(HandTrigger.INDEX_TAP) != HandActionType.NONE
         val snap = if (blocked || pts == null || !HandAirMath.isUsable(pts)) {
             tracker.update(nowMs, null)
             null
@@ -927,9 +1162,13 @@ class HandGestureDetector(
                 nowMs - pinchStartedAt >= HandAirMath.PINCH_MIN_MS &&
                 nowMs - lastPinchAt >= HandAirMath.PINCH_COOLDOWN_MS
             ) {
-                pinchFired = true
-                lastPinchAt = nowMs
-                return mapped(HandTrigger.PINCH, start.x, start.y)
+                val act = fire(HandTrigger.PINCH, start.x, start.y, nowMs)
+                if (act != null) {
+                    pinchFired = true
+                    lastPinchAt = nowMs
+                    return act
+                }
+                return null
             }
             return null
         }
@@ -950,29 +1189,37 @@ class HandGestureDetector(
                 if (held in HandAirMath.PINCH_MIN_MS..HandAirMath.PINCH_MAX_CLICK_MS &&
                     nowMs - lastPinchAt >= HandAirMath.PINCH_COOLDOWN_MS
                 ) {
-                    lastPinchAt = nowMs
-                    return mapped(HandTrigger.PINCH, start?.x ?: cursor.x, start?.y ?: cursor.y)
+                    val act = fire(HandTrigger.PINCH, start?.x ?: cursor.x, start?.y ?: cursor.y, nowMs)
+                    if (act != null) {
+                        lastPinchAt = nowMs
+                        return act
+                    }
                 }
             }
         }
 
-        // ① 검지 까딱 — 굽혔다가 60~600ms 안에 펴면 INDEX_TAP 완성
-        if (snap.indexTap) {
-            cancelPinch()
-            if (nowMs - lastTapAt >= TAP_COOLDOWN_MS) {
-                lastTapAt = nowMs
-                return mapped(HandTrigger.INDEX_TAP, cursor.x, cursor.y)
+        // ① 검지 까딱 — 굽혔다가 60~600ms 안에 펴면 INDEX_TAP 완성. 1.0.92: 기본 매핑이 NONE 이면 판정하지 않는다
+        if (map.actionFor(HandTrigger.INDEX_TAP) != HandActionType.NONE) {
+            if (snap.indexTap) {
+                cancelPinch()
+                if (nowMs - lastTapAt >= TAP_COOLDOWN_MS) {
+                    val act = fire(HandTrigger.INDEX_TAP, cursor.x, cursor.y, nowMs)
+                    if (act != null) {
+                        lastTapAt = nowMs
+                        return act
+                    }
+                }
+                return null
             }
-            return null
-        }
-        // 굽히는 동안에는 다른 포즈/제스처를 모두 보류한다 (주먹 오발 방지 — HandTouch v10)
-        if (snap.indexTapping) {
-            cancelPinch()
-            fistSince = -1L
-            scrollAnchorY = null
-            scrollStableSince = -1L
-            scrollFired = false
-            return null
+            // 굽히는 동안에는 다른 포즈/제스처를 모두 보류한다 (주먹 오발 방지 — HandTouch v10)
+            if (snap.indexTapping) {
+                cancelPinch()
+                fistSince = -1L
+                scrollAnchorY = null
+                scrollStableSince = -1L
+                scrollFired = false
+                return null
+            }
         }
 
         val gesture = snap.gesture
@@ -994,8 +1241,11 @@ class HandGestureDetector(
             val held = nowMs - fistSince
             fistSince = -1L
             if (held >= HandAirMath.FIST_HOLD_MS && nowMs - lastFistAt >= HandAirMath.BACK_COOLDOWN_MS) {
-                lastFistAt = nowMs
-                return mapped(HandTrigger.FIST, cursor.x, cursor.y)
+                val act = fire(HandTrigger.FIST, cursor.x, cursor.y, nowMs)
+                if (act != null) {
+                    lastFistAt = nowMs
+                    return act
+                }
             }
         }
 
@@ -1018,14 +1268,18 @@ class HandGestureDetector(
                 if (abs(delta) >= scrollStep) {
                     scrollAnchorY = y
                     // 손을 위로(y 감소) → 다음 내용(아래로) 스크롤 +1, 손을 아래로 → 위로 스크롤 -1
-                    return HandAction.Scroll(if (delta < 0f) 1 else -1)
+                    return fire(HandTrigger.TWO_FINGER_SCROLL, cursor.x, cursor.y, nowMs, if (delta < 0f) 1 else -1)
                 }
                 return null
             }
             if (scrollStableSince < 0L) scrollStableSince = nowMs
             if (!scrollFired && nowMs - scrollStableSince >= POSE_STABLE_MS) {
-                scrollFired = true
-                return mapped(HandTrigger.TWO_FINGER_SCROLL, cursor.x, cursor.y)
+                val act = fire(HandTrigger.TWO_FINGER_SCROLL, cursor.x, cursor.y, nowMs)
+                if (act != null) {
+                    scrollFired = true
+                    return act
+                }
+                return null
             }
             return null
         } else {
@@ -1044,9 +1298,13 @@ class HandGestureDetector(
                 threeFired = false
             }
             if (!threeFired && nowMs - threeSince >= THREE_FINGERS_HOLD_MS && nowMs - lastThreeAt >= POSE_COOLDOWN_MS) {
-                threeFired = true
-                lastThreeAt = nowMs
-                return mapped(HandTrigger.THREE_FINGERS, cursor.x, cursor.y)
+                val act = fire(HandTrigger.THREE_FINGERS, cursor.x, cursor.y, nowMs)
+                if (act != null) {
+                    threeFired = true
+                    lastThreeAt = nowMs
+                    return act
+                }
+                return null
             }
             return null
         } else {
@@ -1062,9 +1320,13 @@ class HandGestureDetector(
                 openFired = false
             }
             if (!openFired && nowMs - openSince >= OPEN_PALM_HOLD_MS && nowMs - lastPalmAt >= OPEN_PALM_COOLDOWN_MS) {
-                openFired = true
-                lastPalmAt = nowMs
-                return mapped(HandTrigger.OPEN_PALM, cursor.x, cursor.y)
+                val act = fire(HandTrigger.OPEN_PALM, cursor.x, cursor.y, nowMs)
+                if (act != null) {
+                    openFired = true
+                    lastPalmAt = nowMs
+                    return act
+                }
+                return null
             }
             return null
         } else {
@@ -1082,7 +1344,8 @@ class HandGestureDetector(
             HandActionType.CLICK -> HandAction.Click(x, y)
             HandActionType.DOUBLE_CLICK -> HandAction.DoubleClick(x, y)
             HandActionType.DRAG -> HandAction.LongPress(x, y)
-            HandActionType.SCROLL -> HandAction.Scroll(if (dir != 0) dir else 1)
+            HandActionType.SCROLL, HandActionType.SCROLL_DOWN -> HandAction.Scroll(if (dir != 0) dir else 1)
+            HandActionType.SCROLL_UP -> HandAction.Scroll(if (dir != 0) dir else -1)
             HandActionType.BACK -> HandAction.Back
             HandActionType.HOME -> HandAction.Home
             HandActionType.WAKE_NOX -> HandAction.WakeNox

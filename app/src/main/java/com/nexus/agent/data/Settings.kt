@@ -580,6 +580,14 @@ class Settings(context: Context) {
         get() = cleanHandGestureMap(p.getString("hand_gesture_map", HandGestureMap.DEFAULT_JSON) ?: HandGestureMap.DEFAULT_JSON)
         set(v) { p.edit().putString("hand_gesture_map", cleanHandGestureMap(v)).apply(); bump() }
 
+    /**
+     * 1.0.92 — 사용자 맞춤형 손 모양(커스텀 포즈) 목록 JSON — CustomHandPose(id · name · 20차원 signature · action · enabled) 배열.
+     * 사용자가 카메라 앞에서 직접 찍어 등록한 손 모양을 저장하고 계정으로 동기화한다. 깨진 값은 빈 배열([])로 정리한다.
+     */
+    var handCustomPosesJson: String
+        get() = cleanHandCustomPoses(p.getString("hand_custom_poses", "[]") ?: "[]")
+        set(v) { p.edit().putString("hand_custom_poses", cleanHandCustomPoses(v)).apply(); bump() }
+
     // 1.0.90 — 1초 응시 유지 클릭(보조 응시 클릭) 설정은 완전히 제거했다.
 
     /**
@@ -755,6 +763,7 @@ class Settings(context: Context) {
             handAirGestureEnabled = handAirGestureEnabled,
             handSensitivity = handSensitivity,
             handGestureMapJson = handGestureMapJson,
+            handCustomPosesJson = handCustomPosesJson,
             chatQuickAckEnabled = chatQuickAckEnabled,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
@@ -834,6 +843,7 @@ class Settings(context: Context) {
         e.putBoolean("hand_air_gesture_enabled", c.handAirGestureEnabled)
         e.putFloat("hand_sensitivity", clampHandSensitivity(c.handSensitivity))
         e.putString("hand_gesture_map", cleanHandGestureMap(c.handGestureMapJson))
+        e.putString("hand_custom_poses", cleanHandCustomPoses(c.handCustomPosesJson))
         e.putBoolean("chat_quick_ack_enabled", c.chatQuickAckEnabled)
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
@@ -998,6 +1008,8 @@ class Settings(context: Context) {
             if (v.isNaN() || v.isInfinite()) HAND_SENSITIVITY_DEFAULT else v.coerceIn(HAND_SENSITIVITY_MIN, HAND_SENSITIVITY_MAX)
         /** 1.0.90 — 나만의 손동작 매핑 JSON 정리 (비어 있거나 깨져도 기본 매핑 6종으로 복구) */
         fun cleanHandGestureMap(v: String?): String = com.nexus.agent.hand.HandGestureMap.clean(v)
+        /** 1.0.92 — 사용자 맞춤형 손 모양 JSON 정리 (비어 있거나 깨지면 "[]" · 최대 24개) */
+        fun cleanHandCustomPoses(v: String?): String = com.nexus.agent.hand.CustomHandPose.clean(v)
         /** 1.0.90 — 채팅 빠른 첫 반응(2단 응답) 완전 비활성화 (사용자: "빠른 답변은 컨셉이 안맞아 … 읽지도 않아") */
         const val CHAT_QUICK_ACK_ENABLED_DEFAULT = false
 

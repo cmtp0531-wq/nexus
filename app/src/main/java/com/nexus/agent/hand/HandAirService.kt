@@ -38,6 +38,8 @@ import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.data.Settings
@@ -80,6 +82,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - **GPU 우선 + CPU 폴백** MediaPipe HandLandmarker(LIVE_STREAM) · 신뢰도 0.4/0.4/0.4 · **480×360** · `STRATEGY_KEEP_ONLY_LATEST`
  *    + `AtomicBoolean handling` · 150ms 백그라운드 스냅 · 카메라 워치독 3s/4s/5s + ACTION_SCREEN_ON 복구.
  *  - 미리보기 없음(CameraX ImageAnalysis 만) · `foregroundServiceType="camera"` · 시선 마우스와 카메라 단독 점유.
+ *
+ * 1.0.92 — 120fps·오탐차단·3D예측·커스텀 손모양·얼굴/머리 차단:
+ *  - **오탐 차단**: HandLandmarker 신뢰도 상향(`HAND_DETECTION_CONFIDENCE` 0.65 · `HAND_PRESENCE_CONFIDENCE` 0.60 ·
+ *    `HAND_TRACKING_CONFIDENCE` 0.55) + handedness 점수 ≥ `HANDEDNESS_MIN_SCORE`(0.60)인 손만 채택 +
+ *    해부학적 손 검증 `HandAirMath.isPlausibleHand` 를 새 손은 연속 3프레임 통과(`HandPresenceGate`)해야 커서를 띄운다.
+ *  - **얼굴/머리 영역 차단**: 번들된 `face_landmarker.task` 로 FaceLandmarker 를 함께 돌려
+ *    5~6프레임(250ms)마다 1번씩만 얼굴 윤곽을 갱신해 `lastHeadBox`(HeadExclusionBox · 유효 1500ms)에 캐시한다.
+ *    얼굴 위 0.45 · 좌우 0.15 · 아래 0.12 확장한 머리/얼굴 박스에 주요 손 랜드마크(검지 끝 8 · 엄지 끝 4 · 손목 0 · 중지뿌리 9)가
+ *    들어오고 깊이 조건을 만족하면 그 손은 즉시 차단(커서 숨김 + 제스처·클릭 전면 무시 · `headBlocked`).
+ *    얼굴이 카메라에 안 잡히면(head box 없음/만료) 손만 비춘 것으로 보고 정상 인식한다.
+ *  - **3D 예측·커스텀 포즈**: `result.worldLandmarks()` 를 함께 읽어 `HandSlot` 의 `Hand3DPosePredictor` 에 넘기고,
+ *    커스텀 손 모양(`Settings.handCustomPosesJson`)을 `CustomHandPoseMatcher` 에 넣어 기본 제스처가 없을 때 220ms 유지 매칭으로 실행한다.
+ *    최신 손 모양 특징 벡터는 `latestSignature` StateFlow 로 발행해 설정 화면 "내 손 모양 잡기"가 읽는다.
  */
 class HandAirService : Service() {
 
@@ -93,8 +108,18 @@ class HandAirService : Service() {
         const val ANALYSIS_WIDTH = 480
         const val ANALYSIS_HEIGHT = 360
         const val MIN_FRAME_GAP_MS = 40L
-        /** 1.0.90 — HandLandmarker 신뢰도 (HandTouch v10 과 동일: 어둡거나 빠른 움직임에서도 인식 끊김 최소화) */
-        const val HAND_CONFIDENCE = 0.4f
+        /** 1.0.92 — 오탐 차단: 손 감지 신뢰도 상향 (1.0.91: 0.4/0.4/0.4 → 0.65/0.60/0.55) */
+        const val HAND_DETECTION_CONFIDENCE = 0.65f
+        const val HAND_PRESENCE_CONFIDENCE = 0.60f
+        const val HAND_TRACKING_CONFIDENCE = 0.55f
+        /** 1.0.92 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 손만 채택 */
+        const val HANDEDNESS_MIN_SCORE = 0.60f
+        /** 1.0.92 — 얼굴/머리 영역 차단: FaceLandmarker 모델 · 5~6프레임(약 250ms)마다 1번만 얼굴 좌표 갱신 */
+        const val FACE_MODEL_ASSET = "face_landmarker.task"
+        const val FACE_DETECT_INTERVAL_MS = HandHeadFilter.FACE_UPDATE_INTERVAL_MS
+        const val FACE_DETECT_EVERY_N_FRAMES = HandHeadFilter.FACE_UPDATE_EVERY_FRAMES
+        /** 얼굴 좌표 캐시(lastHeadBox) 유효 시간 (1500ms) */
+        const val HEAD_BOX_TTL_MS = HandHeadFilter.CACHE_TTL_MS
         /** 자석 스냅 대상(접근성 클릭 가능 요소) 갱신 간격 — 커서가 움직일 때만 150ms 주기로 백그라운드에서 */
         const val SNAP_CACHE_MS = 150L
         /** 1.0.90 — 설정(감도·손동작 매핑) 다시 읽기 간격 */
@@ -121,6 +146,10 @@ class HandAirService : Service() {
         /** 1.0.90 — 손가락 마디별 실시간 스냅샷 (설정 화면 미니 뷰가 collectAsState 로 구독) */
         private val latestJointsFlow = MutableStateFlow<HandJointSnapshot?>(null)
         val latestJoints: StateFlow<HandJointSnapshot?> = latestJointsFlow.asStateFlow()
+
+        /** 1.0.92 — 가장 최근 손의 20차원 손 모양 특징 벡터 (설정 화면 "내 손 모양 잡기" 캡처용 · 손이 없으면 null) */
+        private val latestSignatureFlow = MutableStateFlow<List<Float>?>(null)
+        val latestSignature: StateFlow<List<Float>?> = latestSignatureFlow.asStateFlow()
 
         @Volatile
         var running: Boolean = false
@@ -195,6 +224,14 @@ class HandAirService : Service() {
     private var leftOverlay: GazeCursorOverlay? = null
     private var rightOverlay: GazeCursorOverlay? = null
     private var landmarker: HandLandmarker? = null
+    /** 1.0.92 — 얼굴/머리 영역 차단용 FaceLandmarker (5~6프레임마다 1번만 돌린다) */
+    private var faceLandmarker: FaceLandmarker? = null
+    /** 1.0.92 — 캐시한 머리/얼굴 제외 박스 + 캐시 시각 (1500ms 유효) */
+    @Volatile private var lastHeadBox: HeadExclusionBox? = null
+    @Volatile private var lastHeadBoxAt = 0L
+    private var faceFrameIndex = 0
+    private var lastFaceDetectAt = 0L
+    private var lastFaceTs = 0L
     private var cameraProvider: ProcessCameraProvider? = null
     @Volatile private var disposed = false
     private var started = false
@@ -215,6 +252,11 @@ class HandAirService : Service() {
     private val leftSlot = HandSlot(HandSide.LEFT)
     /** 오른손 슬롯 — 왼손과 완전히 독립 */
     private val rightSlot = HandSlot(HandSide.RIGHT)
+    /** 1.0.92 — 새 손 진입 게이트: isPlausibleHand 를 연속 3프레임 통과한 손만 채택 (순간 노이즈 오탐 차단) */
+    private val leftGate = HandPresenceGate()
+    private val rightGate = HandPresenceGate()
+    /** 1.0.92 — 사용자 맞춤형 손 모양 목록 (Settings.handCustomPosesJson → CustomHandPoseMatcher) */
+    @Volatile private var customPoses: List<CustomHandPose> = emptyList()
     @Volatile private var recenterRequested = false
     private var lastSettingsAt = 0L
     @Volatile private var sensitivity = Settings.HAND_SENSITIVITY_DEFAULT
@@ -356,9 +398,10 @@ class HandAirService : Service() {
             .setRunningMode(RunningMode.LIVE_STREAM)
             // 1.0.91 — 왼손·오른손 두 손을 동시에 추적
             .setNumHands(2)
-            .setMinHandDetectionConfidence(HAND_CONFIDENCE)
-            .setMinHandPresenceConfidence(HAND_CONFIDENCE)
-            .setMinTrackingConfidence(HAND_CONFIDENCE)
+            // 1.0.92 — 오탐 차단: 신뢰도 상향 0.65 / 0.60 / 0.55
+            .setMinHandDetectionConfidence(HAND_DETECTION_CONFIDENCE)
+            .setMinHandPresenceConfidence(HAND_PRESENCE_CONFIDENCE)
+            .setMinTrackingConfidence(HAND_TRACKING_CONFIDENCE)
             .setResultListener { result, _ ->
                 // 화면이 밀려 결과가 쌓이면 지난 프레임은 버린다 → 지연 누적 0
                 if (!handling.compareAndSet(false, true)) return@setResultListener
@@ -380,6 +423,62 @@ class HandAirService : Service() {
             .recoverCatching { buildLandmarker(Delegate.CPU) }
             .onFailure { Log.e(TAG, "HandLandmarker init failed", it) }
             .getOrNull()
+        initFaceLandmarker()
+    }
+
+    /**
+     * 1.0.92 — 얼굴/머리 영역 차단용 FaceLandmarker (번들된 face_landmarker.task · CPU · 얼굴 1명).
+     * 실패해도 손 추적은 그대로 동작한다 (얼굴 미감지 → 차단 없음).
+     */
+    private fun initFaceLandmarker() {
+        faceLandmarker = runCatching {
+            val base = BaseOptions.builder()
+                .setModelAssetPath(FACE_MODEL_ASSET)
+                .setDelegate(Delegate.CPU)
+                .build()
+            val opts = FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(base)
+                .setRunningMode(RunningMode.LIVE_STREAM)
+                .setNumFaces(1)
+                .setMinFaceDetectionConfidence(0.5f)
+                .setMinFacePresenceConfidence(0.5f)
+                .setMinTrackingConfidence(0.5f)
+                .setOutputFaceBlendshapes(false)
+                .setOutputFacialTransformationMatrixes(false)
+                .setResultListener { result, _ ->
+                    runCatching { onFaceResult(result) }.onFailure { Log.w(TAG, "face result error: ${it.message}") }
+                }
+                .setErrorListener { e -> Log.w(TAG, "FaceLandmarker error: ${e.message}") }
+                .build()
+            FaceLandmarker.createFromOptions(applicationContext, opts)
+        }.onFailure { Log.w(TAG, "FaceLandmarker init failed: ${it.message}") }.getOrNull()
+    }
+
+    /** FaceLandmarker 결과 — 얼굴 윤곽 좌우/상하에서 머리·이마·턱·목까지 확장한 headExclusionBox 를 캐시한다 */
+    private fun onFaceResult(result: FaceLandmarkerResult) {
+        val face = runCatching { result.faceLandmarks().firstOrNull() }.getOrNull() ?: return
+        if (face.isEmpty()) return
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (p in face) {
+            val x = p.x()
+            val y = p.y()
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
+        if (maxX <= minX || maxY <= minY) return
+        lastHeadBox = HandHeadFilter.headExclusionBox(minX, minY, maxX, maxY)
+        lastHeadBoxAt = SystemClock.uptimeMillis()
+    }
+
+    /** 1.0.92 — 지금 유효한 머리/얼굴 제외 박스 (1500ms 캐시 · 얼굴이 안 잡혔거나 오래됐으면 null → 차단 없음) */
+    private fun currentHeadBox(now: Long): HeadExclusionBox? {
+        val box = lastHeadBox ?: return null
+        return if (HandHeadFilter.isFresh(now, lastHeadBoxAt)) box else null
     }
 
     /** CameraX 바인딩 — Preview 유스케이스 없이 ImageAnalysis 만 전면 카메라에 묶는다 (미리보기 전혀 없음) */
@@ -413,6 +512,10 @@ class HandAirService : Service() {
         val center = if (w > 0f && h > 0f) ScreenPoint(w / 2f, h / 2f) else ScreenPoint(0f, 0f)
         leftSlot.resetAt(center, hide)
         rightSlot.resetAt(center, hide)
+        leftGate.reset()
+        rightGate.reset()
+        lastHeadBox = null
+        lastHeadBoxAt = 0L
         lastActionSide = null
         lastActionAt = 0L
         setJoints(null)
@@ -453,10 +556,23 @@ class HandAirService : Service() {
         if (bmp == null) return
         val ts = maxOf(now, lastTs + 1)
         lastTs = ts
+        // 1.0.92 — 얼굴 좌표는 5~6프레임(약 250ms)마다 1번만 갱신해 120fps/카메라 속도에 영향을 주지 않는다
+        faceFrameIndex++
+        val faceLm = faceLandmarker
+        val faceDue = faceLm != null &&
+            HandHeadFilter.shouldUpdateFace(faceFrameIndex, now, lastFaceDetectAt) &&
+            now - lastFaceDetectAt >= FACE_DETECT_INTERVAL_MS
         runCatching {
             val mpImage = BitmapImageBuilder(bmp).build()
             val opts = ImageProcessingOptions.builder().setRotationDegrees(rot).build()
             lm.detectAsync(mpImage, opts, ts)
+            if (faceDue) {
+                lastFaceDetectAt = now
+                val fts = maxOf(now, lastFaceTs + 1)
+                lastFaceTs = fts
+                val faceImage = BitmapImageBuilder(bmp).build()
+                faceLm.detectAsync(faceImage, opts, fts)
+            }
         }.onFailure { Log.w(TAG, "detectAsync failed: ${it.message}") }
     }
 
@@ -475,16 +591,42 @@ class HandAirService : Service() {
         val s = runCatching { (application as NexusApp).settings }.getOrNull() ?: return
         sensitivity = runCatching { s.handSensitivity }.getOrDefault(Settings.HAND_SENSITIVITY_DEFAULT)
         gestureMap = runCatching { HandGestureMap.fromJson(s.handGestureMapJson) }.getOrDefault(HandGestureMap.default())
+        customPoses = runCatching { CustomHandPose.listFromJson(s.handCustomPosesJson) }.getOrDefault(emptyList())
         leftSlot.detector.map = gestureMap
         rightSlot.detector.map = gestureMap
+        leftSlot.customMatcher.poses = customPoses
+        rightSlot.customMatcher.poses = customPoses
     }
 
     private fun setJoints(snap: HandJointSnapshot?) {
         latestJointsFlow.value = snap
+        latestSignatureFlow.value = snap?.signature?.takeIf { it.isNotEmpty() }
     }
 
     private fun overlayFor(side: HandSide): GazeCursorOverlay? =
         if (side == HandSide.LEFT) leftOverlay else rightOverlay
+
+    /** 1.0.92 — 슬롯에 넘길 손 한 프레임 준비 결과 */
+    private data class HandPass(val pts: List<HandPoint>?, val world: List<Vec3>?, val headBlocked: Boolean)
+
+    /**
+     * 1.0.92 — 한 손 프레임 준비:
+     *  ① 머리/얼굴 제외 박스(`HandHeadFilter.isHandTouchingHead`)에 닿은 손 → `headBlocked = true` (그 프레임 즉시 차단)
+     *  ② 해부학적 손 구조 검증 `HandAirMath.isPlausibleHand` 을 `HandPresenceGate`(연속 3프레임)로 통과한 손만 채택
+     *  얼굴이 카메라에 안 잡혔으면 head == null → 차단 없이 정상 통과한다.
+     */
+    private fun admitHand(pts: List<HandPoint>?, world: List<Vec3>?, head: HeadExclusionBox?, gate: HandPresenceGate, now: Long): HandPass {
+        if (pts == null) {
+            gate.onAbsent(now)
+            return HandPass(null, null, false)
+        }
+        if (HandHeadFilter.isHandTouchingHead(pts, head)) {
+            gate.reset()
+            return HandPass(pts, world, headBlocked = true)
+        }
+        val ok = gate.onFrame(now, HandAirMath.isPlausibleHand(pts))
+        return if (ok) HandPass(pts, world, false) else HandPass(null, null, false)
+    }
 
     private fun processResult(result: HandLandmarkerResult) {
         val now = SystemClock.uptimeMillis()
@@ -512,21 +654,41 @@ class HandAirService : Service() {
         }
 
         // 1.0.91 — 양손 추적: landmarks 와 handednesses 를 함께 읽어 왼손/오른손 슬롯을 배정한다
+        // 1.0.92 — handednesses 점수 ≥ HANDEDNESS_MIN_SCORE(0.60)인 손만 채택 + worldLandmarks(3D) 동시 읽기
         val landmarksList = result.landmarks()
         val handednessList = runCatching { result.handednesses() }.getOrNull().orEmpty()
+        val worldList = runCatching { result.worldLandmarks() }.getOrNull().orEmpty()
         val hands = ArrayList<Pair<List<HandPoint>, String?>>()
+        val worlds = ArrayList<List<Vec3>?>()
         for (i in landmarksList.indices) {
             val lm = landmarksList[i]
             if (lm.size < HandAirMath.LANDMARK_COUNT) continue
             val pts = lm.map { HandPoint(it.x(), it.y(), it.z()) }
-            val label = runCatching { handednessList.getOrNull(i)?.firstOrNull()?.categoryName() }.getOrNull()
+            val hand = runCatching { handednessList.getOrNull(i)?.firstOrNull() }.getOrNull()
+            val score = runCatching { hand?.score() }.getOrNull() ?: 0f
+            // 1.0.92 — handedness 점수가 낮은 검출은 버린다 (손이 아닌 물체 오탐 차단)
+            if (!HandDualMath.isConfidentHandedness(score)) continue
+            val label = runCatching { hand?.categoryName() }.getOrNull()
+            val world = runCatching {
+                worldList.getOrNull(i)?.takeIf { it.size >= HandAirMath.LANDMARK_COUNT }
+                    ?.map { Vec3(it.x(), it.y(), it.z()) }
+            }.getOrNull()
             hands += pts to label
+            worlds += world
         }
         val detections = hands.map { (pts, label) -> HandDetection(label, pts[HandAirMath.WRIST].x) }
         val assigned = HandDualMath.assignSlots(detections)
 
-        val rightRes = rightSlot.process(now, assigned[HandSide.RIGHT]?.let { hands[it].first }, w, h, sensitivity)
-        val leftRes = leftSlot.process(now, assigned[HandSide.LEFT]?.let { hands[it].first }, w, h, sensitivity)
+        val head = currentHeadBox(now)
+        val leftPts = assigned[HandSide.LEFT]?.let { hands[it].first }
+        val rightPts = assigned[HandSide.RIGHT]?.let { hands[it].first }
+        val leftWorld = assigned[HandSide.LEFT]?.let { worlds.getOrNull(it) }
+        val rightWorld = assigned[HandSide.RIGHT]?.let { worlds.getOrNull(it) }
+
+        val rightPass = admitHand(rightPts, rightWorld, head, rightGate, now)
+        val leftPass = admitHand(leftPts, leftWorld, head, leftGate, now)
+        val rightRes = rightSlot.process(now, rightPass.pts, w, h, sensitivity, rightPass.world, rightPass.headBlocked)
+        val leftRes = leftSlot.process(now, leftPass.pts, w, h, sensitivity, leftPass.world, leftPass.headBlocked)
 
         applySlotResult(rightRes, now)
         applySlotResult(leftRes, now)
@@ -539,6 +701,7 @@ class HandAirService : Service() {
             rightRes.snap != null -> rightRes.snap
             else -> leftRes.snap
         }
+        // 1.0.92 — 머리/얼굴에 닿아 차단된 손은 슬롯이 snap=null 로 돌려주므로 미리보기·서명에서도 빠진다
         setJoints(chosen)
 
         // 각 손의 액션은 서로 독립적으로 실행 (오른손·왼손 동시에 클릭 가능)
@@ -800,7 +963,7 @@ class HandAirService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("공중 손 제스처 켜짐")
-            .setContentText("직접 손가락 추적 · 왼손/오른손 커서 2개 · 핀치 즉시 클릭 · 손 안 보이면 커서 숨김 (미리보기 없음)")
+            .setContentText("120fps 부드러운 커서 · 왼손/오른손 2커서 · 겹치지 않는 제스처 · 3D 관절 예측 · 얼굴/머리 터치 차단 (미리보기 없음)")
             .setOngoing(true)
             .setContentIntent(open)
             .build()
@@ -816,16 +979,27 @@ class HandAirService : Service() {
             receiverRegistered = false
         }
         latestJointsFlow.value = null
+        latestSignatureFlow.value = null
         runCatching { FloatingVoiceOverlay.setGestureHidden(false) }
         runCatching { cameraProvider?.unbindAll() }
         runCatching { landmarker?.close() }
         landmarker = null
+        runCatching { faceLandmarker?.close() }
+        faceLandmarker = null
+        lastHeadBox = null
+        lastHeadBoxAt = 0L
+        leftGate.reset()
+        rightGate.reset()
         leftSlot.detector.reset()
         rightSlot.detector.reset()
         leftSlot.tracker.reset()
         rightSlot.tracker.reset()
         leftSlot.guard.reset()
         rightSlot.guard.reset()
+        leftSlot.pose3d.reset()
+        rightSlot.pose3d.reset()
+        leftSlot.customMatcher.reset()
+        rightSlot.customMatcher.reset()
         runCatching { lifecycleOwner.destroy() }
         for (ov in listOf(leftOverlay, rightOverlay)) {
             ov ?: continue

@@ -13,8 +13,6 @@ import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import kotlin.math.abs
-import kotlin.math.hypot
 
 /**
  * 1.0.85 — 시선 커서 오버레이.
@@ -24,12 +22,15 @@ import kotlin.math.hypot
  *  - 깜박임 모드(blink) 대기 중에는 호박색(amber) 링이 깜박이며 "한 번 더 깜박이면 클릭" 상태를 보여 준다.
  *  - 클릭이 실행되면 커서 자리에서 클릭 파동(리플)이 퍼진다.
  *  - FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE 로 터치를 절대 가로채지 않는다 — 접근성 dispatchGesture 탭을 가로막지 않는다.
- *  - 1.0.91 —
- *    ① **60fps 부드러운 프레임 보간**: 카메라 프레임(15~25fps)마다 [moveTo] 가 targetX/targetY 만 갱신하면
- *       [Choreographer.FrameCallback] 이 매 화면 주사율 프레임마다 renderX/renderY 를 target 쪽으로 0.45 배씩 당기며
- *       wm.updateViewLayout 을 호출해 커서가 뚝뚝 끊기지 않고 미끄러지듯 따라간다. 목표와 차이가 0.8px 미만이 되면 최종 좌표로
- *       맞추고 콜백을 쉬어 배터리 낭비를 막는다. [hide]·[detach] 시에는 콜백을 반드시 해제한다.
- *    ② **양손 커서 구분**: 생성자 [label]("L"/"R")·[accentColor] 로 왼손(하늘색 L)·오른손(분홍색 R) 커서를 한눈에 구분한다.
+ *  - 1.0.91 — 60fps 프레임 보간 + 양손 커서 구분(왼손 하늘색 `L` · 오른손 분홍색 `R`).
+ *  - 1.0.92 — **진짜 120fps 초부드러운 커서 이동**:
+ *    ① [CursorSmoother] 의 **dt 기반 지수 보간(`1 - exp(-dt × 26)`) + 속도 외삽(룩어헤드)** 으로 120Hz(8.3ms) Choreographer
+ *       프레임마다 끊김 없이 미끄러지듯 이동한다. 카메라 프레임(15~25fps) 사이 최대 65ms 는 속도로 예측해 계속 움직이고,
+ *       목표와 `INTERP_SNAP_PX`(0.3px) 미만이면 최종 좌표로 스냅하고 콜백을 쉰다.
+ *    ② **WindowManager IPC 제거**: 창을 화면 전체 크기(`MATCH_PARENT`)의 투명 오버레이 하나로 만들고,
+ *       프레임 콜백은 [CursorView.moveCursor] 로 뷰 안의 그리기 좌표만 바꿔 `invalidate()` 한다 — 매 프레임 `updateViewLayout` 을
+ *       호출하지 않아 120Hz 에서 레이아웃 패스 비용이 없다.
+ *    ③ [hide]·[detach] 시에는 프레임 콜백을 반드시 해제한다.
  */
 class GazeCursorOverlay(
     context: Context,
@@ -44,12 +45,21 @@ class GazeCursorOverlay(
         const val PROGRESS_RADIUS_DP = 22f
         const val RIPPLE_MAX_RADIUS_DP = 46f
         const val RIPPLE_MS = 380L
-        /** 1.0.91 — 60fps 보간 계수: 화면 주사율 프레임마다 목표와의 차이의 45% 를 따라간다 */
-        const val INTERP_FACTOR = 0.45f
-        /** 목표와 이 거리(px) 미만이면 최종 좌표로 스냅하고 보간 콜백을 쉰다 */
-        const val INTERP_SNAP_PX = 0.8f
+        /** 1.0.92 — dt 독립 지수 보간 속도 (1/s): alpha = 1 - exp(-dt × 26) (CursorSmoother.RATE 와 동일) */
+        const val INTERP_RATE = CursorSmoother.RATE
+        /** 1.0.92 — 120Hz 프레임 간격 (ms) */
+        const val FRAME_MS_120HZ = CursorSmoother.FRAME_120HZ_MS
+        /** 1.0.92 — 속도 추정 EMA 계수 · 최대 속도(px/s) */
+        const val INTERP_VEL_EMA = CursorSmoother.VEL_EMA
+        const val INTERP_MAX_VEL_PX_S = CursorSmoother.MAX_VEL_PX_S
+        /** 1.0.92 — 속도 외삽(룩어헤드): 카메라 프레임 간격 상한 65ms · 최대 외삽 72px */
+        const val LOOKAHEAD_GAP_MS = CursorSmoother.LOOKAHEAD_GAP_MS
+        const val LOOKAHEAD_SEC = CursorSmoother.LOOKAHEAD_SEC
+        const val LOOKAHEAD_MAX_PX = CursorSmoother.LOOKAHEAD_MAX_PX
+        /** 목표와 이 거리(px) 미만이면 최종 좌표로 스냅하고 보간 콜백을 쉰다 (1.0.91: 0.8 → 1.0.92: 0.3) */
+        const val INTERP_SNAP_PX = CursorSmoother.SNAP_PX
         /** 이보다 큰 점프(px)는 보간하지 않고 즉시 이동 (절대 매핑 재진입 · 화면 밖 복귀) */
-        const val JUMP_SNAP_PX = 600f
+        const val JUMP_SNAP_PX = CursorSmoother.JUMP_PX
         /** 손가락 라벨 글자 크기(dp) */
         const val LABEL_TEXT_DP = 11f
 
@@ -81,31 +91,27 @@ class GazeCursorOverlay(
     private var cx = 0f
     private var cy = 0f
 
-    // ── 1.0.91 — 60fps 프레임 보간 상태 (메인 스레드에서만 접근) ──
+    // ── 1.0.92 — dt 기반 120fps 보간 + 속도 예측 상태 (메인 스레드에서만 접근) ──
+    private val smoother = CursorSmoother()
     private var targetX = 0f
     private var targetY = 0f
     private var renderX = 0f
     private var renderY = 0f
-    private var interpInitialized = false
     private var interpRunning = false
     private val choreographer: Choreographer by lazy { Choreographer.getInstance() }
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             interpRunning = false
-            if (view == null || params == null) return
-            val dx = targetX - renderX
-            val dy = targetY - renderY
-            if (hypot(dx, dy) < INTERP_SNAP_PX) {
-                renderX = targetX
-                renderY = targetY
-                applyLayout(renderX, renderY)
-                return
+            val v = view ?: return
+            val pos = smoother.step(SystemClock.uptimeMillis())
+            renderX = pos.x
+            renderY = pos.y
+            // 1.0.92 — WindowManager IPC 없이 뷰 안의 그리기 좌표만 옮긴다 (invalidate)
+            v.moveCursor(renderX, renderY)
+            if (!smoother.settled) {
+                interpRunning = true
+                choreographer.postFrameCallback(this)
             }
-            renderX += (targetX - renderX) * INTERP_FACTOR
-            renderY += (targetY - renderY) * INTERP_FACTOR
-            applyLayout(renderX, renderY)
-            interpRunning = true
-            choreographer.postFrameCallback(this)
         }
     }
 
@@ -122,22 +128,27 @@ class GazeCursorOverlay(
             return
         }
         runCatching {
-            val size = dp(SIZE_DP)
             val v = CursorView(app)
+            // 1.0.92 — 화면 전체 크기의 투명 오버레이 창 하나 (커서는 뷰 안에서 그리기 좌표로 이동)
             val p = WindowManager.LayoutParams(
-                size, size, WINDOW_TYPE, WINDOW_FLAGS, PixelFormat.TRANSLUCENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WINDOW_TYPE, WINDOW_FLAGS, PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 x = 0
                 y = 0
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
             wm.addView(v, p)
             view = v
             params = p
-            renderX = if (interpInitialized) targetX else cx
-            renderY = if (interpInitialized) targetY else cy
-            applyLayout(renderX, renderY)
+            v.moveCursor(renderX, renderY)
             applyVisible()
+            if (smoother.initialized && !smoother.settled && !interpRunning) {
+                interpRunning = true
+                choreographer.postFrameCallback(frameCallback)
+            }
         }
     }
 
@@ -153,16 +164,16 @@ class GazeCursorOverlay(
         params = null
     }
 
-    /** 1.0.91 — 보간 콜백 해제 (hide · destroy · 재부착 시 반드시) */
+    /** 1.0.92 — 보간 콜백 해제 (hide · destroy · 재부착 시 반드시) */
     private fun stopInterpolation() {
-        if (interpRunning || interpInitialized) {
+        if (interpRunning) {
             runCatching { choreographer.removeFrameCallback(frameCallback) }
         }
         interpRunning = false
     }
 
     /**
-     * 1.0.91 — 목표 좌표만 갱신하고 60fps 보간 루프를 깨운다.
+     * 1.0.92 — 목표 좌표만 갱신하고 120Hz 보간 루프를 깨운다.
      * 첫 위치 또는 [JUMP_SNAP_PX] 보다 큰 점프는 즉시 이동한다.
      */
     fun moveTo(x: Float, y: Float) {
@@ -174,35 +185,19 @@ class GazeCursorOverlay(
         cy = y
         targetX = x
         targetY = y
-        if (!interpInitialized) {
-            interpInitialized = true
-            renderX = x
-            renderY = y
-            applyLayout(renderX, renderY)
-            return
-        }
-        if (abs(targetX - renderX) > JUMP_SNAP_PX || abs(targetY - renderY) > JUMP_SNAP_PX) {
-            renderX = targetX
-            renderY = targetY
-            applyLayout(renderX, renderY)
+        val now = SystemClock.uptimeMillis()
+        val jumped = smoother.moveTo(now, x, y)
+        if (jumped) {
+            // 첫 위치 · 큰 점프: 보간하지 않고 즉시 이동
+            renderX = smoother.renderX
+            renderY = smoother.renderY
+            view?.moveCursor(renderX, renderY)
             return
         }
         if (!interpRunning) {
             interpRunning = true
             choreographer.postFrameCallback(frameCallback)
         }
-    }
-
-    private fun applyLayout(x: Float, y: Float) {
-        val p = params ?: return
-        val v = view ?: return
-        val half = dp(SIZE_DP) / 2
-        val nx = (x - half).toInt()
-        val ny = (y - half).toInt()
-        if (p.x == nx && p.y == ny) return
-        p.x = nx
-        p.y = ny
-        runCatching { wm.updateViewLayout(v, p) }
     }
 
     /** 깜박임 대기(1회 감지) 링 켜기/끄기 — gazeClickMode="blink" 에서만 사용 */
@@ -253,6 +248,8 @@ class GazeCursorOverlay(
         private val progressArc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = PROGRESS_COLOR; style = Paint.Style.STROKE; strokeWidth = 4f * density; strokeCap = Paint.Cap.ROUND
         }
+        private var cursorX = 0f
+        private var cursorY = 0f
         private var waitingLocal = false
         private var progressLocal = 0f
         private var rippleStart = 0L
@@ -266,6 +263,14 @@ class GazeCursorOverlay(
 
         init {
             setBackgroundColor(Color.TRANSPARENT)
+        }
+
+        /** 1.0.92 — 뷰 안 그리기 좌표(화면 px) 이동 — WindowManager IPC 없이 invalidate 만 한다 */
+        fun moveCursor(x: Float, y: Float) {
+            if (cursorX == x && cursorY == y) return
+            cursorX = x
+            cursorY = y
+            invalidate()
         }
 
         fun setWaiting(on: Boolean) {
@@ -288,8 +293,8 @@ class GazeCursorOverlay(
         }
 
         override fun onDraw(canvas: Canvas) {
-            val cx = width / 2f
-            val cy = height / 2f
+            val cx = cursorX
+            val cy = cursorY
             val now = SystemClock.uptimeMillis()
             val rt = now - rippleStart
             if (rippleStart > 0 && rt in 0..RIPPLE_MS) {

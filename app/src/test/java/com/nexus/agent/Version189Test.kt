@@ -403,13 +403,16 @@ class Version189Test {
         // 1.0.90 — 마디 스냅샷 StateFlow 발행
         assertTrue(svc.contains("val latestJoints: StateFlow<HandJointSnapshot?> = latestJointsFlow.asStateFlow()"))
         assertTrue(svc.contains("latestJointsFlow.value = snap"))
-        // 1.0.90 — GPU 우선 + CPU 폴백 · 0.4 신뢰도 · 480×360 · AtomicBoolean handling
+        // 1.0.90 — GPU 우선 + CPU 폴백 · 480×360 · AtomicBoolean handling
         assertTrue(svc.contains("runCatching { buildLandmarker(Delegate.GPU) }"))
         assertTrue(svc.contains(".recoverCatching { buildLandmarker(Delegate.CPU) }"))
-        assertTrue(svc.contains("const val HAND_CONFIDENCE = 0.4f"))
-        assertTrue(svc.contains(".setMinHandDetectionConfidence(HAND_CONFIDENCE)"))
-        assertTrue(svc.contains(".setMinHandPresenceConfidence(HAND_CONFIDENCE)"))
-        assertTrue(svc.contains(".setMinTrackingConfidence(HAND_CONFIDENCE)"))
+        // 1.0.92 — 오탐 차단: 신뢰도 상향 0.65 / 0.60 / 0.55
+        assertTrue(svc.contains("const val HAND_DETECTION_CONFIDENCE = 0.65f"))
+        assertTrue(svc.contains("const val HAND_PRESENCE_CONFIDENCE = 0.60f"))
+        assertTrue(svc.contains("const val HAND_TRACKING_CONFIDENCE = 0.55f"))
+        assertTrue(svc.contains(".setMinHandDetectionConfidence(HAND_DETECTION_CONFIDENCE)"))
+        assertTrue(svc.contains(".setMinHandPresenceConfidence(HAND_PRESENCE_CONFIDENCE)"))
+        assertTrue(svc.contains(".setMinTrackingConfidence(HAND_TRACKING_CONFIDENCE)"))
         assertTrue(svc.contains("const val ANALYSIS_WIDTH = 480"))
         assertTrue(svc.contains("const val ANALYSIS_HEIGHT = 360"))
         assertTrue(svc.contains("Size(ANALYSIS_WIDTH, ANALYSIS_HEIGHT)"))
@@ -561,9 +564,9 @@ class Version189Test {
     @Test
     fun versionBumpedTo189() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=91"))
-        assertTrue(props.contains("versionName=1.0.91"))
-        assertEquals(91, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=92"))
+        assertTrue(props.contains("versionName=1.0.92"))
+        assertEquals(92, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

@@ -10,7 +10,14 @@ import org.json.JSONObject
  *  - [HandFingerTracker] : HandTouch v10 방식의 히스테리시스(1.0.91 완화: EXT_ON 0.48 / EXT_OFF 0.28 / CURL_BENT 0.28 / CURL_OPEN 0.48)로
  *    1프레임 흔들림 오발을 막고, 검지 까딱(INDEX_TAP)을 검출한다. 집기(PINCH) 자세에서는 검지 굽힘을 까딱으로 보지 않고
  *    집기를 우선한다.
- *  - [HandTrigger] (입력 6종) · [HandActionType] (출력 8종) · [HandGestureMap] (사용자 저장 JSON 매핑).
+ *  - [HandTrigger] (입력 6종) · [HandActionType] (출력 10종 — 1.0.92: 스크롤 위/아래 추가) · [HandGestureMap] (사용자 저장 JSON 매핑).
+ *
+ * 1.0.92 — 기본 제스처를 **상호 배타적**으로 재설계:
+ *  - PINCH : 엄지-검지 맞닿음 + 중지·약지·소지 중 최소 2개가 펴졌거나 손바닥에서 분리 (주먹과 확실히 분리)
+ *  - FIST  : 엄지 포함 네 손가락 모두 굽힘 (extendedCount == 0 · 네 손가락 bent)
+ *  - TWO_FINGER_SCROLL : 검지+중지만 확실히 펴짐 + 약지·소지 확실히 굽힘
+ *  - OPEN_PALM : 검지·중지·약지·소지 4개 모두 확실히 펴짐 (extendedCount == 4)
+ *  - INDEX_TAP · THREE_FINGERS : 기본 매핑 NONE (원하는 사용자만 설정에서 켠다)
  */
 
 enum class Finger(val korean: String, val mcp: Int, val pip: Int, val dip: Int, val tip: Int) {
@@ -65,6 +72,20 @@ data class HandJointSnapshot(
     val timestampMs: Long = 0L,
     /** 1.0.91 — 어느 손인지 구분 라벨 ("왼손" · "오른손" · 기본 "") — 실시간 마디 미니 뷰에 표시 */
     val sideLabel: String = "",
+    /** 1.0.92 — 이 프레임의 21개 랜드마크 (x,y,z 정규화) — 3D 프리뷰 · 특징 벡터 추출용 */
+    val landmarks: List<HandPoint> = emptyList(),
+    /** 1.0.92 — 3D worldLandmarks 기반 21개 관절 (예측 보정 후 · 미터 단위) — 3D 와이어프레임 프리뷰용 */
+    val worldPoints: List<Vec3> = emptyList(),
+    /** 1.0.92 — 가려져 예측 보정된 관절 표시 (worldPoints 와 같은 길이) */
+    val predictedJoints: List<Boolean> = emptyList(),
+    /** 1.0.92 — 3D 손바닥 평면 법선 (단위 벡터) */
+    val palmNormal: Vec3? = null,
+    /** 1.0.92 — 손바닥이 카메라 시선축에서 기운 각도(도 · 0 = 정면, 90 = 옆) */
+    val tiltDeg: Float = 0f,
+    /** 1.0.92 — 3D 각도 기준 손가락 5개 굽힘 각도(도) */
+    val fingerBendDeg: List<Float> = emptyList(),
+    /** 1.0.92 — 사용자 손 모양 등록용 20차원 특징 벡터 */
+    val signature: List<Float> = emptyList(),
 ) {
     fun finger(f: Finger): FingerJointState =
         fingers.firstOrNull { it.finger == f } ?: FingerJointState(f, 0f, 0f, 0f, 0f, false, false)
@@ -73,12 +94,12 @@ data class HandJointSnapshot(
 
 /** 제스처 트리거(입력) 6종 */
 enum class HandTrigger(val id: String, val label: String, val detail: String) {
-    PINCH("PINCH", "엄지+검지 집기", "엄지와 검지를 집으면 바로 클릭 (0.03초 이상 유지 시 즉시)"),
-    INDEX_TAP("INDEX_TAP", "검지 까딱", "검지를 굽혔다가 0.6초 안에 펴기"),
-    TWO_FINGER_SCROLL("TWO_FINGER_SCROLL", "두 손가락 밀기 (스크롤)", "검지+중지를 펴고 위아래로 밀기"),
-    THREE_FINGERS("THREE_FINGERS", "세 손가락 펴기", "검지+중지+약지를 펴고 0.22초 유지"),
-    FIST("FIST", "주먹 쥐기", "주먹을 0.2초 이상 쥤다가 펴기"),
-    OPEN_PALM("OPEN_PALM", "손바닥 펴기 (0.25초)", "다섯 손가락을 모두 펴고 0.25초 유지");
+    PINCH("PINCH", "엄지+검지 집기", "엄지와 검지를 집으면 바로 클릭 (중지·약지·소지 중 2개 이상 펴짐/분리 · 0.03초 이상 유지 시 즉시)"),
+    INDEX_TAP("INDEX_TAP", "검지 까딱 (기본 꺼짐)", "검지를 굽혔다가 0.6초 안에 펴기 — 기본 매핑 없음(설정에서 켜기)"),
+    TWO_FINGER_SCROLL("TWO_FINGER_SCROLL", "두 손가락 밀기 (스크롤)", "검지+중지만 펴고 약지·소지는 접은 채 위아래로 밀기"),
+    THREE_FINGERS("THREE_FINGERS", "세 손가락 펴기 (기본 꺼짐)", "검지+중지+약지를 펴고 0.22초 유지 — 기본 매핑 없음(설정에서 켜기)"),
+    FIST("FIST", "주먹 쥐기", "엄지 포함 네 손가락을 모두 접고 0.2초 이상 쥤다가 펴기"),
+    OPEN_PALM("OPEN_PALM", "손바닥 펴기 (0.25초)", "검지·중지·약지·소지 네 손가락을 모두 펴고 0.25초 유지");
 
     companion object {
         val ALL: List<HandTrigger> = listOf(PINCH, INDEX_TAP, TWO_FINGER_SCROLL, THREE_FINGERS, FIST, OPEN_PALM)
@@ -86,27 +107,43 @@ enum class HandTrigger(val id: String, val label: String, val detail: String) {
     }
 }
 
-/** 할당 가능한 액션(출력) 8종 */
+/** 할당 가능한 액션(출력) 10종 — 1.0.92: 스크롤 위/아래(SCROLL_UP/SCROLL_DOWN) 추가 */
 enum class HandActionType(val id: String, val label: String) {
     CLICK("CLICK", "클릭"),
     DOUBLE_CLICK("DOUBLE_CLICK", "더블 클릭"),
     DRAG("DRAG", "길게 눌러 드래그"),
     SCROLL("SCROLL", "스크롤"),
+    SCROLL_UP("SCROLL_UP", "스크롤 위로"),
+    SCROLL_DOWN("SCROLL_DOWN", "스크롤 아래로"),
     BACK("BACK", "뒤로가기"),
     HOME("HOME", "홈 화면"),
     WAKE_NOX("WAKE_NOX", "녹스 음성 부르기"),
     NONE("NONE", "사용 안 함");
 
+    /** 이 액션을 커서 좌표와 함께 실행할 [HandAction] 으로 바꾼다 (NONE 이면 null) */
+    fun toHandAction(x: Float, y: Float): HandAction? = when (this) {
+        CLICK -> HandAction.Click(x, y)
+        DOUBLE_CLICK -> HandAction.DoubleClick(x, y)
+        DRAG -> HandAction.LongPress(x, y)
+        SCROLL, SCROLL_DOWN -> HandAction.Scroll(1)
+        SCROLL_UP -> HandAction.Scroll(-1)
+        BACK -> HandAction.Back
+        HOME -> HandAction.Home
+        WAKE_NOX -> HandAction.WakeNox
+        NONE -> null
+    }
+
     companion object {
-        val ALL: List<HandActionType> = listOf(CLICK, DOUBLE_CLICK, DRAG, SCROLL, BACK, HOME, WAKE_NOX, NONE)
+        val ALL: List<HandActionType> = listOf(CLICK, DOUBLE_CLICK, DRAG, SCROLL, SCROLL_UP, SCROLL_DOWN, BACK, HOME, WAKE_NOX, NONE)
         fun fromId(id: String?): HandActionType? = ALL.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
     }
 }
 
 /**
  * 1.0.90 — 나만의 손동작 매핑 (트리거 → 액션).
- * 기본값: PINCH→CLICK · INDEX_TAP→DOUBLE_CLICK · TWO_FINGER_SCROLL→SCROLL · FIST→BACK ·
- *         THREE_FINGERS→NONE · OPEN_PALM→WAKE_NOX.
+ * 기본값 (1.0.92 — 겹침·오작동 없는 상호 배타 4종 + 꺼 둔 2종):
+ *   PINCH→CLICK · TWO_FINGER_SCROLL→SCROLL · FIST→BACK · OPEN_PALM→WAKE_NOX ·
+ *   INDEX_TAP→NONE · THREE_FINGERS→NONE (원하는 사용자만 설정에서 켠다).
  * JSON 은 `{"PINCH":"CLICK",...}` 형태로 Settings `hand_gesture_map` 에 저장되고 계정 동기화된다.
  */
 data class HandGestureMap(val bindings: Map<HandTrigger, HandActionType> = DEFAULT_BINDINGS) {
@@ -126,7 +163,7 @@ data class HandGestureMap(val bindings: Map<HandTrigger, HandActionType> = DEFAU
     companion object {
         val DEFAULT_BINDINGS: Map<HandTrigger, HandActionType> = mapOf(
             HandTrigger.PINCH to HandActionType.CLICK,
-            HandTrigger.INDEX_TAP to HandActionType.DOUBLE_CLICK,
+            HandTrigger.INDEX_TAP to HandActionType.NONE,
             HandTrigger.TWO_FINGER_SCROLL to HandActionType.SCROLL,
             HandTrigger.FIST to HandActionType.BACK,
             HandTrigger.THREE_FINGERS to HandActionType.NONE,
@@ -182,6 +219,17 @@ class HandFingerTracker {
     private var lastPointAt = Long.MIN_VALUE / 4
     private var wasPointPose = false
 
+    /** 1.0.92 — INDEX_TAP 매핑이 NONE(기본)이면 검지 까딱 판정을 끈다 — 주먹·집기 동작을 막지 않게 */
+    var indexTapEnabled: Boolean = true
+    /** 1.0.92 — 마지막 프레임에서 확실히 굽혀진 손가락 수(검지·중지·약지·소지) · 펴진 손가락 수 */
+    var curledCount: Int = 0
+        private set
+    var extendedCount: Int = 0
+        private set
+    /** 1.0.92 — 지난 프레임의 계산된 제스처(트리거) — 프레임 간 중복 검사용 */
+    var gesture: HandTrigger? = null
+        private set
+
     var lastSnapshot: HandJointSnapshot? = null
         private set
 
@@ -193,6 +241,9 @@ class HandFingerTracker {
         pointSince = 0L
         lastPointAt = Long.MIN_VALUE / 4
         wasPointPose = false
+        curledCount = 0
+        extendedCount = 0
+        gesture = null
         lastSnapshot = null
     }
 
@@ -221,7 +272,12 @@ class HandFingerTracker {
         val pinch = ratio <= HandAirMath.PINCH_RATIO
         // 1.0.91 — 엄지·검지 끝이 가까워도 검지 끝이 손바닥 안에 감춰진 주먹 자세는 집기가 아니다 (indexTipDist ≥ 1.0 이면 집기)
         val indexOut = HandAirMath.dist(points[HandAirMath.WRIST], points[HandAirMath.INDEX_TIP]) / size
-        val pinchGesture = pinch && indexOut >= HandAirMath.PINCH_INDEX_OUT_MIN
+        // 1.0.92 — PINCH 는 엄지-검지가 맞닿고 + 중지·약지·소지 중 최소 2개가 펴졌거나 손바닥에서 분리돼 있어야 주먹과 확실히 구분된다
+        val pinchOthersOpen = listOf(Finger.MIDDLE, Finger.RING, Finger.PINKY).count { f ->
+            val i = f.ordinal
+            extOn[i] || HandAirMath.dist(points[f.tip], points[HandAirMath.MIDDLE_MCP]) / size >= HandAirMath.PINCH_SEPARATED_RATIO
+        }
+        val pinchGesture = pinch && indexOut >= HandAirMath.PINCH_INDEX_OUT_MIN && pinchOthersOpen >= HandAirMath.PINCH_OTHER_MIN
 
         // ── 검지 까딱(INDEX_TAP) ── 검지 하나만 편 자세에서 검지를 굽혔다가 펴면 완성 (집기 자세에서는 보지 않는다)
         val pointPose = extOn[index] && !extOn[middle] && !extOn[ring] && !extOn[pinky]
@@ -231,8 +287,9 @@ class HandFingerTracker {
         val indexStraight = straight.getValue(Finger.INDEX)
         val wasPointing = (pointPose || nowMs - lastPointAt < POINTING_AFTER_MS) && nowMs - pointSince > POINTING_MIN_MS
         var indexTap = false
-        if (pinch) {
+        if (!indexTapEnabled || pinch) {
             // 1.0.91 — 집기 자세에서 검지를 굽히는 것은 INDEX_TAP 이 아니다 (핀치 클릭과 이중 발동 방지)
+            // 1.0.92 — INDEX_TAP 매핑이 NONE 이면 아예 판정하지 않는다
             indexBent = false
         } else {
             if (!indexBent && wasPointing && indexStraight < CURL_BENT) {
@@ -262,19 +319,29 @@ class HandFingerTracker {
             )
         }
 
-        val fist = !pinchGesture && !extOn[index] && !extOn[middle] && !extOn[ring] && !extOn[pinky] && fold < HandAirMath.FIST_FOLD_MAX
-        val two = extOn[index] && extOn[middle] && !extOn[ring] && !extOn[pinky]
-        val three = extOn[index] && extOn[middle] && extOn[ring] && !extOn[pinky]
-        val open = extOn[index] && extOn[middle] && extOn[ring] && extOn[pinky] && extOn[thumb]
+        // 1.0.92 — 상호 배타 제스처 판정 (겹치고 헷갈리던 기본 동작 정리)
+        //   OPEN_PALM: 검지·중지·약지·소지 4개 모두 확실히 펴짐 (extendedCount == 4)
+        //   TWO_FINGER_SCROLL: 검지+중지 확실히 펴짐 + 약지·소지 확실히 굽힘
+        //   THREE_FINGERS: 검지+중지+약지 펴짐 + 소지 굽힘 (기본 NONE)
+        //   FIST: 엄지 포함 네 손가락 모두 굽힘 (extendedCount == 0 · 네 손가락 bent)
+        val ext4 = (if (extOn[index]) 1 else 0) + (if (extOn[middle]) 1 else 0) + (if (extOn[ring]) 1 else 0) + (if (extOn[pinky]) 1 else 0)
+        val bent4 = (if (bentOn[index]) 1 else 0) + (if (bentOn[middle]) 1 else 0) + (if (bentOn[ring]) 1 else 0) + (if (bentOn[pinky]) 1 else 0)
+        extendedCount = ext4
+        curledCount = bent4
+        val fist = ext4 == 0 && bent4 == 4 && !extOn[thumb] && fold < HandAirMath.FIST_FOLD_MAX
+        val two = extOn[index] && extOn[middle] && !extOn[ring] && !extOn[pinky] && bentOn[ring] && bentOn[pinky]
+        val three = extOn[index] && extOn[middle] && extOn[ring] && !extOn[pinky] && bentOn[pinky]
+        val open = ext4 == 4
         val gesture = when {
             pinchGesture -> HandTrigger.PINCH
             indexTap || indexBent -> HandTrigger.INDEX_TAP
             open -> HandTrigger.OPEN_PALM
-            three -> HandTrigger.THREE_FINGERS
             two -> HandTrigger.TWO_FINGER_SCROLL
+            three -> HandTrigger.THREE_FINGERS
             fist -> HandTrigger.FIST
             else -> null
         }
+        this.gesture = gesture
         val snap = HandJointSnapshot(
             fingers = states,
             gesture = gesture,
@@ -283,6 +350,7 @@ class HandFingerTracker {
             indexTap = indexTap,
             indexTapping = indexBent,
             timestampMs = nowMs,
+            landmarks = points,
         )
         lastSnapshot = snap
         return snap
