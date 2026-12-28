@@ -340,14 +340,14 @@ class Version137Test {
     // ─────────── 6. 음성 첫 문장 프리패치 ───────────
 
     @Test fun splitFirstFastCutsShortFirstSentenceAtBoundary() {
-        // 1.0.44 — 첫 조각 목표가 70자 → 45자 안팎으로 단축
-        assertEquals(45, VoiceTuning.FIRST_FAST_MAX_CHARS)
+        // 1.0.88 — 첫 조각 목표가 45자 → 20자로 단축 (첫 문장 앞부분 짧은 구절만 먼저 합성)
+        assertEquals(20, VoiceTuning.FIRST_FAST_MAX_CHARS)
         val firstSentence = "오늘 날씨가 정말 좋아서 산책하기 딱 좋은 날이야."
         val longText = firstSentence + " " + "가나다라마바사 아자차카타파하 ".repeat(12)
         val out = VoiceTuning.splitFirstFast(listOf(longText, "두 번째 문장이야."))
         assertTrue(out.size >= 3)
-        assertTrue("첫 조각은 45자 이하여야 한다: ${out.first().length}", out.first().length <= 45)
-        assertTrue("짧은 첫 문장 경계에서 잘려야 한다: ${out.first()}", out.first().endsWith("."))
+        assertTrue("첫 조각은 20자 이하여야 한다: ${out.first().length}", out.first().length <= 20)
+        assertTrue("10자 이상 경계에서 잘린다: ${out.first()}", out.first().length >= VoiceTuning.FAST_MIN_CUT_CHARS)
         assertTrue(out.contains("두 번째 문장이야."))
         // 전체 텍스트 보존 (공백 정리 외 손실 없음)
         val joined = out.joinToString(" ").replace(Regex("\\s+"), " ").trim()
@@ -358,16 +358,16 @@ class Version137Test {
         assertEquals(listOf("짧아.", "다음."), VoiceTuning.splitFirstFast(listOf("짧아.", "다음.")))
         assertTrue(VoiceTuning.splitFirstFast(emptyList()).isEmpty())
 
-        // 쉼표 기준 빠른 절단
-        val commaText = "안녕 친구들아 오늘은 정말 기분이 좋고, " + "가나다라마바사 ".repeat(10)
+        // 쉼표 기준 빠른 절단 (20자 안의 10자 이후 쉼표)
+        val commaText = "안녕 친구들아 오늘은, 정말 기분이 좋고, " + "가나다라마바사 ".repeat(10)
         val commaOut = VoiceTuning.splitFirstFast(listOf(commaText))
-        assertTrue(commaOut.first().length <= 45)
+        assertTrue(commaOut.first().length <= 20)
         assertTrue("쉼표에서 잘려야 한다: ${commaOut.first()}", commaOut.first().endsWith(","))
 
         // 1.0.44 — 두 번째 조각 이후는 220~350자 단위로 묶어 API 왕복을 줄인다
         val manySentences = List(12) { "이것은 ${it + 1}번째 문장이고 꽤 길게 이어지는 이야기야." }
         val merged = VoiceTuning.splitFirstFast(manySentences)
-        assertTrue(merged.first().length <= 45)
+        assertTrue(merged.first().length <= 20)
         assertTrue(merged.drop(1).all { it.length <= VoiceTuning.FOLLOWUP_MAX_CHARS })
         assertTrue("긴 조각은 220자 이상으로 묶여야 한다", merged.drop(1).any { it.length >= 220 })
         assertEquals(
@@ -377,13 +377,19 @@ class Version137Test {
     }
 
     @Test fun splitFirstFastProtectsAudioTagBoundary() {
-        // [excited] 태그가 45자 경계에 걸치도록 구성: 절대로 태그가 반토막 나면 안 된다
+        // 1.0.88 — 20자 경계에 [excited] 태그가 걸치도록 구성: 절대로 태그가 반토막 나면 안 된다
         val tagText = "가".repeat(42) + "[excited]" + "나".repeat(80)
         val out = VoiceTuning.splitFirstFast(listOf(tagText))
         assertTrue(out.size >= 2)
-        assertTrue(out.first().length <= 45)
-        assertEquals("가".repeat(42), out.first())
-        assertTrue(out[1].startsWith("[excited]"))
+        assertTrue(out.first().length <= 20)
+        assertEquals("가".repeat(20), out.first())
+        assertTrue("태그는 온전한 조각에 남는다", out.any { it.contains("[excited]") })
+        // 태그가 경계를 넘는 경우: 태그 시작 전에서 자르고 태그를 온전히 다음 조각으로 넘긴다
+        val straddle = "가".repeat(18) + "[excited]" + "나".repeat(80)
+        val outStraddle = VoiceTuning.splitFirstFast(listOf(straddle))
+        assertEquals("가".repeat(18), outStraddle.first())
+        assertTrue(outStraddle.size >= 2)
+        assertTrue(outStraddle[1].startsWith("[excited]"))
         // 각 조각에서 대괄호 짝이 맞는다 (깨진 태그 없음)
         out.forEach { piece ->
             assertEquals("태그 짝이 맞아야 한다: $piece", piece.count { it == '[' }, piece.count { it == ']' })
@@ -391,7 +397,7 @@ class Version137Test {
         assertEquals(tagText, out.joinToString(""))
 
         // 태그가 첫 위치에 있고 길면 태그 전체를 통째로 넣는다
-        val startTag = "[laughs] " + "다".repeat(30) + ", " + "라".repeat(90)
+        val startTag = "[laughs] 다다다다다다, " + "라".repeat(90)
         val out2 = VoiceTuning.splitFirstFast(listOf(startTag))
         out2.forEach { piece ->
             assertEquals(piece.count { it == '[' }, piece.count { it == ']' })
@@ -401,7 +407,7 @@ class Version137Test {
 
         // 여러 조각이면 첫 조각만 짧게 자르고 나머지 조각은 순서대로 유지
         val many = VoiceTuning.splitFirstFast(listOf("가".repeat(120), "둘", "셋"))
-        assertTrue(many.first().length <= 45)
+        assertTrue(many.first().length <= 20)
         assertEquals("둘", many[many.size - 2])
         assertEquals("셋", many.last())
 
@@ -410,8 +416,8 @@ class Version137Test {
         assertTrue(sp.contains("fun splitFirstFast(chunks: List<String>): List<String>"))
         assertTrue(sp.contains("val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }"))
         assertFalse(sp.contains("val fastChunks = VoiceTuning.splitFirstFast(chunks)"))
-        // 1.0.72 — 클라우드 TTS 는 첫 조각을 25~45자로 먼저 떼어 낸 cloudChunks(splitCloudFast)를 넘긴다
-        assertTrue(sp.contains("speakEleven(cloudChunks,"))
+        // 1.0.72/1.0.88 — 클라우드 TTS(ElevenLabs 는 PCM 스트림)는 첫 조각을 먼저 떼어 낸 cloudChunks(splitCloudFast)를 넘긴다
+        assertTrue(sp.contains("speakElevenPcm(cloudChunks,"))
         assertTrue(sp.contains("speakFish(cloudChunks, fishKey, s.fishVoiceId, fishModel, onDone)"))
         assertTrue(sp.contains("private fun speakFish(chunksIn: List<String>"))
         assertTrue(sp.contains("private fun speakTypecast(chunksIn: List<String>"))

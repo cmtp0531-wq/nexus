@@ -134,6 +134,13 @@
             android:stopWithTask="false"
             android:foregroundServiceType="camera" />
 
+        <!-- 1.0.88 — 공중 손 제스처(에어 마우스): ImageAnalysis 만 전면 카메라 · MediaPipe HandLandmarker(미리보기 없음) -->
+        <service
+            android:name=".hand.HandAirService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="camera" />
+
         <!-- 1.0.52 — 로컬 AI 엔진: 별도 프로세스라서 엔진이 죽어도 앱은 꺼지지 않는다 -->
         <service
             android:name=".ai.LocalAiService"

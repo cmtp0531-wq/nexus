@@ -766,12 +766,12 @@ class Version185Test {
 
     @Test fun versionBumpedTo185() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=87"))
-        assertTrue(props.contains("versionName=1.0.87"))
-        assertEquals(87, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=88"))
+        assertTrue(props.contains("versionName=1.0.88"))
+        assertEquals(88, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
-        assertTrue(readme.contains("## NOX 1.0.87"))
-        assertTrue(readme.indexOf("## NOX 1.0.87") < readme.indexOf("## NOX 1.0.86"))
+        assertTrue(readme.contains("## NOX 1.0.88"))
+        assertTrue(readme.indexOf("## NOX 1.0.88") < readme.indexOf("## NOX 1.0.87"))
         assertTrue(readme.contains("Version185Test.kt"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version185Test.kt").isFile)
     }

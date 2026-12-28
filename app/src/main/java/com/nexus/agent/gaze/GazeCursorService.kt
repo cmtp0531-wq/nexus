@@ -121,7 +121,12 @@ class GazeCursorService : Service() {
         /** 설정 `gazeCursorEnabled` 와 권한을 보고 서비스를 켜거나 끈다 */
         fun sync(context: Context) {
             val app = context.applicationContext as? NexusApp ?: return
-            if (app.settings.gazeCursorEnabled) start(context) else stop(context)
+            if (app.settings.gazeCursorEnabled) {
+                // 1.0.88 — 카메라 단독 걸유: 시선 마우스를 켜면 공중 손 제스처는 내리고 토글도 끈다 (마지막에 켠 쪽이 쓴다)
+                if (app.settings.handAirGestureEnabled) app.settings.handAirGestureEnabled = false
+                com.nexus.agent.hand.HandAirService.stop(context)
+                start(context)
+            } else stop(context)
         }
 
         fun setCalibrating(on: Boolean) {
@@ -212,6 +217,11 @@ class GazeCursorService : Service() {
         if (!app.settings.gazeCursorEnabled) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        // 1.0.88 — 카메라 단독 걸유: 시선 마우스를 켰으면 공중 손 제스처 서비스를 내리고 토글도 끈다
+        if (com.nexus.agent.hand.HandAirService.running || app.settings.handAirGestureEnabled) {
+            app.settings.handAirGestureEnabled = false
+            com.nexus.agent.hand.HandAirService.stop(this)
         }
         if (!started) {
             started = true

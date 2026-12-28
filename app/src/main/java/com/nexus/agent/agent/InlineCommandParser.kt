@@ -58,6 +58,8 @@ object InlineCommandParser {
         data class Media(val action: String) : Command
         /** 1.0.85 — 시선 마우스: `gaze on|off` · `시선마우스 켜|꺼` · `시선 마우스 켜|꺼` */
         data class GazeCursor(val on: Boolean) : Command
+        /** 1.0.88 — 공중 손 제스처: `hand on|off` · `손마우스 켜|꺼` · `공중손 켜|꺼` · `에어마우스 on|off` */
+        data class HandAir(val on: Boolean) : Command
     }
 
     /** 태그 하나의 원문 위치와 파싱 결과 */
@@ -124,6 +126,7 @@ object InlineCommandParser {
             "search", "검색" -> parseSearch(rest, hasSiteToken = true)
             "play", "pause", "next", "prev", "previous", "재생", "일시정지", "다음곡", "이전곡" -> parseMedia(head, rest.lowercase())
             "gaze", "gaze_cursor", "gazecursor", "시선마우스", "시선" -> parseGaze(rest.lowercase())
+            "hand", "hand_air", "handair", "손마우스", "공중손", "에어마우스" -> parseHand(rest.lowercase())
             "open_settings" -> Command.OpenSettings
             "화면열어", "화면열기" -> Command.Unlock
             else -> {
@@ -135,6 +138,10 @@ object InlineCommandParser {
                     lower.startsWith("설정 열") || lower == "설정 설정" -> Command.OpenSettings
                     // 1.0.85 — 시선마우스켜 · 시선마우스꺼 처럼 붙여 쓴 인라인 명령
                     lower.startsWith("시선마우스") || lower.startsWith("시선 마우스") || lower.startsWith("gaze") -> parseGaze(lower)
+                    // 1.0.88 — 손마우스 켜|꺼 · 손 마우스 켜|꺼 · 공중 손 제스처 켜|꺼 · 에어마우스 on|off · hand on|off
+                    lower.startsWith("손마우스") || lower.startsWith("손 마우스") || lower.startsWith("공중손") ||
+                        lower.startsWith("공중 손") || lower.startsWith("에어마우스") || lower.startsWith("에어 마우스") ||
+                        lower.startsWith("hand") -> parseHand(lower)
                     lower.startsWith("검색 ") -> parseSearch(rest.takeIf { false } ?: body.substring(2).trim(), hasSiteToken = false)
                     else -> null
                 }
@@ -210,6 +217,13 @@ object InlineCommandParser {
     private fun parseGaze(rest: String): Command? = when {
         rest.contains("off") || rest.contains("꺼") || rest.contains("끄") || rest.contains("정지") || rest.contains("중지") -> Command.GazeCursor(false)
         rest.contains("on") || rest.contains("켜") || rest.contains("시작") || rest.contains("실행") -> Command.GazeCursor(true)
+        else -> null
+    }
+
+    /** 1.0.88 — 공중 손 제스처 인라인 명령: "hand on/off" · "손마우스 켜/꺼" · "공중손 on/off" · "에어마우스 on/off" */
+    private fun parseHand(rest: String): Command? = when {
+        rest.contains("off") || rest.contains("꺼") || rest.contains("끄") || rest.contains("정지") || rest.contains("중지") -> Command.HandAir(false)
+        rest.contains("on") || rest.contains("켜") || rest.contains("시작") || rest.contains("실행") -> Command.HandAir(true)
         else -> null
     }
 

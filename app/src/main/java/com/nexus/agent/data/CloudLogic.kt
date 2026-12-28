@@ -96,6 +96,10 @@ data class SettingsSnapshot(
     val gazeHeadMix: Float = Settings.GAZE_HEAD_MIX_DEFAULT,
     /** 1.0.87 — 시선 클릭 방식: dwell(응시 클릭 · 기본) / mouth(입 벌리기) / blink(눈 2번 깜박임) */
     val gazeClickMode: String = Settings.GAZE_CLICK_MODE_DEFAULT,
+    /** 1.0.88 — 공중 손 제스처 (에어 마우스 · 시선 마우스와 별개 토글) */
+    val handAirGestureEnabled: Boolean = Settings.HAND_AIR_GESTURE_ENABLED_DEFAULT,
+    /** 1.0.88 — 채팅 2단 응답(초고속 AI 첫 반응 1줄) 토글 */
+    val chatQuickAckEnabled: Boolean = Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
     val wakeWord: String = Settings.WAKE_WORD_DEFAULT,
     /** 1.0.81 — 음성인식 맥락 자동 교정 토글 */
@@ -172,6 +176,8 @@ data class SettingsSnapshot(
             .put("gazeCalibration", gazeCalibration)
             .put("gazeHeadMix", gazeHeadMix.toDouble())
             .put("gazeClickMode", gazeClickMode)
+            .put("handAirGestureEnabled", handAirGestureEnabled)
+            .put("chatQuickAckEnabled", chatQuickAckEnabled)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
             .put("voiceContextCorrection", voiceContextCorrection)
@@ -290,6 +296,8 @@ data class SettingsSnapshot(
                 gazeCalibration = Settings.cleanGazeCalibration(o.optString("gazeCalibration", "")),
                 gazeHeadMix = Settings.clampGazeHeadMix(o.optDouble("gazeHeadMix", Settings.GAZE_HEAD_MIX_DEFAULT.toDouble()).toFloat()),
                 gazeClickMode = Settings.cleanGazeClickMode(o.optString("gazeClickMode", Settings.GAZE_CLICK_MODE_DEFAULT)),
+                handAirGestureEnabled = o.optBoolean("handAirGestureEnabled", Settings.HAND_AIR_GESTURE_ENABLED_DEFAULT),
+                chatQuickAckEnabled = o.optBoolean("chatQuickAckEnabled", Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),
                 voiceContextCorrection = o.optBoolean("voiceContextCorrection", Settings.VOICE_CONTEXT_CORRECTION_DEFAULT),

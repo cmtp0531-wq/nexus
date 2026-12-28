@@ -1564,6 +1564,8 @@ class AlwaysOnVoiceService : Service() {
         callPaused = false
         prevVoiceCallActive = app.voiceCallActive
         app.voiceCallActive = true
+        // 1.0.88 — 통화 시작 시 클라우드 TTS 호스트 DNS/TCP/TLS 워밍업 (첫 소리 지연 제거)
+        runCatching { app.speaker.warmupCloudTts() }
         acquirePartialWakeLock()
         ensureOverlayIfAllowed()
         callJob = scope.launch { runVoiceCall(initialQuery) }

@@ -50,6 +50,8 @@ class NexusAccessibilityService : AccessibilityService() {
         const val TAP_DURATION_MS = 75L
         /** 1.0.87 — 시선 클릭 완료 콜백 최후 안전 타임아웃 (이 시간이 지나면 무조건 완료로 처리) */
         const val GAZE_CLICK_TIMEOUT_MS = 350L
+        /** 1.0.88 — 공중 손 제스처 드래그(시작점→끝점 끌기) 완료 콜백 최후 안전 타임아웃 */
+        const val GAZE_DRAG_TIMEOUT_MS = 900L
 
         /** 1.0.62 — 길게 누르기 제스처 길이 (롱프레스 타임아웃보다 길게) */
         const val LONG_PRESS_DURATION_MS = 800L
@@ -447,6 +449,36 @@ class NexusAccessibilityService : AccessibilityService() {
             }
             // 1.0.87 — 최후 안전 타임아웃: 콜백이 영영 오지 않아도 완료 처리
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish(false) }, GAZE_CLICK_TIMEOUT_MS)
+            runCatching {
+                dispatchGesture(g, object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
+                    override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
+                }, null)
+            }.onFailure { finish(false) }
+        }
+    }
+
+    /**
+     * 1.0.88 — 공중 손 제스처 드래그: 시작점에서 끝점까지 누른 채 끄는 한 번의 스트로크 제스처.
+     * 좌표를 화면 안으로 클램프하고, 완료·취소·타임아웃 중 먼저 오는 것으로 [onDone] 을 한 번만 부른다.
+     */
+    fun performGazeDrag(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 260L, onDone: (Boolean) -> Unit = {}) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val (w, h) = screenSize()
+            val sx = x1.coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
+            val sy = y1.coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
+            val ex = x2.coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
+            val ey = y2.coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
+            val p = Path().apply { moveTo(sx, sy); lineTo(ex, ey) }
+            val g = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(p, 0, durationMs.coerceIn(50, 3000))).build()
+            var done = false
+            fun finish(ok: Boolean) {
+                if (done) return
+                done = true
+                onDone(ok)
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish(false) }, GAZE_DRAG_TIMEOUT_MS)
             runCatching {
                 dispatchGesture(g, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)

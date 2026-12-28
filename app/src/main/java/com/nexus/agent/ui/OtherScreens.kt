@@ -453,6 +453,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     var gazeHeadDraft by remember { mutableFloatStateOf(s.gazeHeadMix) }
     var gazeModeDraft by remember { mutableStateOf(s.gazeClickMode) }
     var gazeSaved by remember { mutableStateOf(false) }
+    // 1.0.88 — 공중 손 제스처 (에어 마우스 · 시선 마우스와 완전히 별개 토글)
+    var handAirDraft by remember { mutableStateOf(s.handAirGestureEnabled) }
+    var handAirSaved by remember { mutableStateOf(false) }
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
     var wakeWordDraft by remember { mutableStateOf(s.wakeWord) }
@@ -552,6 +555,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             ToggleRow("작업 중 플로팅 패널 표시", "다른 앱 위에 진행 상황과 긴급 중지 버튼을 띄웁니다", s.showOverlay) { s.showOverlay = it }
             ToggleRow("작업이 끝나면 NOX 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
             ToggleRow("먼저 말 걸기 (혼잣말)", "앱이 켜져 있고 45~90초 조용하면 대화 맥락을 이어 가볍게 먼저 한마디 걸어요", s.proactiveChat) { s.proactiveChat = it }
+            // 1.0.88 — 모카식 2단 채팅: 1초 안에 초고속 AI 가 메시지를 읽고 생성한 1줄 첫 반응을 먼저 보여 준다 (랜덤 금지)
+            ToggleRow("채팅 첫 반응 먼저 보여주기 (2단 응답)", "요청을 보내면 1초 안에 초고속 AI 가 방금 메시지의 맥락을 읽고 직접 만든 짧은 첫 반응 한 줄을 먼저 보여 주고, 뒤에서 끝난 본 답변을 이어 보내 기다리는 느낌이 들지 않게 해요. 미리 정한 문장을 랜덤으로 고르지 않아요", s.chatQuickAckEnabled) { s.chatQuickAckEnabled = it }
             // 1.0.49 — ✨ 프롬프트 보조: 목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강
             ToggleRow("✨ 프롬프트 보조", "목적에 맞게 요청을 구조화·보강해 AI 에 전달합니다. 화면 말풍선에는 원문 그대로 남아요", s.promptAssistEnabled) { s.promptAssistEnabled = it }
             // 1.0.57 — ✨ 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
@@ -943,6 +948,50 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                     " · " + AgentSettings.gazeClickModeLabel(s.gazeClickMode) +
                     " · " + (if (s.gazeCalibration.isNotBlank()) "5점 보정 저장됨" else "기본 감도(자동 영점 보정)") +
                     " · 고개 보정 ${kotlin.math.round(s.gazeHeadMix * 100)}%",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        // 1.0.88 — 화면 제어/센서: 공중 손 제스처 (에어 마우스) — 시선 마우스와 별개 토글 · 카메라 단독 점유
+        SectionCard(
+            "화면 제어 · 센서 — 공중 손 제스처 (에어 마우스)",
+            "전면 카메라를 미리보기 없이 켜서 공중의 손(검지 끝)으로 커서를 움직여요. 엄지+검지 집기 = 클릭(0.45초 쿨다운), 길게 집고 이동 = 드래그, 검지+중지로 위아래 = 스크롤, 주먹을 0.35초 쥤다 펴면 뒤로가기. 손이 카메라 중앙 0.22~0.78만 움직여도 화면 전체에 닿는 높은 감도예요."
+        ) {
+            ToggleRow(
+                "공중 손 제스처 (에어 마우스)",
+                "전면 카메라로 손을 읽어 공중에서 커서를 움직여요. 화면에 카메라 미리보기는 전혀 보이지 않아요. 시선 마우스와 동시에 켜면 마지막에 켠 쪽만 쓰고 다른 쪽 토글은 자동으로 꺼져요. 접근성 화면 제어 + 카메라 + 다른 앱 위에 표시 권한이 필요해요",
+                handAirDraft,
+            ) { handAirDraft = it }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    if (handAirDraft) {
+                        if (activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            activity.permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                            activity.toast("카메라 권한을 허용한 뒤 다시 [저장]을 눌러 주세요")
+                            return@Button
+                        }
+                        if (!runCatching { Settings.canDrawOverlays(activity) }.getOrDefault(false)) {
+                            runCatching { activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))) }
+                            activity.toast("'다른 앱 위에 표시' 권한을 허용한 뒤 다시 [저장]을 눌러 주세요")
+                            return@Button
+                        }
+                    }
+                    s.handAirGestureEnabled = handAirDraft
+                    if (handAirDraft) {
+                        // 1.0.88 — 카메라 단독 점유: 공중 손 제스처를 켜면 시선 마우스는 내리고 토글도 끈다
+                        s.gazeCursorEnabled = false
+                        gazeDraft = false
+                    }
+                    runCatching { com.nexus.agent.gaze.GazeCursorService.sync(activity) }
+                    runCatching { com.nexus.agent.hand.HandAirService.sync(activity) }
+                    handAirSaved = true
+                    activity.toast("저장됐어요")
+                }) { Text("저장") }
+                if (handAirSaved) Badge("저장됐어요", NexusColors.Green)
+            }
+            Text(
+                "지금 설정: " + (if (s.handAirGestureEnabled) "공중 손 제스처 켜짐" else "공중 손 제스처 꺼짐") +
+                    " · " + (if (s.gazeCursorEnabled) "시선 마우스 켜짐" else "시선 마우스 꺼짐"),
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
         }

@@ -259,6 +259,8 @@ class MainActivity : FragmentActivity() {
         runCatching { AlwaysOnVoiceService.sync(this) }
         // 1.0.85 — 시선 마우스 설정이 켜져 있으면 서비스를 유지/시작하고, 꺼져 있으면 종료한다
         runCatching { com.nexus.agent.gaze.GazeCursorService.sync(this) }
+        // 1.0.88 — 공중 손 제스처 설정이 켜져 있으면 서비스를 유지/시작한다 (시선 마우스와는 마지막에 켠 쪽만)
+        runCatching { com.nexus.agent.hand.HandAirService.sync(this) }
         // 1.0.41 — 상시 대기가 깨운 앱이면(잠금이 풀린 상태) 바로 듣기 시작
         handleWakeIntent(intent)
         tryConsumeVoiceWake()
@@ -514,6 +516,8 @@ class MainActivity : FragmentActivity() {
         callCameraOn.value = false
         callFrameJpegB64 = null
         app.voiceCallActive = true
+        // 1.0.88 — 통화 시작 시 클라우드 TTS 호스트 DNS/TCP/TLS 워밍업으로 첫 소리 지연을 줄인다
+        runCatching { app.speaker.warmupCloudTts() }
         startListening()
     }
 

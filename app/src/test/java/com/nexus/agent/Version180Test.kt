@@ -147,7 +147,8 @@ class Version180Test {
         val speaker = mainSrc("voice/Speaker.kt")
         assertTrue(speaker.contains("val isAudioActuallyPlaying: Boolean"))
         assertTrue(speaker.contains("val speechProgress: Float"))
-        assertTrue(speaker.contains("private class LiveAudio(val file: File?, val speed: Float, val chars: Int = 0)"))
+        assertTrue(speaker.contains("private class LiveAudio("))
+        assertTrue(speaker.contains("val pcmText: String? = null"))
         assertTrue(speaker.contains("liveDoneChars += item.chars"))
         assertTrue(speaker.contains("playChunkChars = item.chars"))
 
@@ -440,8 +441,8 @@ class Version180Test {
 
     @Test
     fun fastTtsWithCooldownAndNoRetyping() {
-        assertTrue(VoiceTuning.FIRST_CHUNK_TIMEOUT_MS <= 1200L)
-        assertEquals(1200L, VoiceTuning.FIRST_CHUNK_TIMEOUT_MS)
+        assertTrue(VoiceTuning.FIRST_CHUNK_TIMEOUT_MS <= 800L)
+        assertEquals(800L, VoiceTuning.FIRST_CHUNK_TIMEOUT_MS)
         assertEquals(2, VoiceTuning.CLOUD_FAIL_LIMIT)
         assertEquals(180_000L, VoiceTuning.CLOUD_COOLDOWN_MS)
         var st = VoiceTuning.CloudCooldown.State()
@@ -539,9 +540,9 @@ class Version180Test {
     @Test
     fun version80AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=87"))
-        assertTrue(props.contains("versionName=1.0.87"))
-        assertEquals(87, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=88"))
+        assertTrue(props.contains("versionName=1.0.88"))
+        assertEquals(88, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.80"))
         assertTrue(readme.indexOf("## NOX 1.0.80") < readme.indexOf("## NOX 1.0.79"))

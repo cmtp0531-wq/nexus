@@ -553,6 +553,24 @@ class Settings(context: Context) {
         set(v) { p.edit().putString("gaze_click_mode", cleanGazeClickMode(v)).apply(); bump() }
 
     /**
+     * 1.0.88 — 공중 손 제스처 (에어 마우스 · 기본 꺼짐).
+     * 시선 마우스(gazeCursorEnabled)와 완전히 별개 토글이다. 켜면 전면 카메라를 미리보기 없이 백그라운드로 켜서
+     * 공중의 손(검지 끝)으로 커서를 움직이고, 엄지+검지 집기 = 클릭, 길게 집고 이동 = 드래그,
+     * 검지+중지 위아래 = 스크롤, 주먹 0.35초 유지 후 펴기 = 뒤로가기. 시선 마우스와 동시에 켜면 마지막에 켠 쪽이 쓴다.
+     */
+    var handAirGestureEnabled: Boolean
+        get() = p.getBoolean("hand_air_gesture_enabled", HAND_AIR_GESTURE_ENABLED_DEFAULT)
+        set(v) { p.edit().putBoolean("hand_air_gesture_enabled", v).apply(); bump() }
+
+    /**
+     * 1.0.88 — 채팅 2단 응답: 요청을 보내면 1초 안에 초고속 AI 가 방금 메시지 맥락을 읽고 직접 생성한
+     * 1줄 첫 반응을 먼저 보여 주고, 뒤에서 끝난 본 작업 결과를 다음 말풍선으로 이어 보낸다. 기본 켜짐.
+     */
+    var chatQuickAckEnabled: Boolean
+        get() = p.getBoolean("chat_quick_ack_enabled", CHAT_QUICK_ACK_ENABLED_DEFAULT)
+        set(v) { p.edit().putBoolean("chat_quick_ack_enabled", v).apply(); bump() }
+
+    /**
      * 1.0.56 — 호출어로 깨우기 (기본 켜짐).
      * 켜 두면 화자 확인을 통과한 소리가 호출어("헤이 녹스" · "녹스야" · "녹스")를 부를 때만 앱을 깨운다.
      * 끄면 예전처럼 내 목소리로 큰 소리가 나면 바로 깨운다.
@@ -714,6 +732,8 @@ class Settings(context: Context) {
             gazeCalibration = gazeCalibration,
             gazeHeadMix = gazeHeadMix,
             gazeClickMode = gazeClickMode,
+            handAirGestureEnabled = handAirGestureEnabled,
+            chatQuickAckEnabled = chatQuickAckEnabled,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
             voiceContextCorrection = voiceContextCorrection,
@@ -789,6 +809,8 @@ class Settings(context: Context) {
         e.putString("gaze_calibration", cleanGazeCalibration(c.gazeCalibration))
         e.putFloat("gaze_head_mix", clampGazeHeadMix(c.gazeHeadMix))
         e.putString("gaze_click_mode", cleanGazeClickMode(c.gazeClickMode))
+        e.putBoolean("hand_air_gesture_enabled", c.handAirGestureEnabled)
+        e.putBoolean("chat_quick_ack_enabled", c.chatQuickAckEnabled)
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
         e.putBoolean("voice_context_correction", c.voiceContextCorrection)
@@ -941,6 +963,11 @@ class Settings(context: Context) {
             GAZE_CLICK_MODE_BLINK -> "눈 2번 깜박임"
             else -> "응시 클릭"
         }
+
+        /** 1.0.88 — 공중 손 제스처(에어 마우스) 기본 꺼짐 — 설정에서 켜거나 `hand on` / `손마우스 켜` 인라인 명령으로 켠다 */
+        const val HAND_AIR_GESTURE_ENABLED_DEFAULT = false
+        /** 1.0.88 — 채팅 첫 반응(2단 응답) 기본 켜짐 */
+        const val CHAT_QUICK_ACK_ENABLED_DEFAULT = true
 
         /** 1.0.85 — 5점 보정 JSON 정리: 비어 있으면 "", JSON 객체이고 samples 가 4개 이상일 때만 저장 */
         fun cleanGazeCalibration(v: String?): String {

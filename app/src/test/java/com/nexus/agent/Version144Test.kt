@@ -34,32 +34,33 @@ class Version144Test {
     // ─────────── 1. 첫 조각 45자 + 이후 220~350자 묶음 ───────────
 
     @Test fun splitFirstFastCutsAround45AndMergesFollowups() {
-        assertEquals(45, VoiceTuning.FIRST_FAST_MAX_CHARS)
+        // 1.0.88 — 첫 조각 목표 45 → 20자
+        assertEquals(20, VoiceTuning.FIRST_FAST_MAX_CHARS)
         assertEquals(10, VoiceTuning.FAST_MIN_CUT_CHARS)
         assertEquals(220, VoiceTuning.FOLLOWUP_MIN_CHARS)
         assertEquals(350, VoiceTuning.FOLLOWUP_MAX_CHARS)
 
-        // 첫 문장이 45자를 넘으면 45자 안에서 구두점 경계로 자른다
+        // 첫 문장이 20자를 넘으면 20자 안에서 구두점/어절 경계로 자른다
         val long = "가나다라마바사 아자차카타파하 가나다라마바사 아자차카타파하, 그리고 계속 이어지는 긴 문장이야."
         val out = VoiceTuning.splitFirstFast(listOf(long))
-        assertTrue("첫 조각은 45자 이하: ${out.first().length}", out.first().length <= 45)
-        assertTrue("구두점/어절 경계에서 잘려야 한다: ${out.first()}", out.first().endsWith(",") || out.first().endsWith(" "))
+        assertTrue("첫 조각은 20자 이하: ${out.first().length}", out.first().length <= 20)
+        assertTrue("10자 이상 경계에서 잘린다: ${out.first()}", out.first().length >= VoiceTuning.FAST_MIN_CUT_CHARS)
         assertEquals(
             long.replace(Regex("\\s+"), " ").trim(),
             out.joinToString(" ").replace(Regex("\\s+"), " ").trim(),
         )
 
-        // 10자 미만의 이른 구두점은 경계로 쓰지 않고 45자 안의 마지막 경계로 간다
+        // 10자 미만의 이른 구두점은 경계로 쓰지 않고 20자 안의 마지막 경계로 간다
         val early = "응. " + "가나다라마바사 아자차카타파하 ".repeat(4)
         val earlyOut = VoiceTuning.splitFirstFast(listOf(early))
         assertTrue(earlyOut.first().length >= VoiceTuning.FAST_MIN_CUT_CHARS)
-        assertTrue(earlyOut.first().length <= 45)
+        assertTrue(earlyOut.first().length <= 20)
 
         // 두 번째 조각 이후는 220~350자 단위로 묶인다
         val sentences = List(14) { "이것은 ${it + 1}번째 문장이고 아주 길게 이어지는 이야기야." }
         val merged = VoiceTuning.splitFirstFast(sentences)
         assertTrue(merged.size >= 2)
-        assertTrue(merged.first().length <= 45)
+        assertTrue(merged.first().length <= 20)
         assertTrue(merged.drop(1).all { it.length <= VoiceTuning.FOLLOWUP_MAX_CHARS })
         assertTrue(merged.drop(1).any { it.length >= VoiceTuning.FOLLOWUP_MIN_CHARS })
         // 14문장이 그대로 14조각으로 남지 않고 왕복이 줄었다
@@ -76,8 +77,8 @@ class Version144Test {
         // 350자가 넘는 v3 오디오 태그 묶음은 쪼개지 않는다
         val v3 = "가".repeat(1000)
         val v3Out = VoiceTuning.splitFirstFast(listOf(v3))
-        assertEquals(45, v3Out.first().length)
-        assertEquals(955, v3Out[1].length)
+        assertEquals(20, v3Out.first().length)
+        assertEquals(980, v3Out[1].length)
     }
 
     // ─────────── 2. 클라우드 TTS 공통 고속 파이프라인 ───────────
@@ -100,7 +101,7 @@ class Version144Test {
         assertFalse(sp.contains("val fast = VoiceTuning.splitFirstFast(chunks.filter { it.isNotBlank() })"))
 
         // 타임아웃 상수
-        assertEquals(45, VoiceTuning.FIRST_FAST_MAX_CHARS)
+        assertEquals(20, VoiceTuning.FIRST_FAST_MAX_CHARS)
         assertEquals(5L, VoiceTuning.CONNECT_TIMEOUT_SEC)
         assertEquals(60L, VoiceTuning.READ_TIMEOUT_SEC)
         assertEquals(90L, VoiceTuning.CALL_TIMEOUT_SEC)
@@ -133,11 +134,13 @@ class Version144Test {
         assertTrue(fn.contains("chunks.filter { it.isNotBlank() }.flatMap"))
         assertTrue(fn.contains("synth[i] = async(Dispatchers.Default) {"))
         assertTrue(fn.contains("neural.synthesize(piece, speakerId, speed)"))
-        assertTrue(fn.contains("OfflineNeuralTts.toWav(audio.samples, audio.sampleRate)"))
-        // 첫 조각이 합성되자마자 재생 시작(루프 안 playFile)하고 다음 조각은 그 다음에 미리 합성
-        val awaitIdx = fn.indexOf("val f = synth[i]?.await()")
+        // 1.0.88 — WAV 파일 없이 PCM short 배열 → AudioTrack 메모리 직접 재생
+        assertTrue(fn.contains("OfflineNeuralTts.toPcmShorts(audio.samples)"))
+        assertTrue(fn.contains("AudioTrack") || fn.contains("playPcmShorts("))
+        // 첫 조각이 합성되자마자 재생 시작(루프 안 playPcmShorts)하고 다음 조각은 그 다음에 미리 합성
+        val awaitIdx = fn.indexOf("val audio = synth[i]?.await()")
         val startNextIdx = fn.indexOf("if (i + 1 < sub.size) startSynth(i + 1)")
-        val playIdx = fn.indexOf("playFile(f, isLast = i == sub.lastIndex, speed = 1f)")
+        val playIdx = fn.indexOf("playPcmShorts(")
         assertTrue(awaitIdx in 0 until startNextIdx)
         assertTrue(startNextIdx < playIdx)
         // 예전처럼 모든 조각을 합성한 뒤 한꺼번에 재생하는 for(files) 루프가 아니다

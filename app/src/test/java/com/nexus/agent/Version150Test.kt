@@ -154,12 +154,11 @@ class Version150Test {
     @Test fun speakerDeletesPlayedTempAudioImmediately() {
         val sp = speakerSrc()
 
-        // 오프라인 신경망 TTS: playFile 직후 즉시 삭제
+        // 1.0.88 — 오프라인 신경망 TTS: WAV 파일을 아예 만들지 않고 PCM short 배열 → AudioTrack 메모리 직접 재생
         val neural = sp.substring(sp.indexOf("private fun speakNeuralChunks("), sp.indexOf("private fun speakDeviceChunks("))
-        val neuralPlay = neural.indexOf("playFile(f, isLast = i == sub.lastIndex, speed = 1f)")
-        val neuralDel = neural.indexOf("runCatching { f.delete() }", neuralPlay)
-        assertTrue(neuralPlay >= 0)
-        assertTrue("오프라인 TTS 재생 직후 삭제", neuralDel > neuralPlay)
+        assertFalse("오프라인 TTS 는 임시 WAV 파일을 쓰지 않는다", neural.contains("tts_off_"))
+        assertTrue(neural.contains("playPcmShorts("))
+        assertTrue(neural.contains("OfflineNeuralTts.toPcmShorts(audio.samples)"))
 
         // 클라우드 TTS 공통 파이프라인: playFile 직후 즉시 삭제
         val cloud = sp.substring(sp.indexOf("private fun <T : Any> speakCloudPipeline("), sp.indexOf("private fun speakEleven("))
@@ -245,8 +244,8 @@ class Version150Test {
     @Test fun versionBumpedTo150() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(87, code)
-        assertTrue(props.contains("versionName=1.0.87"))
+        assertEquals(88, code)
+        assertTrue(props.contains("versionName=1.0.88"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.50"))
         assertTrue(readme.contains("Version150Test.kt"))

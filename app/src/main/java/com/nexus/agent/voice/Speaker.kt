@@ -3,11 +3,14 @@ package com.nexus.agent.voice
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.nexus.agent.NexusApp
@@ -88,14 +91,35 @@ object VoiceTuning {
     /**
      * 1.0.37 — 첫 소리 지연(TTFA) 단축을 위한 첫 문장 최대 글자 수.
      * 클라우드 TTS(ElevenLabs · Typecast · Fish Audio)에서 맨 첫 조각만 짧게 잘라 즉시 요청해 1~2초 안에 첫 소리가 나오게 한다.
+     * 1.0.88 — 45 → **20자**: 첫 문장 앞부분 짧은 구절만 먼저 합성해 첫 소리를 즉시 출력한다 (로컬 신경망 TTS 포함).
      */
-    const val FIRST_FAST_MAX_CHARS = 45
+    const val FIRST_FAST_MAX_CHARS = 20
 
     /**
      * 1.0.80 — 클라우드 TTS 첫 조각 최대 대기 시간 (3.5초 → 1.2초).
-     * 1.2초 안에 첫 소리가 오지 않으면 10~60초를 기다리지 않고 즉시 오프라인 신경망 TTS/기기 TTS 로 폴백해 바로 말한다.
+     * 1.0.88 — 1.2초 → **0.8초**: 첫 조각이 800ms 안에 오지 않으면 10~60초를 기다리지 않고 즉시 오프라인 신경망 TTS/기기 TTS 로 폴백해 바로 말한다.
      */
-    const val FIRST_CHUNK_TIMEOUT_MS = 1_200L
+    const val FIRST_CHUNK_TIMEOUT_MS = 800L
+
+    /** 1.0.88 — ElevenLabs PCM 실시간 스트림 샘플레이트 (pcm_24000 · 16bit mono) */
+    const val PCM_SAMPLE_RATE = 24000
+    /** 1.0.88 — 짧은 반복 인사/응답(≤25자) 인메모리 PCM 캐시 최대 글자 수 */
+    const val SHORT_REPLY_CACHE_MAX_CHARS = 25
+    const val SHORT_REPLY_CACHE_MAX_ENTRIES = 24
+    /** 1.0.88 — 이 문장이 짧은 반복 인사/응답으로 메모리 캐시에 둘 대상인가 (순수 Kotlin) */
+    fun isShortReplyCacheable(text: String): Boolean {
+        val t = text.trim()
+        return t.isNotEmpty() && t.length <= SHORT_REPLY_CACHE_MAX_CHARS
+    }
+
+    /**
+     * 1.0.88 — ElevenLabs PCM 실시간 스트림 주소 (`/stream?output_format=pcm_24000`).
+     * 전체 MP3 를 다 받아 MediaPlayer.prepare() 하는 대신, PCM 조각이 도착하는 즉시 AudioTrack 으로 재생한다.
+     */
+    fun elevenStreamUrl(voiceId: String, modelId: String = ELEVEN_FLASH): String {
+        val base = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream?output_format=pcm_24000"
+        return if (supportsStreamingLatencyParam(modelId)) "$base&optimize_streaming_latency=$STREAMING_LATENCY" else base
+    }
 
     /** 1.0.80 — 클라우드 TTS 가 연속 이만큼 실패/타임아웃하면 3분 쿨다운에 들어간다 */
     const val CLOUD_FAIL_LIMIT = 2
@@ -977,6 +1001,12 @@ class Speaker(private val app: NexusApp) {
     private var player: MediaPlayer? = null
     /** ElevenLabs / Typecast 공용 재생 작업 */
     private var cloudJob: Job? = null
+    /** 1.0.88 — 지금 재생 중인 PCM AudioTrack (stop() 시 즉시 정지 · 메모리 직접 재생) */
+    @Volatile private var pcmTrack: AudioTrack? = null
+    /** 1.0.88 — 지금 진행 중인 ElevenLabs PCM 스트림 요청 (stop() 시 취소) */
+    @Volatile private var pcmCall: okhttp3.Call? = null
+    /** 1.0.88 — 짧은 반복 인사/응답(≤25자) 인메모리 PCM 캐시 (네트워크 없이 0ms 재생) */
+    private val pcmCache = ConcurrentHashMap<String, ByteArray>()
     private var seq = 0
     /** 기기 TTS 에 넣어 둔 문장 수 — 마지막 문장이 끝나야 speaking=false */
     private var queued = 0
@@ -1111,6 +1141,51 @@ class Speaker(private val app: NexusApp) {
     fun warmUpNeuralTts() {
         if (app.settings.offlineNeuralTts && app.offlineTts.isInstalled()) {
             app.appScope.launch(Dispatchers.IO) { runCatching { neural.ensureLoaded() } }
+        }
+    }
+
+    /** 1.0.88 — 클라우드 TTS 연결 풀 워밍업 전용(짧은 타임아웃 · ttsHttp 의 같은 연결 풀 공유) */
+    private val warmupHttp: OkHttpClient by lazy {
+        ttsHttp.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(3, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
+     * 1.0.88 — 클라우드 TTS 호스트(ElevenLabs / Fish Audio / Typecast / OpenAI)에 미리 연결해
+     * DNS 조회·TCP 연결·TLS 핸드셰이크를 끝내 둔다. 통화 시작·음성 인식 시작 시 호출해
+     * 첫 TTS 요청이 0.3~0.8초의 TLS 핸드셰이크를 기다리지 않게 한다 (음성 3초 지연 제거).
+     */
+    fun warmupCloudTts() {
+        if (runCatching { app.router.isOffline() }.getOrDefault(false)) return
+        val engine = runCatching { app.settings.ttsEngine }.getOrDefault("system").trim().lowercase()
+        val (url, headers) = when (engine) {
+            "elevenlabs" -> {
+                val key = app.secure.get("key_elevenlabs")?.takeIf { it.isNotBlank() } ?: return
+                "https://api.elevenlabs.io/v1/models" to mapOf("xi-api-key" to key)
+            }
+            "fish" -> {
+                val key = app.secure.get(FishTuning.KEY_NAME)?.takeIf { it.isNotBlank() } ?: return
+                FishTuning.voicesUrl(language = FishTuning.DEFAULT_LANGUAGE, selfOnly = false) to mapOf("Authorization" to FishTuning.bearer(key))
+            }
+            "typecast" -> {
+                val key = app.secure.get(TypecastTuning.KEY_NAME)?.takeIf { it.isNotBlank() } ?: return
+                TypecastTuning.voicesUrl() to mapOf("X-API-KEY" to key)
+            }
+            "openai" -> {
+                val key = app.secure.get("key_openai")?.takeIf { it.isNotBlank() } ?: return
+                "https://api.openai.com/v1/models" to mapOf("Authorization" to "Bearer $key")
+            }
+            else -> return
+        }
+        app.appScope.launch(Dispatchers.IO) {
+            runCatching {
+                val b = Request.Builder().url(url).get()
+                headers.forEach { (k, v) -> b.header(k, v) }
+                warmupHttp.newCall(b.build()).execute().use { it.body?.close() }
+            }
         }
     }
 
@@ -1432,7 +1507,9 @@ class Speaker(private val app: NexusApp) {
         val cloudChunks = VoiceTuning.splitCloudFast(t).ifEmpty { chunks }
         when {
             useEleven -> {
-                speakEleven(cloudChunks, key!!, s.elevenVoiceId, model, onDone)
+                // 1.0.88 — ElevenLabs PCM 실시간 스트림(pcm_24000 → AudioTrack 직접 재생): 첫 PCM 조각 도착 즉시 소리 출력
+                //          + 다음 문장 비동기 프리패치 + 짧은 반복 인사/응답(≤25자) 인메모리 캐시
+                speakElevenPcm(cloudChunks, key!!, s.elevenVoiceId, model, onDone)
             }
             s.ttsEngine == "fish" -> {
                 if (!offline && !cloudBlocked && !fishKey.isNullOrBlank()) {
@@ -1480,18 +1557,23 @@ class Speaker(private val app: NexusApp) {
 
     /**
      * 1.0.42 — 오프라인 한국어 신경망 TTS(Sherpa-ONNX + Supertonic-3) 재생.
-     * 1.0.44 — 스트리밍/파이프라인 합성: 첫 문장(45자 안팎)만 합성되자마자 즉시 `playFile()` 로 재생을 시작하고,
+     * 1.0.44 — 스트리밍/파이프라인 합성: 첫 문장만 합성되자마자 즉시 재생을 시작하고,
      *  - 재생되는 동안 다음 문장들을 백그라운드 `async(Dispatchers.Default)` 로 미리 합성한다.
-     *  - 합성이 끝나면 파일을 지우고, 실패하면 기기 `TextToSpeech` 로 조용히 폴백한다.
+     * 1.0.88 — 속도 3배: 첫 문장 앞부분을 [VoiceTuning.FIRST_FAST_MAX_CHARS](20자)만 먼저 합성해 바로 소리를 내고,
+     *          WAV 파일 디스크 쓰기 + MediaPlayer 거치지 않고 `GeneratedAudio.samples` 를 16-bit PCM 으로 바꿔
+     *          **AudioTrack 메모리 직접 재생**한다 ([playPcmShorts]). (* NUM_STEPS=4 · numThreads 4 는 [OfflineNeuralTts])
      */
     private fun speakNeuralChunks(chunks: List<String>, onDone: (() -> Unit)?) {
-        // 1.0.49 — 잘게 쪼개지 않고 통째로(최대 1,500자) 합성·재생한다 (내용 누락·토큰 낭비 제거)
-        val sub = chunks.filter { it.isNotBlank() }.flatMap { c -> if (c.length > 3500) c.chunked(3500) else listOf(c) }
+        // 1.0.88 — 첫 문장 앞부분 짧은 구절([FIRST_FAST_MAX_CHARS]=20자)만 먼저 합성해 즉시 소리 출력,
+        //           나머지는 220~350자 단위로 묶어 뒤에서 백그라운드 합성한다.
+        val sub = chunks.filter { it.isNotBlank() }.flatMap { c ->
+            val parts = if (c.length > VoiceTuning.FIRST_FAST_MAX_CHARS) VoiceTuning.splitCloudFast(c) else listOf(c)
+            parts.ifEmpty { listOf(c) }.flatMap { p -> if (p.length > 3500) p.chunked(3500) else listOf(p) }
+        }
         if (sub.isEmpty()) { onDone?.invoke(); return }
         val speakerId = app.settings.offlineSpeakerId
         val speed = app.settings.speechRate
         val job = app.appScope.launch {
-            val files = mutableListOf<File>()
             try {
                 requestAudioFocus()
                 _speaking.value = true
@@ -1499,36 +1581,32 @@ class Speaker(private val app: NexusApp) {
                 coroutineScope {
                     _speechTotalChars.value = sub.sumOf { it.length }
                     _spokenChars.value = 0
-                    val synth = arrayOfNulls<Deferred<File?>>(sub.size)
+                    val synth = arrayOfNulls<Deferred<com.k2fsa.sherpa.onnx.GeneratedAudio?>>(sub.size)
                     fun startSynth(i: Int) {
                         if (i !in sub.indices || synth[i] != null) return
                         val piece = sub[i]
                         synth[i] = async(Dispatchers.Default) {
-                            val audio = neural.synthesize(piece, speakerId, speed) ?: return@async null
-                            val f = File(app.cacheDir, "tts_off_${System.currentTimeMillis()}_$i.wav")
-                            f.writeBytes(OfflineNeuralTts.toWav(audio.samples, audio.sampleRate))
-                            f
+                            neural.synthesize(piece, speakerId, speed)?.takeIf { it.samples.isNotEmpty() }
                         }
                     }
                     startSynth(0)
                     var played = 0
                     var lastPlayed = -1
                     for (i in sub.indices) {
-                        val f = synth[i]?.await()
+                        val audio = synth[i]?.await()
                         // 현재 조각을 재생하는 동안 다음 문장을 미리 합성해 둔다 (끊김 없는 연결)
                         if (i + 1 < sub.size) startSynth(i + 1)
-                        if (f == null) { completedChars += sub[i].length; continue }
-                        files += f
+                        if (audio == null) { completedChars += sub[i].length; continue }
                         played++
                         lastPlayed = i
-                        // 1.0.49 — 이 조각이 담당하는 글자 수·앞까지 누적 글자 수를 넘겨 실제 재생 위치로 동기화
-                        playChunkChars = sub[i].length
-                        playBaseChars = completedChars
+                        // 1.0.88 — WAV 파일 쓰기·MediaPlayer 없이 PCM short 배열을 AudioTrack 으로 메모리 직접 재생
+                        val pcm = OfflineNeuralTts.toPcmShorts(audio.samples)
                         // 합성 단계에서 speed 를 이미 반영했으므로 재생 배속은 1배속으로 둔다 (이중 가속 방지)
-                        playFile(f, isLast = i == sub.lastIndex, speed = 1f)
-                        // 1.0.50 — 재생이 끝난 임시 오디오 파일은 즉시 삭제한다 (cacheDir 누적 방지)
-                        runCatching { f.delete() }
-                        files.remove(f)
+                        playPcmShorts(
+                            pcm, audio.sampleRate,
+                            isLast = i == sub.lastIndex,
+                            chunkChars = sub[i].length, baseChars = completedChars,
+                        )
                         completedChars += sub[i].length
                     }
                     if (played == 0) throw IllegalStateException("오프라인 신경망 TTS 빈 응답")
@@ -1546,8 +1624,6 @@ class Speaker(private val app: NexusApp) {
             } catch (e: Exception) {
                 _lastError.value = "오프라인 신경망 TTS 실패 → 기기 음성으로 대신 읽음: ${e.message}"
                 withContext(Dispatchers.Main) { speakDeviceChunks(chunks, onDone) }
-            } finally {
-                files.forEach { runCatching { it.delete() } }
             }
         }
         cloudJob = job
@@ -1732,6 +1808,266 @@ class Speaker(private val app: NexusApp) {
             },
             fetch = { text -> fetchEleven(text, key, voiceId, modelId) },
         )
+    }
+
+    // ─────────── 1.0.88 — ElevenLabs PCM 실시간 스트리밍 (pcm_24000 → AudioTrack 직접 재생) ───────────
+
+    /** 1.0.88 — 짧은 반복 응답 인메모리 PCM 캐시 키 (목소리·모델·문장이 바뀌면 다른 키) */
+    private fun pcmCacheKey(text: String, voiceId: String, modelId: String): String =
+        "${voiceId.trim()}|${modelId.trim()}|${text.trim()}"
+
+    private fun rememberPcmCache(key: String, bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        if (pcmCache.size >= VoiceTuning.SHORT_REPLY_CACHE_MAX_ENTRIES) pcmCache.clear()
+        pcmCache[key] = bytes
+    }
+
+    /** 1.0.88 — 16-bit mono PCM 스트림용 AudioTrack (USAGE_ASSISTANT · CONTENT_TYPE_SPEECH) */
+    private fun newPcmTrack(sampleRate: Int, speed: Float): AudioTrack {
+        val minBuf = runCatching {
+            AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        }.getOrDefault(0)
+        val bufBytes = maxOf(minBuf, sampleRate) // 최소 약 0.5초 버퍼
+        return AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(bufBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+    }
+
+    /** PCM 버퍼가 실제로 스피커에서 다 나갈 때까지 기다리며 진행률(spokenChars)을 갱신한다 */
+    private suspend fun drainPcmTrack(track: AudioTrack, frames: Long, sampleRate: Int, speed: Float, chunkChars: Int, baseChars: Int) {
+        if (frames <= 0L) return
+        val estMs = ((frames * 1000L) / sampleRate) / speed.coerceAtLeast(0.5f) + 1500L
+        val start = SystemClock.uptimeMillis()
+        while (SystemClock.uptimeMillis() - start < estMs) {
+            val head = runCatching { track.playbackHeadPosition }.getOrDefault(0).toLong()
+            if (head >= frames) return
+            if (chunkChars > 0) {
+                val target = baseChars + (chunkChars * (head.toFloat() / frames.toFloat())).toInt().coerceIn(0, chunkChars)
+                if (target > _spokenChars.value) _spokenChars.value = target
+            }
+            delay(15L)
+        }
+    }
+
+    /** 1.0.88 — 메모리에 있는 16-bit PCM short 배열을 AudioTrack 으로 바로 재생 (오프라인 신경망 TTS · WAV 파일 없음) */
+    private suspend fun playPcmShorts(shorts: ShortArray, sampleRate: Int, isLast: Boolean, chunkChars: Int = 0, baseChars: Int = 0) {
+        val sr = sampleRate.coerceAtLeast(8000)
+        val track = runCatching { newPcmTrack(sr, 1f) }.getOrNull() ?: return
+        pcmTrack = track
+        try {
+            val written = runCatching { track.write(shorts, 0, shorts.size) }.getOrDefault(0)
+            if (written <= 0) return
+            _speaking.value = true
+            markSpeechStarted()
+            runCatching { track.play() }
+            drainPcmTrack(track, written.toLong(), sr, 1f, chunkChars, baseChars)
+            if (chunkChars > 0 && baseChars + chunkChars > _spokenChars.value) _spokenChars.value = baseChars + chunkChars
+            if (isLast) {
+                delay(VoiceTuning.TAIL_DELAY_MS)
+                _speaking.value = false
+                resetSpeechProgress()
+                abandonAudioFocus()
+            }
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+            if (pcmTrack === track) pcmTrack = null
+        }
+    }
+
+    /** 1.0.88 — 이미 받아 둔 PCM 바이트(ElevenLabs pcm_24000 · 캐시 히트/프리패치)를 AudioTrack 으로 바로 재생 */
+    private suspend fun playPcmBytes(bytes: ByteArray, sampleRate: Int, speed: Float, chunkChars: Int, baseChars: Int) {
+        val sr = sampleRate.coerceAtLeast(8000)
+        val track = runCatching { newPcmTrack(sr, speed) }.getOrNull() ?: return
+        pcmTrack = track
+        try {
+            val written = runCatching { track.write(bytes, 0, bytes.size) }.getOrDefault(0)
+            if (written <= 0) return
+            _speaking.value = true
+            markSpeechStarted()
+            runCatching { track.play() }
+            if (abs(speed - 1f) > 0.01f) runCatching { track.playbackParams = track.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
+            drainPcmTrack(track, (written / 2).toLong(), sr, speed, chunkChars, baseChars)
+            if (chunkChars > 0 && baseChars + chunkChars > _spokenChars.value) _spokenChars.value = baseChars + chunkChars
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+            if (pcmTrack === track) pcmTrack = null
+        }
+    }
+
+    /** 1.0.88 — ElevenLabs PCM 스트림을 통째로 받아 둔다 (다음 문장 비동기 프리패치용) */
+    private suspend fun fetchElevenPcm(text: String, key: String, voiceId: String, modelId: String): ByteArray {
+        val body = VoiceTuning.elevenRequestBody(text, modelId)
+        val req = Request.Builder()
+            .url(VoiceTuning.elevenStreamUrl(voiceId, modelId = modelId))
+            .header("xi-api-key", key)
+            .header("Accept", "audio/pcm")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return ttsHttp.newCall(req).await().use { r ->
+            if (!r.isSuccessful) throw IllegalStateException("ElevenLabs HTTP ${r.code}: ${r.body?.string()?.take(200)}")
+            r.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    /**
+     * 1.0.88 — ElevenLabs PCM 실시간 스트리밍 재생 (pcm_24000 · 16bit mono → AudioTrack 직접 재생).
+     *  - 전체 MP3 다운로드 + MediaPlayer.prepare() 대기 없이, 첫 PCM 조각이 도착하는 즉시 AudioTrack.write → play 로 소리를 낸다.
+     *  - [VoiceTuning.FIRST_CHUNK_TIMEOUT_MS](800ms) 안에 첫 소리가 시작되지 않으면 요청을 취소하고 false → 호출부가 즉시 오프라인/기기 TTS 로 폴백.
+     *  - 짧은 반복 인사/응답(≤25자, [VoiceTuning.SHORT_REPLY_CACHE_MAX_CHARS])은 인메모리 pcmCache 에서 네트워크 없이 0ms 재생.
+     */
+    private suspend fun playElevenPcm(
+        text: String, key: String, voiceId: String, modelId: String, speed: Float, chunkChars: Int, baseChars: Int,
+    ): Boolean = coroutineScope {
+        val cacheKey = pcmCacheKey(text, voiceId, modelId)
+        val cacheable = VoiceTuning.isShortReplyCacheable(text)
+        val cached = if (cacheable) pcmCache[cacheKey] else null
+        if (cached != null && cached.isNotEmpty()) {
+            playPcmBytes(cached, VoiceTuning.PCM_SAMPLE_RATE, speed, chunkChars, baseChars)
+            return@coroutineScope true
+        }
+        val firstReady = CompletableDeferred<Unit>()
+        val collected = if (cacheable) java.io.ByteArrayOutputStream() else null
+        val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+        val stream = async(Dispatchers.IO) {
+            val body = VoiceTuning.elevenRequestBody(text, modelId)
+            val req = Request.Builder()
+                .url(VoiceTuning.elevenStreamUrl(voiceId, modelId = modelId))
+                .header("xi-api-key", key)
+                .header("Accept", "audio/pcm")
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            val call = ttsHttp.newCall(req)
+            activeCall.set(call)
+            pcmCall = call
+            try {
+                call.execute().use { r ->
+                    if (!r.isSuccessful) throw IllegalStateException("ElevenLabs HTTP ${r.code}: ${r.body?.string()?.take(200)}")
+                    val src = r.body?.source() ?: throw IllegalStateException("ElevenLabs 빈 응답")
+                    val track = newPcmTrack(VoiceTuning.PCM_SAMPLE_RATE, speed)
+                    pcmTrack = track
+                    var started = false
+                    var frames = 0L
+                    try {
+                        val buf = ByteArray(4096)
+                        while (true) {
+                            val n = src.read(buf)
+                            if (n <= 0) break
+                            val usable = n - (n % 2)
+                            if (usable <= 0) continue
+                            val written = track.write(buf, 0, usable)
+                            if (written <= 0) continue
+                            frames += written / 2
+                            collected?.write(buf, 0, written)
+                            if (!started) {
+                                started = true
+                                _speaking.value = true
+                                runCatching { track.play() }
+                                if (abs(speed - 1f) > 0.01f) runCatching { track.playbackParams = track.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
+                                markSpeechStarted()
+                                firstReady.complete(Unit)
+                            }
+                        }
+                        drainPcmTrack(track, frames, VoiceTuning.PCM_SAMPLE_RATE, speed, chunkChars, baseChars)
+                    } finally {
+                        runCatching { track.stop() }
+                        runCatching { track.release() }
+                        if (pcmTrack === track) pcmTrack = null
+                    }
+                }
+            } finally {
+                if (pcmCall === call) pcmCall = null
+            }
+        }
+        stream.invokeOnCompletion { cause -> if (cause != null) activeCall.get()?.cancel() }
+        val first = withTimeoutOrNull(VoiceTuning.FIRST_CHUNK_TIMEOUT_MS) { firstReady.await() }
+        if (first == null) {
+            activeCall.get()?.cancel()
+            stream.cancel()
+            return@coroutineScope false
+        }
+        stream.await()
+        if (chunkChars > 0 && baseChars + chunkChars > _spokenChars.value) _spokenChars.value = baseChars + chunkChars
+        if (collected != null && collected.size() > 0) rememberPcmCache(cacheKey, collected.toByteArray())
+        true
+    }
+
+    /**
+     * 1.0.88 — ElevenLabs 고속 파이프라인: 첫 문장은 PCM 실시간 스트림(800ms 첫 조각 타임아웃),
+     * 다음 문장은 지금 문장을 재생하는 동안 백그라운드로 미리 받아 두고(프리패치) 0ms 로 이어 재생한다.
+     * 짧은 반복 인사/응답(≤25자)은 인메모리 캐시로 네트워크 없이 바로 재생. 실패하면 즉시 오프라인/기기 TTS 로 폴백.
+     */
+    private fun speakElevenPcm(chunks: List<String>, key: String, voiceId: String, modelId: String, onDone: (() -> Unit)?) {
+        cloudJob = app.appScope.launch {
+            try {
+                requestAudioFocus()
+                _speechTotalChars.value = chunks.sumOf { it.length }
+                _spokenChars.value = 0
+                val speed = VoiceTuning.clampSpeed(app.settings.speechRate)
+                var completedChars = 0
+                var played = 0
+                coroutineScope {
+                    val prefetch = arrayOfNulls<Deferred<ByteArray?>>(chunks.size)
+                    fun startPrefetch(i: Int) {
+                        if (i !in chunks.indices || prefetch[i] != null) return
+                        val t = chunks[i]
+                        if (VoiceTuning.isShortReplyCacheable(t) && pcmCache.containsKey(pcmCacheKey(t, voiceId, modelId))) return
+                        prefetch[i] = async(Dispatchers.IO) { runCatching { fetchElevenPcm(t, key, voiceId, modelId) }.getOrNull() }
+                    }
+                    for (i in chunks.indices) {
+                        val text = chunks[i]
+                        // 다음 문장은 지금 문장을 재생하는 동안 백그라운드로 미리 받아 둔다
+                        if (i + 1 <= chunks.lastIndex) startPrefetch(i + 1)
+                        playChunkChars = text.length
+                        playBaseChars = completedChars
+                        val ok = if (i == 0) {
+                            playElevenPcm(text, key, voiceId, modelId, speed, text.length, completedChars)
+                        } else {
+                            val bytes = prefetch[i]?.await()
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                if (VoiceTuning.isShortReplyCacheable(text)) rememberPcmCache(pcmCacheKey(text, voiceId, modelId), bytes)
+                                playPcmBytes(bytes, VoiceTuning.PCM_SAMPLE_RATE, speed, text.length, completedChars)
+                                true
+                            } else {
+                                playElevenPcm(text, key, voiceId, modelId, speed, text.length, completedChars)
+                            }
+                        }
+                        if (!ok) throw IllegalStateException("ElevenLabs 첫 조각 ${VoiceTuning.FIRST_CHUNK_TIMEOUT_MS}ms 시간 초과")
+                        played++
+                        completedChars += text.length
+                    }
+                }
+                if (played == 0) throw IllegalStateException("ElevenLabs 빈 응답")
+                delay(VoiceTuning.TAIL_DELAY_MS)
+                _speaking.value = false
+                resetSpeechProgress()
+                abandonAudioFocus()
+                resetCloudFailure()
+                _lastError.value = ""
+                withContext(Dispatchers.Main) { onDone?.invoke() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                recordCloudFailure()
+                _lastError.value = "ElevenLabs 실패 → 기기 음성으로 대신 읽음: ${e.message}"
+                withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
+            }
+        }
     }
 
     // ─────────── 1.0.25 — Typecast TTS (X-API-KEY, POST /v1/text-to-speech) ───────────
@@ -2072,7 +2408,13 @@ class Speaker(private val app: NexusApp) {
     /** 스트리밍으로 들어온 텍스트 조각 하나 — 첫 오디오가 준비되면 [firstReady] 가 완료된다 */
     private class LivePiece(val text: String, val firstReady: CompletableDeferred<Unit> = CompletableDeferred())
     /** 미리 내려받아 캐시 파일로 저장해 둔 재생 조각 ([file] 이 null 이면 한 조각 끝 표시) */
-    private class LiveAudio(val file: File?, val speed: Float, val chars: Int = 0)
+    private class LiveAudio(
+        val file: File?,
+        val speed: Float,
+        val chars: Int = 0,
+        /** 1.0.88 — ElevenLabs PCM 실시간 스트림 조각: 파일 없이 이 문장을 바로 스트리밍 재생한다 */
+        val pcmText: String? = null,
+    )
 
     private val liveLock = Any()
     private var liveFeed: Channel<LivePiece>? = null
@@ -2170,6 +2512,15 @@ class Speaker(private val app: NexusApp) {
                 val fast = if (chunks.isEmpty()) emptyList() else VoiceTuning.splitFirstFast(chunks).filter { it.isNotBlank() }
                 if (engine == null || fast.isEmpty()) {
                     markReady()
+                } else if (engine == "elevenlabs") {
+                    // 1.0.88 — 통화 스트리밍도 ElevenLabs 는 MP3 파일 다운로드 없이 PCM 실시간 스트림으로 바로 넘긴다
+                    val speed = s.speechRate
+                    for (i in fast.indices) {
+                        play.send(LiveAudio(file = null, speed = speed, chars = fast[i].length, pcmText = fast[i]))
+                        if (i == 0) markReady()
+                    }
+                    markReady()
+                    if (fast.isNotEmpty()) resetCloudFailure()
                 } else {
                     val speed = if (engine == "typecast") 1f else s.speechRate
                     var sent = 0
@@ -2255,6 +2606,28 @@ class Speaker(private val app: NexusApp) {
                 continue
             }
             val f = item.file
+            // 1.0.88 — ElevenLabs PCM 실시간 스트림 조각: 파일 없이 바로 스트리밍 재생 (첫 조각 800ms 타임아웃)
+            val pcmText = item.pcmText
+            if (pcmText != null) {
+                while (fillerPlaying) delay(8L)
+                _speaking.value = true
+                playChunkChars = item.chars
+                playBaseChars = liveDoneChars
+                val key = app.secure.get("key_elevenlabs").orEmpty()
+                val model = VoiceTuning.effectiveModel(app.settings.elevenModelId)
+                val ok = runCatching {
+                    playElevenPcm(pcmText, key, app.settings.elevenVoiceId, model, item.speed, item.chars, liveDoneChars)
+                }.getOrDefault(false)
+                if (!ok) {
+                    recordCloudFailure()
+                    _lastError.value = "스트리밍 TTS 실패 → 기기 음성으로 대신 읽음"
+                    speakSystemChunks(VoiceTuning.stripForSystemTts(listOf(pcmText)), null)
+                } else {
+                    resetCloudFailure()
+                }
+                liveDoneChars += item.chars
+                continue
+            }
             if (f == null) {
                 if (livePending.decrementAndGet() <= 0 && play.isEmpty) finishLiveSession()
                 continue
@@ -2318,9 +2691,14 @@ class Speaker(private val app: NexusApp) {
         playChunkChars = 0
         playBaseChars = 0
         liveDoneChars = 0
+        // 1.0.88 — 진행 중인 PCM 스트림 요청과 AudioTrack 재생을 즉시 정지한다
+        runCatching { pcmCall?.cancel() }
+        pcmCall = null
         main.post {
             runCatching { player?.stop() }
             player?.release(); player = null
+            pcmTrack?.let { runCatching { it.stop() }; runCatching { it.release() } }
+            pcmTrack = null
             tts?.stop()
             callbacks.clear()
             pending.clear()

@@ -131,6 +131,8 @@ data class ChatItem(
     val thinkingLog: String = "",
     /** 1.0.84 — 이 작업이 실패·미완료로 끝났는지 (생각 과정 카드에 '완료' 대신 '실패'로 표시 — 거짓 완료 방지) */
     val thinkingFailed: Boolean = false,
+    /** 1.0.88 — 모카식 2단 채팅의 1단계 '첫 반응' 말풍선 (본 작업 완료 말풍선과 구분 · 실패 안전망 replied 계산에서 제외) */
+    val quickAck: Boolean = false,
 )
 
 data class AgentState(
@@ -530,11 +532,27 @@ class AgentEngine(private val app: NexusApp) {
                 is InlineCommandParser.Command.GazeCursor -> {
                     app.settings.gazeCursorEnabled = cmd.on
                     if (cmd.on) {
+                        // 1.0.88 — 카메라 단독 점유: 마지막에 켠 쪽이 쓴다 (공중 손 제스처는 내리고 토글도 끔)
+                        app.settings.handAirGestureEnabled = false
+                        com.nexus.agent.hand.HandAirService.stop(app)
                         if (com.nexus.agent.gaze.GazeCursorService.start(app)) "시선 마우스를 켰어요. 눈동자로 커서를 움직이고, 한 곳에 0.85초 머물면 클릭해요."
                         else "시선 마우스를 켜지 못했어요 — 카메라 권한과 '다른 앱 위에 표시' 권한을 확인해 주세요."
                     } else {
                         com.nexus.agent.gaze.GazeCursorService.stop(app)
                         "시선 마우스를 껐어요."
+                    }
+                }
+                // 1.0.88 — 공중 손 제스처 인라인 명령: hand on|off · 손마우스 켜|꺼 · 공중손 켜|꺼 · 에어마우스 on|off
+                is InlineCommandParser.Command.HandAir -> {
+                    app.settings.handAirGestureEnabled = cmd.on
+                    if (cmd.on) {
+                        app.settings.gazeCursorEnabled = false
+                        com.nexus.agent.gaze.GazeCursorService.stop(app)
+                        if (com.nexus.agent.hand.HandAirService.start(app)) "공중 손 제스처를 켰어요. 검지 끝으로 커서를 움직이고, 엄지+검지 집기면 클릭, 길게 집고 이동하면 드래그, 두 손가락으로 위아래로 스크롤, 주먹을 0.35초 쥤다 펴면 뒤로가기예요."
+                        else "공중 손 제스처를 켜지 못했어요 — 카메라 권한과 '다른 앱 위에 표시' 권한을 확인해 주세요."
+                    } else {
+                        com.nexus.agent.hand.HandAirService.stop(app)
+                        "공중 손 제스처를 껐어요."
                     }
                 }
                 is InlineCommandParser.Command.Media -> {
@@ -649,13 +667,57 @@ class AgentEngine(private val app: NexusApp) {
 
     fun addChat(item: ChatItem) {
         if (item.role == Role.USER) consecutiveProactiveCount = 0
-        if (item.role != Role.USER) {
+        if (item.role != Role.USER && !item.quickAck) {
             val sid = callSessionId.get() ?: _activeSessionId.value ?: -1L
             repliedThisTurn[sid] = true
         }
         if (routeStaleBackgroundChat(item)) return
         _chat.value = (_chat.value + item).takeLast(200)
         persistCurrentSession(touch = item.role == Role.USER)
+    }
+
+    /** 1.0.88 — 지금 진행 중인 모카식 2단 채팅의 1단계 첫 반응 작업 */
+    private var quickAckJob: Job? = null
+
+    /**
+     * 1.0.88 — 모카식 2단 채팅 1단계: 초고속 AI 모델(Gemini Flash / Groq 등 · TaskDomain.FAST)이
+     * 방금 사용자 메시지의 맥락을 읽고 **직접 생성한** 짧은 첫 반응 한 줄을 1초 안에 먼저 보여 준다.
+     *  - 미리 정한 문장을 랜덤으로 뽑지 않는다 ([ChatQuickAckPolicy.USES_RANDOM_TEMPLATE] = false).
+     *  - [ChatQuickAckPolicy.TIMEOUT_MS](900ms) 안에 못 오거나 출력이 규칙에 안 맞으면 **무표시로 본론 직행**.
+     *  - 이미 본 답변 말풍선이 올라왔으면 늦게 도착한 첫 반응은 버린다.
+     */
+    private fun launchQuickAck(goal: String, sid: Long) {
+        if (!app.settings.chatQuickAckEnabled) return
+        if (!ChatQuickAckPolicy.shouldAck(goal)) return
+        if (currentSession()?.isLocalOnly == true || currentLocalOnly) return
+        if (runCatching { app.router.isOffline() }.getOrDefault(false)) return
+        quickAckJob?.cancel()
+        val recent = priorConversationTurns().takeLast(2).joinToString("\n") { "${it.first}: ${it.second.take(120)}" }
+        quickAckJob = app.appScope.launch(callSessionId.asContextElement(sid)) {
+            val raw = withTimeoutOrNull(ChatQuickAckPolicy.TIMEOUT_MS) {
+                runCatching {
+                    app.router.complete(
+                        hedgeAfterMs = 350L,
+                        attemptTimeoutMs = ChatQuickAckPolicy.TIMEOUT_MS,
+                        domain = TaskDomain.FAST,
+                        intent = IntentKind.SMALL_TALK,
+                    ) {
+                        LlmRequest(
+                            system = ChatQuickAckPolicy.buildSystemPrompt(),
+                            user = ChatQuickAckPolicy.buildUserPrompt(goal, recent),
+                            temperature = 0.4, maxTokens = ChatQuickAckPolicy.MAX_TOKENS, json = false, fast = true,
+                        )
+                    }.text
+                }.getOrNull()
+            }
+            val ack = ChatQuickAckPolicy.sanitize(raw) ?: return@launch
+            // 이미 본 작업의 답변이 올라왔으면 첫 반응은 띄우지 않는다
+            val msgs = roomMessages()
+            val lastUserIdx = msgs.indexOfLast { it.role == Role.USER }
+            val answeredSince = lastUserIdx >= 0 && msgs.drop(lastUserIdx + 1).any { it.role == Role.NEXUS && !it.quickAck }
+            if (answeredSince) return@launch
+            addChat(ChatItem(Role.NEXUS, ack, model = ChatQuickAckPolicy.MODEL_LABEL, quickAck = true))
+        }
     }
 
     /** 1.0.46 — 다른 대화방으로 전환된 뒤 이전 방 작업이 늦게 부른 말풍선은 원래 방 저장소에만 붙이고 true (새 방 화면은 건드리지 않는다) */
@@ -1206,6 +1268,8 @@ class AgentEngine(private val app: NexusApp) {
     /** 1.0.49 — 지금 보고 있는 방의 작업만 취소한다. 다른 방의 배경 작업은 그대로 둔다. */
     fun stop() {
         cancelProactive()
+        quickAckJob?.cancel()
+        quickAckJob = null
         val sid = _activeSessionId.value ?: -1L
         pendingBySession.remove(sid)
         val running = sessionJobs.remove(sid)
@@ -1452,6 +1516,10 @@ class AgentEngine(private val app: NexusApp) {
             job = launchProcessing { runChat(goal, conversation, attachments, offline = true) }
             return
         }
+
+        // 1.0.88 — 모카식 2단 채팅 1단계: 본 작업 라우팅과 동시에 출발해 1초 안에 도착하는 초고속 AI 첫 반응 한 줄을 먼저 띄운다
+        //          (랜덤 문장 금지 · LLM 이 방금 메시지를 읽고 직접 생성 · 실패/초과 시 무표시로 본론 직행 · 토글 chatQuickAckEnabled)
+        launchQuickAck(goal, _activeSessionId.value ?: -1L)
 
         // 1.0.80 — FAST AI 라우터: 문맥·항의·복합 의도가 섞인 문장은 키워드/정규식 규칙보다 AI 가 먼저 판단한다
         //  사용자 지시: "아니 저거를 ai가 생각해야지 걍 확률로 하면 어떻게해"

@@ -178,6 +178,8 @@ class SpeechInput(
     fun start() {
         // 1.0.28 — 시작 중이거나 이미 듣고 있으면 중복 start() 를 무시한다 (ERROR_RECOGNIZER_BUSY 방지)
         if (starting || active) return
+        // 1.0.88 — 음성 인식 시작 시 클라우드 TTS 호스트 DNS/TCP/TLS 워밍업 (첫 소리 지연 제거)
+        runCatching { (ctx.applicationContext as? com.nexus.agent.NexusApp)?.speaker?.warmupCloudTts() }
         if (!retryScheduled) autoRetried = false
         retryScheduled = false
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {

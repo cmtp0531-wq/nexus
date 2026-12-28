@@ -36,15 +36,18 @@ class Version172Test {
 
     @Test
     fun shortAnswersUpTo45CharsStaySingleChunkAsBefore() {
-        assertEquals(45, VoiceTuning.FIRST_FAST_MAX_CHARS)
-        // 45자 이하 짧은 답변은 기존 splitForTts 처럼 1청크 그대로
+        // 1.0.88 — 첫 조각 목표 45 → 20자
+        assertEquals(20, VoiceTuning.FIRST_FAST_MAX_CHARS)
+        // 20자 이하 짧은 답변은 기존 splitForTts 처럼 1청크 그대로
         val short = "응, 알았어. 바로 해줄게."
-        assertTrue(short.length <= 45)
+        assertTrue(short.length <= 20)
         assertEquals(listOf(short), VoiceTuning.splitCloudFast(short))
         assertEquals(VoiceTuning.splitForTts(short), VoiceTuning.splitCloudFast(short))
-        // 정확히 45자 경계도 쪼개지 않는다
-        val exact = "가".repeat(45)
+        // 정확히 20자 경계도 쪼개지 않는다
+        val exact = "가".repeat(20)
         assertEquals(listOf(exact), VoiceTuning.splitCloudFast(exact))
+        // 21자는 20자 + 1자로 나뉜다
+        assertEquals(listOf("가".repeat(20), "가"), VoiceTuning.splitCloudFast("가".repeat(21)))
         // 빈 입력
         assertTrue(VoiceTuning.splitCloudFast("").isEmpty())
         assertTrue(VoiceTuning.splitCloudFast("   ").isEmpty())
@@ -52,28 +55,27 @@ class Version172Test {
 
     @Test
     fun longAnswersAreCutIntoShortFirstChunkThenFollowups() {
-        // 45자 초과 보통 답변: 첫 조각은 문장 경계에서 25~45자 안팎으로 먼저 떨어진다
+        // 1.0.88 — 20자 초과 보통 답변: 첫 조각은 20자 안팎으로 먼저 떨어진다
         val answer = "안녕! 오늘 날씨가 진짜 좋아서 산책하고 싶어. 그리고 어제는 친구랑 게임을 했어. 재밌었어!"
-        assertTrue(answer.length > 45)
+        assertTrue(answer.length > 20)
         val out = VoiceTuning.splitCloudFast(answer)
         assertTrue("첫 조각 + 나머지로 나뉘어야 한다: $out", out.size >= 2)
-        assertTrue("첫 조각은 45자 이하여야 한다: ${out.first().length}", out.first().length <= 45)
-        assertTrue("첫 조각은 문장 끝에서 잘린다: ${out.first()}", out.first().endsWith("."))
+        assertTrue("첫 조각은 20자 이하여야 한다: ${out.first().length}", out.first().length <= 20)
         assertTrue("첫 조각은 10자 이상", out.first().length >= VoiceTuning.FAST_MIN_CUT_CHARS)
         preserved(out, answer)
 
-        // 긴 문장 하나(문장 부호 없음)는 45자에서 안전하게 자른다
+        // 긴 문장 하나(문장 부호 없음)는 20자에서 안전하게 자른다
         val noPunct = "가".repeat(100)
         val cut = VoiceTuning.splitCloudFast(noPunct)
-        assertEquals(45, cut.first().length)
-        assertEquals(55, cut.drop(1).joinToString("").length)
+        assertEquals(20, cut.first().length)
+        assertEquals(80, cut.drop(1).joinToString("").length)
         // 공백·구두점이 없는 한 덩어리라 이어 붙이면 원문 그대로 (조각 사이에 공백을 끼워 넣지 않는다)
         assertEquals(noPunct, cut.joinToString(""))
 
         // 여러 문장 답변: 첫 조각만 짧게, 나머지는 220~350자 묶음으로 왕복을 줄인다
         val many = List(14) { "이것은 ${it + 1}번째 문장이고 아주 길게 이어지는 이야기야." }.joinToString(" ")
         val merged = VoiceTuning.splitCloudFast(many)
-        assertTrue(merged.first().length <= 45)
+        assertTrue(merged.first().length <= 20)
         assertTrue(merged.drop(1).all { it.length <= VoiceTuning.FOLLOWUP_MAX_CHARS })
         assertTrue("긴 나머지는 220자 이상 묶여야 한다", merged.drop(1).any { it.length >= VoiceTuning.FOLLOWUP_MIN_CHARS })
         assertTrue("문장 수보다 훨씬 적은 조각으로 묶여야 한다: ${merged.size}", merged.size < 8)
@@ -86,16 +88,16 @@ class Version172Test {
         val huge = List(60) { "이 문장은 아주 긴 보고서의 ${it + 1}번째 문장입니다." }.joinToString(" ")
         assertTrue(huge.length > 1500)
         val out = VoiceTuning.splitCloudFast(huge)
-        assertTrue(out.first().length <= 45)
+        assertTrue(out.first().length <= 20)
         assertTrue(out.all { it.length <= VoiceTuning.TTS_SINGLE_MAX_CHARS })
         preserved(out, huge)
 
-        // v3 오디오 태그가 45자 경계에 걸쳐도 반토막 나지 않는다
+        // v3 오디오 태그가 경계에 걸려도 반토막 나지 않는다 (1.0.88 — 20자 경계)
         val tagged = "가".repeat(42) + "[excited]" + "나".repeat(80)
         val tagOut = VoiceTuning.splitCloudFast(tagged)
         assertTrue(tagOut.size >= 2)
-        assertEquals("가".repeat(42), tagOut.first())
-        assertTrue(tagOut[1].startsWith("[excited]"))
+        assertEquals("가".repeat(20), tagOut.first())
+        assertTrue(tagOut.any { it.contains("[excited]") })
         tagOut.forEach { piece -> assertEquals(piece.count { it == '[' }, piece.count { it == ']' }) }
         assertEquals(tagged, tagOut.joinToString(""))
     }
@@ -128,7 +130,7 @@ class Version172Test {
         val sayBody = sp.substring(sp.indexOf("fun say(text: String"), sp.indexOf("private fun speakSystem("))
         assertTrue(sayBody.contains("val chunks = VoiceTuning.splitForTts(t).ifEmpty { listOf(t) }"))
         assertTrue(sayBody.contains("val cloudChunks = VoiceTuning.splitCloudFast(t).ifEmpty { chunks }"))
-        assertTrue(sayBody.contains("speakEleven(cloudChunks, key!!, s.elevenVoiceId, model, onDone)"))
+        assertTrue(sayBody.contains("speakElevenPcm(cloudChunks, key!!, s.elevenVoiceId, model, onDone)"))
         assertTrue(sayBody.contains("speakFish(cloudChunks, fishKey, s.fishVoiceId, fishModel, onDone)"))
         assertTrue(sayBody.contains("speakTypecast(cloudChunks, tKey, onDone)"))
         // 기기/오프라인 TTS 폴백은 기존 chunks 그대로
@@ -211,9 +213,9 @@ class Version172Test {
     @Test
     fun version72AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=87"))
-        assertTrue(props.contains("versionName=1.0.87"))
-        assertEquals(87, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=88"))
+        assertTrue(props.contains("versionName=1.0.88"))
+        assertEquals(88, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

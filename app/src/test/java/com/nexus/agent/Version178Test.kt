@@ -34,10 +34,10 @@ class Version178Test {
 
     @Test
     fun cloudTtsFirstChunkHasThreePointFiveSecondTimeoutAndFallsBackToDeviceTts() {
-        // 1.0.80 — 첫 조각 대기 3.5초 → 1.2초 (더 빨리 기기/오프라인 TTS 로 폴백) + 연속 2회 실패 시 3분 쿨다운
-        assertEquals(1_200L, VoiceTuning.FIRST_CHUNK_TIMEOUT_MS)
+        // 1.0.88 — 첫 조각 대기 1.2초 → 0.8초 (더 빨리 오프라인/기기 TTS 로 폴백) + 연속 2회 실패 시 3분 쿨다운
+        assertEquals(800L, VoiceTuning.FIRST_CHUNK_TIMEOUT_MS)
         val sp = speakerSrc()
-        assertTrue(sp.contains("const val FIRST_CHUNK_TIMEOUT_MS = 1_200L"))
+        assertTrue(sp.contains("const val FIRST_CHUNK_TIMEOUT_MS = 800L"))
 
         // speakCloudPipeline: 첫 조각(i == 0)을 3.5초만 기다리고, 늦으면 남은 합성을 취소하고 예외 → 기기 TTS 폴백
         val pipe = sp.substring(sp.indexOf("private fun <T : Any> speakCloudPipeline("), sp.indexOf("private fun speakEleven("))
@@ -332,8 +332,8 @@ class Version178Test {
     @Test
     fun versionBumpedTo178() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=87"))
-        assertTrue(props.contains("versionName=1.0.87"))
+        assertTrue(props.contains("versionCode=88"))
+        assertTrue(props.contains("versionName=1.0.88"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.78"))
         assertTrue(readme.contains("Version178Test.kt"))
