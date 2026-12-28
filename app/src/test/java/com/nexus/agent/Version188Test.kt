@@ -73,10 +73,10 @@ class Version188Test {
         val leftBottom = ac.mapToScreen(HandPoint(0.70f, 0.70f), 1000f, 2000f)
         assertEquals(0f, leftBottom.x, 0.01f); assertEquals(2000f, leftBottom.y, 0.01f)
 
-        // 제스처 상수
+        // 제스처 상수 (1.0.91 — 주먹 유지 0.35초 → 0.20초 완화)
         assertEquals(450L, HandAirMath.PINCH_COOLDOWN_MS)
         assertEquals(350L, HandAirMath.DRAG_HOLD_MS)
-        assertEquals(350L, HandAirMath.FIST_HOLD_MS)
+        assertEquals(200L, HandAirMath.FIST_HOLD_MS)
         assertEquals(21, HandAirMath.LANDMARK_COUNT)
     }
 
@@ -222,27 +222,30 @@ class Version188Test {
     // ─────────── ① 제스처 상태 머신 — 주먹 0.35초 유지 후 펴면 뒤로가기 ───────────
 
     @Test
-    fun fistHeldFor350msThenOpenedGoesBack() {
+    fun fistHeldFor200msThenOpenedGoesBack() {
+        // 1.0.91 — 주먹 유지 시간 350ms → 200ms (FIST_HOLD_MS)
+        assertEquals(200L, HandAirMath.FIST_HOLD_MS)
         val d = HandGestureDetector()
         val cursor = ScreenPoint(500f, 500f)
         val fist = hand(index = false)
         val open = hand(index = true)
         assertNull(d.update(0L, fist, cursor))
-        assertNull(d.update(200L, fist, cursor))
-        assertNull(d.update(349L, fist, cursor))
-        val back = d.update(400L, open, cursor)
-        assertTrue("주먹 350ms 유지 후 펴면 뒤로가기", back is HandAction.Back)
+        assertNull(d.update(100L, fist, cursor))
+        assertNull(d.update(199L, fist, cursor))
+        val back = d.update(200L, open, cursor)
+        assertTrue("주먹 200ms 유지 후 펴면 뒤로가기", back is HandAction.Back)
 
-        // 짧게 쥐었다 펴면 뒤로가기 아님
+        // 짧게 쥐었다 펴면(150ms < 200ms) 뒤로가기 아님
         val d2 = HandGestureDetector()
         assertNull(d2.update(0L, fist, cursor))
-        assertNull(d2.update(200L, open, cursor))
+        assertNull(d2.update(150L, open, cursor))
 
         // 뒤로가기 쿨다운(700ms) 안에는 다시 해도 발동하지 않는다
-        assertNull(d.update(500L, fist, cursor))
-        assertNull(d.update(900L, open, cursor)) // 900-400=500 < 700
-        assertNull(d.update(1000L, fist, cursor))
-        val ok = d.update(1400L, open, cursor) // 1400-400=1000 ≥ 700
+        // (200ms 뒤 바로 주먹을 쥐면 직전 포인팅(200ms)이 350ms 안이라 검지 까딱으로 오인될 수 있어 700ms 뒤로 둔다)
+        assertNull(d.update(700L, fist, cursor))
+        assertNull(d.update(899L, open, cursor)) // held 199 < 200 · 899-200=699 < 700 쿨다운
+        assertNull(d.update(900L, fist, cursor))
+        val ok = d.update(1100L, open, cursor) // held 200 ≥ 200 · 1100-200=900 ≥ 700
         assertTrue(ok is HandAction.Back)
     }
 
@@ -325,18 +328,24 @@ class Version188Test {
         assertTrue(svc.contains("const val MODEL_ASSET = \"hand_landmarker.task\""))
         assertTrue(svc.contains("HandLandmarker.createFromOptions"))
         assertTrue(svc.contains("RunningMode.LIVE_STREAM"))
-        assertTrue(svc.contains("setNumHands(1)"))
+        assertTrue("1.0.91 — 양손 추적 setNumHands(2)", svc.contains("setNumHands(2)"))
         assertTrue(svc.contains("ImageAnalysis"))
         assertFalse("미리보기(Preview 유스케이스) 없음", svc.contains("Preview("))
         assertTrue(svc.contains("CameraSelector.DEFAULT_FRONT_CAMERA"))
         assertTrue(svc.contains("FOREGROUND_SERVICE_TYPE_CAMERA"))
-        // 커서 오버레이·One Euro 필터·자석 스냅 공유
-        assertTrue(svc.contains("GazeCursorOverlay(this)"))
+        // 커서 오버레이(1.0.91 왼손 L · 오른손 R 2개)·One Euro 필터·자석 스냅 공유
+        assertTrue(svc.contains("GazeCursorOverlay(this"))
+        assertTrue(svc.contains("leftOverlay = GazeCursorOverlay("))
+        assertTrue(svc.contains("rightOverlay = GazeCursorOverlay("))
         assertTrue(mainSrc("hand/HandAirMath.kt").contains("class OneEuroFilter2D("))
         assertTrue(svc.contains("GazeSnap.snap("))
-        // 1.0.90 — 상대 이동(터치패드) 로 바뀌어 절대 좌표 매핑 대신 HandRelativeMover 를 쓴다
-        assertTrue(svc.contains("private val mover = HandRelativeMover()"))
-        assertTrue(svc.contains("mover.update(now, normX, normY, w, h, sensitivity, cur, freeze = false)"))
+        // 1.0.91 — 상대 이동(HandRelativeMover) 대신 직접 손가락 추적(HandDirectTracker) 절대 매핑 + 양손 슬롯
+        assertFalse("서비스 기본 경로에서 HandRelativeMover 를 쓰지 않는다", svc.contains("private val mover = HandRelativeMover()"))
+        assertTrue(mainSrc("hand/HandAirMath.kt").contains("class HandDirectTracker("))
+        assertTrue(mainSrc("hand/HandAirMath.kt").contains("class HandRelativeMover("))
+        assertTrue(svc.contains("private val leftSlot = HandSlot(HandSide.LEFT)"))
+        assertTrue(svc.contains("private val rightSlot = HandSlot(HandSide.RIGHT)"))
+        assertTrue(svc.contains("HandDualMath.assignSlots(detections)"))
         // 제스처 → 접근성 동작 재사용
         assertTrue(svc.contains("performGazeClick("))
         assertTrue(svc.contains("performGazeDrag("))
@@ -546,9 +555,9 @@ class Version188Test {
     @Test
     fun versionBumpedTo188() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=90"))
-        assertTrue(props.contains("versionName=1.0.90"))
-        assertEquals(90, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=91"))
+        assertTrue(props.contains("versionName=1.0.91"))
+        assertEquals(91, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

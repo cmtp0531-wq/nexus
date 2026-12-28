@@ -170,24 +170,25 @@ class Version189Test {
     // ─────────── ① 의도 판단 — 진입 안정화 250ms / 6프레임 (1.0.90) ───────────
 
     @Test
-    fun intentGuardHoldsMovementForFirst250msAndSixFrames() {
-        assertEquals(250L, HandIntentGuard.ENTRY_STABLE_MS)
-        assertEquals(6, HandIntentGuard.ENTRY_STABLE_FRAMES)
+    fun intentGuardHoldsMovementForFirst100msAndThreeFrames() {
+        // 1.0.91 — 진입 게이트 250ms/6프레임 → 100ms/3프레임 (손을 들자마자 즉시 반응)
+        assertEquals(100L, HandIntentGuard.ENTRY_STABLE_MS)
+        assertEquals(3, HandIntentGuard.ENTRY_STABLE_FRAMES)
         assertEquals(300L, HandIntentGuard.LOST_GRACE_MS)
 
         val g = HandIntentGuard()
         val cur = ScreenPoint(500f, 500f)
-        // 33ms 간격: 6프레임을 채워도 250ms 가 안 되면 아직 보류
-        listOf(0L, 33L, 66L, 100L, 133L, 166L, 200L).forEach { t ->
-            assertFalse("$t ms 에서는 아직 250ms 미만", g.onHand(t))
+        // 33ms 간격: 3프레임을 채워도 100ms 가 안 되면 아직 보류
+        listOf(0L, 33L, 66L).forEach { t ->
+            assertFalse("$t ms 에서는 아직 100ms 미만", g.onHand(t))
         }
         // 진입 보류 중엔 목표가 있어도 움직이지 않는다
-        val r = g.update(200L, 0.9f, ScreenPoint(640f, 500f), cur)
+        val r = g.update(66L, 0.9f, ScreenPoint(640f, 500f), cur)
         assertTrue(r.held)
         assertEquals(cur, r.cursor)
-        assertTrue(g.onHand(250L))
+        assertTrue(g.onHand(100L))
         assertTrue(g.entryReady)
-        assertFalse(g.onHand(283L).not())
+        assertFalse(g.onHand(133L).not())
 
         g.onHandLost()
         assertFalse(g.entryReady)
@@ -201,7 +202,8 @@ class Version189Test {
     @Test
     fun intentGuardPinchPreLockFreezesCursorThenReleases() {
         assertEquals(0.58f, HandIntentGuard.PINCH_PRE_LOCK, 0.0001f)
-        assertEquals(0.72f, HandIntentGuard.PINCH_RELEASE, 0.0001f)
+        assertEquals(0.62f, HandIntentGuard.PINCH_RELEASE, 0.0001f)
+        assertEquals(150L, HandIntentGuard.PINCH_LOCK_MAX_MS)
         assertEquals(24f, HandIntentGuard.PINCH_ANCHOR_BREAK_PX, 0.0001f)
         // 1.0.90 — 1초 응시 유지 클릭(hover)은 완전히 제거됐다
         val guardSrc = mainSrc("hand/HandAirMath.kt")
@@ -250,44 +252,41 @@ class Version189Test {
     fun briefHandLossWithin300msKeepsStateAndResumesWithoutEntryWait() {
         assertEquals(300L, HandIntentGuard.LOST_GRACE_MS)
         val g = HandIntentGuard()
+        // 1.0.91 진입 게이트 100ms/3프레임
         assertFalse(g.onHand(0L))
         assertFalse(g.onHand(33L))
         assertFalse(g.onHand(66L))
-        assertFalse(g.onHand(100L))
-        assertFalse(g.onHand(133L))
-        assertFalse(g.onHand(166L))
-        assertFalse(g.onHand(200L))
-        assertTrue(g.onHand(250L))
-        assertEquals(250L, g.lastPresentAt)
+        assertTrue(g.onHand(100L))
+        assertEquals(100L, g.lastPresentAt)
         assertTrue(g.entryReady)
 
-        // 250 → 316ms (66ms 가림: 1~2프레임 놓침) — 즉시 true 로 이어서 움직인다
-        assertTrue(g.onHand(316L))
-        assertEquals(316L, g.lastPresentAt)
+        // 100 → 166ms (66ms 가림: 1~2프레임 놓침) — 즉시 true 로 이어서 움직인다
+        assertTrue(g.onHand(166L))
+        assertEquals(166L, g.lastPresentAt)
         assertTrue(g.entryReady)
 
         // 경계: 끊김 299ms 까지는 즉시 복귀, 300ms 부터는 새 손으로 보고 진입 안정화를 다시 거친다
         val g2 = HandIntentGuard()
-        listOf(0L, 33L, 66L, 100L, 133L, 166L, 200L, 250L).forEach { g2.onHand(it) }
+        listOf(0L, 33L, 66L, 100L).forEach { g2.onHand(it) }
         assertTrue(g2.entryReady)
-        g2.onHand(300L)
-        assertTrue(g2.onHand(599L)) // 299ms 뒤 → 즉시 복귀
+        g2.onHand(150L)
+        assertTrue(g2.onHand(449L)) // 299ms 뒤 → 즉시 복귀
         assertTrue(g2.entryReady)
-        assertTrue(g2.onHand(898L)) // 또 299ms 뒤 → 즉시 복귀
+        assertTrue(g2.onHand(748L)) // 또 299ms 뒤 → 즉시 복귀
         assertTrue(g2.entryReady)
-        // 1198ms (정확히 300ms 뒤) — 새 손 → 진입 대기 (250ms/6프레임)
-        assertFalse(g2.onHand(1198L))
+        // 1048ms (정확히 300ms 뒤) — 새 손 → 진입 대기 (100ms/3프레임)
+        assertFalse(g2.onHand(1048L))
         assertFalse(g2.entryReady)
         val at = ScreenPoint(400f, 300f)
-        val hold = g2.update(1198L, 0.9f, ScreenPoint(900f, 900f), at)
+        val hold = g2.update(1048L, 0.9f, ScreenPoint(900f, 900f), at)
         assertTrue(hold.held)
         assertEquals(at, hold.cursor)
-        // 1231(1) · 1264(2) · 1298(3) · 1331(4) · 1364(5) · 1397(6, 199ms) → 아직 보류, 1448(250ms) 통과
-        listOf(1231L, 1264L, 1298L, 1331L, 1364L, 1397L).forEach { t ->
+        // 1081(2, 33ms) · 1114(3, 66ms) → 아직 보류, 1148(100ms) 통과
+        listOf(1081L, 1114L).forEach { t ->
             assertFalse("$t ms 재진입 대기", g2.onHand(t))
         }
-        assertTrue(g2.onHand(1448L))
-        assertEquals(1448L, g2.lastPresentAt)
+        assertTrue(g2.onHand(1148L))
+        assertEquals(1148L, g2.lastPresentAt)
 
         g2.onHandLost()
         assertFalse(g2.entryReady)
@@ -365,32 +364,42 @@ class Version189Test {
     // ─────────── ① 서비스 배선 (1.0.90 상대 이동 · 마디 추적 · hover 제거) ───────────
 
     @Test
-    fun handAirServiceWiresRelativeMoverTrackerAndNoHover() {
+    fun handAirServiceWiresDirectTrackerDualSlotsAndNoHover() {
         val svc = mainSrc("hand/HandAirService.kt")
-        assertTrue(svc.contains("private val mover = HandRelativeMover()"))
-        assertTrue(svc.contains("private val tracker = HandFingerTracker()"))
-        assertTrue(svc.contains("HandIntentGuard()"))
-        // 고정 기준점(검지·중지 뿌리 중점) → 상대 이동
-        assertTrue(svc.contains("val raw = HandAirMath.cursorPoint(pts)"))
-        assertTrue(svc.contains("mover.update(now, normX, normY, w, h, sensitivity, cur, freeze = false)"))
+        val dual = mainSrc("hand/HandDualTracker.kt")
+        val math = mainSrc("hand/HandAirMath.kt")
+        // 1.0.91 — 직접 손가락 추적(절대 매핑) + 양손(왼손/오른손) 독립 슬롯 · 커서 2개
+        assertTrue(svc.contains("private val leftSlot = HandSlot(HandSide.LEFT)"))
+        assertTrue(svc.contains("private val rightSlot = HandSlot(HandSide.RIGHT)"))
+        assertTrue(dual.contains("val direct = HandDirectTracker()"))
+        assertTrue(dual.contains("val tracker = HandFingerTracker()"))
+        assertTrue(dual.contains("val guard = HandIntentGuard()"))
+        assertTrue(dual.contains("val detector = HandGestureDetector()"))
+        // 검지 끝(INDEX_TIP) 직접 추적
+        assertTrue(dual.contains("val tip = pts[HandAirMath.INDEX_TIP]"))
+        assertTrue(dual.contains("direct.update(nowMs, tip.x, tip.y, screenW, screenH, sensitivity, freeze = clickFreeze)"))
         // 의도 판단 — 진입 게이트 · 핀치 사전 잠금
-        assertTrue(svc.contains("guard.onHand(now)"))
-        assertTrue(svc.contains("guard.onHandLost()"))
-        assertTrue(svc.contains("val ratio = HandAirMath.pinchRatio(pts)"))
-        assertTrue(svc.contains("guard.update(now, ratio, predicted, cur, frozen = poseFreeze)"))
-        assertTrue(svc.contains("if (intent.pinchLocked && !pinchLockedLast) mover.reset()"))
+        assertTrue(dual.contains("guard.onHand(nowMs)"))
+        assertTrue(dual.contains("guard.onHandLost()"))
+        assertTrue(dual.contains("val ratio = HandAirMath.pinchRatio(pts)"))
+        assertTrue(dual.contains("guard.update(nowMs, ratio, predicted, cursorPos, frozen = false)"))
+        // 1.0.90 — HandRelativeMover 클래스는 레거시 호환으로 남기고 서비스 기본 경로에서만 뺐다
+        assertTrue(math.contains("class HandRelativeMover("))
+        assertFalse(svc.contains("private val mover = HandRelativeMover()"))
+        assertFalse(svc.contains("mover.update("))
         // 1.0.90 — 1초 응시 유지 클릭 완전 제거
         assertFalse(svc.contains("hoverClick"))
         assertFalse(svc.contains("handHoverClickEnabled"))
         assertFalse(svc.contains("overlay?.setProgress(intent.hoverProgress)"))
-        // 손 안 보일 때 커서 숨김 · 다시 보이면 즉시 표시
-        assertTrue(svc.contains("HandAirMath.HIDE_CURSOR_AFTER_MS"))
-        assertTrue(svc.contains("hideCursor()"))
-        assertTrue(svc.contains("showCursor()"))
-        assertTrue(svc.contains("overlay?.setVisible(false)"))
-        assertTrue(svc.contains("overlay?.setVisible(true)"))
+        // 손 안 보일 때 커서 숨김 · 다시 보이면 즉시 표시 (1.0.91 HandSlot)
+        assertTrue(dual.contains("HandAirMath.HIDE_CURSOR_AFTER_MS"))
+        assertTrue(dual.contains("hidden = true"))
+        assertTrue(dual.contains("if (hidden) hidden = false"))
+        assertTrue(dual.contains("!hidden"))
+        assertTrue(svc.contains("ov.setVisible(false)"))
+        assertTrue(svc.contains("ov.setVisible(true)"))
         // 1.0.90 — 얼굴 만지기/턱 괴기 필터
-        assertTrue(svc.contains("HandAirMath.isTrackingBlocked(pts)"))
+        assertTrue(dual.contains("HandAirMath.isTrackingBlocked(pts)"))
         // 1.0.90 — 마디 스냅샷 StateFlow 발행
         assertTrue(svc.contains("val latestJoints: StateFlow<HandJointSnapshot?> = latestJointsFlow.asStateFlow()"))
         assertTrue(svc.contains("latestJointsFlow.value = snap"))
@@ -416,18 +425,18 @@ class Version189Test {
         assertTrue(svc.contains("registerReceiver(screenOnReceiver, filter)"))
         assertTrue(svc.contains("unregisterReceiver(screenOnReceiver)"))
         // 1.0.88 기능 유지
-        assertTrue(svc.contains("setNumHands(1)"))
+        assertTrue(svc.contains("setNumHands(2)"))
         assertTrue(svc.contains("performGazeClick("))
         assertTrue(svc.contains("performGazeDrag("))
         assertTrue(svc.contains("GLOBAL_ACTION_BACK"))
         // HandAirMath 에 고정 절대 박스가 남아 있지 않다
-        val math = mainSrc("hand/HandAirMath.kt")
         assertFalse(math.contains("SENSOR_MIN"))
         assertFalse(math.contains("SENSOR_MAX"))
         assertTrue(math.contains("class HandAutoCenter("))
         assertTrue(math.contains("class OneEuroFilter2D("))
         assertTrue(math.contains("class HandIntentGuard("))
         assertTrue(math.contains("class HandRelativeMover("))
+        assertTrue(math.contains("class HandDirectTracker("))
     }
 
     // ─────────── ④ 채팅 중 자동 마이크(음성인식) 차단 ───────────
@@ -552,9 +561,9 @@ class Version189Test {
     @Test
     fun versionBumpedTo189() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=90"))
-        assertTrue(props.contains("versionName=1.0.90"))
-        assertEquals(90, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=91"))
+        assertTrue(props.contains("versionName=1.0.91"))
+        assertEquals(91, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

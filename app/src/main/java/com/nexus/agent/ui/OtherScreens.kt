@@ -955,10 +955,10 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             )
         }
 
-        // 1.0.90 — 화면 제어/센서: 공중 손 제스처 (HandTouch v10 상대 이동 · 손가락 마디 추적 · 나만의 손동작)
+        // 1.0.91 — 화면 제어/센서: 공중 손 제스처 (직접 손가락 추적 · 양손 왼손/오른손 커서 · 손가락 마디 추적 · 나만의 손동작)
         SectionCard(
             "화면 제어 · 센서 — 공중 손 제스처 (에어 마우스)",
-            "HandTouch v10 방식의 터치패드 상대 이동이에요. 손을 어디에 들든 절대 좌표로 튀지 않고 직전 프레임 대비 움직인 만큼만 부드럽게 움직여요(데드존 0.0012 · 한 프레임 최대 85px). 손가락 21개 마디(MCP·PIP·DIP·TIP)를 각각 추적해 엄지·검지·중지·약지·새끼의 굽힘/펴짐을 히스테리시스로 안정적으로 읽고, 아래 6가지 손동작마다 원하는 동작을 직접 지정할 수 있어요. 1초 응시 유지 클릭은 없앴어요. 손이 0.5초 넘게 안 보이면 커서가 숨고, 다시 손이 잡히면 바로 나타나요. 얼굴 만지기·턱 괴기·코앞 손은 차단해요."
+            "검지 끝이 카메라에서 가리키는 위치 그대로 커서가 1:1로 따라가는 직접 손가락 추적이에요. 손을 크게 안 움직여도 화면 모서리까지 다 닿고 화면 밖으로는 절대 나가지 않아요. 전면 카메라로 왼손(하늘색 L)·오른손(분홍색 R) 두 손을 동시에 추적해 커서 2개가 각자 손가락을 따라가고, 각 손의 클릭·제스처도 따로 동작해요. 손가락 21개 마디(MCP·PIP·DIP·TIP)를 각각 추적해 엄지·검지·중지·약지·새끼의 굽힘/펴짐을 히스테리시스로 안정적으로 읽고, 아래 6가지 손동작마다 원하는 동작을 직접 지정할 수 있어요. 엄지+검지를 집으면 0.03초 만에 바로 클릭돼요. 1초 응시 유지 클릭은 없앴어요. 손이 0.5초 넘게 안 보이면 그 손의 커서가 숨고, 다시 손이 잡히면 바로 나타나요. 얼굴 만지기·턱 괴기·코앞 손만 차단해요."
         ) {
             ToggleRow(
                 "공중 손 제스처 (에어 마우스)",
@@ -978,6 +978,11 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 "손을 천천히 움직이면 2.5×, 빠르게 움직이면 11.5× 에 감도를 곱해 커서를 옮겨요. 너무 민감하면 낮추고, 손이 작게 움직여 닿지 않으면 올리세요.",
                 fontSize = 11.5.sp, color = NexusColors.Faint,
             )
+            // 1.0.91 — 직접 손가락 추적 안내 (감도 = 유효 박스 폭 조절)
+            Text(
+                "검지 끝이 가리키는 위치 그대로 커서가 따라가요. 감도를 올리면 카메라 유효 박스가 좁아져 손을 조금만 움직여도 화면 끝까지 닿아요(기본 1.5×).",
+                fontSize = 11.5.sp, color = NexusColors.Faint,
+            )
             // 실시간 마디 추적 미니 뷰
             Text("실시간 손가락 마디 추적", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
             Card(
@@ -987,7 +992,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 Column(Modifier.padding(10.dp)) {
                     val snap = handJoints
                     Text(
-                        if (snap != null) "인식된 손동작: ${snap.gestureLabel} · 엄지–검지 집기 비율 ${String.format(Locale.US, "%.2f", snap.pinchRatio)}"
+                        if (snap != null) "${snap.sideLabel} · 인식된 손동작: ${snap.gestureLabel} · 엄지–검지 집기 비율 ${String.format(Locale.US, "%.2f", snap.pinchRatio)}"
                         else "손이 감지되지 않아요 — 공중 손 제스처를 켜고 손을 카메라에 비춰 보세요",
                         fontSize = 12.sp, color = if (snap?.gesture != null) NexusColors.Green else NexusColors.Dim,
                     )
@@ -1094,6 +1099,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             Text(
                 "지금 설정: " + (if (s.handAirGestureEnabled) "공중 손 제스처 켜짐" else "공중 손 제스처 꺼짐") +
                     " · 감도 ${String.format(Locale.US, "%.1f", s.handSensitivity)}×" +
+                    " · 왼손 L / 오른손 R 커서" +
                     " · 1초 응시 클릭 없음" +
                     " · " + (if (s.gazeCursorEnabled) "시선 마우스 켜짐" else "시선 마우스 꺼짐"),
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),

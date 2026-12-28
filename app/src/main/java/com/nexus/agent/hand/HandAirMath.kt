@@ -9,17 +9,19 @@ import kotlin.math.sqrt
 /**
  * 1.0.88 — 공중 손 제스처(에어 마우스) 수학·제스처 인식 모듈 (순수 Kotlin · Android 의존성 없는 단위 테스트 대상).
  * 1.0.89 — 고정 기준점(검지·중지 뿌리 중점) · One Euro Filter · 의도 판단(HandIntentGuard).
- * 1.0.90 — HandTouch v10 이식: 절대 좌표 점프 없는 **터치패드 상대 이동(HandRelativeMover)** ·
- *          한 프레임 최대 이동량 제한(MAX_STEP=85px) + 데드존(0.0012) · 손가락 마디별 히스테리시스 추적 ·
- *          **1초 응시 유지 클릭(hover) 완전 제거** · 얼굴 만지기/턱 괴기 필터(HandAirMath.isTrackingBlocked) ·
- *          나만의 손동작 매핑(HandGestureDetector + HandGestureMap).
+ * 1.0.90 — HandTouch v10 이식: 터치패드 상대 이동(HandRelativeMover · 레거시) · 손가락 마디별 히스테리시스 추적 ·
+ *          1초 응시 유지 클릭(hover) 완전 제거 · 나만의 손동작 매핑(HandGestureDetector + HandGestureMap).
+ * 1.0.91 — **직접 손가락 추적(HandDirectTracker · 절대 매핑)** 으로 전환: 검지 끝(INDEX_TIP=8)이 가리키는 위치 그대로
+ *          커서가 따라가고 카메라 유효 박스를 화면 전체에 1:1 매핑 + 항상 화면 안으로 클램프(화면 밖으로 안 나감).
+ *          `OneEuroFilter2D`(minCutoff 2.4 · beta 15 · dCutoff 1.2) · 핀치 클릭 직후에만 잠깐 고정(CLICK_FREEZE_MS 100ms) ·
+ *          `isTrackingBlocked` 완화(가장자리 0.01..0.99 · 아래 0.98 · 옆 손바닥 0.15 · 코앞 >0.45 · 너무 멂 <0.035) ·
+ *          제스처 기준 완화(PINCH_RATIO 0.50/해제 0.62 · EXT_ON 0.48/EXT_OFF 0.28 · CURL_BENT 0.28/CURL_OPEN 0.48 ·
+ *          주먹 0.20초 · 손바닥 0.25초 · 세 손가락 0.22초) · 진입 게이트 100ms/3프레임 · 핀치 즉시 클릭(PINCH_MIN_MS 30ms ·
+ *          PINCH_MAX_CLICK_MS 1200ms · pinchStartCursor 에서 1회 발사) · `HandIntentGuard` 핀치 잠금 최대 150ms.
  *
  *  - MediaPipe HandLandmarker 의 21개 손 랜드마크(0=손목, 4=엄지 끝, 5=검지 뿌리, 8=검지 끝, 9=중지 뿌리, 12=중지 끝, ...).
- *  - 커서 기준점은 항상 고정된 **검지 뿌리(INDEX_MCP=5)와 중지 뿌리(MIDDLE_MCP=9)의 중점**(`cursorPoint`).
- *  - 절대 위치가 아니라 **직전 프레임 대비 이동량(dx, dy) × 감도**로 커서를 옮기므로(터치패드 방식) 손을 뗐다 다시 넣어도
- *    커서가 그 자리에 그대로 있고, 어디에 손을 들든 커서가 화면을 가로질러 튀지 않는다.
- *  - 이상치 랜드마크가 들어와도 커서가 화면 밖으로 튀지 않게 한 프레임 이동량을 ±MAX_STEP(85px)로 제한하고,
- *    0.0012 미만의 미세 떨림은 데드존으로 버린다 (HandTouch v10 `CamService.kt` 이식).
+ *  - 1.0.91 부터 커서 추적점은 **검지 끝(INDEX_TIP=8)** 이며, 카메라에서 손가락이 가리키는 위치를 화면에 1:1 절대 매핑한다.
+ *  - 1.0.90 의 상대 이동(터치패드) [HandRelativeMover] 와 고정 기준점 `cursorPoint`(MCP 중점)는 레거시·단위 테스트 호환용으로 남겨 둔다.
  */
 data class HandPoint(val x: Float, val y: Float, val z: Float = 0f)
 
@@ -71,7 +73,23 @@ object HandAirMath {
     const val LANDMARK_COUNT = 21
 
     // ── 1.0.90 — HandTouch v10 상대 이동(터치패드) 상수 ──
-    /** 한 프레임 최대 이동량 (px) — 이상치 랜드마크가 들어와도 커서가 화면 밖으로 튀지 않는다 */
+    // ── 1.0.91 — 직접 손가락 추적(절대 매핑) 상수 ──
+    /** 직접 추적 기준 박스 — 감도 1.0 일 때 카메라 [0.15..0.85] 가 화면 전체에 1:1 대응 */
+    const val DIRECT_BOX_MIN = 0.15f
+    const val DIRECT_BOX_MAX = 0.85f
+    /** 감도 1.0 기준 유효 박스 반폭 — 감도가 올라가면 박스가 좁아져 손을 조금만 움직여도 화면 끝까지 닿는다 */
+    const val DIRECT_REF_HALF = 0.35f
+    /** 유효 박스 반폭 범위 — 감도 3.0 → 0.15, 감도 0.5 → 0.70 */
+    const val DIRECT_MIN_HALF = 0.15f
+    const val DIRECT_MAX_HALF = 0.70f
+    /** 화면 가장자리 여백(px) — 커서는 항상 [24..w-24] × [24..h-24] 안에 머문다 */
+    const val DIRECT_EDGE_MARGIN_PX = 24f
+    /** 직접 손가락 추적용 One Euro Filter (정규화 0..1 좌표) — 지터는 잡고 지연 없이 손가락을 바로 따라온다 */
+    const val DIRECT_MIN_CUTOFF = 2.4f
+    const val DIRECT_BETA = 15f
+    const val DIRECT_D_CUTOFF = 1.2f
+
+    /** 한 프레임 최대 이동량 (px) — 1.0.90 상대 이동(터치패드) 레거시 상수 */
     const val MAX_STEP = 85f
     /** 미세 떨림 데드존 (정규화 좌표 0.0012) */
     const val DEADZONE = 0.0012f
@@ -85,23 +103,23 @@ object HandAirMath {
     const val NORM_MIN_CUTOFF = 1.8f
     const val NORM_BETA = 12f
     const val NORM_D_CUTOFF = 1.2f
-    /** 커서 이동을 잠그는 클릭 직후 시간 */
-    const val CLICK_FREEZE_MS = 200L
+    /** 1.0.91 — 클릭(핀치 즉시 발사) 직후 커서를 잠깐 고정하는 시간 (200ms → 100ms: 클릭 직후에만 짧게) */
+    const val CLICK_FREEZE_MS = 100L
 
     // ── 1.0.90 — 커서 숨김 · 얼굴 만지기/턱 괴기 필터 ──
     /** 손이 이 시간(0.5초) 넘게 안 보이면 커서를 화면에서 숨긴다 (300ms 끊김 유예와 별개) */
     const val HIDE_CURSOR_AFTER_MS = 500L
-    /** 손이 카메라 코앞(얼굴 만지기) — 손바닥 크기가 이보다 크면 보류 */
-    const val HAND_NEAR_PALM_MAX = 0.42f
-    /** 손이 너무 멀리 — 손바닥 크기가 이보다 작으면 보류 */
-    const val HAND_FAR_PALM_MIN = 0.045f
-    /** 카메라 맨 아래(턱 괴기) — 손목/손바닥 중심 y 가 이보다 아래면 보류 */
-    const val EDGE_BOTTOM_Y = 0.90f
-    /** 카메라 좌우 가장자리 */
-    const val EDGE_X_MIN = 0.06f
-    const val EDGE_X_MAX = 0.94f
-    /** 손바닥이 완전히 옆으로 돌아갔을 때(중지 뿌리–손목 투영 거리가 찌그러짐) 최소 비율 */
-    const val PALM_PROJECTION_MIN = 0.35f
+    /** 손이 카메라 코앞(얼굴 만지기) — 손바닥 크기가 이보다 크면 보류 (1.0.91: 0.42 → 0.45, 진짜 코앞만) */
+    const val HAND_NEAR_PALM_MAX = 0.45f
+    /** 손이 너무 멀리 — 손바닥 크기가 이보다 작으면 보류 (1.0.91: 0.045 → 0.035, 먼 노이즈만) */
+    const val HAND_FAR_PALM_MIN = 0.035f
+    /** 카메라 맨 아래(턱 괴기) — 손목/손바닥 중심 y 가 이보다 아래면 보류 (1.0.91: 0.90 → 0.98) */
+    const val EDGE_BOTTOM_Y = 0.98f
+    /** 카메라 좌우 가장자리 (1.0.91: 0.06/0.94 → 0.01/0.99 — 화면 끝 버튼을 누를 때 차단되지 않는다) */
+    const val EDGE_X_MIN = 0.01f
+    const val EDGE_X_MAX = 0.99f
+    /** 손바닥이 완전히 옆으로 돌아갔을 때(중지 뿌리–손목 투영 거리가 찌그러짐) 최소 비율 (1.0.91: 0.35 → 0.15) */
+    const val PALM_PROJECTION_MIN = 0.15f
     /** 2D 합성 손일 때 손가락 뿌리 가로 폭 / 손바닥 세로 길이 최소 비율 */
     const val SIDE_PALM_MIN_RATIO = 0.12f
     /** 주먹 판정 접힘 비율 상한 (HandTouch v10 fold < 1.05) */
@@ -111,22 +129,26 @@ object HandAirMath {
     const val AUTO_CENTER_FRAMES = 10
     const val AUTO_CENTER_RANGE = 0.20f
 
-    /** 엄지 끝–검지 끝 거리가 손바닥 크기(손목→중지 뿌리)의 이 비율 이하면 집기 */
-    const val PINCH_RATIO = 0.42f
-    /** 핀치 클릭 최소 유지 시간 */
-    const val PINCH_MIN_MS = 60L
-    /** 핀치 클릭 최대 유지 시간 (이보다 길면 드래그/오발로 본다) */
-    const val PINCH_MAX_CLICK_MS = 600L
+    /** 엄지 끝–검지 끝 거리가 손바닥 크기(손목→중지 뿌리)의 이 비율 이하면 집기 (1.0.91: 0.42 → 0.50) */
+    const val PINCH_RATIO = 0.50f
+    /** 집기 해제 히스테리시스 — 이 비율을 넘어서야 집기를 푼다 (1.0.91: 0.62) */
+    const val PINCH_RELEASE_RATIO = 0.62f
+    /** 1.0.91 — 주먹과 집기 구분: 집기는 검지 끝이 손바닥 안에 감추이지 않고 밖으로 나와 있어야 한다 (손목→검지끝 / 손바닥 크기 ≥ 이 값) */
+    const val PINCH_INDEX_OUT_MIN = 1.0f
+    /** 핀치 클릭 최소 유지 시간 (1.0.91: 60ms → 30ms — 집은 채 유지하면 즉시 발사) */
+    const val PINCH_MIN_MS = 30L
+    /** 핀치 클릭 최대 유지 시간 (1.0.91: 600ms → 1,200ms — 천천히 집었다 떼도 클릭이 씹히지 않는다) */
+    const val PINCH_MAX_CLICK_MS = 1200L
     /** 클릭 쿨다운 (0.45초) */
     const val PINCH_COOLDOWN_MS = 450L
     /** 집고 이 시간 넘게 유지 + [DRAG_MOVE_PX] 이상 이동하면 드래그 */
     const val DRAG_HOLD_MS = 350L
     const val DRAG_MOVE_PX = 24f
-    /** 주먹을 이만큼 유지했다가 펴면 뒤로가기 */
-    const val FIST_HOLD_MS = 350L
+    /** 주먹을 이만큼 유지했다가 펴면 뒤로가기 (1.0.91: 350ms → 200ms) */
+    const val FIST_HOLD_MS = 200L
     const val BACK_COOLDOWN_MS = 700L
-    /** 두 손가락 스크롤이 한 번 발생하는 세로 이동량 (카메라 정규화 좌표) */
-    const val SCROLL_STEP = 0.06f
+    /** 두 손가락 스크롤이 한 번 발생하는 세로 이동량 (카메라 정규화 좌표 · 1.0.91: 0.06 → 0.045 — 더 매끄럽게) */
+    const val SCROLL_STEP = 0.045f
     /** 손가락이 펴졌는지 판정: 끝이 손목에서 PIP 관절보다 이 배수 이상 멀면 편 것 */
     const val EXTEND_RATIO = 1.08f
 
@@ -220,12 +242,14 @@ object HandAirMath {
     }
 
     /**
-     * 1.0.90 — 얼굴 만지기 · 턱 괴기 · 스치는 손 차단 필터 (HandTouch v10 + 사용자 제보 반영).
-     *  - `palmSize` 가 코앞(> 0.42) 이거나 너무 멀고(< 0.045)
-     *  - 손목/손바닥 중심이 카메라 맨 아래(y > 0.90 — 턱 괴기) 또는 좌우 가장자리(x < 0.06 · x > 0.94)
-     *  - 손바닥이 완전히 옆으로 돌아갔거나(중지 뿌리–손목 투영 거리가 극단적으로 찌그러짐)
+     * 1.0.91 — 얼굴 만지기 · 턱 괴기 · 스치는 손 차단 필터 (과도한 차단 완화판).
+     *  - `palmSize` 가 진짜 코앞(> 0.45) 이거나 너무 먼 노이즈(< 0.035)
+     *  - 손목/손바닥 중심이 카메라 맨 아래(y > 0.98 — 턱 괴기) 또는 극단적인 가장자리(x < 0.01 · x > 0.99)
+     *  - 손바닥이 완전히 옆으로 돌아갔거나(2D/3D 투영 비율 < 0.15 — 살짝 기울인 손은 통과)
      *  - 주먹과 핀치가 비정상적으로 겹칠 때(접힘 비율은 주먹인데 검지가 중간 각도인데도 핀치)
      * 이면 true — 서비스는 이 프레임의 커서 이동·제스처 발동을 모두 보류한다.
+     * 1.0.90 에서는 가장자리 x 0.06/0.94 · 아래 0.90 · 옆 손바닥 0.35 · 코앞 0.42 때문에 화면 끝 버튼을 누르거나
+     * 손을 살짝 기울여도 차단되어 모션이 전부 끊겼다 → 1.0.91 에서 진짜 얼굴 만지기/먼 노이즈만 남기고 대폭 완화했다.
      */
     fun isPalmTooNearOrFar(points: List<HandPoint>): Boolean {
         val s = palmSize(points)
@@ -476,6 +500,129 @@ class HandRelativeMover(
     }
 }
 
+/**
+ * 1.0.91 — 직접 손가락 추적(절대 매핑) 커서 이동기 (순수 Kotlin · 단위 테스트 대상).
+ *
+ *  - 1.0.90 의 상대 이동(터치패드 [HandRelativeMover])을 대신해 [HandAirService] 기본 경로가 쓰는 추적기다.
+ *    (HandRelativeMover 클래스는 레거시·단위 테스트 호환용으로 그대로 남긴다.)
+ *  - 검지 끝([HandAirMath.INDEX_TIP] = 8)이 카메라에서 가리키는 위치 그대로 커서가 1:1 로 따라간다(절대 매핑 · 좌우 미러).
+ *  - 유효 박스: 감도 1.0 이면 중앙 [DIRECT_BOX_MIN..DIRECT_BOX_MAX] ([0.15..0.85]) 가 화면 전체에 대응하고, 감도 [sensitivity] 가
+ *    올라가면 박스 반폭이 [HandAirMath.DIRECT_REF_HALF] / sensitivity 로 좁아져 손을 조금만 움직여도 화면 끝까지 닿는다
+ *    (반폭 0.15~0.70 으로 클램프).
+ *  - 화면 매핑은 가장자리 여백 24px 을 뺀 [24..w-24] × [24..h-24] 에 1:1 로 맞추고 항상 coerceIn 으로 화면 안에 가둔다.
+ *  - 정규화 좌표(0..1)에 [OneEuroFilter2D](minCutoff 2.4 · beta 15 · dCutoff 1.2) 를 걸어 손떨림만 잡고 지연 없이 따라온다.
+ *  - freeze=true(핀치 클릭 직후 잠깐)면 직전 출력 좌표를 그대로 돌려주고 필터를 멈춘다. 고정이 풀리면 손가락의 현재 위치로
+ *    필터를 다시 심어(절대 매핑이라 어긋남 없음) 곧바로 따라붙는다.
+ */
+class HandDirectTracker(
+    private val edgeMarginPx: Float = HandAirMath.DIRECT_EDGE_MARGIN_PX,
+) {
+    companion object {
+        const val SENSITIVITY_MIN = 0.5f
+        const val SENSITIVITY_MAX = 3.0f
+    }
+
+    private val filter = OneEuroFilter2D(
+        HandAirMath.DIRECT_MIN_CUTOFF,
+        HandAirMath.DIRECT_BETA,
+        HandAirMath.DIRECT_D_CUTOFF,
+    )
+    private var initialized = false
+    private var wasFrozen = false
+    private var lastAt = 0L
+    private var lastOutput: ScreenPoint? = null
+
+    val current: ScreenPoint? get() = lastOutput
+    val isInitialized: Boolean get() = initialized
+
+    /** 감도에 따른 유효 박스 반폭 — 감도 1.0 이면 0.35([0.15..0.85]), 감도 ↑ → 박스 ↓ (조금만 움직여도 화면 끝까지) */
+    fun effectiveHalf(sensitivity: Float): Float {
+        val s = sensitivity.coerceIn(SENSITIVITY_MIN, SENSITIVITY_MAX)
+        return (HandAirMath.DIRECT_REF_HALF / s).coerceIn(HandAirMath.DIRECT_MIN_HALF, HandAirMath.DIRECT_MAX_HALF)
+    }
+
+    /** 검지 끝의 카메라 정규화 좌표(x,y) → 화면 0..1 절대 매핑 (전면 카메라 좌우 미러 · 박스 밖은 0/1 로 클램프) */
+    fun mapNormalized(x: Float, y: Float, sensitivity: Float, mirror: Boolean = true): Pair<Float, Float> {
+        val half = effectiveHalf(sensitivity)
+        val mx = if (mirror) 1f - x else x
+        val nx = ((mx - (0.5f - half)) / (2f * half)).coerceIn(0f, 1f)
+        val ny = ((y - (0.5f - half)) / (2f * half)).coerceIn(0f, 1f)
+        return nx to ny
+    }
+
+    /** 손가락 위치를 화면 픽셀에 1:1 매핑 — 항상 [margin .. w-margin] × [margin .. h-margin] 안으로 클램프 */
+    fun mapToScreen(x: Float, y: Float, screenW: Float, screenH: Float, sensitivity: Float, mirror: Boolean = true): ScreenPoint {
+        val (nx, ny) = mapNormalized(x, y, sensitivity, mirror)
+        val w = screenW.coerceAtLeast(edgeMarginPx * 2f + 1f)
+        val h = screenH.coerceAtLeast(edgeMarginPx * 2f + 1f)
+        val px = edgeMarginPx + nx * (w - edgeMarginPx * 2f)
+        val py = edgeMarginPx + ny * (h - edgeMarginPx * 2f)
+        return ScreenPoint(px.coerceIn(edgeMarginPx, w - edgeMarginPx), py.coerceIn(edgeMarginPx, h - edgeMarginPx))
+    }
+
+    fun reset() {
+        initialized = false
+        wasFrozen = false
+        lastAt = 0L
+        lastOutput = null
+        filter.reset()
+    }
+
+    /**
+     * 한 프레임 직접 추적.
+     * @param tipX,tipY 검지 끝([HandAirMath.INDEX_TIP])의 카메라 정규화 좌표 (미러 전 원본)
+     * @param freeze true 면 이번 프레임 커서를 직전 좌표에 고정한다 (핀치 클릭 직후 잠깐 · CLICK_FREEZE_MS)
+     */
+    fun update(
+        nowMs: Long,
+        tipX: Float,
+        tipY: Float,
+        screenW: Float,
+        screenH: Float,
+        sensitivity: Float,
+        freeze: Boolean = false,
+        mirror: Boolean = true,
+    ): ScreenPoint {
+        val (nx, ny) = mapNormalized(tipX, tipY, sensitivity, mirror)
+        val target = toScreen(nx, ny, screenW, screenH)
+        if (freeze) {
+            if (initialized) {
+                wasFrozen = true
+                return lastOutput ?: target
+            }
+            filter.reset(nx, ny)
+            initialized = true
+            wasFrozen = true
+            lastAt = nowMs
+            lastOutput = target
+            return target
+        }
+        if (!initialized || wasFrozen) {
+            // 첫 프레임 · 고정 해제 직후: 손가락의 현재 절대 위치로 필터를 다시 심는다 (이전 좌표에서 끌려오지 않음)
+            wasFrozen = false
+            filter.reset(nx, ny)
+            initialized = true
+            lastAt = nowMs
+            lastOutput = target
+            return target
+        }
+        val dt = ((nowMs - lastAt).coerceIn(8L, 120L)) / 1000f
+        val f = filter.filter(nx, ny, dt)
+        lastAt = nowMs
+        val out = toScreen(f.x.coerceIn(0f, 1f), f.y.coerceIn(0f, 1f), screenW, screenH)
+        lastOutput = out
+        return out
+    }
+
+    private fun toScreen(nx: Float, ny: Float, screenW: Float, screenH: Float): ScreenPoint {
+        val w = screenW.coerceAtLeast(edgeMarginPx * 2f + 1f)
+        val h = screenH.coerceAtLeast(edgeMarginPx * 2f + 1f)
+        val px = edgeMarginPx + nx.coerceIn(0f, 1f) * (w - edgeMarginPx * 2f)
+        val py = edgeMarginPx + ny.coerceIn(0f, 1f) * (h - edgeMarginPx * 2f)
+        return ScreenPoint(px.coerceIn(edgeMarginPx, w - edgeMarginPx), py.coerceIn(edgeMarginPx, h - edgeMarginPx))
+    }
+}
+
 /** 의도 판단 결과 한 프레임 */
 data class HandIntentResult(
     /** 이번 프레임에 커서가 겨눌 좌표 (핀치 잠금 중에는 고정 앵커 · 진입 보류 중에는 직전 좌표) */
@@ -490,11 +637,12 @@ data class HandIntentResult(
  * 1.0.90 — 공중 손 제스처 의도 판단 (HandIntentGuard · 순수 Kotlin).
  *
  * 1.0.89 의 1초 응시 유지 클릭(hover)은 **완전히 제거**했다.
- *  - ① **진입 활성화 게이트**: 손이 새로 들어온 뒤 최소 [ENTRY_STABLE_MS](250ms) · [ENTRY_STABLE_FRAMES](6프레임) 이상
- *    안정적으로 잡혀야 커서 이동·제스처를 허용한다 (얼굴을 스쳐 지나가는 손 무시).
+ *  - ① **진입 활성화 게이트**: 손이 새로 들어온 뒤 최소 [ENTRY_STABLE_MS](100ms) · [ENTRY_STABLE_FRAMES](3프레임) 이상
+ *    안정적으로 잡혀야 커서 이동·제스처를 허용한다 (1.0.91: 250ms/6프레임 → 100ms/3프레임 — 손을 들자마자 즉시 반응).
  *  - ② **집기 사전 잠금**: 엄지–검지 거리 비율이 [PINCH_PRE_LOCK](0.58) 이하로 들어오는 순간의 커서를 앵커로 고정해
- *    집는 동안 손이 미세하게 흔들려도 처음 겨눈 버튼이 클릭된다. 손을 펴면(비율 ≥ [PINCH_RELEASE] 0.72) 또는
+ *    집는 동안 손이 미세하게 흔들려도 처음 겨눈 버튼이 클릭된다. 손을 펴면(비율 ≥ [PINCH_RELEASE] 0.62) 또는
  *    앵커에서 [PINCH_ANCHOR_BREAK_PX](24px) 넘게 움직이면(드래그 의도) 잠금을 푼다.
+ *    1.0.91 — 잠금은 [PINCH_LOCK_MAX_MS](150ms) 동안만 유지해 집은 채 손을 움직이면 곧바로 다시 손가락을 따라간다.
  *  - ③ **손 끊김 유예**: [LOST_GRACE_MS](300ms) 미만으로 손이 잠깐 안 잡혔을 때는 서비스가 리셋하지 않고
  *    직전 상태를 유지하며, 이 시간 안에 다시 잡히면 [onHand] 가 곧바로 true 로 이어서 움직인다.
  */
@@ -502,15 +650,17 @@ class HandIntentGuard(
     private val pinchAnchorBreakPx: Float = PINCH_ANCHOR_BREAK_PX,
 ) {
     companion object {
-        /** 손이 막 들어온 뒤 이 시간 동안은 움직임/제스처 실행을 보류 (1.0.90: 120→250ms — 얼굴 스치는 손 무시) */
-        const val ENTRY_STABLE_MS = 250L
-        const val ENTRY_STABLE_FRAMES = 6
+        /** 손이 막 들어온 뒤 이 시간 동안은 움직임/제스처 실행을 보류 (1.0.91: 250ms/6프레임 → 100ms/3프레임) */
+        const val ENTRY_STABLE_MS = 100L
+        const val ENTRY_STABLE_FRAMES = 3
         /** 집기 시작 직전(엄지–검지 거리 / 손 크기) — 이 순간 좌표를 고정한다 */
         const val PINCH_PRE_LOCK = 0.58f
-        /** 손가락을 다시 벌리면(비율 ≥ 이 값) 잠금 해제 — 히스테리시스 */
-        const val PINCH_RELEASE = 0.72f
+        /** 손가락을 다시 벌리면(비율 ≥ 이 값) 잠금 해제 — 히스테리시스 (1.0.91: 0.72 → 0.62) */
+        const val PINCH_RELEASE = 0.62f
         /** 앵커에서 이만큼 넘게 움직이면 드래그 의도로 보고 잠금 해제 */
         const val PINCH_ANCHOR_BREAK_PX = 24f
+        /** 1.0.91 — 집기 사전 잠금은 이 시간(150ms) 까지만 유지한다 — 집은 채 움직여도 커서가 계속 멈춰 있지 않게 */
+        const val PINCH_LOCK_MAX_MS = 150L
         /** 1.0.89/1.0.90 — 손 끊김 유예 300ms */
         const val LOST_GRACE_MS = 300L
     }
@@ -526,6 +676,7 @@ class HandIntentGuard(
         private set
 
     private var pinchAnchorPoint: ScreenPoint? = null
+    private var pinchAnchorAt = 0L
 
     val pinchLocked: Boolean get() = pinchAnchorPoint != null
 
@@ -535,6 +686,7 @@ class HandIntentGuard(
         entryReady = false
         lastPresentAt = -1L
         pinchAnchorPoint = null
+        pinchAnchorAt = 0L
     }
 
     /** 300ms 넘게 손이 화면 밖으로 사라짐 — 진입 안정화·핀치 잠금을 초기화한다 */
@@ -544,6 +696,7 @@ class HandIntentGuard(
         entryReady = false
         lastPresentAt = -1L
         pinchAnchorPoint = null
+        pinchAnchorAt = 0L
     }
 
     /**
@@ -586,6 +739,7 @@ class HandIntentGuard(
 
         if (frozen) {
             pinchAnchorPoint = null
+            pinchAnchorAt = 0L
             return HandIntentResult(current, held = true)
         }
 
@@ -593,17 +747,26 @@ class HandIntentGuard(
         if (anchor != null) {
             if (pinchRatio >= PINCH_RELEASE) {
                 pinchAnchorPoint = null
+                pinchAnchorAt = 0L
                 return HandIntentResult(current)
+            }
+            // 1.0.91 — 잠금은 PINCH_LOCK_MAX_MS(150ms) 까지만: 집은 채 손을 움직여도 곧바로 다시 따라간다
+            if (nowMs - pinchAnchorAt > PINCH_LOCK_MAX_MS) {
+                pinchAnchorPoint = null
+                pinchAnchorAt = 0L
+                return HandIntentResult(target)
             }
             val drift = hypot(target.x - anchor.x, target.y - anchor.y)
             if (drift <= pinchAnchorBreakPx) {
                 return HandIntentResult(anchor, held = true, pinchLocked = true)
             }
             pinchAnchorPoint = null
+            pinchAnchorAt = 0L
             return HandIntentResult(target)
         }
         if (pinchRatio <= PINCH_PRE_LOCK) {
             pinchAnchorPoint = current
+            pinchAnchorAt = nowMs
             return HandIntentResult(current, held = true, pinchLocked = true)
         }
         return HandIntentResult(target)
@@ -617,12 +780,16 @@ class HandIntentGuard(
  * THREE_FINGERS · FIST · OPEN_PALM)를 감지하고 [map] 으로 사용자가 정한 액션(CLICK · DOUBLE_CLICK · DRAG ·
  * SCROLL · BACK · HOME · WAKE_NOX · NONE)으로 바꿔 [HandAction] 을 돌려준다.
  *
- *  - PINCH: 짧게 집았다 펴면(60~600ms) 트리거. DRAG 로 매핑돼 있으면 0.35초 이상 집고 24px 이상 이동할 때 드래그 시작.
- *  - INDEX_TAP: HandTouch v10 방식 — 검지 하나 편 자세에서 굽혔다가 60~600ms 안에 펴면 트리거.
- *  - TWO_FINGER_SCROLL: SCROLL 로 매핑되면 밀 때마다 스크롤, 다른 액션으로 매핑되면 250ms 유지 후 한 번 발동.
- *  - THREE_FINGERS: 250ms 유지 후 한 번 발동 (900ms 쿨다운).
- *  - FIST: 주먹 350ms 이상 유지했다가 펴면 발동 (700ms 쿨다운).
- *  - OPEN_PALM: 다섯 손가락 모두 펴고 400ms 유지하면 한 번 발동 (1.2초 쿨다운).
+ *
+ * 1.0.91 — 제스처 기준 완화 + 집기 즉시 클릭:
+ *  - PINCH: CLICK/DOUBLE_CLICK 매핑이면 집은 채 [HandAirMath.PINCH_MIN_MS](30ms) 만 유지해도 pinchStartCursor 로 즉시 1회 발사
+ *    (pinchFired 로 손을 뗄 때 중복 클릭 방지 · [HandAirMath.PINCH_COOLDOWN_MS] 450ms 쿨다운). 600ms 넘게 집어도(최대 1,200ms) 씹히지 않는다.
+ *    DRAG 매핑일 때만 기존처럼 0.35초 이상 집고 24px 이상 이동하면 드래그 시작.
+ *  - INDEX_TAP: 검지 하나 편 자세에서 굽혔다가 60~600ms 안에 펴면 트리거 — 집기(PINCH) 자세에서는 검지 굽힘을 까딱으로 보지 않는다.
+ *  - TWO_FINGER_SCROLL: SCROLL 로 매핑되면 밀 때마다 스크롤(이동량 0.045 — 더 매끄럽게), 다른 액션이면 220ms 유지 후 한 번 발동.
+ *  - THREE_FINGERS: 220ms 유지 후 한 번 발동 (900ms 쿨다운).
+ *  - FIST: 주먹 200ms 이상 유지했다가 펴면 발동 (700ms 쿨다운).
+ *  - OPEN_PALM: 다섯 손가락 모두 펴고 250ms 유지하면 한 번 발동 (1.2초 쿨다운).
  */
 class HandGestureDetector(
     var map: HandGestureMap = HandGestureMap.default(),
@@ -630,11 +797,13 @@ class HandGestureDetector(
     private val scrollStep: Float = HandAirMath.SCROLL_STEP,
 ) {
     companion object {
-        /** 세 손가락처럼 "유지 후 발동" 자세가 안정돼야 하는 시간 */
-        const val POSE_STABLE_MS = 250L
+        /** 세 손가락처럼 "유지 후 발동" 자세가 안정돼야 하는 시간 (1.0.91: 250ms → 220ms) */
+        const val POSE_STABLE_MS = 220L
+        /** 세 손가락 펴기 유지 시간 (1.0.91: 0.22초) */
+        const val THREE_FINGERS_HOLD_MS = 220L
         const val POSE_COOLDOWN_MS = 900L
-        /** 손바닥 펴기 유지 시간 · 쿨다운 */
-        const val OPEN_PALM_HOLD_MS = 400L
+        /** 손바닥 펴기 유지 시간 · 쿨다운 (1.0.91: 400ms → 250ms) */
+        const val OPEN_PALM_HOLD_MS = 250L
         const val OPEN_PALM_COOLDOWN_MS = 1200L
         /** 검지 까딱 쿨다운 */
         const val TAP_COOLDOWN_MS = 250L
@@ -648,6 +817,7 @@ class HandGestureDetector(
         private set
 
     private var pinchActive = false
+    private var pinchFired = false
     private var pinchStartedAt = 0L
     private var pinchStartCursor: ScreenPoint? = null
     private var lastPinchAt = Long.MIN_VALUE / 4
@@ -668,6 +838,7 @@ class HandGestureDetector(
         tracker.reset()
         dragging = false
         pinchActive = false
+        pinchFired = false
         pinchStartedAt = 0L
         pinchStartCursor = null
         lastPinchAt = Long.MIN_VALUE / 4
@@ -720,11 +891,69 @@ class HandGestureDetector(
                 val start = pinchStartCursor
                 val wasDrag = dragging
                 pinchActive = false
+                pinchFired = false
                 pinchStartCursor = null
                 dragging = false
                 if (wasDrag) return HandAction.DragEnd(start?.x ?: cursor.x, start?.y ?: cursor.y, cursor.x, cursor.y)
             }
             return null
+        }
+
+        // ⓪ 1.0.91 — 엄지+검지 집기(PINCH)를 가장 먼저 처리한다.
+        //   - CLICK/DOUBLE_CLICK 매핑: PINCH_MIN_MS(30ms) 만 집은 채 유지해도 pinchStartCursor 로 즉시 1회 발사(pinchFired).
+        //     손을 떼는 순간 좌표가 흔들리거나 600ms 넘게 집었다는 이유로 클릭이 씹히지 않는다.
+        //   - DRAG 매핑: 기존처럼 DRAG_HOLD_MS 이상 집고 dragMovePx 이상 이동하면 DragStart → 놓으면 DragEnd.
+        val pinchNow = snap.pinch || (pinchActive && snap.pinchRatio <= HandAirMath.PINCH_RELEASE_RATIO)
+        val mappedPinch = map.actionFor(HandTrigger.PINCH)
+        if (pinchNow) {
+            if (!pinchActive) {
+                pinchActive = true
+                pinchStartedAt = nowMs
+                pinchStartCursor = cursor
+                pinchFired = false
+                dragging = false
+            }
+            val start = pinchStartCursor ?: cursor
+            if (mappedPinch == HandActionType.DRAG) {
+                val moved = hypot(cursor.x - start.x, cursor.y - start.y)
+                if (!dragging && nowMs - pinchStartedAt >= HandAirMath.DRAG_HOLD_MS && moved >= dragMovePx) {
+                    dragging = true
+                    return HandAction.DragStart(start.x, start.y)
+                }
+                return null
+            }
+            // 집은 상태가 PINCH_MIN_MS 이상 유지되는 즉시 — 집은 순간 겨눴던 pinchStartCursor 자리로 1회 발사
+            if (!pinchFired && mappedPinch != HandActionType.NONE &&
+                nowMs - pinchStartedAt >= HandAirMath.PINCH_MIN_MS &&
+                nowMs - lastPinchAt >= HandAirMath.PINCH_COOLDOWN_MS
+            ) {
+                pinchFired = true
+                lastPinchAt = nowMs
+                return mapped(HandTrigger.PINCH, start.x, start.y)
+            }
+            return null
+        }
+        if (pinchActive) {
+            pinchActive = false
+            val start = pinchStartCursor
+            pinchStartCursor = null
+            if (dragging) {
+                dragging = false
+                pinchFired = false
+                return HandAction.DragEnd(start?.x ?: cursor.x, start?.y ?: cursor.y, cursor.x, cursor.y)
+            }
+            val wasFired = pinchFired
+            pinchFired = false
+            // 떼기 방식 폴백 — 즉시 발사 경로에서 아직 안 나갔고(쿨다운 등) 유지 시간이 범위 안이면 여기서 1회
+            if (!wasFired) {
+                val held = nowMs - pinchStartedAt
+                if (held in HandAirMath.PINCH_MIN_MS..HandAirMath.PINCH_MAX_CLICK_MS &&
+                    nowMs - lastPinchAt >= HandAirMath.PINCH_COOLDOWN_MS
+                ) {
+                    lastPinchAt = nowMs
+                    return mapped(HandTrigger.PINCH, start?.x ?: cursor.x, start?.y ?: cursor.y)
+                }
+            }
         }
 
         // ① 검지 까딱 — 굽혔다가 60~600ms 안에 펴면 INDEX_TAP 완성
@@ -748,7 +977,7 @@ class HandGestureDetector(
 
         val gesture = snap.gesture
 
-        // ② 주먹 — 350ms 유지했다가 펴면 발동 (700ms 쿨다운)
+        // ② 주먹 — 200ms 유지했다가 펴면 발동 (700ms 쿨다운)
         if (gesture == HandTrigger.FIST) {
             if (fistSince < 0L) fistSince = nowMs
             cancelPinch()
@@ -805,7 +1034,7 @@ class HandGestureDetector(
             scrollFired = false
         }
 
-        // ④ 세 손가락 — 250ms 유지 후 한 번 발동
+        // ④ 세 손가락 — 220ms 유지 후 한 번 발동
         if (gesture == HandTrigger.THREE_FINGERS) {
             cancelPinch()
             openSince = -1L
@@ -814,7 +1043,7 @@ class HandGestureDetector(
                 threeSince = nowMs
                 threeFired = false
             }
-            if (!threeFired && nowMs - threeSince >= POSE_STABLE_MS && nowMs - lastThreeAt >= POSE_COOLDOWN_MS) {
+            if (!threeFired && nowMs - threeSince >= THREE_FINGERS_HOLD_MS && nowMs - lastThreeAt >= POSE_COOLDOWN_MS) {
                 threeFired = true
                 lastThreeAt = nowMs
                 return mapped(HandTrigger.THREE_FINGERS, cursor.x, cursor.y)
@@ -825,7 +1054,7 @@ class HandGestureDetector(
             threeFired = false
         }
 
-        // ⑤ 손바닥 펴기 — 다섯 손가락 모두 펴고 400ms 유지하면 한 번 발동
+        // ⑤ 손바닥 펴기 — 다섯 손가락 모두 펴고 250ms 유지하면 한 번 발동
         if (gesture == HandTrigger.OPEN_PALM) {
             cancelPinch()
             if (openSince < 0L) {
@@ -843,42 +1072,7 @@ class HandGestureDetector(
             openFired = false
         }
 
-        // ⑥ 엄지+검지 집기 — 빠르게 집으면 트리거, DRAG 매핑이면 길게 집고 이동 = 드래그
-        val pinchNow = snap.pinch || (pinchActive && snap.pinchRatio <= HandIntentGuard.PINCH_RELEASE)
-        val mappedPinch = map.actionFor(HandTrigger.PINCH)
-        if (pinchNow) {
-            if (!pinchActive) {
-                pinchActive = true
-                pinchStartedAt = nowMs
-                pinchStartCursor = cursor
-                dragging = false
-            }
-            val start = pinchStartCursor
-            if (mappedPinch == HandActionType.DRAG && !dragging && start != null) {
-                val moved = hypot(cursor.x - start.x, cursor.y - start.y)
-                if (nowMs - pinchStartedAt >= HandAirMath.DRAG_HOLD_MS && moved >= dragMovePx) {
-                    dragging = true
-                    return HandAction.DragStart(start.x, start.y)
-                }
-            }
-            return null
-        }
-        if (pinchActive) {
-            pinchActive = false
-            val start = pinchStartCursor
-            pinchStartCursor = null
-            if (dragging) {
-                dragging = false
-                return HandAction.DragEnd(start?.x ?: cursor.x, start?.y ?: cursor.y, cursor.x, cursor.y)
-            }
-            val held = nowMs - pinchStartedAt
-            if (held in HandAirMath.PINCH_MIN_MS..HandAirMath.PINCH_MAX_CLICK_MS &&
-                nowMs - lastPinchAt >= HandAirMath.PINCH_COOLDOWN_MS
-            ) {
-                lastPinchAt = nowMs
-                return mapped(HandTrigger.PINCH, cursor.x, cursor.y)
-            }
-        }
+        // ⑥ 1.0.91 부터 집기(PINCH)는 맨 위 ⓪ 에서 처리한다 — 여기서는 다시 처리하지 않는다.
         return null
     }
 
@@ -898,6 +1092,7 @@ class HandGestureDetector(
     private fun cancelPinch() {
         if (pinchActive) {
             pinchActive = false
+            pinchFired = false
             pinchStartCursor = null
             dragging = false
         }

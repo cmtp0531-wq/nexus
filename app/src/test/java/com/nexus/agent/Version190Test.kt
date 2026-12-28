@@ -230,9 +230,10 @@ class Version190Test {
 
     @Test
     fun fingerJointValuesTrackEachPhalanxFromCurledToExtended() {
-        assertEquals(0.55f, HandFingerTracker.EXT_ON, 0.0001f)
-        assertEquals(0.30f, HandFingerTracker.EXT_OFF, 0.0001f)
-        assertEquals(0.20f, HandFingerTracker.CURL_BENT, 0.0001f)
+        // 1.0.91 완화 — EXT_ON 0.48 / EXT_OFF 0.28 / CURL_BENT 0.28 / CURL_OPEN 0.48
+        assertEquals(0.48f, HandFingerTracker.EXT_ON, 0.0001f)
+        assertEquals(0.28f, HandFingerTracker.EXT_OFF, 0.0001f)
+        assertEquals(0.28f, HandFingerTracker.CURL_BENT, 0.0001f)
         assertEquals(0.48f, HandFingerTracker.CURL_OPEN, 0.0001f)
 
         // 편 검지: 마디 값 0..1 이 길이 4, 거의 1 = 펴짐
@@ -273,7 +274,7 @@ class Version190Test {
 
     @Test
     fun fingerHysteresisPreventsOneFrameFlicker() {
-        // straight cos ≈ 0.45 는 EXT_OFF(0.30) 와 EXT_ON(0.55) 사이
+        // straight cos ≈ 0.45 는 EXT_OFF(0.28) 와 EXT_ON(0.48) 사이
         val half = buildHand(HandSpec(index = HALF))
         // 새 트래커: 0.45 < EXT_ON → 펴짐 아님
         val fresh = HandFingerTracker().update(100L, half)!!
@@ -369,20 +370,23 @@ class Version190Test {
     fun customGestureMapRunsRequestedActionsForEachTrigger() {
         val cursor = ScreenPoint(300f, 300f)
 
-        // 주먹 쥐기 → 홈 화면 (커스텀)
+        // 주먹 쥐기 → 홈 화면 (커스텀 · 1.0.91: 200ms 유지)
+        assertEquals(200L, HandAirMath.FIST_HOLD_MS)
         val homeMap = HandGestureMap.default().with(HandTrigger.FIST, HandActionType.HOME)
         val dHome = HandGestureDetector(map = homeMap)
         assertNullAction(dHome.update(0L, fistHand(), cursor))
-        assertNullAction(dHome.update(200L, fistHand(), cursor))
-        assertNullAction(dHome.update(349L, fistHand(), cursor))
-        assertTrue(dHome.update(400L, pointHand(), cursor) is HandAction.Home)
+        assertNullAction(dHome.update(100L, fistHand(), cursor))
+        assertNullAction(dHome.update(199L, fistHand(), cursor))
+        assertTrue("주먹 200ms 유지 → HOME", dHome.update(200L, pointHand(), cursor) is HandAction.Home)
 
-        // 세 손가락 펴기 → 뒤로가기 (커스텀 · 250ms 유지)
+        // 세 손가락 펴기 → 뒤로가기 (커스텀 · 1.0.91: 220ms 유지)
+        assertEquals(220L, HandGestureDetector.THREE_FINGERS_HOLD_MS)
         val backMap = HandGestureMap.default().with(HandTrigger.THREE_FINGERS, HandActionType.BACK)
         val dBack = HandGestureDetector(map = backMap)
         assertNullAction(dBack.update(0L, threeFingers(), cursor))
         assertNullAction(dBack.update(200L, threeFingers(), cursor))
-        assertTrue("세 손가락 250ms 유지 → BACK", dBack.update(250L, threeFingers(), cursor) is HandAction.Back)
+        assertNullAction(dBack.update(219L, threeFingers(), cursor))
+        assertTrue("세 손가락 220ms 유지 → BACK", dBack.update(220L, threeFingers(), cursor) is HandAction.Back)
         // 계속 유지해도 한 번만 발동
         assertNullAction(dBack.update(300L, threeFingers(), cursor))
         assertNullAction(dBack.update(600L, threeFingers(), cursor))
@@ -390,23 +394,30 @@ class Version190Test {
         // 기본: 세 손가락 → NONE (아무 동작 없음)
         val dNone = HandGestureDetector()
         assertNullAction(dNone.update(0L, threeFingers(), cursor))
-        assertNullAction(dNone.update(250L, threeFingers(), cursor))
+        assertNullAction(dNone.update(220L, threeFingers(), cursor))
         assertNullAction(dNone.update(600L, threeFingers(), cursor))
 
-        // 손바닥 펴기 0.4초 → 기본 WAKE_NOX
+        // 손바닥 펴기 0.25초 → 기본 WAKE_NOX (1.0.91: 400ms → 250ms)
+        assertEquals(250L, HandGestureDetector.OPEN_PALM_HOLD_MS)
         val dWake = HandGestureDetector()
         assertNullAction(dWake.update(0L, openPalm(), cursor))
         assertNullAction(dWake.update(200L, openPalm(), cursor))
-        assertNullAction(dWake.update(399L, openPalm(), cursor))
-        assertTrue("손바닥 400ms 유지 → WAKE_NOX", dWake.update(400L, openPalm(), cursor) is HandAction.WakeNox)
-        assertNullAction(dWake.update(500L, openPalm(), cursor))
+        assertNullAction(dWake.update(249L, openPalm(), cursor))
+        assertTrue("손바닥 250ms 유지 → WAKE_NOX", dWake.update(250L, openPalm(), cursor) is HandAction.WakeNox)
+        assertNullAction(dWake.update(300L, openPalm(), cursor))
 
-        // 엄지+검지 집기 → 기본 CLICK
+        // 엄지+검지 집기 → 기본 CLICK — 1.0.91: 집은 채 30ms 만 유지해도 pinchStartCursor 로 즉시 1회 발사
         val dPinch = HandGestureDetector()
         assertNullAction(dPinch.update(0L, pinchHand(), cursor))
-        assertNullAction(dPinch.update(100L, pinchHand(), cursor))
-        val click = dPinch.update(150L, pointHand(), cursor)
-        assertTrue("집기 → CLICK (${click})", click is HandAction.Click)
+        val click = dPinch.update(30L, pinchHand(), cursor)
+        assertTrue("집기 30ms 유지 → 즉시 CLICK (${click})", click is HandAction.Click)
+        assertEquals(300f, (click as HandAction.Click).x, 0.01f)
+        assertEquals(300f, click.y, 0.01f)
+        // 계속 집고 있어도 중복 발사 없음 (오래 집어도 씹히지 않고 이미 1회 나갔다)
+        assertNullAction(dPinch.update(200L, pinchHand(), cursor))
+        assertNullAction(dPinch.update(1500L, pinchHand(), cursor))
+        // 떼도 중복 클릭 없음
+        assertNullAction(dPinch.update(1600L, pointHand(), cursor))
 
         // 집기 → DRAG 로 바꾸면 길게 집고 이동할 때 드래그 시작/끝
         val dDrag = HandGestureDetector(map = HandGestureMap.default().with(HandTrigger.PINCH, HandActionType.DRAG))
@@ -431,7 +442,7 @@ class Version190Test {
         val dTwoBack = HandGestureDetector(map = HandGestureMap.default().with(HandTrigger.TWO_FINGER_SCROLL, HandActionType.BACK))
         assertNullAction(dTwoBack.update(0L, twoFingers(0f), cursor))
         assertNullAction(dTwoBack.update(200L, twoFingers(0f), cursor))
-        assertTrue(dTwoBack.update(250L, twoFingers(0f), cursor) is HandAction.Back)
+        assertTrue(dTwoBack.update(220L, twoFingers(0f), cursor) is HandAction.Back)
     }
 
     private fun assertNullAction(a: HandAction?) {
@@ -470,98 +481,130 @@ class Version190Test {
     fun cursorHidesAfterFiveHundredMillisWithoutHandAndReturnsImmediately() {
         assertEquals(500L, HandAirMath.HIDE_CURSOR_AFTER_MS)
         assertTrue("끊김 유예 300ms 보다 커야 한다", HandIntentGuard.LOST_GRACE_MS < HandAirMath.HIDE_CURSOR_AFTER_MS)
+        // 1.0.91 — 손별 숨김/복귀 로직은 HandSlot(HandDualTracker.kt), 서비스는 그 결과를 오버레이에 반영한다
+        val dual = mainSrc("hand/HandDualTracker.kt")
         val svc = mainSrc("hand/HandAirService.kt")
-        // 숨김/복귀 경로: 300ms 리셋과 별개로 500ms 넘게 사라졌을 때만 숨기고, 손이 보이면 즉시 표시
-        assertTrue(svc.contains("if (gone >= HandAirMath.HIDE_CURSOR_AFTER_MS) hideCursor()"))
-        assertTrue(svc.contains("if (gone < HandIntentGuard.LOST_GRACE_MS) {"))
-        assertTrue(svc.contains("if (cursorHidden) showCursor()"))
-        assertTrue(svc.contains("if (!cursorHidden) return"))
-        assertTrue(svc.contains("overlay?.setVisible(false)"))
-        assertTrue(svc.contains("overlay?.setVisible(true)"))
-        assertTrue(svc.contains("if (neverSeenSince > 0L && now - neverSeenSince >= HandAirMath.HIDE_CURSOR_AFTER_MS) hideCursor()"))
-        // 손이 사라졌을 때 필터도 함께 리셋한다
-        val lostBlock = svc.substring(svc.indexOf("guard.onHandLost()\n            tracker.reset()"), svc.indexOf("if (gone >= HandAirMath.HIDE_CURSOR_AFTER_MS) hideCursor()"))
-        assertTrue("onHandLost 시 mover(One Euro) 도 함께 리셋", lostBlock.contains("mover.reset()"))
+        assertTrue(dual.contains("if (gone >= HandAirMath.HIDE_CURSOR_AFTER_MS) hidden = true"))
+        assertTrue(dual.contains("if (gone < HandIntentGuard.LOST_GRACE_MS) {"))
+        assertTrue(dual.contains("if (hidden) hidden = false"))
+        assertTrue(dual.contains("hidden = true"))
+        // 300ms 넘게 사라지면(리셋) 손 상태·이동 필터·마디 스냅샷을 초기화하고, 500ms 넘으면 hidden=true
+        val lostBlock = dual.substring(dual.indexOf("if (!lostResetDone) {"), dual.indexOf("if (gone >= HandAirMath.HIDE_CURSOR_AFTER_MS) hidden = true"))
+        assertTrue("onHandLost 시 guard 리셋", lostBlock.contains("guard.onHandLost()"))
+        assertTrue("onHandLost 시 tracker 리셋", lostBlock.contains("tracker.reset()"))
+        assertTrue("onHandLost 시 detector 리셋", lostBlock.contains("detector.reset()"))
+        assertTrue("onHandLost 시 direct(One Euro) 도 함께 리셋", lostBlock.contains("direct.reset()"))
+        // 서비스는 손 슬롯 결과로 각 손의 오버레이를 숨기거나 즉시 표시한다
+        assertTrue(svc.contains("ov.setVisible(false)"))
+        assertTrue(svc.contains("ov.setVisible(true)"))
+        assertTrue(svc.contains("ov.moveTo(res.cursor.x, res.cursor.y)"))
     }
 
     @Test
     fun faceTouchingNearPalmAndChinRestEdgeAreBlocked() {
-        assertEquals(0.42f, HandAirMath.HAND_NEAR_PALM_MAX, 0.0001f)
-        assertEquals(0.045f, HandAirMath.HAND_FAR_PALM_MIN, 0.0001f)
-        assertEquals(0.90f, HandAirMath.EDGE_BOTTOM_Y, 0.0001f)
-        assertEquals(0.06f, HandAirMath.EDGE_X_MIN, 0.0001f)
-        assertEquals(0.94f, HandAirMath.EDGE_X_MAX, 0.0001f)
-        assertEquals(250L, HandIntentGuard.ENTRY_STABLE_MS)
-        assertEquals(6, HandIntentGuard.ENTRY_STABLE_FRAMES)
+        // 1.0.91 — 과도한 차단 완화: 진짜 코앞 얼굴 만지기(>0.45)·너무 먼 노이즈(<0.035)·극단 가장자리만 차단
+        assertEquals(0.45f, HandAirMath.HAND_NEAR_PALM_MAX, 0.0001f)
+        assertEquals(0.035f, HandAirMath.HAND_FAR_PALM_MIN, 0.0001f)
+        assertEquals(0.98f, HandAirMath.EDGE_BOTTOM_Y, 0.0001f)
+        assertEquals(0.01f, HandAirMath.EDGE_X_MIN, 0.0001f)
+        assertEquals(0.99f, HandAirMath.EDGE_X_MAX, 0.0001f)
+        assertEquals(0.15f, HandAirMath.PALM_PROJECTION_MIN, 0.0001f)
+        assertEquals(100L, HandIntentGuard.ENTRY_STABLE_MS)
+        assertEquals(3, HandIntentGuard.ENTRY_STABLE_FRAMES)
 
         // 정상 자세는 통과
         val normal = pointHand()
         assertEquals(0.3f, HandAirMath.palmSize(normal), 0.001f)
         assertFalse("정상 손은 차단되지 않는다", HandAirMath.isTrackingBlocked(normal))
 
-        // 코앞 얼굴 만지기: palmSize > 0.42 (손목을 0.6+0.45=1.05 로)
-        val near = hand(EXT, CURL, CURL, CURL, CURL, wristY = 1.05f)
-        assertEquals(0.45f, HandAirMath.palmSize(near), 0.001f)
-        assertTrue("palmSize > 0.42 → 코앞 얼굴 만지기 차단", HandAirMath.isPalmTooNearOrFar(near))
-        assertTrue(HandAirMath.isTrackingBlocked(near))
-
-        // 너무 먼 손: palmSize < 0.045 (손목을 0.6+0.04=0.64 로)
-        val far = hand(EXT, CURL, CURL, CURL, CURL, wristY = 0.64f)
-        assertTrue(HandAirMath.palmSize(far) < 0.045f)
-        assertTrue(HandAirMath.isPalmTooNearOrFar(far))
-        assertTrue(HandAirMath.isTrackingBlocked(far))
-
-        // 턱 괴기: 손목/손바닥 중심 y > 0.90
-        val chin = hand(EXT, CURL, CURL, CURL, CURL, wristY = 0.93f)
-        assertTrue(HandAirMath.isAtCameraEdge(chin))
-        assertTrue(HandAirMath.isTrackingBlocked(chin))
-        val bottomEdge = buildHand(HandSpec(index = EXT)).also { it[HandAirMath.WRIST] = HandPoint(0.5f, 0.91f) }
-        assertTrue(HandAirMath.isAtCameraEdge(bottomEdge))
-
-        // 가장자리 x < 0.06 또는 x > 0.94
-        val left = buildHand(HandSpec(index = EXT)).also {
-            it[HandAirMath.WRIST] = HandPoint(0.05f, 0.9f)
+        // 화면 끝(가장자리)을 누르려는 손은 이제 차단되지 않는다 (x 0.05 / y 0.92 등)
+        val nearEdge = buildHand(HandSpec(index = EXT)).also {
+            it[HandAirMath.WRIST] = HandPoint(0.05f, 0.93f)
             it[HandAirMath.INDEX_MCP] = HandPoint(0.045f, 0.6f)
             it[HandAirMath.MIDDLE_MCP] = HandPoint(0.055f, 0.6f)
+        }
+        assertFalse("가장자리 x 0.05 는 허용", HandAirMath.isAtCameraEdge(nearEdge))
+        assertFalse("자연스러운 가장자리 손은 차단되지 않는다", HandAirMath.isTrackingBlocked(nearEdge))
+        val chinRest = hand(EXT, CURL, CURL, CURL, CURL, wristY = 0.93f)
+        assertFalse("턱 근처 y 0.93 도 허용", HandAirMath.isAtCameraEdge(chinRest))
+        assertFalse(HandAirMath.isTrackingBlocked(chinRest))
+
+        // 살짝 기울인 손바닥(z 비율 0.333 ≥ 0.15)은 허용
+        val slightTilt = buildHand(HandSpec(index = EXT, middleMcpZ = 0.85f))
+        assertFalse("살짝 기울인 손바닥은 허용", HandAirMath.isPalmSideOn(slightTilt))
+        assertFalse(HandAirMath.isTrackingBlocked(slightTilt))
+
+        // 진짜 코앞 얼굴 만지기: palmSize > 0.45 (손목을 0.6+0.50=1.10 로)
+        val near = hand(EXT, CURL, CURL, CURL, CURL, wristY = 1.10f)
+        assertEquals(0.50f, HandAirMath.palmSize(near), 0.001f)
+        assertTrue("palmSize > 0.45 → 코앞 얼굴 만지기 차단", HandAirMath.isPalmTooNearOrFar(near))
+        assertTrue(HandAirMath.isTrackingBlocked(near))
+        // palmSize 0.44 는 이제 허용 (기존 0.42 차단 → 0.45 차단)
+        val nearOk = hand(EXT, CURL, CURL, CURL, CURL, wristY = 1.04f)
+        assertEquals(0.44f, HandAirMath.palmSize(nearOk), 0.001f)
+        assertFalse(HandAirMath.isPalmTooNearOrFar(nearOk))
+
+        // 너무 먼 손: palmSize < 0.035 (손목을 0.6+0.03=0.63 로)
+        val far = hand(EXT, CURL, CURL, CURL, CURL, wristY = 0.63f)
+        assertTrue(HandAirMath.palmSize(far) < 0.035f)
+        assertTrue(HandAirMath.isPalmTooNearOrFar(far))
+        assertTrue(HandAirMath.isTrackingBlocked(far))
+        val farOk = hand(EXT, CURL, CURL, CURL, CURL, wristY = 0.64f)
+        assertFalse(HandAirMath.isPalmTooNearOrFar(farOk))
+
+        // 턱 괴기 — 극단적으로 아래(y > 0.98)만 차단
+        val chin = hand(EXT, CURL, CURL, CURL, CURL, wristY = 0.99f)
+        assertTrue(HandAirMath.isAtCameraEdge(chin))
+        assertTrue(HandAirMath.isTrackingBlocked(chin))
+
+        // 극단 가장자리 x < 0.01 또는 x > 0.99
+        val left = buildHand(HandSpec(index = EXT)).also {
+            it[HandAirMath.WRIST] = HandPoint(0.005f, 0.9f)
+            it[HandAirMath.INDEX_MCP] = HandPoint(0.004f, 0.6f)
+            it[HandAirMath.MIDDLE_MCP] = HandPoint(0.006f, 0.6f)
         }
         assertTrue(HandAirMath.isAtCameraEdge(left))
         assertTrue(HandAirMath.isTrackingBlocked(left))
         val right = buildHand(HandSpec(index = EXT)).also {
-            it[HandAirMath.WRIST] = HandPoint(0.95f, 0.9f)
-            it[HandAirMath.INDEX_MCP] = HandPoint(0.94f, 0.6f)
-            it[HandAirMath.MIDDLE_MCP] = HandPoint(0.95f, 0.6f)
+            it[HandAirMath.WRIST] = HandPoint(0.995f, 0.9f)
+            it[HandAirMath.INDEX_MCP] = HandPoint(0.994f, 0.6f)
+            it[HandAirMath.MIDDLE_MCP] = HandPoint(0.996f, 0.6f)
         }
         assertTrue(HandAirMath.isAtCameraEdge(right))
 
-        // 손바닥이 옆으로 돌아간 경우: 뿌리 가로 폭이 찌그러짐 (2D)
+        // 손바닥이 완전히 옆으로 돌아간 경우: 뿌리 가로 폭이 찌그러짐 (2D)
         val side = buildHand(HandSpec(index = EXT, collapseKnuckles = true))
         assertTrue(HandAirMath.isPalmSideOn(side))
         assertTrue(HandAirMath.isTrackingBlocked(side))
-        // z 로도 옆 회전 판정 (중지 뿌리–손목 투영 거리 비율 < 0.35)
-        val sideZ = buildHand(HandSpec(index = EXT, middleMcpZ = 1.0f))
+        // z 로도 옆 회전 판정 (중지 뿌리–손목 투영 거리 비율 < 0.15 — 극단적으로 완전히 옆일 때만)
+        val sideZ = buildHand(HandSpec(index = EXT, middleMcpZ = 2.0f))
         assertTrue(HandAirMath.isPalmSideOn(sideZ))
         assertTrue(HandAirMath.isTrackingBlocked(sideZ))
 
         // 주먹·핀치가 비정상적으로 겹치는 자세 (접힘은 주먹인데 검지가 중간 각도 + 핀치)
-        val ambBack = buildHand(HandSpec(index = CURL, pinch = true, indexTipOverride = HandPoint(0.49f, 0.47f))).also {
-            it[HandAirMath.INDEX_PIP] = HandPoint(0.44f, 0.50f)
-            it[HandAirMath.INDEX_DIP] = HandPoint(0.46f, 0.49f)
-            it[HandAirMath.THUMB_TIP] = HandPoint(0.49f, 0.48f)
+        // 1.0.91 — 완화된 밴드(CURL_BENT 0.28 ~ EXT_ON 0.48) 안의 검지 각도(cos≈0.35)로 만든 손
+        val ambBack = buildHand(HandSpec(index = CURL, pinch = true, indexTipOverride = HandPoint(0.4936f, 0.54f))).also {
+            it[HandAirMath.INDEX_PIP] = HandPoint(0.44f, 0.56f)
+            it[HandAirMath.INDEX_DIP] = HandPoint(0.47f, 0.55f)
+            it[HandAirMath.THUMB_TIP] = HandPoint(0.50f, 0.545f)
         }
         assertTrue("비정상 겹침", HandAirMath.isAmbiguousFistPinch(ambBack))
         assertTrue(HandAirMath.isTrackingBlocked(ambBack))
         // 정상 주먹은 차단되지 않는다
         assertFalse(HandAirMath.isTrackingBlocked(fistHand()))
 
-        // 서비스는 차단 프레임의 이동·제스처를 보류하고 커서를 숨긴다
-        val svc = mainSrc("hand/HandAirService.kt")
-        assertTrue(svc.contains("val blocked = HandAirMath.isTrackingBlocked(pts)"))
-        val block = svc.substring(svc.indexOf("if (blocked) {"), svc.indexOf("// 1.0.90 — 손가락 21관절 마디별 추적"))
+        // 1.0.91 — 차단 프레임은 그 손 슬롯(HandSlot)만 리셋하고 그 손의 커서를 숨긴다
+        val dual = mainSrc("hand/HandDualTracker.kt")
+        val blockStart = dual.indexOf("if (HandAirMath.isTrackingBlocked(pts)) {")
+        val blockEnd = dual.indexOf("val snap = tracker.update", blockStart)
+        assertTrue(blockStart > 0 && blockEnd > blockStart)
+        val block = dual.substring(blockStart, blockEnd)
         assertTrue(block.contains("guard.onHandLost()"))
-        assertTrue(block.contains("mover.reset()"))
+        assertTrue(block.contains("tracker.reset()"))
         assertTrue(block.contains("detector.reset()"))
-        assertTrue(block.contains("hideCursor()"))
-        assertTrue(block.contains("return"))
+        assertTrue(block.contains("direct.reset()"))
+        assertTrue(block.contains("hidden = true"))
+        assertTrue(block.contains("return HandSlotResult(side, cursorPos, false, blocked = true)"))
     }
 
     // ─────────── ④ 감도 · 손동작 매핑 설정/동기화/UI ───────────
@@ -691,18 +734,26 @@ class Version190Test {
         assertTrue(svc.contains("unregisterReceiver(screenOnReceiver)"))
         assertTrue(svc.contains("rebindCamera(resetTracking = true)"))
         val rebind = svc.substring(svc.indexOf("private fun rebindCamera("), svc.indexOf("private fun analyze("))
-        assertTrue(rebind.contains("mover.reset()"))
-        assertTrue(rebind.contains("intentGuard?.reset()"))
-        assertTrue(rebind.contains("detector.reset()"))
+        assertTrue(rebind.contains("resetSlots(hide = true)"))
         assertTrue(rebind.contains("bindCamera()"))
+        val resetSlotsFn = svc.substring(svc.indexOf("private fun resetSlots("), svc.indexOf("private fun rebindCamera("))
+        assertTrue(resetSlotsFn.contains("leftSlot.resetAt(center, hide)"))
+        assertTrue(resetSlotsFn.contains("rightSlot.resetAt(center, hide)"))
+        assertTrue(resetSlotsFn.contains("setJoints(null)"))
 
-        // 마디 추적 · 상대 이동 · 얼굴 필터 · hover 제거
-        assertTrue(svc.contains("private val mover = HandRelativeMover()"))
-        assertTrue(svc.contains("private val tracker = HandFingerTracker()"))
+        // 마디 추적 · 1.0.91 직접 손가락 추적(양손 슬롯) · 얼굴 필터 · hover 제거
+        val dual = mainSrc("hand/HandDualTracker.kt")
+        assertFalse("서비스 기본 경로에서 HandRelativeMover 를 쓰지 않는다", svc.contains("private val mover = HandRelativeMover()"))
+        assertTrue(svc.contains("private val leftSlot = HandSlot(HandSide.LEFT)"))
+        assertTrue(svc.contains("private val rightSlot = HandSlot(HandSide.RIGHT)"))
+        assertTrue(dual.contains("val direct = HandDirectTracker()"))
+        assertTrue(dual.contains("val tracker = HandFingerTracker()"))
+        assertTrue(dual.contains("val guard = HandIntentGuard()"))
+        assertTrue(dual.contains("val detector = HandGestureDetector()"))
         assertTrue(svc.contains("val latestJoints: StateFlow<HandJointSnapshot?> = latestJointsFlow.asStateFlow()"))
         assertTrue(svc.contains("latestJointsFlow.value = snap"))
-        assertTrue(svc.contains("HandAirMath.HIDE_CURSOR_AFTER_MS"))
-        assertTrue(svc.contains("HandAirMath.isTrackingBlocked(pts)"))
+        assertTrue(dual.contains("HandAirMath.HIDE_CURSOR_AFTER_MS"))
+        assertTrue(dual.contains("HandAirMath.isTrackingBlocked(pts)"))
         assertTrue(svc.contains("s.handSensitivity"))
         assertTrue(svc.contains("s.handGestureMapJson"))
         assertFalse(svc.contains("hoverClick"))
@@ -838,9 +889,9 @@ class Version190Test {
     @Test
     fun versionBumpedTo190() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=90"))
-        assertTrue(props.contains("versionName=1.0.90"))
-        assertEquals(90, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=91"))
+        assertTrue(props.contains("versionName=1.0.91"))
+        assertEquals(91, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))
