@@ -1,5 +1,6 @@
 package com.nexus.agent
 
+import com.nexus.agent.agent.ChatQuickAckPolicy
 import com.nexus.agent.data.Settings
 import com.nexus.agent.data.SettingsSnapshot
 import com.nexus.agent.gaze.EyeReading
@@ -430,6 +431,85 @@ class Version189Test {
         assertTrue(on2.hoverClick)
     }
 
+    // ─────────── ① 의도 판단 — 손 끊김 유예 300ms ───────────
+
+    @Test
+    fun briefHandLossWithin300msKeepsStateAndResumesWithoutEntryWait() {
+        // 사용자 추가 제보: "손가락 인식안돼면 바로 손가락 인식 멈추는거 뭐냐"
+        assertEquals(300L, HandIntentGuard.LOST_GRACE_MS)
+        val g = HandIntentGuard(jumpLimitPx = 1000f)
+        // 처음 진입: 120ms/4프레임 안정화
+        assertFalse(g.onHand(0L))
+        assertFalse(g.onHand(33L))
+        assertFalse(g.onHand(66L))
+        assertFalse(g.onHand(100L))
+        assertTrue(g.onHand(133L))
+        assertEquals(133L, g.lastPresentAt)
+        assertTrue(g.entryReady)
+
+        val at = ScreenPoint(400f, 300f)
+        // 200ms 호버 시작 → 300ms 프레임까지 정상 유지
+        g.onHand(200L)
+        g.update(200L, 0.9f, at, at)
+        g.onHand(300L)
+        val p300 = g.update(300L, 0.9f, at, at)
+        assertEquals(0.1f, p300.hoverProgress, 0.01f)
+
+        // 300ms → 366ms (66ms 가림: 1~2프레임 놓침) — 서비스는 onHandLost/detector.reset 없이 유지한다.
+        // 다시 잡힌 366ms 에 onHand 가 120ms 재대기 없이 즉시 true
+        assertTrue(g.onHand(366L))
+        assertEquals(366L, g.lastPresentAt)
+        assertTrue(g.entryReady)
+        // 호버도 진행 중이던 타이머를 그대로 이어간다 (200ms 시작 → 366ms 에 16.6%)
+        val p366 = g.update(366L, 0.9f, ScreenPoint(404f, 301f), at)
+        assertFalse(p366.hoverClick)
+        assertEquals(0.166f, p366.hoverProgress, 0.01f)
+
+        // 1.0초가 되는 1200ms 에 호버 클릭 발동 — 끊김 뒤에도 이어서
+        // (그 사이 100ms 간격 프레임들은 모두 300ms 미만 간격이라 즉시 true)
+        for (t in listOf(466L, 566L, 666L, 766L, 866L, 966L, 1066L, 1166L)) {
+            assertTrue("$t ms 에 즉시 복귀", g.onHand(t))
+            g.update(t, 0.9f, at, at)
+        }
+        assertTrue(g.onHand(1200L))
+        val click = g.update(1200L, 0.9f, at, at)
+        assertTrue(click.hoverClick)
+        assertEquals(at, click.hoverClickAt)
+
+        // 경계: 끊김 299ms 까지는 즉시 복귀, 300ms 부터는 새 손으로 보고 진입 안정화를 다시 거친다
+        val g2 = HandIntentGuard(jumpLimitPx = 1000f)
+        listOf(0L, 33L, 66L, 100L, 133L).forEach { g2.onHand(it) }
+        assertTrue(g2.entryReady)
+        g2.onHand(200L)
+        g2.update(200L, 0.9f, at, at)
+        // 499ms (299ms 뒤) · 798ms (또 299ms 뒤) — 즉시 true
+        assertTrue(g2.onHand(499L))
+        assertTrue(g2.entryReady)
+        assertTrue(g2.onHand(798L))
+        assertTrue(g2.entryReady)
+        // 1098ms (정확히 300ms 뒤) — 300ms 이상이므로 새 손 → 진입 대기
+        assertFalse(g2.onHand(1098L))
+        assertFalse(g2.entryReady)
+        // 대기 중엔 움직이지 않는다 (커서 고정)
+        val hold = g2.update(1098L, 0.9f, ScreenPoint(900f, 900f), at)
+        assertTrue(hold.held)
+        assertEquals(at, hold.cursor)
+        assertFalse(g2.onHand(1131L))
+        assertFalse(g2.onHand(1164L))
+        assertFalse(g2.onHand(1198L)) // 4프레임이지만 100ms < 120ms
+        assertTrue(g2.onHand(1231L))  // 133ms · 5프레임 → 통과
+        assertEquals(1231L, g2.lastPresentAt)
+
+        // 300ms 넘게 사라져 서비스가 onHandLost() 를 부를 때만 초기화된다
+        g2.onHandLost()
+        assertFalse(g2.entryReady)
+        assertEquals(-1L, g2.lastPresentAt)
+        assertFalse(g2.onHand(2000L))
+        // reset() 도 lastPresentAt 을 지운다
+        g.reset()
+        assertEquals(-1L, g.lastPresentAt)
+    }
+
     // ─────────── ② 시선 마우스 — 눈꼬리 기준선 세로 홍채 ───────────
 
     @Test
@@ -534,6 +614,12 @@ class Version189Test {
         assertTrue(svc.contains("if (frozen || intent.held) intent.cursor else oneEuro.filter(intent.cursor.x, intent.cursor.y, dtMs / 1000f)"))
         assertTrue(svc.contains("if (intent.pinchLocked && !pinchLockedLast) oneEuro.reset(intent.cursor.x, intent.cursor.y)"))
         assertFalse("1.0.89 부터 GazeSmoother 대신 One Euro Filter", svc.contains("GazeSmoother"))
+        // 1.0.89 — 손 끊김 유예 300ms: 300ms 미만이면 onHandLost/detector.reset 없이 유지하고 즉시 이어간다
+        assertTrue(svc.contains("HandIntentGuard.LOST_GRACE_MS"))
+        assertTrue(svc.contains("val lastSeen = guard.lastPresentAt"))
+        assertTrue(svc.contains("if (lastSeen >= 0L && now - lastSeen < HandIntentGuard.LOST_GRACE_MS) return"))
+        assertTrue(svc.contains("if (lastSeen >= 0L) {"))
+        assertTrue(svc.contains("guard.onHandLost()"))
         // 자동 중심 수동 영점 ("지금 손 위치를 화면 중앙으로 맞추기")
         assertTrue(svc.contains("fun recenterZero(): Boolean"))
         assertTrue(svc.contains("inst.recenterRequested = true"))
@@ -596,6 +682,141 @@ class Version189Test {
         // 1.0.88 토글·저장·단독 점유 유지
         assertTrue(ui.contains("s.handAirGestureEnabled = handAirDraft"))
         assertTrue(ui.contains("com.nexus.agent.hand.HandAirService.sync(activity)"))
+    }
+
+    // ─────────── ④ 채팅 중 자동 마이크(음성인식) 차단 ───────────
+
+    @Test
+    fun chatDoesNotAutoStartMicUnlessInVoiceCall() {
+        // 사용자 제보: "아니 근데 왜 자꾸 채팅치고 자동으로 음성인식함?" / "왜 채팅하다가 자꾸 마이크켜지냐고 상시마이크 말고"
+        val main = mainSrc("ui/MainActivity.kt")
+        assertTrue(main.contains("app.speaker.listenRequests.collect {"))
+        // collect 맨 앞의 통화 중 가드 — 일반 채팅 화면(callActive=false)에서는 절대 startListening 하지 않는다
+        val blockStart = main.indexOf("app.speaker.listenRequests.collect {")
+        val blockEnd = main.indexOf("// 1.0.80 — 통화 중 말 중간 끊기", blockStart)
+        assertTrue(blockStart >= 0 && blockEnd > blockStart)
+        val block = main.substring(blockStart, blockEnd)
+        val callGuardAt = block.indexOf("if (!callActive.value) return@collect")
+        val contCallAt = block.indexOf("if (AlwaysOnVoiceService.isContinuousCallActive()) return@collect")
+        val startAt = block.indexOf("if (!callMuted.value) startListening()")
+        assertTrue("listenRequests collect 맨 앞에 !callActive.value 가드", callGuardAt >= 0)
+        assertTrue("1.0.71 연속통화 가드 유지", contCallAt > callGuardAt)
+        assertTrue("가드 뒤에만 startListening", startAt > contCallAt)
+        // 1.0.71 가드(AlwaysOnVoiceService.isContinuousCallActive) 와 line 1.0.89 가드가 함께 있다
+        assertTrue(main.contains("AlwaysOnVoiceService.isContinuousCallActive()"))
+
+        // AgentEngine.afterSpeech 이중 잠금 — 통화 중 아닐 때(voiceCallActive=false) requestListen 금지
+        val eng = mainSrc("agent/AgentEngine.kt")
+        val fnStart = eng.indexOf("private fun afterSpeech() {")
+        val fnEnd = eng.indexOf("private fun start(goal:", fnStart)
+        assertTrue(fnStart >= 0 && fnEnd > fnStart)
+        val fn = eng.substring(fnStart, fnEnd)
+        val voiceGuardAt = fn.indexOf("if (!app.voiceCallActive) return")
+        val reqAt = fn.indexOf("app.speaker.requestListen()")
+        assertTrue("afterSpeech 에 !app.voiceCallActive 가드", voiceGuardAt >= 0)
+        assertTrue("가드 뒤에만 requestListen", reqAt > voiceGuardAt)
+        // 가드보다 앞에 requestListen 이 있으면 안 된다
+        val beforeGuard = fn.substring(0, voiceGuardAt)
+        assertFalse(beforeGuard.contains("requestListen()"))
+        // afterSpeech 는 speak 완료 콜백 경로들 그대로 유지
+        assertTrue(eng.contains("onDone = { afterSpeech() }"))
+    }
+
+    // ─────────── ⑤ 첫 반응 문장 끊김 수리 · 생각 과정 중복 제거 ───────────
+
+    @Test
+    fun quickAckAllowsCompleteSentenceWithoutCutting() {
+        // 사용자 제보(캡처 1000005619): "대화 이상하ㅏ" — MAX_TOKENS 48 로 문장이 중간에 뚝 잘렸다
+        assertEquals(120, ChatQuickAckPolicy.MAX_TOKENS)
+        assertEquals(55, ChatQuickAckPolicy.MAX_CHARS)
+        assertEquals(1200L, ChatQuickAckPolicy.TIMEOUT_MS)
+
+        // 완결된 반말 한 문장(50자)이 더 이상 잘리지 않고 통과한다 (1.0.88 은 36자 초과로 버렸다)
+        val complete = "학원 레테 볼 거니까 2-2랑 3-1 범위부터 차근차근 준비해 볼게."
+        assertTrue(complete.length in 37..55)
+        assertEquals(complete, ChatQuickAckPolicy.sanitize("  $complete  \n두 번째 줄은 버린다"))
+        // 55자 경계까지 통과 · 56자부터 거부
+        assertNotNull(ChatQuickAckPolicy.sanitize("가".repeat(55)))
+        assertTrue(ChatQuickAckPolicy.sanitize("가".repeat(56)) == null)
+
+        // 프롬프트: 요약·직역 금지, 마침표·어미까지 완결된 반말 한 문장, 중간에 자르지 말 것
+        val sys = ChatQuickAckPolicy.buildSystemPrompt()
+        assertTrue(sys.contains("요약"))
+        assertTrue(sys.contains("직역"))
+        assertTrue(sys.contains("완결"))
+        assertTrue(sys.contains("마침표"))
+        assertTrue(sys.contains("반말 한 문장"))
+        assertTrue(sys.contains("중간에 자르지"))
+        assertTrue(sys.contains("${ChatQuickAckPolicy.MAX_CHARS}자"))
+        // 1.0.88 규칙 유지
+        assertTrue(sys.contains("무작위"))
+        assertFalse(ChatQuickAckPolicy.USES_RANDOM_TEMPLATE)
+        // 엔진이 새 상수(MAX_TOKENS·TIMEOUT_MS)를 그대로 쓴다
+        val eng = mainSrc("agent/AgentEngine.kt")
+        assertTrue(eng.contains("maxTokens = ChatQuickAckPolicy.MAX_TOKENS"))
+        assertTrue(eng.contains("withTimeoutOrNull(ChatQuickAckPolicy.TIMEOUT_MS)"))
+    }
+
+    @Test
+    fun splitBubblesShowThinkingCardOnlyOnFirstBubble() {
+        val eng = mainSrc("agent/AgentEngine.kt")
+        // 분할 말풍선 loop: thought(thinkingLog) 를 첫 번째 분할 말풍선에만 붙이고 이후 분할 말풍선은 비운다
+        val marker = "bubbles.forEachIndexed { idx, b ->"
+        val at = eng.indexOf(marker)
+        assertTrue(at >= 0)
+        val loop = eng.substring(at, eng.indexOf("completeRemote(RemoteOutcome(status == \"done\", display))", at))
+        assertTrue(loop.contains("val bubble = ChatItem(role, Prompt.stripMoodTags(b), model = model"))
+        assertTrue(loop.contains("addChat(if (idx == 0) withThinking(bubble) else bubble.copy(thinkingLog = \"\"))"))
+        assertFalse("모든 분할 말풍선에 thought 가 복사되던 1.0.88 동작 제거", loop.contains("addChat(withThinking(ChatItem(role, Prompt.stripMoodTags(b)"))
+        // 단일 말풍선 경로와 마지막 말풍선 source 부착은 그대로
+        assertTrue(eng.contains("addChat(withThinking(ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != \"done\")))"))
+        assertTrue(loop.contains("sources = if (last) sources else emptyList()"))
+        // ChatItem 에 thinkingLog 필드가 그대로 있다 (생각 과정 카드는 thinkingLog 로 그려진다)
+        assertTrue(eng.contains("val thinkingLog: String = \"\""))
+    }
+
+    // ─────────── ⑥ PCM 전체 루프 쓰기 (단일 write 잘림 방지) ───────────
+
+    @Test
+    fun speakerWritesEntirePcmBufferInLoopAfterPlay() {
+        // 추가 제보(19:33): "바로바로 말이 나오긴하는데 계속 끊기고 몇글자 말하고 끝남"
+        val sp = mainSrc("voice/Speaker.kt")
+        val sAt = sp.indexOf("private suspend fun playPcmShorts(")
+        val bAt = sp.indexOf("private suspend fun playPcmBytes(")
+        val eAt = sp.indexOf("private suspend fun fetchElevenPcm(")
+        assertTrue(sAt in 0 until bAt && bAt < eAt)
+        val shortsFn = sp.substring(sAt, bAt)
+        val bytesFn = sp.substring(bAt, eAt)
+
+        // playPcmShorts: track.play() 먼저 → while (offset < shorts.size) 반복 write → 실제 쓴 총 프레임 수로 drain
+        val playAt = shortsFn.indexOf("runCatching { track.play() }")
+        val loopAt = shortsFn.indexOf("while (offset < shorts.size) {")
+        val writeAt = shortsFn.indexOf("track.write(shorts, offset, shorts.size - offset)")
+        val drainAt = shortsFn.indexOf("drainPcmTrack(track, totalWrittenFrames.toLong(), sr, 1f, chunkChars, baseChars)")
+        assertTrue(playAt >= 0 && loopAt > playAt && writeAt > loopAt && drainAt > writeAt)
+        assertTrue(shortsFn.contains("if (track.playState != AudioTrack.PLAYSTATE_PLAYING) return"))
+        assertTrue(shortsFn.contains("if (!coroutineContext.isActive || track.playState != AudioTrack.PLAYSTATE_PLAYING) break"))
+        assertTrue(shortsFn.contains("offset += written"))
+        assertTrue(shortsFn.contains("totalWrittenFrames += written"))
+        assertTrue(shortsFn.contains("if (totalWrittenFrames <= 0) return"))
+        assertFalse("1.0.88 단일 write 잘림 제거", shortsFn.contains("track.write(shorts, 0, shorts.size)"))
+
+        // playPcmBytes: play() 먼저 → while (offset < bytes.size) 반복 → totalWrittenBytes / 2 프레임으로 drain
+        val bPlayAt = bytesFn.indexOf("runCatching { track.play() }")
+        val bLoopAt = bytesFn.indexOf("while (offset < bytes.size) {")
+        val bWriteAt = bytesFn.indexOf("track.write(bytes, offset, bytes.size - offset)")
+        val bDrainAt = bytesFn.indexOf("drainPcmTrack(track, (totalWrittenBytes / 2).toLong(), sr, speed, chunkChars, baseChars)")
+        assertTrue(bPlayAt >= 0 && bLoopAt > bPlayAt && bWriteAt > bLoopAt && bDrainAt > bWriteAt)
+        assertTrue(bytesFn.contains("if (!coroutineContext.isActive || track.playState != AudioTrack.PLAYSTATE_PLAYING) break"))
+        assertTrue(bytesFn.contains("totalWrittenBytes += written"))
+        assertFalse("1.0.88 단일 write 잘림 제거", bytesFn.contains("track.write(bytes, 0, bytes.size)"))
+
+        // ElevenLabs 실시간 스트리밍 쓰기는 기존 유지 · newPcmTrack 은 MODE_STREAM
+        assertTrue(sp.contains("track.write(buf, 0, usable)"))
+        assertTrue(sp.contains("setTransferMode(AudioTrack.MODE_STREAM)"))
+        // 코루틴 취소 확인용 import
+        assertTrue(sp.contains("import kotlin.coroutines.coroutineContext"))
+        assertTrue(sp.contains("import kotlinx.coroutines.isActive"))
     }
 
     // ─────────── ③ 버전 89 / 1.0.89 ───────────

@@ -65,6 +65,8 @@ import java.util.concurrent.Executors
  *      · 화면 35% 이상 급점프 노이즈 무시(연속 확인되면 진짜 이동으로 인정)
  *      · 집기 직전(비율 0.58) 좌표 고정(pinchAnchor) — 집는 동안 흔들려도 처음 겨눈 버튼이 클릭된다
  *      · 같은 버튼/한 자리에 1.0초 정지 → 보조 응시 클릭(handHoverClickEnabled · 기본 true)
+ *      · 손 끊김 유예 300ms(LOST_GRACE_MS) — 1~2프레임 가려지거나 빠르게 움직여 잠깐 안 잡혀도 바로 멈추거나
+ *        리셋하지 않고 호버·드래그·진입 상태를 유지하며, 300ms 안에 다시 잡히면 120ms 재대기 없이 즉시 이어서 움직인다
  *  - 제스처([HandGestureDetector]):
  *      · 엄지+검지 집기(빠른 핀치) → 클릭 (`NexusAccessibilityService.performGazeClick` 재사용, 0.45초 쿨다운)
  *      · 길게 집고(0.35초+) 24px 이상 이동 → 드래그 (`performGazeDrag` — 시작점→끝점 한 번의 끌기 스트로크)
@@ -382,16 +384,24 @@ class HandAirService : Service() {
         }
 
         if (!usable || pts == null) {
-            // 손이 화면 밖 — 진행 중이던 집기·호버·진입 안정화를 초기화 (자동 중심은 유지)
-            guard.onHandLost()
-            detector.reset()
-            pinchLockedLast = false
-            overlay?.clearProgress()
+            // 1.0.89 — 손 끊김 유예(LOST_GRACE_MS=300ms): 손이 1~2프레임 가려지거나 빠르게 움직여 잠깐 안 잡혀도
+            //        즉시 멈추거나 리셋하지 않고 직전 상태(호버·드래그·진입 안정화)를 그대로 유지한다.
+            val lastSeen = guard.lastPresentAt
+            if (lastSeen >= 0L && now - lastSeen < HandIntentGuard.LOST_GRACE_MS) return
+            if (lastSeen >= 0L) {
+                // 300ms 넘게 진짜 손이 화면에서 치워졌을 때만 초기화 (자동 중심 보정은 유지)
+                guard.onHandLost()
+                detector.reset()
+                pinchLockedLast = false
+                overlay?.clearProgress()
+                overlay?.setWaiting(false)
+            }
             lastFrameAt = now
             return
         }
 
         // ① 진입 안정화 — 손이 막 들어온 첫 120ms(4프레임)는 움직임·제스처를 보류해 진입 점프를 막는다
+        //    (300ms 안의 짧은 손 끊김 뒤에는 guard.onHand 가 즉시 true → 재대기 없이 이어서 움직인다)
         if (!guard.onHand(now)) {
             lastFrameAt = now
             return

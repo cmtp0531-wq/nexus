@@ -301,6 +301,9 @@ data class HandIntentResult(
  *     앵커에서 [PINCH_ANCHOR_BREAK_PX] 넘게 크게 움직이면(드래그 의도) 잠금을 풀고 커서가 따라온다.
  *  ④ **보조 응시 클릭**: 버튼(같은 스냅 대상) 또는 한 자리 주변 [hoverRadiusPx] 안에 [HOVER_CLICK_MS](1.0초) 가만히
  *     멈추면 집기 없이도 클릭된다(토글 handHoverClickEnabled 로 끌 수 있음). 클릭 뒤 [HOVER_COOLDOWN_MS] 쿨다운.
+ *  ⑤ **손 끊김 유예**: [LOST_GRACE_MS](300ms) 미만으로 손이 잠깐 안 잡혔을 때는 서비스가 리셋하지 않고
+ *     직전 상태를 유지한다. 이 시간 안에 손이 다시 잡히면 [onHand] 가 곧바로 true — 120ms 진입 안정화를 다시 기다리지 않는다.
+ *     [LOST_GRACE_MS] 를 넘겨 다시 잡힐 때만 새 손으로 보고 진입 안정화를 처음부터 다시 한다.
  */
 class HandIntentGuard(
     private val jumpLimitPx: Float,
@@ -329,6 +332,8 @@ class HandIntentGuard(
         const val HOVER_COOLDOWN_MS = 900L
         /** 같은 자리로 보는 반경 (px) */
         const val HOVER_RADIUS_PX = 36f
+        /** 1.0.89 — 손 끊김 유예: 이 시간(ms) 미만으로 손이 잠깐 안 잡혔을 때는 리셋·재대기 없이 이어서 움직인다 */
+        const val LOST_GRACE_MS = 300L
 
         /** 화면 크기(px)에서 급점프 한계 거리 = 화면 대각선 × 35% */
         fun jumpLimit(screenW: Float, screenH: Float): Float = hypot(screenW, screenH) * JUMP_RATIO
@@ -341,6 +346,10 @@ class HandIntentGuard(
     var entryFrames: Int = 0
         private set
     var entryReady: Boolean = false
+        private set
+
+    /** 마지막으로 손이 잡힌 시각 (uptimeMillis) — 서비스가 손 끊김 유예(LOST_GRACE_MS)를 판단한다 */
+    var lastPresentAt: Long = -1L
         private set
 
     private var lastAccepted: ScreenPoint? = null
@@ -360,6 +369,7 @@ class HandIntentGuard(
         entryAt = -1L
         entryFrames = 0
         entryReady = false
+        lastPresentAt = -1L
         lastAccepted = null
         pendingJump = null
         pinchAnchorPoint = null
@@ -368,11 +378,12 @@ class HandIntentGuard(
         lastHoverClickAt = Long.MIN_VALUE / 4
     }
 
-    /** 손이 화면 밖으로 사라짐 — 진입 안정화·핀치 잠금·호버를 초기화한다 (자동 중심 보정은 유지) */
+    /** 300ms 넘게 손이 화면 밖으로 사라짐 — 진입 안정화·핀치 잠금·호버를 초기화한다 (자동 중심 보정은 유지) */
     fun onHandLost() {
         entryAt = -1L
         entryFrames = 0
         entryReady = false
+        lastPresentAt = -1L
         lastAccepted = null
         pendingJump = null
         pinchAnchorPoint = null
@@ -382,12 +393,23 @@ class HandIntentGuard(
     /**
      * 손이 보이는 매 프레임 호출. 처음 [ENTRY_STABLE_MS]·[ENTRY_STABLE_FRAMES] 가 지나기 전에는 false —
      * 그동안 서비스는 커서를 움직이지 않고 제스처도 실행하지 않는다.
+     *
+     * 1.0.89 — 손 끊김 유예: 직전에 손이 잡혔던 시각([lastPresentAt])에서 [LOST_GRACE_MS] 미만으로 안 잡혔던 것이면
+     * (빠른 움직임·1~2프레임 가림) 진입 안정화를 다시 시작하지 않고 **즉시 true** 로 이어서 움직인다.
+     * [LOST_GRACE_MS] 이상 안 잡혔던 손은 새 손으로 보고 120ms/4프레임 안정화를 다시 거친다.
      */
     fun onHand(nowMs: Long): Boolean {
+        val last = lastPresentAt
         if (entryAt < 0L) {
             entryAt = nowMs
             entryFrames = 0
+        } else if (last >= 0L && nowMs - last >= LOST_GRACE_MS) {
+            // 300ms 넘게 손이 없었다 — 새 손으로 보고 진입 안정화를 다시 시작
+            entryAt = nowMs
+            entryFrames = 0
+            entryReady = false
         }
+        lastPresentAt = nowMs
         entryFrames++
         entryReady = entryFrames >= ENTRY_STABLE_FRAMES && nowMs - entryAt >= ENTRY_STABLE_MS
         return entryReady

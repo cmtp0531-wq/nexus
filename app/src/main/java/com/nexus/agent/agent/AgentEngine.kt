@@ -683,7 +683,7 @@ class AgentEngine(private val app: NexusApp) {
      * 1.0.88 — 모카식 2단 채팅 1단계: 초고속 AI 모델(Gemini Flash / Groq 등 · TaskDomain.FAST)이
      * 방금 사용자 메시지의 맥락을 읽고 **직접 생성한** 짧은 첫 반응 한 줄을 1초 안에 먼저 보여 준다.
      *  - 미리 정한 문장을 랜덤으로 뽑지 않는다 ([ChatQuickAckPolicy.USES_RANDOM_TEMPLATE] = false).
-     *  - [ChatQuickAckPolicy.TIMEOUT_MS](900ms) 안에 못 오거나 출력이 규칙에 안 맞으면 **무표시로 본론 직행**.
+     *  - [ChatQuickAckPolicy.TIMEOUT_MS](1,200ms) 안에 못 오거나 출력이 규칙에 안 맞으면 **무표시로 본론 직행**.
      *  - 이미 본 답변 말풍선이 올라왔으면 늦게 도착한 첫 반응은 버린다.
      */
     private fun launchQuickAck(goal: String, sid: Long) {
@@ -1317,7 +1317,10 @@ class AgentEngine(private val app: NexusApp) {
     fun dismissOverlayResult() = set { it.copy(overlayResult = null) }
 
     private fun afterSpeech() {
-        if (app.settings.continuousVoice || app.voiceCallActive) app.speaker.requestListen()
+        // 1.0.89 — "왜 채팅하다가 자꾸 마이크켜지냐고" 수리: 답변 뒤 자동 재듣기는 음성 통화 중일 때만.
+        //          일반 채팅 화면에서는 상시 마이크(호출어 대기)와 별개로 음성인식을 자동으로 켜지 않는다.
+        if (!app.voiceCallActive) return
+        app.speaker.requestListen()
     }
 
     private fun start(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "", voiceInput: Boolean = false) {
@@ -3961,7 +3964,10 @@ class AgentEngine(private val app: NexusApp) {
             } else {
                 bubbles.forEachIndexed { idx, b ->
                     val last = idx == bubbles.lastIndex
-                    addChat(withThinking(ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList(), streamed = streamed, thinkingFailed = status != "done")))
+                    val bubble = ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList(), streamed = streamed, thinkingFailed = status != "done")
+                    // 1.0.89 — '생각 과정 · 완료' 카드가 본론 말풍선마다 똑같이 중복 표시되던 버그 수리:
+                    //          thought(thinkingLog) 는 첫 번째 본론 말풍선에만 붙이고, 두 번째 이후 분할 말풍선은 비운다
+                    addChat(if (idx == 0) withThinking(bubble) else bubble.copy(thinkingLog = ""))
                     if (!last) {
                         set { it.copy(typing = true) }
                         delay(BUBBLE_DELAY_MS)

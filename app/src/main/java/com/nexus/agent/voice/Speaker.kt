@@ -18,6 +18,7 @@ import com.nexus.agent.agent.InlineCommandParser
 import com.nexus.agent.data.OfflineTtsStore
 import com.nexus.agent.ai.await
 import com.nexus.agent.ui.LatexMath
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -1863,18 +1865,33 @@ class Speaker(private val app: NexusApp) {
         }
     }
 
-    /** 1.0.88 — 메모리에 있는 16-bit PCM short 배열을 AudioTrack 으로 바로 재생 (오프라인 신경망 TTS · WAV 파일 없음) */
+    /**
+     * 1.0.88 — 메모리에 있는 16-bit PCM short 배열을 AudioTrack 으로 바로 재생 (오프라인 신경망 TTS · WAV 파일 없음)
+     * 1.0.89 — "바로바로 말이 나오긴 하는데 계속 끊기고 몇글자 말하고 끝남" 수리:
+     *          MODE_STREAM 은 play() 전에 버퍼가 비워지지 않아 write 한 번으로는 minBufferSize(0.1초)만 쓰고 나머지 90%가 잘렸다.
+     *          → 반드시 track.play() 를 먼저 켜고, 전체 데이터가 100% 써질 때까지 while 루프로 반복 write 한다.
+     *            (코루틴 취소·track.playState != PLAYSTATE_PLAYING 이면 즉시 중단)
+     */
     private suspend fun playPcmShorts(shorts: ShortArray, sampleRate: Int, isLast: Boolean, chunkChars: Int = 0, baseChars: Int = 0) {
         val sr = sampleRate.coerceAtLeast(8000)
         val track = runCatching { newPcmTrack(sr, 1f) }.getOrNull() ?: return
         pcmTrack = track
         try {
-            val written = runCatching { track.write(shorts, 0, shorts.size) }.getOrDefault(0)
-            if (written <= 0) return
+            runCatching { track.play() }
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) return
             _speaking.value = true
             markSpeechStarted()
-            runCatching { track.play() }
-            drainPcmTrack(track, written.toLong(), sr, 1f, chunkChars, baseChars)
+            var offset = 0
+            var totalWrittenFrames = 0
+            while (offset < shorts.size) {
+                if (!coroutineContext.isActive || track.playState != AudioTrack.PLAYSTATE_PLAYING) break
+                val written = runCatching { track.write(shorts, offset, shorts.size - offset) }.getOrDefault(0)
+                if (written <= 0) break
+                offset += written
+                totalWrittenFrames += written
+            }
+            if (totalWrittenFrames <= 0) return
+            drainPcmTrack(track, totalWrittenFrames.toLong(), sr, 1f, chunkChars, baseChars)
             if (chunkChars > 0 && baseChars + chunkChars > _spokenChars.value) _spokenChars.value = baseChars + chunkChars
             if (isLast) {
                 delay(VoiceTuning.TAIL_DELAY_MS)
@@ -1889,19 +1906,32 @@ class Speaker(private val app: NexusApp) {
         }
     }
 
-    /** 1.0.88 — 이미 받아 둔 PCM 바이트(ElevenLabs pcm_24000 · 캐시 히트/프리패치)를 AudioTrack 으로 바로 재생 */
+    /**
+     * 1.0.88 — 이미 받아 둔 PCM 바이트(ElevenLabs pcm_24000 · 캐시 히트/프리패치)를 AudioTrack 으로 바로 재생
+     * 1.0.89 — playPcmShorts 와 같은 수리: play() 를 먼저 켜고 전체 바이트를 while 루프로 끝까지 쓴다 (단일 write 잘림 방지).
+     */
     private suspend fun playPcmBytes(bytes: ByteArray, sampleRate: Int, speed: Float, chunkChars: Int, baseChars: Int) {
         val sr = sampleRate.coerceAtLeast(8000)
         val track = runCatching { newPcmTrack(sr, speed) }.getOrNull() ?: return
         pcmTrack = track
         try {
-            val written = runCatching { track.write(bytes, 0, bytes.size) }.getOrDefault(0)
-            if (written <= 0) return
+            runCatching { track.play() }
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) return
+            if (abs(speed - 1f) > 0.01f) runCatching { track.playbackParams = track.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
             _speaking.value = true
             markSpeechStarted()
-            runCatching { track.play() }
-            if (abs(speed - 1f) > 0.01f) runCatching { track.playbackParams = track.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
-            drainPcmTrack(track, (written / 2).toLong(), sr, speed, chunkChars, baseChars)
+            var offset = 0
+            var totalWrittenBytes = 0
+            while (offset < bytes.size) {
+                if (!coroutineContext.isActive || track.playState != AudioTrack.PLAYSTATE_PLAYING) break
+                val written = runCatching { track.write(bytes, offset, bytes.size - offset) }.getOrDefault(0)
+                if (written <= 0) break
+                offset += written
+                totalWrittenBytes += written
+            }
+            if (totalWrittenBytes <= 0) return
+            // 16-bit mono → 프레임 수 = 쓴 바이트 / 2
+            drainPcmTrack(track, (totalWrittenBytes / 2).toLong(), sr, speed, chunkChars, baseChars)
             if (chunkChars > 0 && baseChars + chunkChars > _spokenChars.value) _spokenChars.value = baseChars + chunkChars
         } finally {
             runCatching { track.stop() }

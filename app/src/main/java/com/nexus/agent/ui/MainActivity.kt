@@ -224,6 +224,9 @@ class MainActivity : FragmentActivity() {
             NexusTheme {
                 LaunchedEffect(Unit) {
                     app.speaker.listenRequests.collect {
+                        // 1.0.89 — "왜 채팅하다가 자꾸 마이크켜지냐고" 수리: 답변 뒤 자동 재듣기(음성인식)는 통화 중일 때만 허용.
+                        //          일반 채팅 화면에서는 절대 마이크를 자동으로 켜지 않는다 (상시 마이크 호출어 대기와 별개).
+                        if (!callActive.value) return@collect
                         // 1.0.71 — 서비스 내부 연속 음성통화가 듣고 있을 때는 앱이 마이크를 겹쳐 잡지 않는다
                         if (AlwaysOnVoiceService.isContinuousCallActive()) return@collect
                         if (!callMuted.value) startListening()

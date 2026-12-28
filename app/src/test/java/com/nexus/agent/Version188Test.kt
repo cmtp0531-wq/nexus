@@ -440,8 +440,10 @@ class Version188Test {
     @Test
     fun quickAckPolicyNeverUsesRandomTemplatesAndSkipsLightGreetings() {
         assertFalse("랜덤 템플릿 금지", ChatQuickAckPolicy.USES_RANDOM_TEMPLATE)
-        assertEquals(36, ChatQuickAckPolicy.MAX_CHARS)
-        assertEquals(900L, ChatQuickAckPolicy.TIMEOUT_MS)
+        // 1.0.89 — 첫 반응 문장 끊김 수리: 토큰 48→120 · 글자 36→55 · 대기 900→1,200ms
+        assertEquals(55, ChatQuickAckPolicy.MAX_CHARS)
+        assertEquals(1200L, ChatQuickAckPolicy.TIMEOUT_MS)
+        assertEquals(120, ChatQuickAckPolicy.MAX_TOKENS)
 
         val policySrc = mainSrc("agent/ChatQuickAck.kt")
         assertFalse("무작위 선택(Random) 미사용", policySrc.contains("Random") || policySrc.contains("random"))
