@@ -512,14 +512,22 @@ class Version181Test {
         assertEquals(50.0, BargeInGate.MIN_DB, 0.001)
         assertEquals(9.0, BargeInGate.NOISE_OFFSET, 0.001)
         assertEquals(66.0, BargeInGate.MAX_DB, 0.001)
-        assertEquals(2, BargeInGate.REQUIRED_FRAMES_NO_PROFILE)
-        assertEquals(2, BargeInGate.REQUIRED_FRAMES_PROFILE)
+        // 1.0.90 — 2프레임 자가 끊김 방지: 4프레임 · 450ms 유예 · 스피커 중 +10dB 또는 62dB
+        assertEquals(4, BargeInGate.REQUIRED_FRAMES_NO_PROFILE)
+        assertEquals(4, BargeInGate.REQUIRED_FRAMES_PROFILE)
+        assertEquals(10.0, BargeInGate.SPEAKER_NOISE_OFFSET, 0.001)
+        assertEquals(62.0, BargeInGate.SPEAKER_PEAK_MIN_DB, 0.001)
+        assertEquals(75.0, BargeInGate.IMMEDIATE_DB, 0.001)
         assertEquals(50.0, BargeInGate.thresholdDb(null), 0.001)
         assertEquals(59.0, BargeInGate.thresholdDb(50.0), 0.001)
         assertEquals(66.0, BargeInGate.thresholdDb(90.0), 0.001)
-        assertTrue("평소 목소리(55dB) 2프레임이면 끊는다", BargeInGate.shouldInterrupt(2, 55.0, 50.0, hasProfile = false, speakerSimilarity = null))
+        assertTrue("평소 목소리(55dB) 4프레임이면 끊는다", BargeInGate.shouldInterrupt(4, 55.0, 50.0, hasProfile = false, speakerSimilarity = null))
+        assertFalse(BargeInGate.shouldInterrupt(3, 55.0, 50.0, hasProfile = false, speakerSimilarity = null))
         assertFalse(BargeInGate.shouldInterrupt(1, 55.0, 50.0, hasProfile = false, speakerSimilarity = null))
         assertFalse(BargeInGate.shouldInterrupt(3, 45.0, 50.0, hasProfile = false, speakerSimilarity = null))
+        // 기준 소음이 55dB 이면 60dB 는 +10dB(65)도 62dB도 못 넘어 끊지 않는다 · 62dB 이상이면 끊는다
+        assertFalse(BargeInGate.shouldInterrupt(4, 60.0, 50.0, hasProfile = false, speakerSimilarity = null, noiseFloorDb = 55.0))
+        assertTrue(BargeInGate.shouldInterrupt(4, 62.0, 50.0, hasProfile = false, speakerSimilarity = null, noiseFloorDb = 55.0))
         // 끊은 뒤 지연 없이 바로 듣기
         val svc = mainSrc("voice/AlwaysOnVoiceService.kt")
         assertTrue(svc.contains("const val BARGE_IN_RELEASE_DELAY_MS = 60L"))
@@ -668,9 +676,9 @@ class Version181Test {
     @Test
     fun versionBumpedTo181() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=89"))
-        assertTrue(props.contains("versionName=1.0.89"))
-        assertEquals(89, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=90"))
+        assertTrue(props.contains("versionName=1.0.90"))
+        assertEquals(90, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.81"))
         assertTrue(readme.indexOf("## NOX 1.0.81") < readme.indexOf("## NOX 1.0.80"))

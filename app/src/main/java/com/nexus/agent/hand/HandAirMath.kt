@@ -4,70 +4,119 @@ import com.nexus.agent.gaze.ScreenPoint
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 /**
  * 1.0.88 — 공중 손 제스처(에어 마우스) 수학·제스처 인식 모듈 (순수 Kotlin · Android 의존성 없는 단위 테스트 대상).
- * 1.0.89 — "손 지맘대로 움직임" 제보 수리: 고정 기준점(검지·중지 뿌리 중점) · 손 자동 중심 보정(HandAutoCenter) ·
- *          One Euro Filter(OneEuroFilter2D) · 의도 판단(HandIntentGuard)을 추가했다.
+ * 1.0.89 — 고정 기준점(검지·중지 뿌리 중점) · One Euro Filter · 의도 판단(HandIntentGuard).
+ * 1.0.90 — HandTouch v10 이식: 절대 좌표 점프 없는 **터치패드 상대 이동(HandRelativeMover)** ·
+ *          한 프레임 최대 이동량 제한(MAX_STEP=85px) + 데드존(0.0012) · 손가락 마디별 히스테리시스 추적 ·
+ *          **1초 응시 유지 클릭(hover) 완전 제거** · 얼굴 만지기/턱 괴기 필터(HandAirMath.isTrackingBlocked) ·
+ *          나만의 손동작 매핑(HandGestureDetector + HandGestureMap).
  *
  *  - MediaPipe HandLandmarker 의 21개 손 랜드마크(0=손목, 4=엄지 끝, 5=검지 뿌리, 8=검지 끝, 9=중지 뿌리, 12=중지 끝, ...).
- *  - [HandAirMath.cursorPoint] : 커서 기준점은 항상 고정된 **검지 뿌리(INDEX_MCP=5)와 중지 뿌리(MIDDLE_MCP=9)의 중점**.
- *    손가락을 폈다 접었다 하거나 엄지+검지로 집어도 손바닥 상단 뿌리는 거의 움직이지 않아
- *    커서가 툭툭 튀지 않고, 클릭하는 순간 커서가 1픽셀도 밀리지 않는다.
- *  - [HandAutoCenter] : 서비스 시작(또는 "지금 손 위치를 화면 중앙으로 맞추기") 뒤 처음 손이 안정적으로 잡힌
- *    10프레임([HandAirMath.AUTO_CENTER_FRAMES])의 평균 좌표를 사용자의 편안한 중심(0.5, 0.5)으로 자동 보정하고,
- *    그 중심 기준으로 ±[HandAirMath.AUTO_CENTER_RANGE](0.20)만 손을 움직여도 화면 전체(0..1)에 닿는다.
- *    전면 카메라는 거울이 아니므로 [mirror] 기본 true 로 좌우를 뒤집는다.
- *  - [HandIntentGuard] : 진입 안정화(첫 120ms/4프레임 보류) · 급점프(화면 35% 이상) 노이즈 무시 ·
- *    집기 직전 좌표 고정(PINCH_PRE_LOCK=0.58) · 1초 정지 보조 응시 클릭(handHoverClickEnabled).
- *  - [OneEuroFilter2D] : 정지·미세 조준 중에는 컷오프를 낮춰 손떨림을 잠재우고, 크게 움직일 때는 컷오프를 높여
- *    지연 없이 따라오는 One Euro Filter.
- *  - [HandGestureDetector] : 영화식 제스처 상태 머신.
- *      · 엄지(4) + 검지(8) 집기(Pinch) → 빠르게 폈다면 [HandAction.Click] (0.45초 쿨다운 [PINCH_COOLDOWN_MS])
- *      · 같은 집기를 0.35초([DRAG_HOLD_MS]) 넘게 유지하고 24px 이상 이동 → [HandAction.DragStart] … 손을 떼면 [HandAction.DragEnd] (드래그)
- *      · 검지(8) + 중지(12)만 펴고 위아래 이동 → [HandAction.Scroll] (+1 = 아래로/다음 내용, -1 = 위로)
- *      · 주먹(네 손가락 모두 접힘)을 0.35초([FIST_HOLD_MS]) 유지했다가 펴면 → [HandAction.Back]
+ *  - 커서 기준점은 항상 고정된 **검지 뿌리(INDEX_MCP=5)와 중지 뿌리(MIDDLE_MCP=9)의 중점**(`cursorPoint`).
+ *  - 절대 위치가 아니라 **직전 프레임 대비 이동량(dx, dy) × 감도**로 커서를 옮기므로(터치패드 방식) 손을 뗐다 다시 넣어도
+ *    커서가 그 자리에 그대로 있고, 어디에 손을 들든 커서가 화면을 가로질러 튀지 않는다.
+ *  - 이상치 랜드마크가 들어와도 커서가 화면 밖으로 튀지 않게 한 프레임 이동량을 ±MAX_STEP(85px)로 제한하고,
+ *    0.0012 미만의 미세 떨림은 데드존으로 버린다 (HandTouch v10 `CamService.kt` 이식).
  */
-data class HandPoint(val x: Float, val y: Float)
+data class HandPoint(val x: Float, val y: Float, val z: Float = 0f)
 
 /** 공중 손 제스처가 만들어 내는 동작 */
 sealed interface HandAction {
-    /** 집기(빠른 핀치) → 커서 자리 클릭 */
+    /** 클릭 */
     data class Click(val x: Float, val y: Float) : HandAction
-    /** 길게 집고 이동 시작 → 드래그 시작점 */
+    /** 더블 클릭 (INDEX_TAP 기본 매핑) */
+    data class DoubleClick(val x: Float, val y: Float) : HandAction
+    /** 길게 눌러 드래그 시작점 */
     data class DragStart(val x: Float, val y: Float) : HandAction
     /** 드래그를 놓음 → 시작점에서 끝점까지 끄는 제스처 */
     data class DragEnd(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : HandAction
+    /** 길게 누르기 드래그 (DRAG 액션으로 매핑된 한 번짜리 제스처) */
+    data class LongPress(val x: Float, val y: Float) : HandAction
     /** 두 손가락 스크롤: 방향 +1 = 아래로(다음 내용), -1 = 위로 */
     data class Scroll(val direction: Int) : HandAction
-    /** 주먹 유지 후 폄 → 뒤로가기 */
+    /** 뒤로가기 */
     object Back : HandAction
+    /** 홈 화면 */
+    object Home : HandAction
+    /** 녹스 음성 부르기 */
+    object WakeNox : HandAction
 }
 
 object HandAirMath {
     // MediaPipe HandLandmarker 21개 랜드마크 번호
     const val WRIST = 0
+    const val THUMB_CMC = 1
+    const val THUMB_MCP = 2
     const val THUMB_IP = 3
     const val THUMB_TIP = 4
     const val INDEX_MCP = 5
     const val INDEX_PIP = 6
+    const val INDEX_DIP = 7
     const val INDEX_TIP = 8
     const val MIDDLE_MCP = 9
     const val MIDDLE_PIP = 10
+    const val MIDDLE_DIP = 11
     const val MIDDLE_TIP = 12
+    const val RING_MCP = 13
     const val RING_PIP = 14
+    const val RING_DIP = 15
     const val RING_TIP = 16
+    const val PINKY_MCP = 17
     const val PINKY_PIP = 18
+    const val PINKY_DIP = 19
     const val PINKY_TIP = 20
     const val LANDMARK_COUNT = 21
 
-    /** 1.0.89 — 손 자동 중심 보정: 처음 안정적으로 잡힌 이 프레임 수의 평균을 사용자의 중심(0.5, 0.5)으로 삼는다 */
+    // ── 1.0.90 — HandTouch v10 상대 이동(터치패드) 상수 ──
+    /** 한 프레임 최대 이동량 (px) — 이상치 랜드마크가 들어와도 커서가 화면 밖으로 튀지 않는다 */
+    const val MAX_STEP = 85f
+    /** 미세 떨림 데드존 (정규화 좌표 0.0012) */
+    const val DEADZONE = 0.0012f
+    /** 천천히 움직일 때 이동 배율 (× 감도) */
+    const val GAIN_SLOW = 2.5f
+    /** 빠르게 움직일 때 이동 배율 (× 감도) — 천천히 2.5배, 빠르게 11.5배 */
+    const val GAIN_FAST = 9.0f
+    /** 속도 정규화 기준 (정규화 좌표/초) */
+    const val SPEED_REF = 0.35f
+    /** 정규화 좌표용 One Euro Filter 기본값 (HandTouch v10 CamService.OneEuro 와 동일) */
+    const val NORM_MIN_CUTOFF = 1.8f
+    const val NORM_BETA = 12f
+    const val NORM_D_CUTOFF = 1.2f
+    /** 커서 이동을 잠그는 클릭 직후 시간 */
+    const val CLICK_FREEZE_MS = 200L
+
+    // ── 1.0.90 — 커서 숨김 · 얼굴 만지기/턱 괴기 필터 ──
+    /** 손이 이 시간(0.5초) 넘게 안 보이면 커서를 화면에서 숨긴다 (300ms 끊김 유예와 별개) */
+    const val HIDE_CURSOR_AFTER_MS = 500L
+    /** 손이 카메라 코앞(얼굴 만지기) — 손바닥 크기가 이보다 크면 보류 */
+    const val HAND_NEAR_PALM_MAX = 0.42f
+    /** 손이 너무 멀리 — 손바닥 크기가 이보다 작으면 보류 */
+    const val HAND_FAR_PALM_MIN = 0.045f
+    /** 카메라 맨 아래(턱 괴기) — 손목/손바닥 중심 y 가 이보다 아래면 보류 */
+    const val EDGE_BOTTOM_Y = 0.90f
+    /** 카메라 좌우 가장자리 */
+    const val EDGE_X_MIN = 0.06f
+    const val EDGE_X_MAX = 0.94f
+    /** 손바닥이 완전히 옆으로 돌아갔을 때(중지 뿌리–손목 투영 거리가 찌그러짐) 최소 비율 */
+    const val PALM_PROJECTION_MIN = 0.35f
+    /** 2D 합성 손일 때 손가락 뿌리 가로 폭 / 손바닥 세로 길이 최소 비율 */
+    const val SIDE_PALM_MIN_RATIO = 0.12f
+    /** 주먹 판정 접힘 비율 상한 (HandTouch v10 fold < 1.05) */
+    const val FIST_FOLD_MAX = 1.05f
+
+    /** 1.0.89 — 손 자동 중심 보정 상수 (레거시 수학 테스트 유지 · 1.0.90 서비스는 상대 이동이라 쓰지 않는다) */
     const val AUTO_CENTER_FRAMES = 10
-    /** 1.0.89 — 자동 보정된 중심에서 이만큼(±)만 손을 움직여도 화면 끝(0 또는 1)에 닿는다 */
     const val AUTO_CENTER_RANGE = 0.20f
 
     /** 엄지 끝–검지 끝 거리가 손바닥 크기(손목→중지 뿌리)의 이 비율 이하면 집기 */
     const val PINCH_RATIO = 0.42f
+    /** 핀치 클릭 최소 유지 시간 */
+    const val PINCH_MIN_MS = 60L
+    /** 핀치 클릭 최대 유지 시간 (이보다 길면 드래그/오발로 본다) */
+    const val PINCH_MAX_CLICK_MS = 600L
     /** 클릭 쿨다운 (0.45초) */
     const val PINCH_COOLDOWN_MS = 450L
     /** 집고 이 시간 넘게 유지 + [DRAG_MOVE_PX] 이상 이동하면 드래그 */
@@ -85,7 +134,14 @@ object HandAirMath {
 
     fun dist(a: HandPoint, b: HandPoint): Float = hypot(a.x - b.x, a.y - b.y)
 
-    /** 손 크기 기준값 — 손목(0)에서 중지 뿌리(9)까지 */
+    fun dist3(a: HandPoint, b: HandPoint): Float {
+        val dx = a.x - b.x
+        val dy = a.y - b.y
+        val dz = a.z - b.z
+        return sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
+    /** 손 크기 기준값 — 손목(0)에서 중지 뿌리(9)까지 (2D 정규화 거리) */
     fun palmSize(points: List<HandPoint>): Float = dist(points[WRIST], points[MIDDLE_MCP]).coerceAtLeast(1e-4f)
 
     /** 손가락 끝(tip)이 손목에서 PIP 관절보다 뚜렷하게 멀리 있으면 펴진 것이다 (방향에 무관) */
@@ -116,11 +172,109 @@ object HandAirMath {
     fun isFist(points: List<HandPoint>): Boolean =
         !indexExtended(points) && !middleExtended(points) && !ringExtended(points) && !pinkyExtended(points)
 
+    /** 손끝이 손바닥(중지 뿌리 9)에서 얼마나 가까운지 — 주먹 접힘 비율 (HandTouch v10: < 1.05) */
+    fun foldRatio(points: List<HandPoint>): Float {
+        val size = palmSize(points)
+        val sum = dist(points[MIDDLE_MCP], points[INDEX_TIP]) +
+            dist(points[MIDDLE_MCP], points[MIDDLE_TIP]) +
+            dist(points[MIDDLE_MCP], points[RING_TIP]) +
+            dist(points[MIDDLE_MCP], points[PINKY_TIP])
+        return sum / 4f / size
+    }
+
     /**
-     * 1.0.89 — 커서 기준점: 항상 **검지 뿌리(INDEX_MCP=5)와 중지 뿌리(MIDDLE_MCP=9)의 중점**.
-     *  1.0.88 은 검지가 펴지면 검지 끝(8), 접히면 손목(0)을 써서 손가락을 접을 때마다 커서가 화면을 가로질러 튀었고,
-     *  엄지+검지로 집는 동안 검지 끝이 엄지 쪽으로 끌려와 클릭 순간 커서가 버튼 밖으로 밀렸다.
-     *  손바닥 상단 뿌리(5·9)는 어떤 손가락을 구부리거나 집어도 흔들리지 않는다.
+     * 1.0.90 — 관절의 곧은 정도(코사인). 1에 가까울수록 곧게 폄, 0 근처면 직각, 음수면 접음.
+     * a→b→c 순서의 두 뼈 벡터 (b-a)·(c-b) / (|b-a|·|c-b|). z 가 있으면 3D 로 계산해 손을 돌려도 정확하다.
+     */
+    fun cosAngle(a: HandPoint, b: HandPoint, c: HandPoint): Float {
+        val v1x = b.x - a.x; val v1y = b.y - a.y; val v1z = b.z - a.z
+        val v2x = c.x - b.x; val v2y = c.y - b.y; val v2z = c.z - b.z
+        val dot = v1x * v2x + v1y * v2y + v1z * v2z
+        val n1 = sqrt(v1x * v1x + v1y * v1y + v1z * v1z)
+        val n2 = sqrt(v2x * v2x + v2y * v2y + v2z * v2z)
+        return dot / (n1 * n2).coerceAtLeast(1e-6f)
+    }
+
+    /** HandTouch v10 `straight(tip)`: 손가락이 곧은 정도 — MCP→PIP 와 PIP→TIP 사이 코사인 */
+    fun fingerStraight(points: List<HandPoint>, finger: Finger): Float =
+        cosAngle(points[finger.mcp], points[finger.pip], points[finger.tip])
+
+    /**
+     * 1.0.90 — 손가락 4개 마디(MCP·PIP·DIP·TIP)의 펴짐/굽힘 정도 (각각 0f=완전 굽힘 ~ 1f=완전 펴짐).
+     *  - MCP: 손목→뿌리 와 뿌리→PIP 각도, PIP: 뿌리→PIP 와 PIP→DIP, DIP: PIP→DIP 와 DIP→TIP.
+     *  - TIP: 손목에서 손끝까지 직선 거리 / 뼈 길이 합 (곧게 펴면 1, 접히면 작아진다).
+     * 각도는 `(cos + 1) / 2` 로 0..1 정규화한다.
+     */
+    fun fingerJointValues(points: List<HandPoint>, finger: Finger): FloatArray {
+        val wrist = points[WRIST]
+        val mcp = points[finger.mcp]
+        val pip = points[finger.pip]
+        val dip = points[finger.dip]
+        val tip = points[finger.tip]
+        val mcpV = ((cosAngle(wrist, mcp, pip) + 1f) * 0.5f).coerceIn(0f, 1f)
+        val pipV = ((cosAngle(mcp, pip, dip) + 1f) * 0.5f).coerceIn(0f, 1f)
+        val dipV = ((cosAngle(pip, dip, tip) + 1f) * 0.5f).coerceIn(0f, 1f)
+        val chain = dist(wrist, mcp) + dist(mcp, pip) + dist(pip, dip) + dist(dip, tip)
+        val tipV = if (chain <= 1e-5f) 0f else (dist(wrist, tip) / chain).coerceIn(0f, 1f)
+        return floatArrayOf(mcpV, pipV, dipV, tipV)
+    }
+
+    /**
+     * 1.0.90 — 얼굴 만지기 · 턱 괴기 · 스치는 손 차단 필터 (HandTouch v10 + 사용자 제보 반영).
+     *  - `palmSize` 가 코앞(> 0.42) 이거나 너무 멀고(< 0.045)
+     *  - 손목/손바닥 중심이 카메라 맨 아래(y > 0.90 — 턱 괴기) 또는 좌우 가장자리(x < 0.06 · x > 0.94)
+     *  - 손바닥이 완전히 옆으로 돌아갔거나(중지 뿌리–손목 투영 거리가 극단적으로 찌그러짐)
+     *  - 주먹과 핀치가 비정상적으로 겹칠 때(접힘 비율은 주먹인데 검지가 중간 각도인데도 핀치)
+     * 이면 true — 서비스는 이 프레임의 커서 이동·제스처 발동을 모두 보류한다.
+     */
+    fun isPalmTooNearOrFar(points: List<HandPoint>): Boolean {
+        val s = palmSize(points)
+        return s > HAND_NEAR_PALM_MAX || s < HAND_FAR_PALM_MIN
+    }
+
+    fun isAtCameraEdge(points: List<HandPoint>): Boolean {
+        fun edge(p: HandPoint) = p.y > EDGE_BOTTOM_Y || p.x < EDGE_X_MIN || p.x > EDGE_X_MAX
+        val wrist = points[WRIST]
+        val palm = cursorPoint(points)
+        return edge(wrist) || edge(palm)
+    }
+
+    fun isPalmSideOn(points: List<HandPoint>): Boolean {
+        val wrist = points[WRIST]
+        val mcp = points[MIDDLE_MCP]
+        val dx = mcp.x - wrist.x
+        val dy = mcp.y - wrist.y
+        val dz = mcp.z - wrist.z
+        val d3 = sqrt(dx * dx + dy * dy + dz * dz)
+        val d2 = hypot(dx, dy)
+        if (d3 <= 1e-4f) return true
+        // 실제 카메라 랜드마크(z 존재): 2D 투영 / 3D 거리 비율이 0.35 미만이면 손바닥이 옆으로 꺾임
+        if (abs(dz) > 1e-3f) return (d2 / d3) < PALM_PROJECTION_MIN
+        // 2D 합성 손: 손가락 뿌리(5·9·13·17) 가로 폭 / 손바닥 세로 길이
+        val xs = listOf(points[INDEX_MCP].x, points[MIDDLE_MCP].x, points[RING_MCP].x, points[PINKY_MCP].x)
+        val width = (xs.max() - xs.min())
+        return (width / d2.coerceAtLeast(1e-4f)) < SIDE_PALM_MIN_RATIO
+    }
+
+    fun isAmbiguousFistPinch(points: List<HandPoint>): Boolean {
+        val fold = foldRatio(points)
+        val fistLike = !indexExtended(points) && !middleExtended(points) && !ringExtended(points) &&
+            !pinkyExtended(points) && fold < FIST_FOLD_MAX
+        if (!fistLike || !isPinch(points)) return false
+        // 접힘 비율은 주먹인데 검지가 "애매하게" 굽혀진 중간 각도면 주먹·핀치가 겹친 비정상 자세
+        val s = fingerStraight(points, Finger.INDEX)
+        return s >= HandFingerTracker.CURL_BENT && s <= HandFingerTracker.EXT_ON
+    }
+
+    fun isTrackingBlocked(points: List<HandPoint>?): Boolean {
+        if (!isUsable(points)) return false
+        val pts = points!!
+        return isPalmTooNearOrFar(pts) || isAtCameraEdge(pts) || isPalmSideOn(pts) || isAmbiguousFistPinch(pts)
+    }
+
+    /**
+     * 커서 기준점: 항상 **검지 뿌리(INDEX_MCP=5)와 중지 뿌리(MIDDLE_MCP=9)의 중점**.
+     * 손가락을 폈다 접었다 하거나 집어도 손바닥 상단 뿌리는 거의 움직이지 않는다.
      */
     fun cursorPoint(points: List<HandPoint>): HandPoint {
         val a = points[INDEX_MCP]
@@ -130,13 +284,8 @@ object HandAirMath {
 }
 
 /**
- * 1.0.89 — 손 자동 중심 보정 (HandAutoCenter · 순수 Kotlin).
- *
- * 서비스 시작(또는 "지금 손 위치를 화면 중앙으로 맞추기") 뒤 처음 [frames](10)프레임의 평균 좌표를
- * 사용자가 편하게 손을 두는 중심으로 잡고, 그 중심을 화면 중앙(0.5, 0.5)에 놓는다.
- * 중심에서 ±[HandAirMath.AUTO_CENTER_RANGE](0.20)만 움직여도 화면 전체(0..1)에 닿는다.
- *  - 표본을 모으는 동안(ready 전)에는 호출한 쪽이 커서를 중앙에 머물게 한다.
- *  - [mapNormalized] 의 [mirror] 기본 true(전면 카메라)는 좌우를 뒤집어 "손을 오른쪽으로 → 커서도 오른쪽" 으로 만든다.
+ * 1.0.89 — 손 자동 중심 보정 (순수 Kotlin · 레거시).
+ * 1.0.90 부터 커서는 절대 좌표 매핑이 아니라 [HandRelativeMover] 상대 이동(터치패드)을 쓰므로 서비스에서 쓰지 않는다.
  */
 class HandAutoCenter(val frames: Int = HandAirMath.AUTO_CENTER_FRAMES) {
     var count: Int = 0
@@ -145,33 +294,22 @@ class HandAutoCenter(val frames: Int = HandAirMath.AUTO_CENTER_FRAMES) {
         private set
     var centerY: Float = 0.5f
         private set
-
     private var sumX: Float = 0f
     private var sumY: Float = 0f
-
     val ready: Boolean get() = count >= frames
 
     fun reset() {
-        count = 0
-        sumX = 0f
-        sumY = 0f
-        centerX = 0.5f
-        centerY = 0.5f
+        count = 0; sumX = 0f; sumY = 0f; centerX = 0.5f; centerY = 0.5f
     }
 
-    /** 한 프레임 관찰한다. 표본이 다 모이면 true( 중심은 평균으로 갱신 ) */
     fun observe(p: HandPoint): Boolean {
         if (count < frames) {
-            sumX += p.x
-            sumY += p.y
-            count++
-            centerX = sumX / count
-            centerY = sumY / count
+            sumX += p.x; sumY += p.y; count++
+            centerX = sumX / count; centerY = sumY / count
         }
         return ready
     }
 
-    /** 자동 보정된 중심 기준 매핑: 중심 → (0.5, 0.5), 중심 ±0.20 → 화면 끝 0 / 1, 범위 밖은 클램프 */
     fun mapNormalized(p: HandPoint, mirror: Boolean = true): Pair<Float, Float> {
         val span = HandAirMath.AUTO_CENTER_RANGE * 2f
         val mx = if (mirror) 1f - p.x else p.x
@@ -188,13 +326,8 @@ class HandAutoCenter(val frames: Int = HandAirMath.AUTO_CENTER_FRAMES) {
 }
 
 /**
- * 1.0.89 — One Euro Filter (2D · 순수 Kotlin · Casiez et al.).
- *
- * 속도(도함수)에 따라 컷오프 주파수를 바꾼다:
- *   cutoff = minCutoff + beta × |dx/dt|
- *  - 정지·미세 조준 중(속도 ~ 0)에는 컷오프가 [minCutoff] 로 낮아져 손떨림을 잠재운다.
- *  - 크게 움직일 때는 컷오프가 속도에 비례해 올라가 지연 없이 따라온다.
- * 좌표 단위는 픽셀(화면 좌표)이며 dtSec 는 프레임 간 시간(초)이다.
+ * One Euro Filter (2D · 순수 Kotlin · Casiez et al.).
+ * 속도에 따라 컷오프 주파수를 바꾼다: cutoff = minCutoff + beta × |dx/dt|
  */
 class OneEuroFilter2D(
     val minCutoff: Float = DEFAULT_MIN_CUTOFF,
@@ -202,11 +335,8 @@ class OneEuroFilter2D(
     val dCutoff: Float = DEFAULT_D_CUTOFF,
 ) {
     companion object {
-        /** 정지 시 컷오프 (Hz) — 낮을수록 손떨림을 강하게 잠재운다 */
         const val DEFAULT_MIN_CUTOFF = 0.5f
-        /** 속도(px/s)에 비례해 컷오프를 올리는 계수 */
         const val DEFAULT_BETA = 0.008f
-        /** 도함수(속도) 저역 통과 컷오프 (Hz) */
         const val DEFAULT_D_CUTOFF = 1.0f
 
         /** 지수 평활 계수: alpha = 1 / (1 + tau / dt), tau = 1 / (2π × cutoff) */
@@ -225,28 +355,16 @@ class OneEuroFilter2D(
     private var dx = 0f
     private var dy = 0f
 
-    /** 현재 필터된 위치 */
     val current: ScreenPoint get() = ScreenPoint(filteredX, filteredY)
 
     fun reset() {
         initialized = false
-        prevX = 0f
-        prevY = 0f
-        filteredX = 0f
-        filteredY = 0f
-        dx = 0f
-        dy = 0f
+        prevX = 0f; prevY = 0f; filteredX = 0f; filteredY = 0f; dx = 0f; dy = 0f
     }
 
-    /** 지정한 위치에서 필터 상태를 새로 시작한다 (핀치 잠금 해제·자동 중심 리셋 뒤 튐 방지) */
     fun reset(x: Float, y: Float) {
         initialized = true
-        prevX = x
-        prevY = y
-        filteredX = x
-        filteredY = y
-        dx = 0f
-        dy = 0f
+        prevX = x; prevY = y; filteredX = x; filteredY = y; dx = 0f; dy = 0f
     }
 
     fun filter(x: Float, y: Float, dtSec: Float): ScreenPoint {
@@ -270,77 +388,132 @@ class OneEuroFilter2D(
     }
 }
 
+/**
+ * 1.0.90 — HandTouch v10 상대 이동(터치패드) 커서 이동기 (순수 Kotlin · 단위 테스트 대상).
+ *
+ *  - 절대 좌표 매핑이 아니다: 직전 프레임 대비 필터된 이동량(dx, dy)에 속도 적응 배율을 곱해 커서를 옮긴다.
+ *  - 속도 적응 배율: gain = sensitivity × (2.5 + 9.0 × norm), norm = speed / (0.35 + speed) → 천천히 2.5배, 빠르게 11.5배.
+ *  - 미세 떨림은 DEADZONE(0.0012) 으로 무시하고, 한 프레임 이동량은 ±MAX_STEP(85px) 로 제한한다.
+ *  - 손을 뗐다 다시 넣으면 [reset] 뒤 첫 프레임은 기준점만 잡고 커서를 움직이지 않는다(절대 위치 튐 0).
+ *  - One Euro Filter(정규화 좌표용: minCutoff 1.8 · beta 12 · dCutoff 1.2)로 손떨림을 잡는다.
+ */
+class HandRelativeMover(
+    private val maxStepPx: Float = HandAirMath.MAX_STEP,
+    private val deadzone: Float = HandAirMath.DEADZONE,
+) {
+    companion object {
+        const val SLOW_GAIN = HandAirMath.GAIN_SLOW
+        const val FAST_GAIN = HandAirMath.GAIN_FAST
+        const val SPEED_REF = HandAirMath.SPEED_REF
+    }
+
+    private val filter = OneEuroFilter2D(HandAirMath.NORM_MIN_CUTOFF, HandAirMath.NORM_BETA, HandAirMath.NORM_D_CUTOFF)
+    private var hasLast = false
+    private var lastRawX = 0f
+    private var lastRawY = 0f
+    private var lastFilteredX = 0f
+    private var lastFilteredY = 0f
+    private var speed = 0f
+    private var lastAt = 0L
+
+    val lastSpeed: Float get() = speed
+
+    /** 손이 사라졌거나 화면이 꺼졌다 켜졌을 때 — 필터와 기준점을 모두 비운다 (다음 손은 그 자리에서 시작) */
+    fun reset() {
+        hasLast = false
+        speed = 0f
+        lastAt = 0L
+        filter.reset()
+    }
+
+    /**
+     * 한 프레임 이동량을 커서에 반영한다.
+     * @param normX,normY 검지·중지 뿌리 중점 (정규화 0..1 · 이미 좌우 미러 적용)
+     * @param screenW,screenH 화면 픽셀 크기
+     * @param sensitivity 상대 이동 감도 (0.5x~3.0x · 기본 1.5x)
+     * @param freeze true 면 이번 프레임은 커서를 움직이지 않는다 (클릭 직후 · 핀치 잠금 · 제스처 자세)
+     */
+    fun update(
+        nowMs: Long,
+        normX: Float,
+        normY: Float,
+        screenW: Float,
+        screenH: Float,
+        sensitivity: Float,
+        cursor: ScreenPoint,
+        freeze: Boolean = false,
+    ): ScreenPoint {
+        if (!hasLast) {
+            hasLast = true
+            lastRawX = normX; lastRawY = normY
+            lastAt = nowMs
+            val f = filter.filter(normX, normY, 1f / 30f)
+            lastFilteredX = f.x; lastFilteredY = f.y
+            speed = 0f
+            return cursor
+        }
+        val dtMs = (nowMs - lastAt).coerceIn(8L, 120L)
+        val dt = dtMs / 1000f
+        val f = filter.filter(normX, normY, dt)
+        val dx = f.x - lastFilteredX
+        val dy = f.y - lastFilteredY
+        lastFilteredX = f.x; lastFilteredY = f.y
+        val inst = hypot(normX - lastRawX, normY - lastRawY) / dt
+        speed += (inst - speed) * 0.4f
+        lastRawX = normX; lastRawY = normY
+        lastAt = nowMs
+        if (freeze) return cursor
+        val norm = (speed / (SPEED_REF + speed)).coerceIn(0f, 1f)
+        val gain = sensitivity * (SLOW_GAIN + FAST_GAIN * norm)
+        var moveX = if (abs(dx) > deadzone) dx * screenW * gain else 0f
+        var moveY = if (abs(dy) > deadzone) dy * screenH * gain else 0f
+        moveX = moveX.coerceIn(-maxStepPx, maxStepPx)
+        moveY = moveY.coerceIn(-maxStepPx, maxStepPx)
+        return ScreenPoint(
+            (cursor.x + moveX).coerceIn(4f, (screenW - 4f).coerceAtLeast(4f)),
+            (cursor.y + moveY).coerceIn(4f, (screenH - 4f).coerceAtLeast(4f)),
+        )
+    }
+}
+
 /** 의도 판단 결과 한 프레임 */
 data class HandIntentResult(
-    /** 이번 프레임에 커서가 겨눌 좌표 (핀치 잠금 중에는 고정 앵커 · 급점프 무시 시 직전 좌표) */
+    /** 이번 프레임에 커서가 겨눌 좌표 (핀치 잠금 중에는 고정 앵커 · 진입 보류 중에는 직전 좌표) */
     val cursor: ScreenPoint,
-    /** true 면 움직임을 붙잡은 것(핀치 잠금 등) — 서비스는 필터 없이 [cursor] 를 그대로 표시 */
+    /** true 면 움직임을 붙잡은 것(핀치 잠금 · 진입 보류) — 서비스는 움직이지 않는다 */
     val held: Boolean = false,
-    /** 급점프라서 노이즈로 무시한 프레임 */
-    val jumpRejected: Boolean = false,
     /** 집기 사전 잠금(앵커) 중 */
     val pinchLocked: Boolean = false,
-    /** 보조 응시 클릭 발동 — [hoverClickAt] 자리를 클릭한다 */
-    val hoverClick: Boolean = false,
-    /** 보조 응시 클릭이 겨눈 좌표(호버 시작 시점의 커서) */
-    val hoverClickAt: ScreenPoint? = null,
-    /** 보조 응시 클릭 진행률 0..1 (커서 주위 링 표시용) */
-    val hoverProgress: Float = 0f,
 )
 
 /**
- * 1.0.89 — 공중 손 제스처 의도 판단 (HandIntentGuard · 순수 Kotlin).
+ * 1.0.90 — 공중 손 제스처 의도 판단 (HandIntentGuard · 순수 Kotlin).
  *
- * "손이 지맘대로 움직인다" → 무엇이 사용자의 진짜 의도인지 판단한다:
- *  ① **진입 안정화**: 손이 막 카메라에 들어온 뒤 첫 [ENTRY_STABLE_MS](120ms) · [ENTRY_STABLE_FRAMES](4프레임) 동안은
- *     움직임·제스처 실행을 보류해 진입 순간의 점프를 막는다.
- *  ② **급점프 무시**: 프레임 간 거리가 화면 대각선의 [JUMP_RATIO](35%) 이상이면 순간이동 노이즈로 보고 무시한다.
- *     같은 자리에서 연속 2프레임 확인되면(일관성) 진짜 이동으로 인정해 커서가 갇히지 않는다.
- *  ③ **집기 사전 잠금**: 엄지–검지 거리 비율이 [PINCH_PRE_LOCK](0.58) 이하로 들어오는 순간의 커서 좌표를
- *     앵커로 고정해, 집는 동안 손이 미세하게 흔들려도 처음 겨눈 버튼이 클릭된다. 손가락을 펴거나(비율 ≥ [PINCH_RELEASE])
- *     앵커에서 [PINCH_ANCHOR_BREAK_PX] 넘게 크게 움직이면(드래그 의도) 잠금을 풀고 커서가 따라온다.
- *  ④ **보조 응시 클릭**: 버튼(같은 스냅 대상) 또는 한 자리 주변 [hoverRadiusPx] 안에 [HOVER_CLICK_MS](1.0초) 가만히
- *     멈추면 집기 없이도 클릭된다(토글 handHoverClickEnabled 로 끌 수 있음). 클릭 뒤 [HOVER_COOLDOWN_MS] 쿨다운.
- *  ⑤ **손 끊김 유예**: [LOST_GRACE_MS](300ms) 미만으로 손이 잠깐 안 잡혔을 때는 서비스가 리셋하지 않고
- *     직전 상태를 유지한다. 이 시간 안에 손이 다시 잡히면 [onHand] 가 곧바로 true — 120ms 진입 안정화를 다시 기다리지 않는다.
- *     [LOST_GRACE_MS] 를 넘겨 다시 잡힐 때만 새 손으로 보고 진입 안정화를 처음부터 다시 한다.
+ * 1.0.89 의 1초 응시 유지 클릭(hover)은 **완전히 제거**했다.
+ *  - ① **진입 활성화 게이트**: 손이 새로 들어온 뒤 최소 [ENTRY_STABLE_MS](250ms) · [ENTRY_STABLE_FRAMES](6프레임) 이상
+ *    안정적으로 잡혀야 커서 이동·제스처를 허용한다 (얼굴을 스쳐 지나가는 손 무시).
+ *  - ② **집기 사전 잠금**: 엄지–검지 거리 비율이 [PINCH_PRE_LOCK](0.58) 이하로 들어오는 순간의 커서를 앵커로 고정해
+ *    집는 동안 손이 미세하게 흔들려도 처음 겨눈 버튼이 클릭된다. 손을 펴면(비율 ≥ [PINCH_RELEASE] 0.72) 또는
+ *    앵커에서 [PINCH_ANCHOR_BREAK_PX](24px) 넘게 움직이면(드래그 의도) 잠금을 푼다.
+ *  - ③ **손 끊김 유예**: [LOST_GRACE_MS](300ms) 미만으로 손이 잠깐 안 잡혔을 때는 서비스가 리셋하지 않고
+ *    직전 상태를 유지하며, 이 시간 안에 다시 잡히면 [onHand] 가 곧바로 true 로 이어서 움직인다.
  */
 class HandIntentGuard(
-    private val jumpLimitPx: Float,
-    hoverClickEnabled: Boolean = true,
-    private val hoverClickMs: Long = HOVER_CLICK_MS,
-    private val hoverRadiusPx: Float = HOVER_RADIUS_PX,
     private val pinchAnchorBreakPx: Float = PINCH_ANCHOR_BREAK_PX,
 ) {
     companion object {
-        /** 손이 막 들어온 뒤 이 시간 동안은 움직임/제스처 실행을 보류 */
-        const val ENTRY_STABLE_MS = 120L
-        const val ENTRY_STABLE_FRAMES = 4
-        /** 화면 대각선의 이 비율 이상 순간이동하면 노이즈로 본다 */
-        const val JUMP_RATIO = 0.35f
-        /** 연속 확인된 점프가 진짜 이동인지 판정하는 일관성 비율 (첫 점프 위치와 이만큼 안이면 같은 이동) */
-        const val JUMP_CONFIRM_RATIO = 0.5f
+        /** 손이 막 들어온 뒤 이 시간 동안은 움직임/제스처 실행을 보류 (1.0.90: 120→250ms — 얼굴 스치는 손 무시) */
+        const val ENTRY_STABLE_MS = 250L
+        const val ENTRY_STABLE_FRAMES = 6
         /** 집기 시작 직전(엄지–검지 거리 / 손 크기) — 이 순간 좌표를 고정한다 */
         const val PINCH_PRE_LOCK = 0.58f
         /** 손가락을 다시 벌리면(비율 ≥ 이 값) 잠금 해제 — 히스테리시스 */
         const val PINCH_RELEASE = 0.72f
         /** 앵커에서 이만큼 넘게 움직이면 드래그 의도로 보고 잠금 해제 */
         const val PINCH_ANCHOR_BREAK_PX = 24f
-        /** 같은 자리에 이 시간(1.0초) 머물면 보조 클릭 */
-        const val HOVER_CLICK_MS = 1000L
-        /** 보조 클릭 뒤 재무장까지 쿨다운 */
-        const val HOVER_COOLDOWN_MS = 900L
-        /** 같은 자리로 보는 반경 (px) */
-        const val HOVER_RADIUS_PX = 36f
-        /** 1.0.89 — 손 끊김 유예: 이 시간(ms) 미만으로 손이 잠깐 안 잡혔을 때는 리셋·재대기 없이 이어서 움직인다 */
+        /** 1.0.89/1.0.90 — 손 끊김 유예 300ms */
         const val LOST_GRACE_MS = 300L
-
-        /** 화면 크기(px)에서 급점프 한계 거리 = 화면 대각선 × 35% */
-        fun jumpLimit(screenW: Float, screenH: Float): Float = hypot(screenW, screenH) * JUMP_RATIO
     }
-
-    /** 보조 응시 클릭 사용 여부 (설정 handHoverClickEnabled 와 동기화) */
-    var hoverClickEnabled: Boolean = hoverClickEnabled
 
     private var entryAt = -1L
     var entryFrames: Int = 0
@@ -352,51 +525,31 @@ class HandIntentGuard(
     var lastPresentAt: Long = -1L
         private set
 
-    private var lastAccepted: ScreenPoint? = null
-    private var pendingJump: ScreenPoint? = null
     private var pinchAnchorPoint: ScreenPoint? = null
-
-    private var hoverStartAt = -1L
-    private var hoverAnchorPoint: ScreenPoint? = null
-    private var hoverKey: Any? = null
-    private var hoverArmed = true
-    private var lastHoverClickAt = Long.MIN_VALUE / 4
 
     val pinchLocked: Boolean get() = pinchAnchorPoint != null
 
-    /** 모든 상태 초기화 (서비스 시작 · "지금 손 위치를 화면 중앙으로 맞추기") */
     fun reset() {
         entryAt = -1L
         entryFrames = 0
         entryReady = false
         lastPresentAt = -1L
-        lastAccepted = null
-        pendingJump = null
         pinchAnchorPoint = null
-        clearHover()
-        hoverArmed = true
-        lastHoverClickAt = Long.MIN_VALUE / 4
     }
 
-    /** 300ms 넘게 손이 화면 밖으로 사라짐 — 진입 안정화·핀치 잠금·호버를 초기화한다 (자동 중심 보정은 유지) */
+    /** 300ms 넘게 손이 화면 밖으로 사라짐 — 진입 안정화·핀치 잠금을 초기화한다 */
     fun onHandLost() {
         entryAt = -1L
         entryFrames = 0
         entryReady = false
         lastPresentAt = -1L
-        lastAccepted = null
-        pendingJump = null
         pinchAnchorPoint = null
-        clearHover()
     }
 
     /**
      * 손이 보이는 매 프레임 호출. 처음 [ENTRY_STABLE_MS]·[ENTRY_STABLE_FRAMES] 가 지나기 전에는 false —
      * 그동안 서비스는 커서를 움직이지 않고 제스처도 실행하지 않는다.
-     *
-     * 1.0.89 — 손 끊김 유예: 직전에 손이 잡혔던 시각([lastPresentAt])에서 [LOST_GRACE_MS] 미만으로 안 잡혔던 것이면
-     * (빠른 움직임·1~2프레임 가림) 진입 안정화를 다시 시작하지 않고 **즉시 true** 로 이어서 움직인다.
-     * [LOST_GRACE_MS] 이상 안 잡혔던 손은 새 손으로 보고 120ms/4프레임 안정화를 다시 거친다.
+     * [LOST_GRACE_MS] 미만의 짧은 끊김 뒤에는 즉시 true 로 이어서 움직인다.
      */
     fun onHand(nowMs: Long): Boolean {
         val last = lastPresentAt
@@ -404,7 +557,6 @@ class HandIntentGuard(
             entryAt = nowMs
             entryFrames = 0
         } else if (last >= 0L && nowMs - last >= LOST_GRACE_MS) {
-            // 300ms 넘게 손이 없었다 — 새 손으로 보고 진입 안정화를 다시 시작
             entryAt = nowMs
             entryFrames = 0
             entryReady = false
@@ -418,10 +570,9 @@ class HandIntentGuard(
     /**
      * 한 프레임 의도 판단.
      * @param pinchRatio 엄지–검지 거리 / 손 크기 ([HandAirMath.pinchRatio])
-     * @param target 이번 프레임 겨누는 화면 좌표 (자동 중심 매핑 + 자석 스냅)
-     * @param current 지금 화면에 보이는 커서 좌표 (핀치 잠금 앵커 · 호버 기준)
-     * @param targetKey 스냅된 버튼 키 (없으면 null)
-     * @param frozen 주먹·두 손가락 스크롤처럼 커서를 멈춘 자세
+     * @param target 이번 프레임 상대 이동으로 계산된 커서 예정 좌표
+     * @param current 지금 화면에 보이는 커서 좌표 (핀치 잠금 앵커)
+     * @param frozen 주먹·스크롤 등 커서를 멈춘 자세
      */
     fun update(
         nowMs: Long,
@@ -433,115 +584,65 @@ class HandIntentGuard(
     ): HandIntentResult {
         if (!entryReady) return HandIntentResult(current, held = true)
 
-        // ⓪ 주먹·두 손가락 자세 — 커서 정지, 잠금·호버 해제
         if (frozen) {
             pinchAnchorPoint = null
-            pendingJump = null
-            lastAccepted = target
-            clearHover()
             return HandIntentResult(current, held = true)
         }
 
-        // ① 집기 사전 잠금 — 비율이 PINCH_PRE_LOCK 이하로 떨어지는 순간의 커서를 고정
         val anchor = pinchAnchorPoint
         if (anchor != null) {
             if (pinchRatio >= PINCH_RELEASE) {
                 pinchAnchorPoint = null
-                lastAccepted = anchor
-                pendingJump = null
-                clearHover()
-                return HandIntentResult(anchor)
+                return HandIntentResult(current)
             }
             val drift = hypot(target.x - anchor.x, target.y - anchor.y)
             if (drift <= pinchAnchorBreakPx) {
                 return HandIntentResult(anchor, held = true, pinchLocked = true)
             }
-            // 크게 움직이면 드래그 의도 — 잠금을 풀고 커서가 따라온다
             pinchAnchorPoint = null
-            pendingJump = null
-            lastAccepted = target
-            clearHover()
             return HandIntentResult(target)
         }
         if (pinchRatio <= PINCH_PRE_LOCK) {
             pinchAnchorPoint = current
-            pendingJump = null
-            clearHover()
             return HandIntentResult(current, held = true, pinchLocked = true)
         }
-
-        // ② 급점프 노이즈 무시 — 화면 35% 이상 순간이동은 버리고, 같은 자리에서 연속 확인되면 인정한다
-        val last = lastAccepted
-        var accepted = target
-        var jumpRejected = false
-        var confirmedJump = false
-        if (last != null && hypot(target.x - last.x, target.y - last.y) > jumpLimitPx) {
-            val pending = pendingJump
-            if (pending != null && hypot(target.x - pending.x, target.y - pending.y) <= jumpLimitPx * JUMP_CONFIRM_RATIO) {
-                lastAccepted = target
-                pendingJump = null
-                confirmedJump = true
-            } else {
-                pendingJump = target
-                accepted = last
-                jumpRejected = true
-            }
-        } else {
-            pendingJump = null
-            lastAccepted = target
-        }
-        if (jumpRejected || confirmedJump || !hoverClickEnabled) {
-            clearHover()
-            return HandIntentResult(accepted, jumpRejected = jumpRejected)
-        }
-
-        // ③ 보조 응시 클릭 — 같은 버튼(또는 한 자리 반경) 위에 1.0초 머물면 클릭
-        if (!hoverArmed) {
-            if (nowMs - lastHoverClickAt < HOVER_COOLDOWN_MS) {
-                if (!sameHoverSpot(accepted, targetKey)) clearHover()
-                return HandIntentResult(accepted)
-            }
-            hoverArmed = true
-        }
-        if (hoverStartAt < 0L || !sameHoverSpot(accepted, targetKey)) {
-            hoverStartAt = nowMs
-            hoverAnchorPoint = accepted
-            hoverKey = targetKey
-            return HandIntentResult(accepted)
-        }
-        val heldMs = nowMs - hoverStartAt
-        if (heldMs >= hoverClickMs) {
-            hoverArmed = false
-            lastHoverClickAt = nowMs
-            val at = hoverAnchorPoint ?: accepted
-            hoverStartAt = -1L
-            return HandIntentResult(accepted, hoverClick = true, hoverClickAt = at)
-        }
-        return HandIntentResult(accepted, hoverProgress = (heldMs.toFloat() / hoverClickMs).coerceIn(0f, 1f))
-    }
-
-    private fun sameHoverSpot(p: ScreenPoint, key: Any?): Boolean {
-        if (key != null && hoverKey == key) return true
-        val a = hoverAnchorPoint ?: return false
-        return hypot(p.x - a.x, p.y - a.y) <= hoverRadiusPx
-    }
-
-    private fun clearHover() {
-        hoverStartAt = -1L
-        hoverAnchorPoint = null
-        hoverKey = null
+        return HandIntentResult(target)
     }
 }
 
 /**
- * 1.0.88 — 공중 손 제스처 상태 머신 (순수 Kotlin · 단위 테스트 대상).
- *  한 프레임마다 [update] 로 (현재 시각, 손 랜드마크 21개 또는 null, 현재 커서 픽셀 좌표)를 주면
- *  그 프레임에 실행할 [HandAction] 하나(없으면 null)를 돌려준다.
+ * 1.0.90 — 공중 손 제스처 상태 머신 (순수 Kotlin · 단위 테스트 대상).
+ *
+ * [HandFingerTracker] 의 마디별 히스테리시스 스냅샷으로 6가지 트리거(PINCH · INDEX_TAP · TWO_FINGER_SCROLL ·
+ * THREE_FINGERS · FIST · OPEN_PALM)를 감지하고 [map] 으로 사용자가 정한 액션(CLICK · DOUBLE_CLICK · DRAG ·
+ * SCROLL · BACK · HOME · WAKE_NOX · NONE)으로 바꿔 [HandAction] 을 돌려준다.
+ *
+ *  - PINCH: 짧게 집았다 펴면(60~600ms) 트리거. DRAG 로 매핑돼 있으면 0.35초 이상 집고 24px 이상 이동할 때 드래그 시작.
+ *  - INDEX_TAP: HandTouch v10 방식 — 검지 하나 편 자세에서 굽혔다가 60~600ms 안에 펴면 트리거.
+ *  - TWO_FINGER_SCROLL: SCROLL 로 매핑되면 밀 때마다 스크롤, 다른 액션으로 매핑되면 250ms 유지 후 한 번 발동.
+ *  - THREE_FINGERS: 250ms 유지 후 한 번 발동 (900ms 쿨다운).
+ *  - FIST: 주먹 350ms 이상 유지했다가 펴면 발동 (700ms 쿨다운).
+ *  - OPEN_PALM: 다섯 손가락 모두 펴고 400ms 유지하면 한 번 발동 (1.2초 쿨다운).
  */
 class HandGestureDetector(
+    var map: HandGestureMap = HandGestureMap.default(),
     private val dragMovePx: Float = HandAirMath.DRAG_MOVE_PX,
     private val scrollStep: Float = HandAirMath.SCROLL_STEP,
 ) {
+    companion object {
+        /** 세 손가락처럼 "유지 후 발동" 자세가 안정돼야 하는 시간 */
+        const val POSE_STABLE_MS = 250L
+        const val POSE_COOLDOWN_MS = 900L
+        /** 손바닥 펴기 유지 시간 · 쿨다운 */
+        const val OPEN_PALM_HOLD_MS = 400L
+        const val OPEN_PALM_COOLDOWN_MS = 1200L
+        /** 검지 까딱 쿨다운 */
+        const val TAP_COOLDOWN_MS = 250L
+    }
+
+    val tracker = HandFingerTracker()
+    val snapshot: HandJointSnapshot? get() = tracker.lastSnapshot
+
     /** 지금 길게 집어 드래그 중인지 */
     var dragging: Boolean = false
         private set
@@ -549,91 +650,203 @@ class HandGestureDetector(
     private var pinchActive = false
     private var pinchStartedAt = 0L
     private var pinchStartCursor: ScreenPoint? = null
-    private var lastClickAt = Long.MIN_VALUE / 4
-    private var lastBackAt = Long.MIN_VALUE / 4
+    private var lastPinchAt = Long.MIN_VALUE / 4
+    private var lastTapAt = Long.MIN_VALUE / 4
+    private var lastFistAt = Long.MIN_VALUE / 4
+    private var lastThreeAt = Long.MIN_VALUE / 4
+    private var lastPalmAt = Long.MIN_VALUE / 4
     private var fistSince = -1L
+    private var threeSince = -1L
+    private var threeFired = false
+    private var openSince = -1L
+    private var openFired = false
     private var scrollAnchorY: Float? = null
+    private var scrollStableSince = -1L
+    private var scrollFired = false
 
-    /** 손을 아예 내리거나 서비스가 꺼질 때 상태를 초기화한다 */
     fun reset() {
+        tracker.reset()
         dragging = false
         pinchActive = false
         pinchStartedAt = 0L
         pinchStartCursor = null
-        lastClickAt = Long.MIN_VALUE / 4
-        lastBackAt = Long.MIN_VALUE / 4
+        lastPinchAt = Long.MIN_VALUE / 4
+        lastTapAt = Long.MIN_VALUE / 4
+        lastFistAt = Long.MIN_VALUE / 4
+        lastThreeAt = Long.MIN_VALUE / 4
+        lastPalmAt = Long.MIN_VALUE / 4
         fistSince = -1L
+        threeSince = -1L
+        threeFired = false
+        openSince = -1L
+        openFired = false
         scrollAnchorY = null
+        scrollStableSince = -1L
+        scrollFired = false
     }
 
-    fun update(nowMs: Long, rawPoints: List<HandPoint>?, cursor: ScreenPoint): HandAction? {
-        val points: List<HandPoint>? = rawPoints
-        if (points == null || !HandAirMath.isUsable(points)) {
-            // 손이 화면 밖으로 사라짐 — 진행 중이던 드래그는 놓은 것으로 처리(클릭은 하지 않는다)
-            fistSince = -1L
-            scrollAnchorY = null
+    /**
+     * 한 프레임 처리.
+     * @param blocked 얼굴 만지기/턱 괴기 필터([HandAirMath.isTrackingBlocked]) — true 면 이번 프레임 동작을 모두 보류
+     */
+    fun update(
+        nowMs: Long,
+        rawPoints: List<HandPoint>?,
+        cursor: ScreenPoint,
+        blocked: Boolean = false,
+    ): HandAction? {
+        val pts = rawPoints
+        val snap = if (blocked || pts == null || !HandAirMath.isUsable(pts)) {
+            tracker.update(nowMs, null)
+            null
+        } else tracker.update(nowMs, pts)
+        return detect(nowMs, pts, snap, cursor, blocked)
+    }
+
+    /**
+     * 서비스가 직접 [HandFingerTracker] 를 갱신해 넘겨주는 경로 — 같은 프레임의 스냅샷으로
+     * 커서 이동 보류 여부와 실시간 마디 미니 뷰를 함께 쓴다.
+     */
+    fun detect(
+        nowMs: Long,
+        pts: List<HandPoint>?,
+        snap: HandJointSnapshot?,
+        cursor: ScreenPoint,
+        blocked: Boolean = false,
+    ): HandAction? {
+        if (blocked || pts == null || !HandAirMath.isUsable(pts) || snap == null) {
+            cancelPoseStates()
             if (pinchActive) {
                 val start = pinchStartCursor
                 val wasDrag = dragging
                 pinchActive = false
                 pinchStartCursor = null
                 dragging = false
-                if (wasDrag) {
-                    return HandAction.DragEnd(start?.x ?: cursor.x, start?.y ?: cursor.y, cursor.x, cursor.y)
-                }
+                if (wasDrag) return HandAction.DragEnd(start?.x ?: cursor.x, start?.y ?: cursor.y, cursor.x, cursor.y)
             }
             return null
         }
 
-        val pts: List<HandPoint> = points
-        // ① 주먹 — 350ms 유지했다가 폈을 때 뒤로가기
-        if (HandAirMath.isFist(pts)) {
-            if (fistSince < 0L) fistSince = nowMs
-            // 주먹 동안에는 다른 제스처를 취소한다 (집기 오인으로 클릭/드래그가 끼지 않게)
-            val start = pinchStartCursor
-            val wasDrag = dragging
-            pinchActive = false
-            pinchStartCursor = null
-            dragging = false
+        // ① 검지 까딱 — 굽혔다가 60~600ms 안에 펴면 INDEX_TAP 완성
+        if (snap.indexTap) {
+            cancelPinch()
+            if (nowMs - lastTapAt >= TAP_COOLDOWN_MS) {
+                lastTapAt = nowMs
+                return mapped(HandTrigger.INDEX_TAP, cursor.x, cursor.y)
+            }
+            return null
+        }
+        // 굽히는 동안에는 다른 포즈/제스처를 모두 보류한다 (주먹 오발 방지 — HandTouch v10)
+        if (snap.indexTapping) {
+            cancelPinch()
+            fistSince = -1L
             scrollAnchorY = null
-            if (wasDrag) return HandAction.DragEnd(start?.x ?: cursor.x, start?.y ?: cursor.y, cursor.x, cursor.y)
+            scrollStableSince = -1L
+            scrollFired = false
+            return null
+        }
+
+        val gesture = snap.gesture
+
+        // ② 주먹 — 350ms 유지했다가 펴면 발동 (700ms 쿨다운)
+        if (gesture == HandTrigger.FIST) {
+            if (fistSince < 0L) fistSince = nowMs
+            cancelPinch()
+            scrollAnchorY = null
+            scrollStableSince = -1L
+            scrollFired = false
+            threeSince = -1L
+            threeFired = false
+            openSince = -1L
+            openFired = false
             return null
         }
         if (fistSince >= 0L) {
             val held = nowMs - fistSince
             fistSince = -1L
-            if (held >= HandAirMath.FIST_HOLD_MS && nowMs - lastBackAt >= HandAirMath.BACK_COOLDOWN_MS) {
-                lastBackAt = nowMs
-                pinchActive = false
-                pinchStartCursor = null
-                dragging = false
-                scrollAnchorY = null
-                return HandAction.Back
+            if (held >= HandAirMath.FIST_HOLD_MS && nowMs - lastFistAt >= HandAirMath.BACK_COOLDOWN_MS) {
+                lastFistAt = nowMs
+                return mapped(HandTrigger.FIST, cursor.x, cursor.y)
             }
         }
 
-        // ② 두 손가락(검지+중지) 펴고 위아래 이동 → 스크롤 (드래그/집기 중이 아닐 때)
-        if (!pinchActive && HandAirMath.isTwoFingerScroll(pts)) {
+        // ③ 두 손가락(검지+중지) 밀기 — 기본은 스크롤, 다른 액션이면 250ms 유지 후 한 번 발동
+        if (gesture == HandTrigger.TWO_FINGER_SCROLL) {
+            cancelPinch()
+            threeSince = -1L
+            threeFired = false
+            openSince = -1L
+            openFired = false
             val y = (pts[HandAirMath.INDEX_TIP].y + pts[HandAirMath.MIDDLE_TIP].y) * 0.5f
-            val anchor = scrollAnchorY
-            if (anchor == null) {
-                scrollAnchorY = y
+            if (map.actionFor(HandTrigger.TWO_FINGER_SCROLL) == HandActionType.SCROLL) {
+                val anchor = scrollAnchorY
+                if (anchor == null) {
+                    scrollAnchorY = y
+                    scrollStableSince = nowMs
+                    return null
+                }
+                val delta = y - anchor
+                if (abs(delta) >= scrollStep) {
+                    scrollAnchorY = y
+                    // 손을 위로(y 감소) → 다음 내용(아래로) 스크롤 +1, 손을 아래로 → 위로 스크롤 -1
+                    return HandAction.Scroll(if (delta < 0f) 1 else -1)
+                }
                 return null
             }
-            val delta = y - anchor
-            if (abs(delta) >= scrollStep) {
-                // 손을 위로(y 감소) → 다음 내용(아래로) 스크롤 +1, 손을 아래로 → 위로 스크롤 -1
-                scrollAnchorY = y
-                return HandAction.Scroll(if (delta < 0f) 1 else -1)
+            if (scrollStableSince < 0L) scrollStableSince = nowMs
+            if (!scrollFired && nowMs - scrollStableSince >= POSE_STABLE_MS) {
+                scrollFired = true
+                return mapped(HandTrigger.TWO_FINGER_SCROLL, cursor.x, cursor.y)
             }
             return null
-        } else if (!HandAirMath.isTwoFingerScroll(pts)) {
+        } else {
             scrollAnchorY = null
+            scrollStableSince = -1L
+            scrollFired = false
         }
 
-        // ③ 엄지+검지 집기 → 짧게 집으면 클릭(0.45초 쿨다운), 0.35초 넘게 집고 24px 이상 이동하면 드래그
-        val pinch = HandAirMath.isPinch(pts)
-        if (pinch) {
+        // ④ 세 손가락 — 250ms 유지 후 한 번 발동
+        if (gesture == HandTrigger.THREE_FINGERS) {
+            cancelPinch()
+            openSince = -1L
+            openFired = false
+            if (threeSince < 0L) {
+                threeSince = nowMs
+                threeFired = false
+            }
+            if (!threeFired && nowMs - threeSince >= POSE_STABLE_MS && nowMs - lastThreeAt >= POSE_COOLDOWN_MS) {
+                threeFired = true
+                lastThreeAt = nowMs
+                return mapped(HandTrigger.THREE_FINGERS, cursor.x, cursor.y)
+            }
+            return null
+        } else {
+            threeSince = -1L
+            threeFired = false
+        }
+
+        // ⑤ 손바닥 펴기 — 다섯 손가락 모두 펴고 400ms 유지하면 한 번 발동
+        if (gesture == HandTrigger.OPEN_PALM) {
+            cancelPinch()
+            if (openSince < 0L) {
+                openSince = nowMs
+                openFired = false
+            }
+            if (!openFired && nowMs - openSince >= OPEN_PALM_HOLD_MS && nowMs - lastPalmAt >= OPEN_PALM_COOLDOWN_MS) {
+                openFired = true
+                lastPalmAt = nowMs
+                return mapped(HandTrigger.OPEN_PALM, cursor.x, cursor.y)
+            }
+            return null
+        } else {
+            openSince = -1L
+            openFired = false
+        }
+
+        // ⑥ 엄지+검지 집기 — 빠르게 집으면 트리거, DRAG 매핑이면 길게 집고 이동 = 드래그
+        val pinchNow = snap.pinch || (pinchActive && snap.pinchRatio <= HandIntentGuard.PINCH_RELEASE)
+        val mappedPinch = map.actionFor(HandTrigger.PINCH)
+        if (pinchNow) {
             if (!pinchActive) {
                 pinchActive = true
                 pinchStartedAt = nowMs
@@ -641,7 +854,7 @@ class HandGestureDetector(
                 dragging = false
             }
             val start = pinchStartCursor
-            if (!dragging && start != null) {
+            if (mappedPinch == HandActionType.DRAG && !dragging && start != null) {
                 val moved = hypot(cursor.x - start.x, cursor.y - start.y)
                 if (nowMs - pinchStartedAt >= HandAirMath.DRAG_HOLD_MS && moved >= dragMovePx) {
                     dragging = true
@@ -659,11 +872,45 @@ class HandGestureDetector(
                 return HandAction.DragEnd(start?.x ?: cursor.x, start?.y ?: cursor.y, cursor.x, cursor.y)
             }
             val held = nowMs - pinchStartedAt
-            if (held <= HandAirMath.DRAG_HOLD_MS && nowMs - lastClickAt >= HandAirMath.PINCH_COOLDOWN_MS) {
-                lastClickAt = nowMs
-                return HandAction.Click(cursor.x, cursor.y)
+            if (held in HandAirMath.PINCH_MIN_MS..HandAirMath.PINCH_MAX_CLICK_MS &&
+                nowMs - lastPinchAt >= HandAirMath.PINCH_COOLDOWN_MS
+            ) {
+                lastPinchAt = nowMs
+                return mapped(HandTrigger.PINCH, cursor.x, cursor.y)
             }
         }
         return null
+    }
+
+    /** 트리거를 사용자가 정한 액션으로 바꾼다. NONE 이면 null(아무 동작도 하지 않는다) */
+    fun mapped(trigger: HandTrigger, x: Float, y: Float, dir: Int = 0): HandAction? =
+        when (map.actionFor(trigger)) {
+            HandActionType.CLICK -> HandAction.Click(x, y)
+            HandActionType.DOUBLE_CLICK -> HandAction.DoubleClick(x, y)
+            HandActionType.DRAG -> HandAction.LongPress(x, y)
+            HandActionType.SCROLL -> HandAction.Scroll(if (dir != 0) dir else 1)
+            HandActionType.BACK -> HandAction.Back
+            HandActionType.HOME -> HandAction.Home
+            HandActionType.WAKE_NOX -> HandAction.WakeNox
+            HandActionType.NONE -> null
+        }
+
+    private fun cancelPinch() {
+        if (pinchActive) {
+            pinchActive = false
+            pinchStartCursor = null
+            dragging = false
+        }
+    }
+
+    private fun cancelPoseStates() {
+        fistSince = -1L
+        threeSince = -1L
+        threeFired = false
+        openSince = -1L
+        openFired = false
+        scrollAnchorY = null
+        scrollStableSince = -1L
+        scrollFired = false
     }
 }

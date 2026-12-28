@@ -687,6 +687,8 @@ class AgentEngine(private val app: NexusApp) {
      *  - 이미 본 답변 말풍선이 올라왔으면 늦게 도착한 첫 반응은 버린다.
      */
     private fun launchQuickAck(goal: String, sid: Long) {
+        // 1.0.90 — 사용자 지시: "빠른 답변은 컨셉이 안맞아. 그리고 빠른 답변은 읽지도 않아" → 일반 채팅 빠른 첫 반응 완전 비활성화
+        if (!ChatQuickAckPolicy.ENABLED) return
         if (!app.settings.chatQuickAckEnabled) return
         if (!ChatQuickAckPolicy.shouldAck(goal)) return
         if (currentSession()?.isLocalOnly == true || currentLocalOnly) return
@@ -1520,9 +1522,8 @@ class AgentEngine(private val app: NexusApp) {
             return
         }
 
-        // 1.0.88 — 모카식 2단 채팅 1단계: 본 작업 라우팅과 동시에 출발해 1초 안에 도착하는 초고속 AI 첫 반응 한 줄을 먼저 띄운다
-        //          (랜덤 문장 금지 · LLM 이 방금 메시지를 읽고 직접 생성 · 실패/초과 시 무표시로 본론 직행 · 토글 chatQuickAckEnabled)
-        launchQuickAck(goal, _activeSessionId.value ?: -1L)
+        // 1.0.90 — 빠른 첫 반응(2단 응답) 비활성화: 일반 채팅은 본론 응답만 깔끔하게 보여 주고 읽는다
+        //          (1.0.88 의 launchQuickAck 호출 제거 — ChatQuickAckPolicy.ENABLED=false 로 이중 차단)
 
         // 1.0.80 — FAST AI 라우터: 문맥·항의·복합 의도가 섞인 문장은 키워드/정규식 규칙보다 AI 가 먼저 판단한다
         //  사용자 지시: "아니 저거를 ai가 생각해야지 걍 확률로 하면 어떻게해"
@@ -4327,8 +4328,11 @@ class AgentEngine(private val app: NexusApp) {
 
     companion object {
         // ── 1.0.36 — 아스트라 스카이다이브급 고속 화면 조작 튜닝 상수 ──
-        /** 화면 조작 스텝의 hedge 지연 (12초 → 3.5초 → 1.0.54 1.2초): 1.2초 안에 답이 없으면 다음 빠른 모델과 바로 경주) */
-        const val FAST_STEP_HEDGE_MS = 1_200L
+        /** 화면 조작 스텝의 hedge 지연 (12초 → 3.5초 → 1.2초 → 1.0.90 0.4초): 0.4초 안에 답이 없으면 즉시 다음 초고속 모델과 경주) */
+        const val FAST_STEP_HEDGE_MS = 400L
+        /** 1.0.90 — 화면 조작 스텝 시도 타임아웃: 일반 8초 · 비전 캡처 동반 12초 (75초까지 기다리지 않는다) */
+        const val FAST_STEP_TIMEOUT_MS = 8_000L
+        const val FAST_STEP_VISION_TIMEOUT_MS = 12_000L
         /** 1.0.54 — 계획 스텝 응답이 이 시간 안에 오면 그 모델을 sticky 로 유지한다. 1.8초 넘게 걸린 모델은 다음 스텝에서 더 빠른 모델을 다시 고른다 */
         const val SCREEN_STICKY_FAST_MS = 1_800L
         /** 1.0.54 — 계획의 라벨 타겟이 화면에 나타날 때까지 짧게 기다리는 최대 시간 (1.0.85 — 2000ms → 400ms: 화면 변화 감지 즉시 다음 스텝) */
@@ -4341,8 +4345,8 @@ class AgentEngine(private val app: NexusApp) {
         const val FAST_SHOT_MAX_DIM = 960
         /** 경량 캡처 JPEG 품질 (70 → 55) */
         const val FAST_SHOT_QUALITY = 55
-        /** 화면 조작 JSON 응답 최대 토큰 (짧은 action JSON 이라 1024면 충분) */
-        const val FAST_ACTION_MAX_TOKENS = 1024
+        /** 화면 조작 JSON 응답 최대 토큰 (1.0.90 — 1024 → 320: 가장 빠른 AI 가 0.3~0.5초 안에 {reason, action} JSON 만 뱉게 한다) */
+        const val FAST_ACTION_MAX_TOKENS = 320
         /** 앱 전환 뒤 화면이 바뀌길 기다리는 최대 폴링 (900ms → 350ms) */
         const val SCREEN_SWITCH_WAIT_MAX_MS = 350L
         /** 화면 전환 폴링 간격 (120ms → 60ms) */
@@ -4761,7 +4765,7 @@ class AgentEngine(private val app: NexusApp) {
                         prefer = gemPrefer() ?: sticky,
                         visionFirst = wantShot,
                         hedgeAfterMs = FAST_STEP_HEDGE_MS,
-                        attemptTimeoutMs = 75_000L,
+                        attemptTimeoutMs = if (wantShot) FAST_STEP_VISION_TIMEOUT_MS else FAST_STEP_TIMEOUT_MS,
                         domain = if (premiumTask) TaskDomain.CODING else TaskDomain.FAST,
                         intent = if (premiumTask) null else IntentKind.DEVICE,
                         onPick = { reason -> set { it.copy(status = reason) } },
@@ -4783,7 +4787,7 @@ class AgentEngine(private val app: NexusApp) {
                             system = Prompt.deviceStepSystem(
                                 Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem),
                                 n, app.settings.agentNameOr(), app.settings.personalityInstruction(),
-                            ) + vaultPromptSuffix() + memorySuffix(),
+                            ) + vaultPromptSuffix(), // 1.0.90 — 화면 조작 스텝에서 긴 기억 첨부를 빼 프롬프트 토큰 최소화 (가장 빠른 AI 즉답)
                             user = if (img != null) userPrompt.replace(
                                 "\n다음 행동을 JSON 으로 출력하라.",
                                 "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다. 라벨 없는 버튼·아이콘(+ 등)·타임라인 클립·게임 버튼은 이미지에서 실제 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 눌러라.)\n다음 행동을 JSON 으로 출력하라."

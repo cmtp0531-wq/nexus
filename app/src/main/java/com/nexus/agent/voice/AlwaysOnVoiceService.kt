@@ -1792,7 +1792,8 @@ class AlwaysOnVoiceService : Service() {
     /** TTS 를 말하고 끝날 때까지 기다린다 ("왜?" 같은 짧은 안내용) */
     private suspend fun speakAndWait(app: NexusApp, text: String, timeoutMs: Long = 12_000L) {
         // 1.0.74 — "왜?" 같은 짧은 고정 안내음은 로컬 파일 캐시로 네트워크 없이 0ms 재생.
-        //          첫 1회만 받아 캐시하고, 캐시 재생은 끝나기 50ms 전에 완료돼 마이크가 바로 열린다.
+        // 1.0.90 — 재생이 실제로 끝난 뒤(OnCompletionListener)에만 onDone 이 오고, 여기에 짧은 여유(140ms)를 더 둔 뒤
+        //          다음 단계(listenForCommand 의 SpeechRecognizer)로 넘어가 "왜?" 소리가 마이크/오디오 포커스에 씹히지 않는다.
         val cachePrefix = ShortPhraseCache.prefixFor(text)
         if (cachePrefix != null) {
             val cached = withContext(Dispatchers.Main) {
@@ -1811,7 +1812,10 @@ class AlwaysOnVoiceService : Service() {
                     cont.invokeOnCancellation { mainHandler.post { runCatching { app.speaker.stop() }; finish(true) } }
                 }
             }
-            if (cached) return
+            if (cached) {
+                delay(CACHED_SPEAK_SETTLE_MS)
+                return
+            }
         }
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Unit> { cont ->
@@ -1828,6 +1832,8 @@ class AlwaysOnVoiceService : Service() {
                 cont.invokeOnCancellation { mainHandler.post { finish() } }
             }
         }
+        // 1.0.90 — 오프라인/기기 TTS 로 읽은 경우에도 소리가 끝난 뒤 여유를 두고 마이크를 연다
+        delay(CACHED_SPEAK_SETTLE_MS)
     }
 
     /**
@@ -2302,6 +2308,8 @@ class AlwaysOnVoiceService : Service() {
         const val SPEECH_RETRY_DELAY_MS = 140L
         /** 1.0.80 — 통화 시작 시 녹음기를 놓고 SpeechRecognizer 에게 마이크를 넘기는 최소 안전 여유 (0.035초 → 0.065초) */
         const val CALL_START_RELEASE_DELAY_MS = 65L
+        /** 1.0.90 — "왜?" 등 짧은 안내음 재생이 끝난 뒤 마이크(SpeechRecognizer)를 열기 전 여유 (소리 잘림 방지) */
+        const val CACHED_SPEAK_SETTLE_MS = 140L
         /** 1.0.80 — Barge-in 으로 발화를 자른 뒤 SpeechRecognizer 에게 마이크를 넘기기 전 여유 */
         /** 1.0.81 — 말 중간 끊기 후 바로 듣기 진입: 마이크 해제 지연 140 → 60ms (재시도 없이 즉시 듣기) */
         const val BARGE_IN_RELEASE_DELAY_MS = 60L

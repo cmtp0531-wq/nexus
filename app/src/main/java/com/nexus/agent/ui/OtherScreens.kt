@@ -454,9 +454,12 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     var gazeModeDraft by remember { mutableStateOf(s.gazeClickMode) }
     var gazeSaved by remember { mutableStateOf(false) }
     // 1.0.88 — 공중 손 제스처 (에어 마우스 · 시선 마우스와 완전히 별개 토글)
+    // 1.0.90 — 상대 이동 감도 · 나만의 손동작 매핑 초안 · 실시간 마디 미니 뷰
     var handAirDraft by remember { mutableStateOf(s.handAirGestureEnabled) }
-    var handHoverDraft by remember { mutableStateOf(s.handHoverClickEnabled) }
+    var handSensitivityDraft by remember { mutableFloatStateOf(s.handSensitivity) }
+    var handMapDraft by remember { mutableStateOf(com.nexus.agent.hand.HandGestureMap.fromJson(s.handGestureMapJson)) }
     var handAirSaved by remember { mutableStateOf(false) }
+    val handJoints by com.nexus.agent.hand.HandAirService.latestJoints.collectAsState()
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
     var wakeWordDraft by remember { mutableStateOf(s.wakeWord) }
@@ -556,8 +559,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             ToggleRow("작업 중 플로팅 패널 표시", "다른 앱 위에 진행 상황과 긴급 중지 버튼을 띄웁니다", s.showOverlay) { s.showOverlay = it }
             ToggleRow("작업이 끝나면 NOX 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
             ToggleRow("먼저 말 걸기 (혼잣말)", "앱이 켜져 있고 45~90초 조용하면 대화 맥락을 이어 가볍게 먼저 한마디 걸어요", s.proactiveChat) { s.proactiveChat = it }
-            // 1.0.88 — 모카식 2단 채팅: 1초 안에 초고속 AI 가 메시지를 읽고 생성한 1줄 첫 반응을 먼저 보여 준다 (랜덤 금지)
-            ToggleRow("채팅 첫 반응 먼저 보여주기 (2단 응답)", "요청을 보내면 1초 안에 초고속 AI 가 방금 메시지의 맥락을 읽고 직접 만든 짧은 첫 반응 한 줄을 먼저 보여 주고, 뒤에서 끝난 본 답변을 이어 보내 기다리는 느낌이 들지 않게 해요. 미리 정한 문장을 랜덤으로 고르지 않아요", s.chatQuickAckEnabled) { s.chatQuickAckEnabled = it }
+            // 1.0.90 — 빠른 첫 반응(2단 응답) 토글 제거: 일반 채팅은 본론 응답만 깔끔하게 보여 준다 (ChatQuickAckPolicy.ENABLED=false)
             // 1.0.49 — ✨ 프롬프트 보조: 목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강
             ToggleRow("✨ 프롬프트 보조", "목적에 맞게 요청을 구조화·보강해 AI 에 전달합니다. 화면 말풍선에는 원문 그대로 남아요", s.promptAssistEnabled) { s.promptAssistEnabled = it }
             // 1.0.57 — ✨ 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
@@ -953,22 +955,105 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             )
         }
 
-        // 1.0.88 — 화면 제어/센서: 공중 손 제스처 (에어 마우스) — 시선 마우스와 별개 토글 · 카메라 단독 점유
-        // 1.0.89 — 고정 기준점(검지·중지 뿌리 중점) · 손 자동 중심 보정 · One Euro Filter · 의도 판단 + 보조 응시 클릭
+        // 1.0.90 — 화면 제어/센서: 공중 손 제스처 (HandTouch v10 상대 이동 · 손가락 마디 추적 · 나만의 손동작)
         SectionCard(
             "화면 제어 · 센서 — 공중 손 제스처 (에어 마우스)",
-            "전면 카메라를 미리보기 없이 켜서 공중의 손으로 커서를 움직여요. 커서는 손가락이 아니라 손바닥 윗부분(검지·중지 뿌리 중점)을 따라가 손가락을 구부리거나 집어도 튀지 않았고, 시작할 때(또는 '지금 손 위치를 화면 중앙으로 맞추기') 처음 10프레임 평균 위치가 화면 중앙이 돼요. 그 중심에서 ±0.20만 움직여도 화면 전체에 닿고, One Euro Filter 가 정지 중 손떨림을 잡고 빠른 이동은 지연 없이 따라가요. 엄지+검지 집기 = 클릭(집기 직전 좌표를 고정해 흔들려도 정확), 길게 집고 이동 = 드래그, 검지+중지로 위아래 = 스크롤, 주먹을 0.35초 쥤다 펴면 뒤로가기. 같은 버튼 위에 1.0초 가만히 대고 있으면 집기 없이도 클릭돼요."
+            "HandTouch v10 방식의 터치패드 상대 이동이에요. 손을 어디에 들든 절대 좌표로 튀지 않고 직전 프레임 대비 움직인 만큼만 부드럽게 움직여요(데드존 0.0012 · 한 프레임 최대 85px). 손가락 21개 마디(MCP·PIP·DIP·TIP)를 각각 추적해 엄지·검지·중지·약지·새끼의 굽힘/펴짐을 히스테리시스로 안정적으로 읽고, 아래 6가지 손동작마다 원하는 동작을 직접 지정할 수 있어요. 1초 응시 유지 클릭은 없앴어요. 손이 0.5초 넘게 안 보이면 커서가 숨고, 다시 손이 잡히면 바로 나타나요. 얼굴 만지기·턱 괴기·코앞 손은 차단해요."
         ) {
             ToggleRow(
                 "공중 손 제스처 (에어 마우스)",
                 "전면 카메라로 손을 읽어 공중에서 커서를 움직여요. 화면에 카메라 미리보기는 전혀 보이지 않아요. 시선 마우스와 동시에 켜면 마지막에 켠 쪽만 쓰고 다른 쪽 토글은 자동으로 꺼져요. 접근성 화면 제어 + 카메라 + 다른 앱 위에 표시 권한이 필요해요",
                 handAirDraft,
             ) { handAirDraft = it }
-            ToggleRow(
-                "가만히 1초 멈추면 클릭 (보조 응시 클릭)",
-                "커서를 버튼(또는 한 자리) 위에 1.0초 가만히 대고 있으면 집기(핀치) 없이도 그 자리를 클릭해요. 커서 주위에 파란 링이 차오르고, 클릭 뒤 0.9초 동안은 같은 자리에서 다시 클릭되지 않아요. 집기가 귀찮을 때만 쓰고 끄고 싶으면 여기서 꺼요 (기본 켜짐)",
-                handHoverDraft,
-            ) { handHoverDraft = it }
+            Text(
+                "이동 감도 ${String.format(Locale.US, "%.1f", handSensitivityDraft)}× (기본 1.5× · 0.5×~3.0×)",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 10.dp),
+            )
+            Slider(
+                value = handSensitivityDraft,
+                onValueChange = { v -> handSensitivityDraft = AgentSettings.clampHandSensitivity(v) },
+                valueRange = AgentSettings.HAND_SENSITIVITY_MIN..AgentSettings.HAND_SENSITIVITY_MAX,
+            )
+            Text(
+                "손을 천천히 움직이면 2.5×, 빠르게 움직이면 11.5× 에 감도를 곱해 커서를 옮겨요. 너무 민감하면 낮추고, 손이 작게 움직여 닿지 않으면 올리세요.",
+                fontSize = 11.5.sp, color = NexusColors.Faint,
+            )
+            // 실시간 마디 추적 미니 뷰
+            Text("실시간 손가락 마디 추적", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    val snap = handJoints
+                    Text(
+                        if (snap != null) "인식된 손동작: ${snap.gestureLabel} · 엄지–검지 집기 비율 ${String.format(Locale.US, "%.2f", snap.pinchRatio)}"
+                        else "손이 감지되지 않아요 — 공중 손 제스처를 켜고 손을 카메라에 비춰 보세요",
+                        fontSize = 12.sp, color = if (snap?.gesture != null) NexusColors.Green else NexusColors.Dim,
+                    )
+                    com.nexus.agent.hand.Finger.ORDER.forEach { f ->
+                        val st = snap?.finger(f)
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(f.korean, fontSize = 11.5.sp, color = NexusColors.Dim, modifier = Modifier.width(34.dp))
+                            LinearProgressIndicator(
+                                progress = { st?.extension ?: 0f },
+                                modifier = Modifier.weight(1f).height(8.dp),
+                            )
+                            Text(
+                                if (st == null) "—" else "${(st.extension * 100).toInt()}% " + when {
+                                    st.tapping -> "까딱"
+                                    st.extended -> "폄"
+                                    st.bent -> "굽힘"
+                                    else -> "중간"
+                                },
+                                fontSize = 11.sp,
+                                color = when {
+                                    st == null -> NexusColors.Faint
+                                    st.tapping -> NexusColors.Amber
+                                    st.extended -> NexusColors.Green
+                                    else -> NexusColors.Dim
+                                },
+                                modifier = Modifier.width(74.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            // 나만의 손동작 매핑 카드
+            Text("나만의 손동작 매핑", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    com.nexus.agent.hand.HandTrigger.ALL.forEach { trig ->
+                        val selected = handMapDraft.actionFor(trig)
+                        Text("${trig.label} — ${trig.detail}", fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp))
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            com.nexus.agent.hand.HandActionType.ALL.forEach { act ->
+                                FilterChip(
+                                    selected = selected == act,
+                                    onClick = { handMapDraft = handMapDraft.with(trig, act) },
+                                    label = { Text(act.label, fontSize = 11.sp) },
+                                )
+                            }
+                        }
+                    }
+                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            handMapDraft = com.nexus.agent.hand.HandGestureMap.default()
+                            activity.toast("기본 손동작으로 되돌렸어요 — [저장]을 누르면 적용돼요")
+                        }) { Text("기본값 복원") }
+                    }
+                }
+            }
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (handAirDraft) {
@@ -984,7 +1069,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                         }
                     }
                     s.handAirGestureEnabled = handAirDraft
-                    s.handHoverClickEnabled = handHoverDraft
+                    s.handSensitivity = handSensitivityDraft
+                    s.handGestureMapJson = handMapDraft.toJson()
                     if (handAirDraft) {
                         // 1.0.88 — 카메라 단독 점유: 공중 손 제스처를 켜면 시선 마우스는 내리고 토글도 끈다
                         s.gazeCursorEnabled = false
@@ -1007,7 +1093,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             }
             Text(
                 "지금 설정: " + (if (s.handAirGestureEnabled) "공중 손 제스처 켜짐" else "공중 손 제스처 꺼짐") +
-                    " · 보조 응시 클릭 " + (if (s.handHoverClickEnabled) "켜짐(1.0초)" else "꺼짐") +
+                    " · 감도 ${String.format(Locale.US, "%.1f", s.handSensitivity)}×" +
+                    " · 1초 응시 클릭 없음" +
                     " · " + (if (s.gazeCursorEnabled) "시선 마우스 켜짐" else "시선 마우스 꺼짐"),
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )

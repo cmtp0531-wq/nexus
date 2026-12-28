@@ -615,11 +615,11 @@ class Version136Test {
     // ─────────── 8. 고속 화면 조작 · 조건부 캡처 · 액션 캐시 ───────────
 
     @Test fun fastScreenControlConstantsAndSource() {
-        // 1.0.54 — 화면 조작 스텝 hedge 3.5초 → 1.2초 (더 빠른 모델과 즉시 경주)
-        assertEquals(1_200L, AgentEngine.FAST_STEP_HEDGE_MS)
+        // 1.0.90 — 화면 조작 스텝 hedge 1.2초 → 0.4초 (가장 빠른 AI 즉답)
+        assertEquals(400L, AgentEngine.FAST_STEP_HEDGE_MS)
         assertEquals(960, AgentEngine.FAST_SHOT_MAX_DIM)
         assertEquals(55, AgentEngine.FAST_SHOT_QUALITY)
-        assertEquals(1024, AgentEngine.FAST_ACTION_MAX_TOKENS)
+        assertEquals(320, AgentEngine.FAST_ACTION_MAX_TOKENS)
         assertEquals(350L, AgentEngine.SCREEN_SWITCH_WAIT_MAX_MS)
         assertEquals(60L, AgentEngine.SCREEN_SWITCH_WAIT_STEP_MS)
         assertEquals(30L, AgentEngine.SCREEN_IDLE_WAIT_MS)

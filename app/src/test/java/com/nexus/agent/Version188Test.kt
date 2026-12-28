@@ -10,7 +10,10 @@ import com.nexus.agent.hand.HandAction
 import com.nexus.agent.hand.HandAirMath
 import com.nexus.agent.hand.HandAutoCenter
 import com.nexus.agent.hand.HandGestureDetector
+import com.nexus.agent.hand.HandGestureMap
+import com.nexus.agent.hand.HandActionType
 import com.nexus.agent.hand.HandPoint
+import com.nexus.agent.hand.HandTrigger
 import com.nexus.agent.voice.OfflineNeuralTts
 import com.nexus.agent.voice.VoiceTuning
 import java.io.File
@@ -166,6 +169,8 @@ class Version188Test {
     @Test
     fun longPinchWithMovementDragsAndReleasesWithoutClick() {
         val d = HandGestureDetector()
+        // 1.0.90 — 길게 집고 이동 드래그는 PINCH 를 DRAG 로 매핑했을 때 동작한다 (기본 PINCH → CLICK)
+        d.map = HandGestureMap.default().with(HandTrigger.PINCH, HandActionType.DRAG)
         val pinch = hand(pinch = true)
         val open = hand()
         val start = ScreenPoint(100f, 100f)
@@ -252,6 +257,7 @@ class Version188Test {
 
         // 드래그 중 사라지면 놓은 것으로 처리(DragEnd)
         val d2 = HandGestureDetector()
+        d2.map = HandGestureMap.default().with(HandTrigger.PINCH, HandActionType.DRAG)
         d2.update(0L, hand(pinch = true), ScreenPoint(80f, 80f))
         assertTrue(d2.update(400L, hand(pinch = true), ScreenPoint(140f, 80f)) is HandAction.DragStart)
         val end = d2.update(500L, null, ScreenPoint(170f, 90f))
@@ -326,9 +332,11 @@ class Version188Test {
         assertTrue(svc.contains("FOREGROUND_SERVICE_TYPE_CAMERA"))
         // 커서 오버레이·One Euro 필터·자석 스냅 공유
         assertTrue(svc.contains("GazeCursorOverlay(this)"))
-        assertTrue(svc.contains("OneEuroFilter2D()"))
+        assertTrue(mainSrc("hand/HandAirMath.kt").contains("class OneEuroFilter2D("))
         assertTrue(svc.contains("GazeSnap.snap("))
-        assertTrue(svc.contains("autoCenter.mapToScreen(raw, w, h, mirror = true)"))
+        // 1.0.90 — 상대 이동(터치패드) 로 바뀌어 절대 좌표 매핑 대신 HandRelativeMover 를 쓴다
+        assertTrue(svc.contains("private val mover = HandRelativeMover()"))
+        assertTrue(svc.contains("mover.update(now, normX, normY, w, h, sensitivity, cur, freeze = false)"))
         // 제스처 → 접근성 동작 재사용
         assertTrue(svc.contains("performGazeClick("))
         assertTrue(svc.contains("performGazeDrag("))
@@ -404,7 +412,8 @@ class Version188Test {
         assertTrue(sp.contains("VoiceTuning.elevenStreamUrl(voiceId, modelId = modelId)"))
         assertTrue(sp.contains("AudioTrack.Builder()"))
         assertTrue(sp.contains("private fun newPcmTrack("))
-        assertTrue(sp.contains("track.write(buf, 0, usable)"))
+        // 1.0.90 — ElevenLabs PCM 스트림도 while 루프 + carryByte 로 100% 끝까지 쓴다
+        assertTrue(sp.contains("val written = track.write(out, off, usable - off)"))
         assertTrue(sp.contains("pcmCache"))
         assertTrue(sp.contains("rememberPcmCache("))
         // say() 는 ElevenLabs 를 PCM 스트림으로 보낸다
@@ -493,9 +502,10 @@ class Version188Test {
 
     @Test
     fun quickAckSettingAndEngineTwoStageWiring() {
-        assertEquals(true, Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT)
-        assertEquals(true, SettingsSnapshot().chatQuickAckEnabled)
-        assertEquals(true, SettingsSnapshot.fromSettingsJson(SettingsSnapshot().settingsJson())!!.chatQuickAckEnabled)
+        // 1.0.90 — 빠른 첫 반응 비활성화: 기본값 false
+        assertEquals(false, Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT)
+        assertEquals(false, SettingsSnapshot().chatQuickAckEnabled)
+        assertEquals(false, SettingsSnapshot.fromSettingsJson(SettingsSnapshot().settingsJson())!!.chatQuickAckEnabled)
 
         val settings = mainSrc("data/Settings.kt")
         assertTrue(settings.contains("var chatQuickAckEnabled: Boolean"))
@@ -508,9 +518,8 @@ class Version188Test {
 
         val e = mainSrc("agent/AgentEngine.kt")
         assertTrue(e.contains("private fun launchQuickAck(goal: String, sid: Long)"))
-        assertTrue(e.contains("launchQuickAck(goal, _activeSessionId.value ?: -1L)"))
-        assertTrue(e.contains("if (!app.settings.chatQuickAckEnabled) return"))
-        assertTrue(e.contains("if (!ChatQuickAckPolicy.shouldAck(goal)) return"))
+        assertTrue(e.contains("if (!ChatQuickAckPolicy.ENABLED) return"))
+        assertFalse("1.0.90 부터 일반 채팅에서 빠른 첫 반응을 호출하지 않는다", e.contains("launchQuickAck(goal, _activeSessionId.value ?: -1L)"))
         assertTrue(e.contains("withTimeoutOrNull(ChatQuickAckPolicy.TIMEOUT_MS)"))
         assertTrue(e.contains("domain = TaskDomain.FAST"))
         assertTrue(e.contains("ChatQuickAckPolicy.buildSystemPrompt()"))
@@ -525,10 +534,9 @@ class Version188Test {
         // ChatItem 에 quickAck 구분 필드
         assertTrue(e.contains("val quickAck: Boolean = false"))
 
-        // 설정 UI 토글
+        // 1.0.90 — 설정 토글 제거 (빠른 첫 반응 완전 비활성화)
         val ui = mainSrc("ui/OtherScreens.kt")
-        assertTrue(ui.contains("채팅 첫 반응 먼저 보여주기 (2단 응답)"))
-        assertTrue(ui.contains("s.chatQuickAckEnabled"))
+        assertFalse(ui.contains("채팅 첫 반응 먼저 보여주기 (2단 응답)"))
         // 첫 반응 말풍선이 실제로 ChatItem 으로 만들어진다
         assertTrue(ChatItem(com.nexus.agent.agent.Role.NEXUS, "확인해 볼게", quickAck = true).quickAck)
     }
@@ -538,12 +546,12 @@ class Version188Test {
     @Test
     fun versionBumpedTo188() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=89"))
-        assertTrue(props.contains("versionName=1.0.89"))
-        assertEquals(89, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=90"))
+        assertTrue(props.contains("versionName=1.0.90"))
+        assertEquals(90, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
-        assertTrue(readme.contains("## NOX 1.0.89"))
-        assertTrue(readme.indexOf("## NOX 1.0.89") < readme.indexOf("## NOX 1.0.88"))
+        assertTrue(readme.contains("## NOX 1.0.90"))
+        assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))
         assertTrue(readme.contains("Version188Test.kt"))
         assertTrue(readme.contains("HandAirMath"))
         assertTrue(readme.contains("hand_landmarker.task"))

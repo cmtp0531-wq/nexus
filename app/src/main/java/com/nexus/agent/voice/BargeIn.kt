@@ -35,20 +35,25 @@ import kotlin.math.min
 object BargeInGate {
     const val SAMPLE_RATE = 16000
     const val FRAME_MS = 100L
-    /** 기본 최소 음압 (TTS 잔향은 보통 이보다 낮다) */
-    // 1.0.81 — 평소 목소리로도 말 중간에 끊을 수 있게 현실화: 50~66dB · 주변소음+9dB · 2프레임(≈0.2초)
-    //          (1.0.80 은 62~78dB · +14dB · 3/4프레임이라 평소 말투로는 잘 안 끊기었다)
+    /** 1.0.81 — 평소 목소리로도 말 중간에 끊을 수 있게 현실화: 50~66dB · 주변소음+9dB
+     *  1.0.90 — 에코 자가 끊김 방지: 연속 4프레임(≈0.4초) + 스피커 재생 중 소음 대비 +10dB 또는 62dB 이상
+     *           (단 정말 가깝게 크게 말하면(75dB 이상) 1프레임에 즉시 끊는다). */
     const val MIN_DB = 50.0
     const val NOISE_OFFSET = 9.0
     const val MAX_DB = 66.0
     const val NOISE_FLOOR_ALPHA = 0.15
-    /** 내 목소리 프로필이 없을 때: 더 오래(4프레임 ≈ 0.4초) 이어지는 발화만 끊는다 */
-    const val REQUIRED_FRAMES_NO_PROFILE = 2
-    /** 내 목소리 프로필이 있을 때: 3프레임(≈0.3초) + 화자 유사도 보조 */
-    const val REQUIRED_FRAMES_PROFILE = 2
+    /** 1.0.90 — 프로필 유무와 무관하게 연속 4프레임 이상이어야 말을 끊는다 (2프레임 자가 끊김 방지) */
+    const val REQUIRED_FRAMES_NO_PROFILE = 4
+    const val REQUIRED_FRAMES_PROFILE = 4
     const val MIN_SPEAKER_SIMILARITY = 0.42f
-    /** 말이 시작된 직후의 에코 폭주를 무시하는 여유 시간 */
-    const val START_GRACE_MS = 180L
+    /** 1.0.90 — 말이 시작된 직후의 에코 안정화 유예 450ms (1.0.80 의 180ms 에서 확대) */
+    const val START_GRACE_MS = 450L
+    /** 1.0.90 — 스피커 재생 중 추가 기준: 기준 소음 대비 이만큼(+10dB) 이상 올라야 하거나 */
+    const val SPEAKER_NOISE_OFFSET = 10.0
+    /** 1.0.90 — 스피커 재생 중 추가 기준: 이 음압(62dB) 이상이어야 한다 */
+    const val SPEAKER_PEAK_MIN_DB = 62.0
+    /** 1.0.90 — 정말 크게/가깝게 말한 경우(75dB 이상): 화자 허용 시 즉시(1프레임) 끊는다 */
+    const val IMMEDIATE_DB = 75.0
     /** 화자 비교에 쓰는 최근 오디오 길이 */
     const val SPEAKER_WINDOW_MS = 1200L
 
@@ -89,10 +94,22 @@ object BargeInGate {
         hasProfile: Boolean,
         speakerSimilarity: Float?,
         mediaActive: Boolean = false,
+        noiseFloorDb: Double? = null,
+        speakerPlaying: Boolean = true,
+        elapsedMs: Long = Long.MAX_VALUE,
     ): Boolean {
         if (mediaActive && !hasProfile) return false
+        // 1.0.90 — 말 시작 직후 450ms 는 에코 안정화 유예 (스피커 소리가 마이크로 돌아오는 시간)
+        if (elapsedMs < START_GRACE_MS) return false
         if (db < thresholdDb) return false
-        if (loudStreak < requiredFrames(hasProfile)) return false
+        if (speakerPlaying) {
+            // 스피커 재생 중: 기준 소음 대비 +10dB 이상 올라왔거나 62dB 이상이어야 한다
+            val floor = noiseFloorDb ?: 40.0
+            val loudEnough = db >= floor + SPEAKER_NOISE_OFFSET || db >= SPEAKER_PEAK_MIN_DB
+            if (!loudEnough) return false
+        }
+        val need = if (db >= IMMEDIATE_DB) 1 else requiredFrames(hasProfile)
+        if (loudStreak < need) return false
         return speakerAllows(speakerSimilarity, hasProfile)
     }
 }
@@ -168,7 +185,18 @@ class BargeInMonitor(
                         val sample = VoiceProfileCalc.extract(win, sr)
                         if (sample.frames > 0) sim = VoiceProfileCalc.similarity(sample, profile)
                     }
-                    if (BargeInGate.shouldInterrupt(streak, db, th, hasProfile = profile != null, speakerSimilarity = sim, mediaActive = mediaActive)) {
+                    if (BargeInGate.shouldInterrupt(
+                            loudStreak = streak,
+                            db = db,
+                            thresholdDb = th,
+                            hasProfile = profile != null,
+                            speakerSimilarity = sim,
+                            mediaActive = mediaActive,
+                            noiseFloorDb = noiseFloor,
+                            speakerPlaying = true,
+                            elapsedMs = SystemClock.elapsedRealtime() - startedAt,
+                        )
+                    ) {
                         running = false
                         withContext(Dispatchers.Main) { runCatching { onBargeIn() } }
                         break

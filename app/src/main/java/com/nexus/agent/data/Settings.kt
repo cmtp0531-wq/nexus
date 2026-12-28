@@ -5,6 +5,7 @@ import android.os.Build
 import com.nexus.agent.ai.ChainItem
 import com.nexus.agent.ai.CustomProvider
 import com.nexus.agent.ai.Providers
+import com.nexus.agent.hand.HandGestureMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -563,13 +564,23 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("hand_air_gesture_enabled", v).apply(); bump() }
 
     /**
-     * 1.0.89 — 공중 손 제스처 보조 응시 클릭 (기본 켜짐).
-     * 켜면 버튼(또는 한 자리) 위에 커서를 1.0초 가만히 대고 있으면 집기(핀치) 없이도 클릭된다.
-     * "집기조차 귀찮을 때 그냥 손가락(커서)만 대고 있어도 클릭되게" 요청.
+     * 1.0.90 — 공중 손 제스처 상대 이동(터치패드) 감도 (0.5x ~ 3.0x · 기본 1.5x).
+     * 손을 움직인 거리(dx, dy)에 이 배율을 곱해 커서를 옮긴다.
      */
-    var handHoverClickEnabled: Boolean
-        get() = p.getBoolean("hand_hover_click_enabled", HAND_HOVER_CLICK_ENABLED_DEFAULT)
-        set(v) { p.edit().putBoolean("hand_hover_click_enabled", v).apply(); bump() }
+    var handSensitivity: Float
+        get() = clampHandSensitivity(p.getFloat("hand_sensitivity", HAND_SENSITIVITY_DEFAULT))
+        set(v) { p.edit().putFloat("hand_sensitivity", clampHandSensitivity(v)).apply(); bump() }
+
+    /**
+     * 1.0.90 — 나만의 손동작 매핑 JSON (트리거 6종 → 액션 8종 · HandGestureMap).
+     * 예: {"PINCH":"CLICK","INDEX_TAP":"DOUBLE_CLICK","TWO_FINGER_SCROLL":"SCROLL","THREE_FINGERS":"NONE","FIST":"BACK","OPEN_PALM":"WAKE_NOX"}
+     * 비어 있거나 깨진 값이면 기본 매핑으로 정리한다.
+     */
+    var handGestureMapJson: String
+        get() = cleanHandGestureMap(p.getString("hand_gesture_map", HandGestureMap.DEFAULT_JSON) ?: HandGestureMap.DEFAULT_JSON)
+        set(v) { p.edit().putString("hand_gesture_map", cleanHandGestureMap(v)).apply(); bump() }
+
+    // 1.0.90 — 1초 응시 유지 클릭(보조 응시 클릭) 설정은 완전히 제거했다.
 
     /**
      * 1.0.88 — 채팅 2단 응답: 요청을 보내면 1초 안에 초고속 AI 가 방금 메시지 맥락을 읽고 직접 생성한
@@ -742,7 +753,8 @@ class Settings(context: Context) {
             gazeHeadMix = gazeHeadMix,
             gazeClickMode = gazeClickMode,
             handAirGestureEnabled = handAirGestureEnabled,
-            handHoverClickEnabled = handHoverClickEnabled,
+            handSensitivity = handSensitivity,
+            handGestureMapJson = handGestureMapJson,
             chatQuickAckEnabled = chatQuickAckEnabled,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
@@ -820,7 +832,8 @@ class Settings(context: Context) {
         e.putFloat("gaze_head_mix", clampGazeHeadMix(c.gazeHeadMix))
         e.putString("gaze_click_mode", cleanGazeClickMode(c.gazeClickMode))
         e.putBoolean("hand_air_gesture_enabled", c.handAirGestureEnabled)
-        e.putBoolean("hand_hover_click_enabled", c.handHoverClickEnabled)
+        e.putFloat("hand_sensitivity", clampHandSensitivity(c.handSensitivity))
+        e.putString("hand_gesture_map", cleanHandGestureMap(c.handGestureMapJson))
         e.putBoolean("chat_quick_ack_enabled", c.chatQuickAckEnabled)
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
@@ -977,10 +990,16 @@ class Settings(context: Context) {
 
         /** 1.0.88 — 공중 손 제스처(에어 마우스) 기본 꺼짐 — 설정에서 켜거나 `hand on` / `손마우스 켜` 인라인 명령으로 켠다 */
         const val HAND_AIR_GESTURE_ENABLED_DEFAULT = false
-        /** 1.0.89 — 공중 손 제스처 보조 응시 클릭(1.0초 정지 → 클릭) 기본 켜짐 */
-        const val HAND_HOVER_CLICK_ENABLED_DEFAULT = true
-        /** 1.0.88 — 채팅 첫 반응(2단 응답) 기본 켜짐 */
-        const val CHAT_QUICK_ACK_ENABLED_DEFAULT = true
+        /** 1.0.90 — 공중 손 제스처 상대 이동 감도 (0.5x ~ 3.0x · 기본 1.5x) */
+        const val HAND_SENSITIVITY_DEFAULT = 1.5f
+        const val HAND_SENSITIVITY_MIN = 0.5f
+        const val HAND_SENSITIVITY_MAX = 3.0f
+        fun clampHandSensitivity(v: Float): Float =
+            if (v.isNaN() || v.isInfinite()) HAND_SENSITIVITY_DEFAULT else v.coerceIn(HAND_SENSITIVITY_MIN, HAND_SENSITIVITY_MAX)
+        /** 1.0.90 — 나만의 손동작 매핑 JSON 정리 (비어 있거나 깨져도 기본 매핑 6종으로 복구) */
+        fun cleanHandGestureMap(v: String?): String = com.nexus.agent.hand.HandGestureMap.clean(v)
+        /** 1.0.90 — 채팅 빠른 첫 반응(2단 응답) 완전 비활성화 (사용자: "빠른 답변은 컨셉이 안맞아 … 읽지도 않아") */
+        const val CHAT_QUICK_ACK_ENABLED_DEFAULT = false
 
         /** 1.0.85 — 5점 보정 JSON 정리: 비어 있으면 "", JSON 객체이고 samples 가 4개 이상일 때만 저장 */
         fun cleanGazeCalibration(v: String?): String {

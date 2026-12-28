@@ -98,8 +98,10 @@ data class SettingsSnapshot(
     val gazeClickMode: String = Settings.GAZE_CLICK_MODE_DEFAULT,
     /** 1.0.88 — 공중 손 제스처 (에어 마우스 · 시선 마우스와 별개 토글) */
     val handAirGestureEnabled: Boolean = Settings.HAND_AIR_GESTURE_ENABLED_DEFAULT,
-    /** 1.0.89 — 공중 손 제스처 보조 응시 클릭(1.0초 정지 → 클릭) 토글 */
-    val handHoverClickEnabled: Boolean = Settings.HAND_HOVER_CLICK_ENABLED_DEFAULT,
+    /** 1.0.90 — 공중 손 제스처 상대 이동 감도 (0.5x~3.0x · 기본 1.5x) */
+    val handSensitivity: Float = Settings.HAND_SENSITIVITY_DEFAULT,
+    /** 1.0.90 — 나만의 손동작 매핑 JSON (트리거 6종 → 액션 8종) */
+    val handGestureMapJson: String = com.nexus.agent.hand.HandGestureMap.DEFAULT_JSON,
     /** 1.0.88 — 채팅 2단 응답(초고속 AI 첫 반응 1줄) 토글 */
     val chatQuickAckEnabled: Boolean = Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
@@ -179,7 +181,8 @@ data class SettingsSnapshot(
             .put("gazeHeadMix", gazeHeadMix.toDouble())
             .put("gazeClickMode", gazeClickMode)
             .put("handAirGestureEnabled", handAirGestureEnabled)
-            .put("handHoverClickEnabled", handHoverClickEnabled)
+            .put("handSensitivity", handSensitivity.toDouble())
+            .put("handGestureMapJson", handGestureMapJson)
             .put("chatQuickAckEnabled", chatQuickAckEnabled)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
@@ -224,6 +227,8 @@ data class SettingsSnapshot(
         gazeCalibration = Settings.cleanGazeCalibration(gazeCalibration),
         gazeHeadMix = Settings.clampGazeHeadMix(gazeHeadMix),
         gazeClickMode = Settings.cleanGazeClickMode(gazeClickMode),
+        handSensitivity = Settings.clampHandSensitivity(handSensitivity),
+        handGestureMapJson = Settings.cleanHandGestureMap(handGestureMapJson),
     )
 
     companion object {
@@ -300,7 +305,8 @@ data class SettingsSnapshot(
                 gazeHeadMix = Settings.clampGazeHeadMix(o.optDouble("gazeHeadMix", Settings.GAZE_HEAD_MIX_DEFAULT.toDouble()).toFloat()),
                 gazeClickMode = Settings.cleanGazeClickMode(o.optString("gazeClickMode", Settings.GAZE_CLICK_MODE_DEFAULT)),
                 handAirGestureEnabled = o.optBoolean("handAirGestureEnabled", Settings.HAND_AIR_GESTURE_ENABLED_DEFAULT),
-                handHoverClickEnabled = o.optBoolean("handHoverClickEnabled", Settings.HAND_HOVER_CLICK_ENABLED_DEFAULT),
+                handSensitivity = Settings.clampHandSensitivity(o.optDouble("handSensitivity", Settings.HAND_SENSITIVITY_DEFAULT.toDouble()).toFloat()),
+                handGestureMapJson = Settings.cleanHandGestureMap(o.optString("handGestureMapJson", com.nexus.agent.hand.HandGestureMap.DEFAULT_JSON)),
                 chatQuickAckEnabled = o.optBoolean("chatQuickAckEnabled", Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),

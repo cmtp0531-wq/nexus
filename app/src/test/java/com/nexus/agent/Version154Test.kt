@@ -111,7 +111,8 @@ class Version154Test {
     // ─────────── ② sticky · hedge · 대기 시간 · 프롬프트 경량화 ───────────
 
     @Test fun screenControlTuningConstantsAndSource() {
-        assertEquals(1_200L, AgentEngine.FAST_STEP_HEDGE_MS)
+        // 1.0.90 — 화면 조작 스텝 hedge 1.2초 → 0.4초
+        assertEquals(400L, AgentEngine.FAST_STEP_HEDGE_MS)
         assertEquals(1_800L, AgentEngine.SCREEN_STICKY_FAST_MS)
         assertEquals(400L, AgentEngine.PLAN_LABEL_WAIT_MS)
         assertEquals(120L, AgentEngine.SCREEN_MID_IDLE_MAX_MS)
@@ -312,8 +313,8 @@ class Version154Test {
     @Test fun versionIs154() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=89"))
-        assertTrue(props.contains("versionName=1.0.89"))
+        assertTrue(props.contains("versionCode=90"))
+        assertTrue(props.contains("versionName=1.0.90"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.54"))
         assertTrue(readme.contains("Version154Test.kt"))

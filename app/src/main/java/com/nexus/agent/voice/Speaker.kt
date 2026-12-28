@@ -946,14 +946,14 @@ object SystemVoiceFilter {
  *    다음부터는 캐시 파일이 있으면 네트워크 요청 없이 **0ms 로 바로 재생**한다.
  *  - 캐시 이름에 TTS 엔진·목소리 ID·모델·감정(·Typecast 속도)이 들어가므로 설정에서 목소리를 바꾸면
  *    자동으로 새 목소리로 한 번 더 받아 캐시한다.
- *  - 재생이 끝나기 [TAIL_LEAD_MS] 전에 완료를 알려 호출어 통화의 마이크가 곧바로 열리게 한다.
+ *  - 1.0.90: 재생이 **완전히 끝난 뒤** 완료를 알린다(조기 리턴 제거 — "왜?"가 마이크에 씹히던 버그 수리). 안전 타임아웃은 [PLAY_SAFETY_TIMEOUT_MS].
  */
 object ShortPhraseCache {
     const val PREFIX_WAKE_WHY = "wake_why"
     const val PREFIX_END_STOP = "end_stop"
     const val PREFIX_END_SILENT = "end_silent"
-    /** 캐시 재생이 끝나기 이만큼(ms) 전에 다음 단계(마이크 열기)를 시작한다 */
-    const val TAIL_LEAD_MS = 50L
+    /** 1.0.90 — 캐시 재생 완료(OnCompletionListener)가 오지 않는 이상 상황에서만 반환하는 안전 타임아웃 (조기 리턴 없음) */
+    const val PLAY_SAFETY_TIMEOUT_MS = 6000L
     /** 이보다 긴 문장은 고정 안내음 캐시 대상이 아니다 */
     const val MAX_CACHED_CHARS = 16
 
@@ -1993,24 +1993,37 @@ class Speaker(private val app: NexusApp) {
                     pcmTrack = track
                     var started = false
                     var frames = 0L
+                    var carryByte = -1
                     try {
+                        // 1.0.90 — track.play() 를 첫 데이터 직전에 먼저 켜고, 홀수 잔여 1바이트는 carryByte 로 이어 붙이며,
+                        //          while (off < usable) 로 100% 끝까지 track.write 한다 (버퍼가 차도 잔여 바이트를 버리지 않는다)
+                        if (abs(speed - 1f) > 0.01f) runCatching { track.playbackParams = track.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
+                        runCatching { track.play() }
                         val buf = ByteArray(4096)
+                        val out = ByteArray(4097)
                         while (true) {
                             val n = src.read(buf)
                             if (n <= 0) break
-                            val usable = n - (n % 2)
+                            var len = 0
+                            if (carryByte >= 0) { out[0] = carryByte.toByte(); carryByte = -1; len = 1 }
+                            System.arraycopy(buf, 0, out, len, n)
+                            len += n
+                            val usable = len - (len % 2)
+                            if (len % 2 == 1) carryByte = out[usable].toInt() and 0xFF
                             if (usable <= 0) continue
-                            val written = track.write(buf, 0, usable)
-                            if (written <= 0) continue
-                            frames += written / 2
-                            collected?.write(buf, 0, written)
                             if (!started) {
                                 started = true
                                 _speaking.value = true
-                                runCatching { track.play() }
-                                if (abs(speed - 1f) > 0.01f) runCatching { track.playbackParams = track.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
                                 markSpeechStarted()
                                 firstReady.complete(Unit)
+                            }
+                            var off = 0
+                            while (off < usable) {
+                                val written = track.write(out, off, usable - off)
+                                if (written <= 0) break
+                                off += written
+                                frames += written / 2
+                                collected?.write(out, off - written, written)
                             }
                         }
                         drainPcmTrack(track, frames, VoiceTuning.PCM_SAMPLE_RATE, speed, chunkChars, baseChars)
@@ -2184,7 +2197,7 @@ class Speaker(private val app: NexusApp) {
 
     /**
      * 1.0.74 — "왜?" 같은 짧은 고정 안내음은 로컬 캐시 파일로 네트워크 없이 바로 재생한다.
-     *  - 캐시 히트: API 를 부르지 않고 파일을 0ms 로 재생, 재생이 끝나기 [ShortPhraseCache.TAIL_LEAD_MS] 전에 onDone.
+     *  - 캐시 히트: API 를 부르지 않고 파일을 0ms 로 재생, **실제 재생이 끝난 뒤** onDone (1.0.90 조기 리턴 제거).
      *  - 캐시 미스: 첫 1회만 지금 TTS 엔진으로 받아 캐시 파일로 저장한 뒤 재생.
      *  - 클라우드 TTS 를 쓸 수 없으면(오프라인·기기 TTS) false 를 돌려주고 기존 say() 경로에 맡긴다.
      */
@@ -2238,16 +2251,18 @@ class Speaker(private val app: NexusApp) {
     }
 
     /**
-     * 1.0.74 — 캐시된 짧은 안내음 재생. 재생이 끝나기 [ShortPhraseCache.TAIL_LEAD_MS] 전에 반환해
-     * 호출부가 곧바로 SpeechRecognizer(마이크)를 열 수 있게 한다. 오디오는 끝까지 재생된 뒤 스스로 정리된다.
+     * 1.0.90 — 캐시된 짧은 안내음("왜?") 재생. **실제 재생이 OnCompletionListener 에서 끝난 뒤에 반환**한다.
+     * 1.0.74~89 는 재생 길이보다 50ms 먼저 반환해 호출부가 곧바로 SpeechRecognizer(마이크)를 열었고,
+     * 마이크/오디오 포커스가 "왜?" 소리를 씹어 아예 안 들리는 버그가 있었다 → 조기 리턴 타이머를 완전히 제거했다.
+     * 재생이 영영 끝나지 않는 경우를 대비해 [ShortPhraseCache.PLAY_SAFETY_TIMEOUT_MS] 안전 타임아웃만 둔다.
      */
     private suspend fun playCachedShort(f: File, speed: Float) = suspendCancellableCoroutine<Unit> { cont ->
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-        var early: Runnable? = null
+        var guard: Runnable? = null
         var mpRef: MediaPlayer? = null
         fun resumeOnce() {
             if (finished.compareAndSet(false, true)) {
-                early?.let { main.removeCallbacks(it) }; early = null
+                guard?.let { main.removeCallbacks(it) }; guard = null
                 if (cont.isActive) cont.resume(Unit)
             }
         }
@@ -2263,7 +2278,7 @@ class Speaker(private val app: NexusApp) {
                 )
                 mp.setDataSource(f.absolutePath)
                 mp.setOnCompletionListener {
-                    // 끝까지 재생된 뒤 조용히 정리 (onDone 은 이미 TAIL_LEAD_MS 전에 불렸다)
+                    // 1.0.90 — 끝까지 재생된 뒤에만 반환한다 (onDone → 다음 단계)
                     if (player === mp) {
                         player = null
                         _speaking.value = false
@@ -2285,18 +2300,14 @@ class Speaker(private val app: NexusApp) {
                     true
                 }
                 mp.prepare()
+                val safety = Runnable { resumeOnce() }
+                guard = safety
+                main.postDelayed(safety, ShortPhraseCache.PLAY_SAFETY_TIMEOUT_MS)
                 _speaking.value = true
                 mp.start()
                 markSpeechStarted()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(speed - 1f) > 0.01f) {
                     runCatching { mp.playbackParams = mp.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
-                }
-                // 재생 길이를 알고 있으면 끝나기 TAIL_LEAD_MS 전에 반환해 마이크를 바로 연다
-                val dur = runCatching { mp.duration }.getOrDefault(0)
-                if (dur > ShortPhraseCache.TAIL_LEAD_MS + 20L) {
-                    val lead = Runnable { resumeOnce() }
-                    early = lead
-                    main.postDelayed(lead, (dur - ShortPhraseCache.TAIL_LEAD_MS).toLong())
                 }
                 player = mp
             }.onFailure {
@@ -2308,7 +2319,7 @@ class Speaker(private val app: NexusApp) {
         }
         cont.invokeOnCancellation {
             main.post {
-                early?.let { main.removeCallbacks(it) }; early = null
+                guard?.let { main.removeCallbacks(it) }; guard = null
                 val mp = mpRef
                 if (mp != null && player === mp) {
                     runCatching { mp.stop(); mp.release() }

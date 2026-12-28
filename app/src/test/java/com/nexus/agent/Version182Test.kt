@@ -251,12 +251,13 @@ class Version182Test {
     fun bargeInDoesNotInterruptFromMusicWithoutProfile() {
         // 프로필 없음 + 배경 음악: 아무리 커도 끊지 않는다
         assertFalse(BargeInGate.shouldInterrupt(10, 70.0, 50.0, hasProfile = false, speakerSimilarity = null, mediaActive = true))
-        // 프로필 있음 + 배경 음악 + 내 목소리: 평소처럼 끊는다
-        assertTrue(BargeInGate.shouldInterrupt(2, 60.0, 50.0, hasProfile = true, speakerSimilarity = 0.60f, mediaActive = true))
+        // 프로필 있음 + 배경 음악 + 내 목소리: 1.0.90 4프레임이면 끊는다
+        assertTrue(BargeInGate.shouldInterrupt(4, 60.0, 50.0, hasProfile = true, speakerSimilarity = 0.60f, mediaActive = true))
         // 화자가 다르면 막는다
-        assertFalse(BargeInGate.shouldInterrupt(3, 60.0, 50.0, hasProfile = true, speakerSimilarity = 0.20f, mediaActive = true))
-        // 기존 5인자 호출(mediaActive 기본 false)은 그대로 동작
-        assertTrue(BargeInGate.shouldInterrupt(2, 60.0, 50.0, hasProfile = false, speakerSimilarity = null))
+        assertFalse(BargeInGate.shouldInterrupt(4, 60.0, 50.0, hasProfile = true, speakerSimilarity = 0.20f, mediaActive = true))
+        // 기존 호출(mediaActive 기본 false)은 그대로 동작 — 1.0.90 부터 4프레임
+        assertTrue(BargeInGate.shouldInterrupt(4, 60.0, 50.0, hasProfile = false, speakerSimilarity = null))
+        assertFalse(BargeInGate.shouldInterrupt(3, 60.0, 50.0, hasProfile = false, speakerSimilarity = null))
         assertFalse(BargeInGate.shouldInterrupt(1, 60.0, 50.0, hasProfile = false, speakerSimilarity = null))
         // 감시기가 isMusicActive 를 읽어 판정에 넘긴다
         assertTrue(mainSrc("voice/BargeIn.kt").contains("AudioManager::class.java)?.isMusicActive == true"))
@@ -413,9 +414,9 @@ class Version182Test {
     @Test
     fun versionBumpedTo182() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=89"))
-        assertTrue(props.contains("versionName=1.0.89"))
-        assertEquals(89, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=90"))
+        assertTrue(props.contains("versionName=1.0.90"))
+        assertEquals(90, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.82"))
         assertTrue(readme.indexOf("## NOX 1.0.82") < readme.indexOf("## NOX 1.0.81"))

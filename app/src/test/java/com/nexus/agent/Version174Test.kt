@@ -72,8 +72,8 @@ class Version174Test {
         } finally {
             dir.deleteRecursively()
         }
-        // 재생이 끝나기 TAIL_LEAD_MS(50ms) 전에 완료 → 마이크를 바로 연다
-        assertEquals(50L, ShortPhraseCache.TAIL_LEAD_MS)
+        // 1.0.90 — 조기 리턴(TAIL_LEAD_MS) 제거: 실제 재생이 OnCompletionListener 에서 끝난 뒤 반환하고, 안전 타임아웃만 둔다
+        assertEquals(6000L, ShortPhraseCache.PLAY_SAFETY_TIMEOUT_MS)
     }
 
     @Test
@@ -101,11 +101,11 @@ class Version174Test {
         assertTrue(missBranch.contains("fetchEleven") && missBranch.contains("fetchFish") && missBranch.contains("fetchTypecast"))
         assertTrue(missBranch.contains("tmp.renameTo(file)"))
         assertTrue(missBranch.contains("playCachedShort(file, speed)"))
-        // 재생이 끝나기 TAIL_LEAD_MS 전에 완료(리드 타이머), 끝까지 재생된 뒤 조용히 정리
+        // 1.0.90 — 조기 리턴(TAIL_LEAD_MS) 제거, OnCompletionListener 에서 실제 재생이 끝난 뒤 resumeOnce()
         val playStart = sp.indexOf("private suspend fun playCachedShort(")
         val play = sp.substring(playStart, sp.indexOf("1.0.29 — API 음성(MP3/WAV) 재생", playStart))
-        assertTrue(play.contains("ShortPhraseCache.TAIL_LEAD_MS + 20L"))
-        assertTrue(play.contains("main.postDelayed(lead, (dur - ShortPhraseCache.TAIL_LEAD_MS).toLong())"))
+        assertFalse("1.0.90 부터 TAIL_LEAD_MS 조기 리턴 타이머 없음", play.contains("TAIL_LEAD_MS"))
+        assertTrue(play.contains("main.postDelayed(safety, ShortPhraseCache.PLAY_SAFETY_TIMEOUT_MS)"))
         assertTrue(play.contains("mp.setOnCompletionListener"))
         assertTrue(play.contains("resumeOnce()"))
     }
@@ -366,9 +366,9 @@ class Version174Test {
     @Test
     fun version74AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=89"))
-        assertTrue(props.contains("versionName=1.0.89"))
-        assertEquals(89, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=90"))
+        assertTrue(props.contains("versionName=1.0.90"))
+        assertEquals(90, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()
