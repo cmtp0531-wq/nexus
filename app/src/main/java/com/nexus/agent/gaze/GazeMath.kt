@@ -12,6 +12,8 @@ import org.json.JSONObject
  *  "근데 고개는 그럼 너무 많이 움직여서 힘들것같음" → 기본은 **순수 눈동자(홍채) 100%** 로만 커서를 움직인다.
  *
  *  - [eyeReading] : MediaPipe FaceLandmarker(홍채 468~477 포함) 랜드마크에서 한쪽 눈의 홍채 상대 좌표를 잰다.
+ *    1.0.89 — 세로는 윗눈꺼풀(159)·아랫눈꺼풀(145) 대신 고정된 눈꼬리 기준선(inner·outer 중점 높이) 대비 홍채 세로 변위를
+ *    눈 너비 × 0.35([EYE_LINE_SCALE])로 정규화한다 — 눈썹·눈꺼풀이 움직여도 세로 커서가 널뛰지 않는다.
  *  - [combineEyes] : 양쪽 눈을 하나의 시선 좌표로 합친다 — 전면 카메라(거울 아님) 미러링 반영.
  *  - [heuristicNormalized] / [heuristicMap] : 보정 전에도 바로 동작하는 기본 시선 범위.
  *  - [GazeCalibration] : 중앙·좌상·우상·좌하·우하 5점 보정으로 (eyeX, eyeY) → 화면 [0..width, 0..height] 아핀 사상.
@@ -27,7 +29,11 @@ data class FacePoint(val x: Float, val y: Float)
 /** 화면 픽셀 좌표 */
 data class ScreenPoint(val x: Float, val y: Float)
 
-/** 한쪽 눈의 홍채 상대 위치: horizontal 0 = 안쪽 눈꼬리 ~ 1 = 바깥쪽 눈꼬리, vertical 0 = 윗눈꺼풀 ~ 1 = 아랫눈꺼풀 */
+/**
+ * 한쪽 눈의 홍채 상대 위치.
+ *  - horizontal: 0 = 안쪽 눈꼬리 ~ 1 = 바깥쪽 눈꼬리
+ *  - vertical: 0.5 = 눈꼬리를 이은 기준선(1.0.89 부터 — 윗/아랫눈꺼풀을 쓰지 않는다). 0.5 보다 크면 아래를 본다
+ */
 data class EyeReading(val horizontal: Float, val vertical: Float)
 
 /** 양안 평균 시선 좌표 (0..1 · 0.5 = 정면). x 는 사용자가 보는 오른쪽(+) 으로, y 는 아래쪽(+) 으로 커진다 */
@@ -67,15 +73,26 @@ object GazeMath {
     const val AUTO_ZERO_FRAMES = 15
 
     /**
-     * 한쪽 눈의 홍채 상대 위치를 잰다.
-     * - horizontal: 안쪽 눈꼬리(inner) → 바깥쪽 눈꼬리(outer) 방향으로 정규화 (음수·1 초과는 약간 허용 후 클램프)
-     * - vertical: 윗눈꺼풀(top) → 아랫눈꺼풀(bottom) 방향으로 정규화
+     * 1.0.89 — 눈꼬리 기준선과 홍채의 세로 변위를 눈 너비의 이 비율로 정규화한다.
+     * 눈꺼풀 사이 높이(≈ 눈 너비의 0.35배)와 같은 눈금이라 1.0.87 의 세로 범위(DEFAULT_RANGE_Y)를 그대로 쓴다.
      */
-    fun eyeReading(iris: FacePoint, inner: FacePoint, outer: FacePoint, top: FacePoint, bottom: FacePoint): EyeReading {
+    const val EYE_LINE_SCALE = 0.35f
+
+    /**
+     * 1.0.89 — 한쪽 눈의 홍채 상대 위치를 잰다.
+     * - horizontal: 안쪽 눈꼬리(inner) → 바깥쪽 눈꼬리(outer) 방향으로 정규화 (음수·1 초과는 약간 허용 후 클램프)
+     * - vertical: **고정된 눈꼬리 기준선** ((inner.y + outer.y) × 0.5) 대비 홍채(iris.y)의 세로 변위를
+     *   눈 너비(|outer.x − inner.x|) × [EYE_LINE_SCALE](0.35) 로 나눠 정규화:
+     *     v = 0.5 + (iris.y − eyeLineY) / (eyeWidth × 0.35)
+     *   윗눈꺼풀(159)·아랫눈꺼풀(145)은 눈썹을 치켜뜨리거나 찡그릴 때 함께 움직여 "홍채가 아니라 윗눈썹을
+     *   따라간다"는 제보를 만들었으므로 더 이상 쓰지 않는다 — 눈꺼풀·눈썹이 움직여도 세로 시선은 그대로다.
+     */
+    fun eyeReading(iris: FacePoint, inner: FacePoint, outer: FacePoint): EyeReading {
         val hDen = outer.x - inner.x
-        val vDen = bottom.y - top.y
-        val h = if (abs(hDen) < 1e-4f) 0.5f else (iris.x - inner.x) / hDen
-        val v = if (abs(vDen) < 1e-4f) 0.5f else (iris.y - top.y) / vDen
+        val eyeWidth = abs(hDen)
+        val h = if (eyeWidth < 1e-4f) 0.5f else (iris.x - inner.x) / hDen
+        val eyeLineY = (inner.y + outer.y) * 0.5f
+        val v = if (eyeWidth < 1e-4f) 0.5f else 0.5f + (iris.y - eyeLineY) / (eyeWidth * EYE_LINE_SCALE)
         return EyeReading(h.coerceIn(-0.5f, 1.5f), v.coerceIn(-0.5f, 1.5f))
     }
 
@@ -97,8 +114,8 @@ object GazeMath {
         if (points.size <= LEFT_IRIS_CENTER) return null
         val rIris = points[RIGHT_IRIS_CENTER]
         val lIris = points[LEFT_IRIS_CENTER]
-        val right = eyeReading(rIris, points[RIGHT_EYE_INNER], points[RIGHT_EYE_OUTER], points[RIGHT_EYE_TOP], points[RIGHT_EYE_BOTTOM])
-        val left = eyeReading(lIris, points[LEFT_EYE_INNER], points[LEFT_EYE_OUTER], points[LEFT_EYE_TOP], points[LEFT_EYE_BOTTOM])
+        val right = eyeReading(rIris, points[RIGHT_EYE_INNER], points[RIGHT_EYE_OUTER])
+        val left = eyeReading(lIris, points[LEFT_EYE_INNER], points[LEFT_EYE_OUTER])
         return combineEyes(right, left)
     }
 

@@ -563,6 +563,15 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("hand_air_gesture_enabled", v).apply(); bump() }
 
     /**
+     * 1.0.89 — 공중 손 제스처 보조 응시 클릭 (기본 켜짐).
+     * 켜면 버튼(또는 한 자리) 위에 커서를 1.0초 가만히 대고 있으면 집기(핀치) 없이도 클릭된다.
+     * "집기조차 귀찮을 때 그냥 손가락(커서)만 대고 있어도 클릭되게" 요청.
+     */
+    var handHoverClickEnabled: Boolean
+        get() = p.getBoolean("hand_hover_click_enabled", HAND_HOVER_CLICK_ENABLED_DEFAULT)
+        set(v) { p.edit().putBoolean("hand_hover_click_enabled", v).apply(); bump() }
+
+    /**
      * 1.0.88 — 채팅 2단 응답: 요청을 보내면 1초 안에 초고속 AI 가 방금 메시지 맥락을 읽고 직접 생성한
      * 1줄 첫 반응을 먼저 보여 주고, 뒤에서 끝난 본 작업 결과를 다음 말풍선으로 이어 보낸다. 기본 켜짐.
      */
@@ -733,6 +742,7 @@ class Settings(context: Context) {
             gazeHeadMix = gazeHeadMix,
             gazeClickMode = gazeClickMode,
             handAirGestureEnabled = handAirGestureEnabled,
+            handHoverClickEnabled = handHoverClickEnabled,
             chatQuickAckEnabled = chatQuickAckEnabled,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
@@ -810,6 +820,7 @@ class Settings(context: Context) {
         e.putFloat("gaze_head_mix", clampGazeHeadMix(c.gazeHeadMix))
         e.putString("gaze_click_mode", cleanGazeClickMode(c.gazeClickMode))
         e.putBoolean("hand_air_gesture_enabled", c.handAirGestureEnabled)
+        e.putBoolean("hand_hover_click_enabled", c.handHoverClickEnabled)
         e.putBoolean("chat_quick_ack_enabled", c.chatQuickAckEnabled)
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
@@ -966,6 +977,8 @@ class Settings(context: Context) {
 
         /** 1.0.88 — 공중 손 제스처(에어 마우스) 기본 꺼짐 — 설정에서 켜거나 `hand on` / `손마우스 켜` 인라인 명령으로 켠다 */
         const val HAND_AIR_GESTURE_ENABLED_DEFAULT = false
+        /** 1.0.89 — 공중 손 제스처 보조 응시 클릭(1.0초 정지 → 클릭) 기본 켜짐 */
+        const val HAND_HOVER_CLICK_ENABLED_DEFAULT = true
         /** 1.0.88 — 채팅 첫 반응(2단 응답) 기본 켜짐 */
         const val CHAT_QUICK_ACK_ENABLED_DEFAULT = true
 

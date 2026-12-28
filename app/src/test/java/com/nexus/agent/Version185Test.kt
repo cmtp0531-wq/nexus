@@ -74,20 +74,19 @@ class Version185Test {
 
         val inner = FacePoint(0.40f, 0.50f)
         val outer = FacePoint(0.30f, 0.50f) // 사용자 오른쪽 눈: 안쪽이 더 큰 x (화면 중앙 쪽)
-        val top = FacePoint(0.35f, 0.48f)
-        val bottom = FacePoint(0.35f, 0.52f)
+        // 1.0.89 — eyeReading 은 눈꺼풀(top/bottom)을 쓰지 않고 눈꼬리 기준선(inner·outer 중점 높이)을 쓴다
         // 홍채가 눈 가운데 → 0.5
-        val center = GazeMath.eyeReading(FacePoint(0.35f, 0.50f), inner, outer, top, bottom)
+        val center = GazeMath.eyeReading(FacePoint(0.35f, 0.50f), inner, outer)
         assertEquals(0.5f, center.horizontal, 0.0001f)
         assertEquals(0.5f, center.vertical, 0.0001f)
         // 바깥쪽(30%)으로 → horizontal 0.7 (0 = 안쪽, 1 = 바깥쪽)
-        val toOuter = GazeMath.eyeReading(FacePoint(0.33f, 0.50f), inner, outer, top, bottom)
+        val toOuter = GazeMath.eyeReading(FacePoint(0.33f, 0.50f), inner, outer)
         assertEquals(0.7f, toOuter.horizontal, 0.0001f)
         // 아래쪽 → vertical > 0.5
-        val down = GazeMath.eyeReading(FacePoint(0.35f, 0.515f), inner, outer, top, bottom)
+        val down = GazeMath.eyeReading(FacePoint(0.35f, 0.515f), inner, outer)
         assertTrue(down.vertical > 0.5f)
         // 눈 크기가 0 이어도 NaN 없이 0.5
-        val degenerate = GazeMath.eyeReading(FacePoint(0.3f, 0.5f), FacePoint(0.3f, 0.5f), FacePoint(0.3f, 0.5f), FacePoint(0.3f, 0.5f), FacePoint(0.3f, 0.5f))
+        val degenerate = GazeMath.eyeReading(FacePoint(0.3f, 0.5f), FacePoint(0.3f, 0.5f), FacePoint(0.3f, 0.5f))
         assertEquals(0.5f, degenerate.horizontal, 0.0001f)
         assertEquals(0.5f, degenerate.vertical, 0.0001f)
 
@@ -766,12 +765,12 @@ class Version185Test {
 
     @Test fun versionBumpedTo185() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=88"))
-        assertTrue(props.contains("versionName=1.0.88"))
-        assertEquals(88, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=89"))
+        assertTrue(props.contains("versionName=1.0.89"))
+        assertEquals(89, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
-        assertTrue(readme.contains("## NOX 1.0.88"))
-        assertTrue(readme.indexOf("## NOX 1.0.88") < readme.indexOf("## NOX 1.0.87"))
+        assertTrue(readme.contains("## NOX 1.0.89"))
+        assertTrue(readme.indexOf("## NOX 1.0.89") < readme.indexOf("## NOX 1.0.88"))
         assertTrue(readme.contains("Version185Test.kt"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version185Test.kt").isFile)
     }

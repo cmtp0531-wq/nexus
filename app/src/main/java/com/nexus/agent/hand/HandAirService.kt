@@ -39,7 +39,6 @@ import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.data.Settings
 import com.nexus.agent.gaze.GazeCursorOverlay
-import com.nexus.agent.gaze.GazeSmoother
 import com.nexus.agent.gaze.GazeSnap
 import com.nexus.agent.gaze.ScreenPoint
 import com.nexus.agent.gaze.SnapTarget
@@ -49,16 +48,26 @@ import java.util.concurrent.Executors
 
 /**
  * 1.0.88 — 공중 손 제스처(에어 마우스) 서비스 — 시선 마우스([com.nexus.agent.gaze.GazeCursorService])와 완전히 별개인 토글.
+ * 1.0.89 — "손 지맘대로 움직임" 완벽 수리: 고정 기준점 · 손 자동 중심 보정 · One Euro Filter · 의도 판단(HandIntentGuard).
  *
- *  사용자 요청: "영화처럼 공중에서 막 하면 되는거" · "손하는것도 따로 토글만들어".
+ *  사용자 요청: "영화처럼 공중에서 막 하면 되는거" · "손하는것도 따로 토글만들어" ·
+ *              "야 이거 손 지맘대로 움직임 보정하는거 만들고 ai판단 그런거 넣어줘. 어떻게 해서든 사용자가 편해야돼".
  *
  *  - CameraX **ImageAnalysis 만** (Preview 유스케이스 없음 → 화면에 카메라 미리보기가 전혀 보이지 않는다) 전면 카메라.
  *  - MediaPipe **HandLandmarker** (assets/hand_landmarker.task · 손 21랜드마크) LIVE_STREAM.
- *  - 커서: 검지 끝(8)/손목을 카메라 중앙 [0.22..0.78] → 화면 전체 0..1 로 높은 감도 매핑([HandAirMath.mapToScreen])
- *    + 시선 마우스와 같은 적응형 스무딩([GazeSmoother]) · 자석 스냅([GazeSnap]) · 진회색 둥근 커서 오버레이([GazeCursorOverlay]) 공유.
+ *  - 커서 기준점은 항상 고정된 **검지 뿌리(5)·중지 뿌리(9) 중점**([HandAirMath.cursorPoint]) —
+ *    손가락을 구부리거나 집어도 튀지 않고 클릭 순간 커서가 밀리지 않는다.
+ *  - **손 자동 중심 보정**([HandAutoCenter]): 시작·"지금 손 위치를 화면 중앙으로 맞추기" 뒤 처음 10프레임 평균을
+ *    (0.5, 0.5)로 잡고 그 중심 ±0.20 만 움직여도 화면 전체에 닿는다(좌우 미러).
+ *  - **One Euro Filter**([OneEuroFilter2D]) — 정지·미세 조준 중 손떨림 억제, 빠른 이동은 지연 없이 추적.
+ *  - **의도 판단**([HandIntentGuard]):
+ *      · 진입 첫 120ms(4프레임) 움직임·제스처 보류
+ *      · 화면 35% 이상 급점프 노이즈 무시(연속 확인되면 진짜 이동으로 인정)
+ *      · 집기 직전(비율 0.58) 좌표 고정(pinchAnchor) — 집는 동안 흔들려도 처음 겨눈 버튼이 클릭된다
+ *      · 같은 버튼/한 자리에 1.0초 정지 → 보조 응시 클릭(handHoverClickEnabled · 기본 true)
  *  - 제스처([HandGestureDetector]):
  *      · 엄지+검지 집기(빠른 핀치) → 클릭 (`NexusAccessibilityService.performGazeClick` 재사용, 0.45초 쿨다운)
- *      · 길게 집고(0.35초+) 이동 → 드래그 (`performGazeDrag` — 시작점→끝점 한 번의 끌기 스트로크)
+ *      · 길게 집고(0.35초+) 24px 이상 이동 → 드래그 (`performGazeDrag` — 시작점→끝점 한 번의 끌기 스트로크)
  *      · 검지+중지만 펴고 위아래 → 스크롤 (`swipe`)
  *      · 주먹 0.35초 유지 후 펴기 → 뒤로가기 (`GLOBAL_ACTION_BACK`)
  *  - 카메라 단독 점유: 시선 마우스와 동시에 켜지면 마지막에 켠 쪽이 쓰고, 상대 서비스는 깔끔히 내리며 토글도 꺼서 동기화한다.
@@ -75,6 +84,10 @@ class HandAirService : Service() {
         const val MIN_FRAME_GAP_MS = 33L
         /** 자석 스냅 대상(접근성 클릭 가능 요소) 갱신 간격 */
         const val SNAP_CACHE_MS = 300L
+        /** 1.0.89 — 설정(보조 응시 클릭 토글) 다시 읽기 간격 */
+        const val SETTINGS_REFRESH_MS = 400L
+        /** 1.0.89 — 보조 응시 클릭 "같은 자리" 반경 (dp) */
+        const val HOVER_RADIUS_DP = 36f
         /** 클릭·드래그 뒤 플로팅 오버레이/제스처 숨김을 무조건 복구하는 최대 안전 타임아웃 */
         const val GESTURE_RESTORE_TIMEOUT_MS = 400L
         /** 드래그 스트로크(시작점→끝점) 기본 지속 시간 */
@@ -106,6 +119,16 @@ class HandAirService : Service() {
 
         fun stop(context: Context) {
             runCatching { context.stopService(Intent(context, HandAirService::class.java)) }
+        }
+
+        /**
+         * 1.0.89 — "지금 손 위치를 화면 중앙으로 맞추기": 자동 중심을 지우고 다음 손 10프레임 평균을
+         * 새 중심(0.5, 0.5)으로 잡는다. 서비스가 켜져 있을 때만 true.
+         */
+        fun recenterZero(): Boolean {
+            val inst = runningInstance ?: return false
+            inst.recenterRequested = true
+            return true
         }
 
         /**
@@ -149,13 +172,22 @@ class HandAirService : Service() {
     @Volatile private var screenH = 0
 
     // ── 손 추적 상태 (MediaPipe 결과 스레드에서만 접근) ──
-    private val smoother = GazeSmoother()
+    /** 1.0.89 — 손 자동 중심 보정 (처음 10프레임 평균 → 화면 중앙) */
+    private val autoCenter = HandAutoCenter()
+    /** 1.0.89 — One Euro Filter (정지 시 손떨림 억제 · 빠른 이동은 지연 없이) */
+    private val oneEuro = OneEuroFilter2D()
+    /** 1.0.89 — 의도 판단 (진입 안정화 · 급점프 무시 · 핀치 사전 잠금 · 보조 응시 클릭) */
+    @Volatile private var intentGuard: HandIntentGuard? = null
     private val detector = HandGestureDetector()
     private var cursorPos: ScreenPoint? = null
     private var lastFrameAt = 0L
     private var snapCachedAt = 0L
     @Volatile private var snapTargets: List<SnapTarget> = emptyList()
     @Volatile private var snapRefreshPending = false
+    @Volatile private var recenterRequested = false
+    private var lastSettingsAt = 0L
+    @Volatile private var hoverClickEnabled = Settings.HAND_HOVER_CLICK_ENABLED_DEFAULT
+    private var pinchLockedLast = false
     private val restoreGesture = Runnable { FloatingVoiceOverlay.setGestureHidden(false) }
 
     // ── 카메라 분석 ──
@@ -207,8 +239,15 @@ class HandAirService : Service() {
         if (w > 0f && h > 0f) {
             val start = ScreenPoint(w / 2f, h / 2f)
             cursorPos = start
-            smoother.reset(start)
+            oneEuro.reset(start.x, start.y)
         }
+        // 1.0.89 — 의도 판단: 급점프 한계 = 화면 대각선 × 35% · 호버 반경 = 36dp
+        val density = resources.displayMetrics.density
+        intentGuard = HandIntentGuard(
+            jumpLimitPx = HandIntentGuard.jumpLimit(w, h),
+            hoverClickEnabled = hoverClickEnabled,
+            hoverRadiusPx = HOVER_RADIUS_DP * density,
+        )
         overlay = GazeCursorOverlay(this).also { o ->
             o.show()
             o.moveTo(screenW / 2f, screenH / 2f)
@@ -307,40 +346,95 @@ class HandAirService : Service() {
         }
     }
 
+    private fun refreshSettings(now: Long) {
+        if (lastSettingsAt > 0L && now - lastSettingsAt < SETTINGS_REFRESH_MS) return
+        lastSettingsAt = now
+        val s = runCatching { (application as NexusApp).settings }.getOrNull() ?: return
+        hoverClickEnabled = runCatching { s.handHoverClickEnabled }.getOrDefault(Settings.HAND_HOVER_CLICK_ENABLED_DEFAULT)
+        intentGuard?.hoverClickEnabled = hoverClickEnabled
+    }
+
     private fun processResult(result: HandLandmarkerResult) {
         val now = SystemClock.uptimeMillis()
         val w = screenW.toFloat()
         val h = screenH.toFloat()
         if (w <= 0f || h <= 0f) return
+        refreshSettings(now)
+        val guard = intentGuard ?: return
         val landmarks = result.landmarks().firstOrNull()
         val pts: List<HandPoint>? = landmarks?.map { HandPoint(it.x(), it.y()) }
         val usable = HandAirMath.isUsable(pts)
         val cur = cursorPos ?: ScreenPoint(w / 2f, h / 2f)
 
-        var next = cur
-        if (usable && pts != null) {
-            val freeze = HandAirMath.isFist(pts) || HandAirMath.isTwoFingerScroll(pts)
-            if (!freeze) {
-                // 1.0.88 — 검지 끝(8)이 카메라 중앙 0.22..0.78만 움직여도 화면 전체에 닿는 높은 감도 + 좌우 미러
-                val source = HandAirMath.cursorPoint(pts)
-                val mapped = HandAirMath.mapToScreen(source, w, h, mirror = true)
-                val radiusPx = GazeSnap.DEFAULT_RADIUS_DP * resources.displayMetrics.density
-                val targets = snapTargets
-                val snapped = GazeSnap.snap(mapped, targets, radiusPx)
-                val dtMs = if (lastFrameAt > 0L) (now - lastFrameAt).toFloat() else 33f
-                lastFrameAt = now
-                next = smoother.update(snapped, dtMs)
-                cursorPos = next
-                overlay?.moveTo(next.x, next.y)
-                requestSnapRefresh(now)
-            } else {
-                lastFrameAt = now
-            }
+        // 1.0.89 — "지금 손 위치를 화면 중앙으로 맞추기": 자동 중심·필터·의도 판단을 처음부터 다시
+        if (recenterRequested) {
+            recenterRequested = false
+            autoCenter.reset()
+            guard.reset()
+            oneEuro.reset(w / 2f, h / 2f)
+            detector.reset()
+            pinchLockedLast = false
+            cursorPos = ScreenPoint(w / 2f, h / 2f)
+            lastFrameAt = 0L
+            overlay?.clearProgress()
+            overlay?.setWaiting(false)
+            overlay?.moveTo(w / 2f, h / 2f)
         }
 
-        val action = detector.update(now, if (usable) pts else null, next)
+        if (!usable || pts == null) {
+            // 손이 화면 밖 — 진행 중이던 집기·호버·진입 안정화를 초기화 (자동 중심은 유지)
+            guard.onHandLost()
+            detector.reset()
+            pinchLockedLast = false
+            overlay?.clearProgress()
+            lastFrameAt = now
+            return
+        }
+
+        // ① 진입 안정화 — 손이 막 들어온 첫 120ms(4프레임)는 움직임·제스처를 보류해 진입 점프를 막는다
+        if (!guard.onHand(now)) {
+            lastFrameAt = now
+            return
+        }
+
+        // ② 고정 기준점 = 검지 뿌리(5)·중지 뿌리(9) 중점 · 손 자동 중심 보정(처음 10프레임 평균 → 화면 중앙)
+        val raw = HandAirMath.cursorPoint(pts)
+        if (!autoCenter.ready) {
+            autoCenter.observe(raw)
+            lastFrameAt = now
+            if (!autoCenter.ready) return
+        }
+        val mapped = autoCenter.mapToScreen(raw, w, h, mirror = true)
+
+        // ③ 자석 스냅 + 의도 판단 (핀치 사전 잠금 · 급점프 무시 · 1초 정지 보조 클릭)
+        val radiusPx = GazeSnap.DEFAULT_RADIUS_DP * resources.displayMetrics.density
+        val targets = snapTargets
+        val nearest = GazeSnap.nearest(mapped, targets, radiusPx)
+        val snapped = GazeSnap.snap(mapped, targets, radiusPx)
+        val targetKey: Int? = if (nearest != null) targets.indexOf(nearest).takeIf { it >= 0 } else null
+        val frozen = HandAirMath.isFist(pts) || HandAirMath.isTwoFingerScroll(pts)
+        val ratio = HandAirMath.pinchRatio(pts)
+        val intent = guard.update(now, ratio, snapped, cur, targetKey, frozen)
+        if (intent.pinchLocked && !pinchLockedLast) oneEuro.reset(intent.cursor.x, intent.cursor.y)
+        pinchLockedLast = intent.pinchLocked
+
+        // ④ One Euro Filter — 정지·미세 조준 중에는 손떨림을 잠재우고, 크게 움직일 때는 지연 없이 따라온다.
+        //    핀치 잠금(held) 중에는 필터 없이 고정 앵커를 그대로 써서 클릭 순간 1픽셀도 밀리지 않는다.
+        val dtMs = if (lastFrameAt > 0L) (now - lastFrameAt).toFloat().coerceIn(8f, 250f) else 33f
+        lastFrameAt = now
+        val next = if (frozen || intent.held) intent.cursor else oneEuro.filter(intent.cursor.x, intent.cursor.y, dtMs / 1000f)
+        if (!frozen) {
+            cursorPos = next
+            overlay?.moveTo(next.x, next.y)
+            requestSnapRefresh(now)
+        }
+        if (intent.hoverProgress > 0f) overlay?.setProgress(intent.hoverProgress) else overlay?.clearProgress()
+
+        // ⑤ 제스처 상태 머신 — 집기 클릭은 잠금된 커서(처음 겨눈 버튼) 자리에서 일어난다
+        val action = detector.update(now, pts, next)
         when (action) {
             is HandAction.Click -> {
+                overlay?.clearProgress()
                 overlay?.ripple()
                 clickAt(action.x, action.y)
             }
@@ -355,6 +449,14 @@ class HandAirService : Service() {
             is HandAction.Scroll -> scrollBy(action.direction)
             HandAction.Back -> goBack()
             null -> {}
+        }
+
+        // ⑥ 보조 응시 클릭 — 같은 버튼/한 자리에 1.0초 멈추면 집기 없이도 클릭
+        if (intent.hoverClick) {
+            val at = intent.hoverClickAt ?: next
+            overlay?.clearProgress()
+            overlay?.ripple()
+            clickAt(at.x, at.y)
         }
     }
 
@@ -467,7 +569,7 @@ class HandAirService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("공중 손 제스처 켜짐")
-            .setContentText("검지로 커서 · 엄지+검지 집기 클릭 · 두 손가락 스크롤 · 주먹 뒤로가기 (미리보기 없음)")
+            .setContentText("손바닥 뿌리로 커서 · 집기 클릭 · 1초 정지 클릭 · 두 손가락 스크롤 · 주먹 뒤로가기 (미리보기 없음)")
             .setOngoing(true)
             .setContentIntent(open)
             .build()
@@ -483,6 +585,7 @@ class HandAirService : Service() {
         runCatching { landmarker?.close() }
         landmarker = null
         detector.reset()
+        intentGuard?.reset()
         runCatching { lifecycleOwner.destroy() }
         runCatching { overlay?.setWaiting(false) }
         runCatching { overlay?.hide() }

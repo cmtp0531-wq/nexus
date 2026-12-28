@@ -45,6 +45,8 @@ import java.util.concurrent.Executors
  * 1.0.85 — 시선 마우스 서비스.
  * 1.0.87 — 기본 클릭을 **응시 클릭(Dwell)** 으로 바꾸고, 클릭 후 커서가 멈추는 문제를 고쳤다.
  *
+ * 1.0.89 — 시선 마우스: 윗눈썹 오인 수리(고정 눈꼬리 기준선 세로 홍채 · GazeMath.eyeReading) + HD 분석 해상도(1280×720).
+ *
  *  - CameraX 에서 **Preview 유스케이스를 아예 만들지 않고 ImageAnalysis 만** 전면 카메라(LENS_FACING_FRONT)에
  *    바인딩한다 → 사용자 화면에 카메라 미리보기가 전혀 보이지 않는다.
  *  - MediaPipe FaceLandmarker(홍채 468~477 + eyeBlink·jawOpen 블렌드셰이프)로 프레임마다 시선을 예측한다.
@@ -69,6 +71,9 @@ class GazeCursorService : Service() {
         const val MODEL_ASSET = "face_landmarker.task"
         /** 분석 프레임 최소 간격 (약 30fps) */
         const val MIN_FRAME_GAP_MS = 33L
+        /** 1.0.89 — HD 분석 해상도 (640×480 → 1280×720 · 홍채 추적 정밀도 향상) */
+        const val ANALYSIS_WIDTH = 1280
+        const val ANALYSIS_HEIGHT = 720
         /** 자석 스냅 대상(접근성 클릭 가능 요소) 갱신 간격 */
         const val SNAP_CACHE_MS = 300L
         /** 설정(보정·고개 비율·클릭 방식) 다시 읽기 간격 */
@@ -298,7 +303,7 @@ class GazeCursorService : Service() {
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                    .setTargetResolution(Size(640, 480))
+                    .setTargetResolution(Size(ANALYSIS_WIDTH, ANALYSIS_HEIGHT))
                     .build()
                 analysis.setAnalyzer(analyzerExecutor) { proxy -> analyze(proxy) }
                 provider.unbindAll()

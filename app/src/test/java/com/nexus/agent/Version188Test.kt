@@ -8,6 +8,7 @@ import com.nexus.agent.data.SettingsSnapshot
 import com.nexus.agent.gaze.ScreenPoint
 import com.nexus.agent.hand.HandAction
 import com.nexus.agent.hand.HandAirMath
+import com.nexus.agent.hand.HandAutoCenter
 import com.nexus.agent.hand.HandGestureDetector
 import com.nexus.agent.hand.HandPoint
 import com.nexus.agent.voice.OfflineNeuralTts
@@ -37,34 +38,36 @@ class Version188Test {
 
     @Test
     fun handAirSensitivityMapsTinyCenterRangeToFullScreen() {
-        // 카메라 중앙 0.22..0.78 (0.56 폭)만 움직여도 화면 전체 0..1
-        assertEquals(0.22f, HandAirMath.SENSOR_MIN, 0.0001f)
-        assertEquals(0.78f, HandAirMath.SENSOR_MAX, 0.0001f)
-        assertEquals(0.56f, HandAirMath.SENSOR_SPAN, 0.0001f)
+        // 1.0.89 — 고정 절대 박스 0.22~0.78 대신 손 자동 중심 보정(처음 10프레임 평균 = 0.5) 기준 ±0.20 매핑으로 바뀌었다
+        assertEquals(10, HandAirMath.AUTO_CENTER_FRAMES)
+        assertEquals(0.20f, HandAirMath.AUTO_CENTER_RANGE, 0.0001f)
+        val ac = HandAutoCenter()
+        repeat(10) { ac.observe(HandPoint(0.5f, 0.5f)) }
+        assertTrue(ac.ready)
         // 중앙 = 0.5 → 화면 중앙
-        val (cx, cy) = HandAirMath.mapNormalized(0.5f, 0.5f)
+        val (cx, cy) = ac.mapNormalized(HandPoint(0.5f, 0.5f))
         assertEquals(0.5f, cx, 0.0001f); assertEquals(0.5f, cy, 0.0001f)
-        // 전면 카메라 미러: 손을 사용자 오른쪽(=이미지 왼쪽 0.22)으로 → 화면 오른쪽 끝 1.0
-        val (mx, _) = HandAirMath.mapNormalized(0.22f, 0.5f, mirror = true)
+        // 전면 카메라 미러: 손을 사용자 오른쪽(=이미지 왼쪽 0.30)으로 → 화면 오른쪽 끝 1.0
+        val (mx, _) = ac.mapNormalized(HandPoint(0.30f, 0.5f), mirror = true)
         assertEquals(1f, mx, 0.0001f)
-        val (mx2, _) = HandAirMath.mapNormalized(0.78f, 0.5f, mirror = true)
+        val (mx2, _) = ac.mapNormalized(HandPoint(0.70f, 0.5f), mirror = true)
         assertEquals(0f, mx2, 0.0001f)
         // 미러 끄면 정방향
-        assertEquals(0f, HandAirMath.mapNormalized(0.22f, 0.5f, mirror = false).first, 0.0001f)
-        assertEquals(1f, HandAirMath.mapNormalized(0.78f, 0.5f, mirror = false).first, 0.0001f)
-        // 세로: 위 0.22 → 0, 아래 0.78 → 1
-        assertEquals(0f, HandAirMath.mapNormalized(0.5f, 0.22f).second, 0.0001f)
-        assertEquals(1f, HandAirMath.mapNormalized(0.5f, 0.78f).second, 0.0001f)
+        assertEquals(0f, ac.mapNormalized(HandPoint(0.30f, 0.5f), mirror = false).first, 0.0001f)
+        assertEquals(1f, ac.mapNormalized(HandPoint(0.70f, 0.5f), mirror = false).first, 0.0001f)
+        // 세로: 위 0.30 → 0, 아래 0.70 → 1
+        assertEquals(0f, ac.mapNormalized(HandPoint(0.5f, 0.30f)).second, 0.0001f)
+        assertEquals(1f, ac.mapNormalized(HandPoint(0.5f, 0.70f)).second, 0.0001f)
         // 범위 밖은 클램프
-        assertEquals(0f, HandAirMath.mapNormalized(0.95f, -2f).first, 0.0001f)
-        assertEquals(0f, HandAirMath.mapNormalized(0.95f, -2f).second, 0.0001f)
+        assertEquals(0f, ac.mapNormalized(HandPoint(0.95f, -2f)).first, 0.0001f)
+        assertEquals(0f, ac.mapNormalized(HandPoint(0.95f, -2f)).second, 0.0001f)
 
         // 화면 픽셀 매핑 (1000 × 2000)
-        val mid = HandAirMath.mapToScreen(HandPoint(0.5f, 0.5f), 1000f, 2000f)
+        val mid = ac.mapToScreen(HandPoint(0.5f, 0.5f), 1000f, 2000f)
         assertEquals(500f, mid.x, 0.01f); assertEquals(1000f, mid.y, 0.01f)
-        val right = HandAirMath.mapToScreen(HandPoint(0.22f, 0.22f), 1000f, 2000f)
+        val right = ac.mapToScreen(HandPoint(0.30f, 0.30f), 1000f, 2000f)
         assertEquals(1000f, right.x, 0.01f); assertEquals(0f, right.y, 0.01f)
-        val leftBottom = HandAirMath.mapToScreen(HandPoint(0.78f, 0.78f), 1000f, 2000f)
+        val leftBottom = ac.mapToScreen(HandPoint(0.70f, 0.70f), 1000f, 2000f)
         assertEquals(0f, leftBottom.x, 0.01f); assertEquals(2000f, leftBottom.y, 0.01f)
 
         // 제스처 상수
@@ -120,9 +123,14 @@ class Version188Test {
         val fist = hand(index = false, middle = false, ring = false, pinky = false)
         assertTrue(HandAirMath.isFist(fist))
 
-        // 커서 기준점: 검지가 펴지면 검지 끝(8), 접히면 손목(0)
-        assertEquals(open[HandAirMath.INDEX_TIP], HandAirMath.cursorPoint(open))
-        assertEquals(fist[HandAirMath.WRIST], HandAirMath.cursorPoint(fist))
+        // 1.0.89 — 커서 기준점은 항상 검지 뿌리(INDEX_MCP=5)와 중지 뿌리(MIDDLE_MCP=9)의 중점 — 손가락을 펴든 접든 집든 불변
+        val mcpMid = HandPoint(
+            (open[HandAirMath.INDEX_MCP].x + open[HandAirMath.MIDDLE_MCP].x) * 0.5f,
+            (open[HandAirMath.INDEX_MCP].y + open[HandAirMath.MIDDLE_MCP].y) * 0.5f,
+        )
+        assertEquals(mcpMid, HandAirMath.cursorPoint(open))
+        assertEquals(HandAirMath.cursorPoint(open), HandAirMath.cursorPoint(fist))
+        assertEquals(HandAirMath.cursorPoint(open), HandAirMath.cursorPoint(pinched))
         assertFalse(HandAirMath.isUsable(open.take(10)))
         assertFalse(HandAirMath.isUsable(null))
     }
@@ -316,11 +324,11 @@ class Version188Test {
         assertFalse("미리보기(Preview 유스케이스) 없음", svc.contains("Preview("))
         assertTrue(svc.contains("CameraSelector.DEFAULT_FRONT_CAMERA"))
         assertTrue(svc.contains("FOREGROUND_SERVICE_TYPE_CAMERA"))
-        // 커서 오버레이·스무더·자석 스냅 공유
+        // 커서 오버레이·One Euro 필터·자석 스냅 공유
         assertTrue(svc.contains("GazeCursorOverlay(this)"))
-        assertTrue(svc.contains("GazeSmoother()"))
+        assertTrue(svc.contains("OneEuroFilter2D()"))
         assertTrue(svc.contains("GazeSnap.snap("))
-        assertTrue(svc.contains("HandAirMath.mapToScreen(source, w, h, mirror = true)"))
+        assertTrue(svc.contains("autoCenter.mapToScreen(raw, w, h, mirror = true)"))
         // 제스처 → 접근성 동작 재사용
         assertTrue(svc.contains("performGazeClick("))
         assertTrue(svc.contains("performGazeDrag("))
@@ -528,12 +536,12 @@ class Version188Test {
     @Test
     fun versionBumpedTo188() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=88"))
-        assertTrue(props.contains("versionName=1.0.88"))
-        assertEquals(88, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=89"))
+        assertTrue(props.contains("versionName=1.0.89"))
+        assertEquals(89, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
-        assertTrue(readme.contains("## NOX 1.0.88"))
-        assertTrue(readme.indexOf("## NOX 1.0.88") < readme.indexOf("## NOX 1.0.87"))
+        assertTrue(readme.contains("## NOX 1.0.89"))
+        assertTrue(readme.indexOf("## NOX 1.0.89") < readme.indexOf("## NOX 1.0.88"))
         assertTrue(readme.contains("Version188Test.kt"))
         assertTrue(readme.contains("HandAirMath"))
         assertTrue(readme.contains("hand_landmarker.task"))

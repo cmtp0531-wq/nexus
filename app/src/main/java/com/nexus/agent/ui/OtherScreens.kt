@@ -455,6 +455,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     var gazeSaved by remember { mutableStateOf(false) }
     // 1.0.88 — 공중 손 제스처 (에어 마우스 · 시선 마우스와 완전히 별개 토글)
     var handAirDraft by remember { mutableStateOf(s.handAirGestureEnabled) }
+    var handHoverDraft by remember { mutableStateOf(s.handHoverClickEnabled) }
     var handAirSaved by remember { mutableStateOf(false) }
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
@@ -953,15 +954,21 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
         }
 
         // 1.0.88 — 화면 제어/센서: 공중 손 제스처 (에어 마우스) — 시선 마우스와 별개 토글 · 카메라 단독 점유
+        // 1.0.89 — 고정 기준점(검지·중지 뿌리 중점) · 손 자동 중심 보정 · One Euro Filter · 의도 판단 + 보조 응시 클릭
         SectionCard(
             "화면 제어 · 센서 — 공중 손 제스처 (에어 마우스)",
-            "전면 카메라를 미리보기 없이 켜서 공중의 손(검지 끝)으로 커서를 움직여요. 엄지+검지 집기 = 클릭(0.45초 쿨다운), 길게 집고 이동 = 드래그, 검지+중지로 위아래 = 스크롤, 주먹을 0.35초 쥤다 펴면 뒤로가기. 손이 카메라 중앙 0.22~0.78만 움직여도 화면 전체에 닿는 높은 감도예요."
+            "전면 카메라를 미리보기 없이 켜서 공중의 손으로 커서를 움직여요. 커서는 손가락이 아니라 손바닥 윗부분(검지·중지 뿌리 중점)을 따라가 손가락을 구부리거나 집어도 튀지 않았고, 시작할 때(또는 '지금 손 위치를 화면 중앙으로 맞추기') 처음 10프레임 평균 위치가 화면 중앙이 돼요. 그 중심에서 ±0.20만 움직여도 화면 전체에 닿고, One Euro Filter 가 정지 중 손떨림을 잡고 빠른 이동은 지연 없이 따라가요. 엄지+검지 집기 = 클릭(집기 직전 좌표를 고정해 흔들려도 정확), 길게 집고 이동 = 드래그, 검지+중지로 위아래 = 스크롤, 주먹을 0.35초 쥤다 펴면 뒤로가기. 같은 버튼 위에 1.0초 가만히 대고 있으면 집기 없이도 클릭돼요."
         ) {
             ToggleRow(
                 "공중 손 제스처 (에어 마우스)",
                 "전면 카메라로 손을 읽어 공중에서 커서를 움직여요. 화면에 카메라 미리보기는 전혀 보이지 않아요. 시선 마우스와 동시에 켜면 마지막에 켠 쪽만 쓰고 다른 쪽 토글은 자동으로 꺼져요. 접근성 화면 제어 + 카메라 + 다른 앱 위에 표시 권한이 필요해요",
                 handAirDraft,
             ) { handAirDraft = it }
+            ToggleRow(
+                "가만히 1초 멈추면 클릭 (보조 응시 클릭)",
+                "커서를 버튼(또는 한 자리) 위에 1.0초 가만히 대고 있으면 집기(핀치) 없이도 그 자리를 클릭해요. 커서 주위에 파란 링이 차오르고, 클릭 뒤 0.9초 동안은 같은 자리에서 다시 클릭되지 않아요. 집기가 귀찮을 때만 쓰고 끄고 싶으면 여기서 꺼요 (기본 켜짐)",
+                handHoverDraft,
+            ) { handHoverDraft = it }
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (handAirDraft) {
@@ -977,6 +984,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                         }
                     }
                     s.handAirGestureEnabled = handAirDraft
+                    s.handHoverClickEnabled = handHoverDraft
                     if (handAirDraft) {
                         // 1.0.88 — 카메라 단독 점유: 공중 손 제스처를 켜면 시선 마우스는 내리고 토글도 끈다
                         s.gazeCursorEnabled = false
@@ -987,10 +995,19 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                     handAirSaved = true
                     activity.toast("저장됐어요")
                 }) { Text("저장") }
+                OutlinedButton(onClick = {
+                    if (!s.handAirGestureEnabled) {
+                        activity.toast("먼저 공중 손 제스처를 켜고 [저장]을 눌러 주세요")
+                        return@OutlinedButton
+                    }
+                    val ok = runCatching { com.nexus.agent.hand.HandAirService.recenterZero() }.getOrDefault(false)
+                    activity.toast(if (ok) "지금 손 위치를 화면 중앙으로 맞추는 중… 손을 편하게 두고 잠시 기다려 주세요" else "공중 손 제스처가 켜져 있을 때 눌러 주세요")
+                }) { Text("지금 손 위치를 화면 중앙으로 맞추기") }
                 if (handAirSaved) Badge("저장됐어요", NexusColors.Green)
             }
             Text(
                 "지금 설정: " + (if (s.handAirGestureEnabled) "공중 손 제스처 켜짐" else "공중 손 제스처 꺼짐") +
+                    " · 보조 응시 클릭 " + (if (s.handHoverClickEnabled) "켜짐(1.0초)" else "꺼짐") +
                     " · " + (if (s.gazeCursorEnabled) "시선 마우스 켜짐" else "시선 마우스 꺼짐"),
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )
