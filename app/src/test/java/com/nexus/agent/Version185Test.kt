@@ -126,13 +126,13 @@ class Version185Test {
         assertEquals(0f, mapped.x, 0.01f); assertEquals(2000f, mapped.y, 0.01f)
         assertEquals(1f, GazeMath.heuristicNormalized(GazePoint(1f, 1f)).first, 0.0001f)
 
-        // 고개 피로 없음: 기본 headMix=0 이면 고개 비율이 전혀 섞이지 않는다
-        assertEquals(0f, Settings.GAZE_HEAD_MIX_DEFAULT, 0.0001f)
+        // 고개 피로 없음: 1.0.87 기본 headMix=0.20 (눈동자 80% + 고개 20%, 최대 50%)
+        assertEquals(0.20f, Settings.GAZE_HEAD_MIX_DEFAULT, 0.0001f)
         val pure = GazeMath.blendHead(GazePoint(0.6f, 0.4f), GazePoint(0.1f, 0.9f), headMix = 0f)
         assertEquals(0.6f, pure.x, 0.0001f); assertEquals(0.4f, pure.y, 0.0001f)
         val mixed = GazeMath.blendHead(GazePoint(0.6f, 0.4f), GazePoint(0.2f, 0.8f), headMix = 0.3f)
         assertEquals(0.48f, mixed.x, 0.001f); assertEquals(0.52f, mixed.y, 0.001f)
-        assertEquals(0.30f, Settings.clampGazeHeadMix(0.9f), 0.0001f)
+        assertEquals(0.50f, Settings.clampGazeHeadMix(0.9f), 0.0001f)
         assertEquals(0f, Settings.clampGazeHeadMix(-1f), 0.0001f)
     }
 
@@ -188,10 +188,10 @@ class Version185Test {
         // 데드존(5px) 안의 작은 떨림은 무시
         assertEquals(0f, sm.update(ScreenPoint(4f, 0f), 16f).x, 0.0001f)
         assertEquals(0f, sm.update(ScreenPoint(3f, 3f), 16f).x, 0.0001f)
-        // 천천히 움직이면 minAlpha(0.22) 로 부드럽게: dt 1초에 30px → 30 * 0.22 = 6.6
+        // 1.0.87 — 데드존 6px, minAlpha 0.28, speedRef 900: dt 1초에 30px → 30 * 0.3023 = 9.07
         sm.reset(ScreenPoint(0f, 0f))
         val slow = sm.update(ScreenPoint(30f, 0f), 1000f)
-        assertEquals(7.15f, slow.x, 0.2f) // alpha = 0.22 + 0.73*(30/1200) ≈ 0.238
+        assertEquals(9.07f, slow.x, 0.2f) // alpha = 0.28 + 0.67*(30/900) ≈ 0.3023
         assertTrue(slow.x < 15f)
         // 빠르게 크게 이동하면 거의 즉시 따라간다: dt 16ms에 200px → alpha 0.95 → 190
         sm.reset(ScreenPoint(0f, 0f))
@@ -302,13 +302,18 @@ class Version185Test {
         assertTrue(svc.contains("const val MODEL_ASSET = \"face_landmarker.task\""))
         assertTrue(svc.contains("setOutputFaceBlendshapes(true)"))
         assertTrue(svc.contains("RunningMode.LIVE_STREAM"))
-        // 눈 감김 순간 커서 고정(벨 현상 차단) + 깜박임 대기 링 + 리플 + 접근성 클릭
-        assertTrue(svc.contains("frozenPos = cursorPos"))
+        // 1.0.87 — FREEZE 고착 제거: 눈 깜박임은 응시 타이머만 잠시 멈추고 커서를 얼리지 않는다
+        assertFalse("1.0.87 에서 frozenPos/frozen 조기반환 제거", svc.contains("frozenPos = cursorPos"))
+        assertFalse("1.0.87 에서 if (blink.frozen) return 제거", svc.contains("if (blink.frozen) return"))
+        assertTrue(svc.contains("dwell.pause(now)"))
+        assertTrue(svc.contains("DwellClickDetector"))
+        assertTrue(svc.contains("GazeAutoCenter()"))
+        assertTrue(svc.contains("mainHandler.post {") || svc.contains("mainHandler.post"))
+        assertTrue(svc.contains("requestSnapRefresh(now)"))
         assertTrue(svc.contains("overlay?.setWaiting(true)"))
         assertTrue(svc.contains("overlay?.ripple()"))
         assertTrue(svc.contains("svc.performGazeClick(p.x, p.y)"))
-        assertTrue("고정 중에는 커서를 움직이지 않는다", svc.contains("if (blink.frozen) return"))
-        assertTrue(svc.contains("GazeSnap.snap(mapped, snapTargetsNow(now), radiusPx)"))
+        assertTrue(svc.contains("GazeSnap.snap(mapped, targets, radiusPx)"))
         assertTrue(svc.contains("GazeSmoother()"))
         assertTrue(svc.contains("DoubleBlinkDetector()"))
         assertTrue(svc.contains("GazeCalibration.fromJson(raw)"))
@@ -353,7 +358,7 @@ class Version185Test {
         assertTrue(cloud.contains(".put(\"gazeCursorEnabled\", gazeCursorEnabled)"))
         assertTrue(cloud.contains("o.optBoolean(\"gazeCursorEnabled\""))
         val ui = mainSrc("ui/OtherScreens.kt")
-        assertTrue(ui.contains("시선 마우스 (눈동자 + 2번 깜박임)"))
+        assertTrue(ui.contains("시선 마우스 (응시 클릭)"))
         assertTrue(ui.contains("시선 5점 보정하기"))
         assertTrue(ui.contains("GazeCalibrationActivity::class.java"))
         assertTrue(ui.contains("GazeCursorService.sync(activity)"))
@@ -761,12 +766,12 @@ class Version185Test {
 
     @Test fun versionBumpedTo185() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=86"))
-        assertTrue(props.contains("versionName=1.0.86"))
-        assertEquals(86, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=87"))
+        assertTrue(props.contains("versionName=1.0.87"))
+        assertEquals(87, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
-        assertTrue(readme.contains("## NOX 1.0.86"))
-        assertTrue(readme.indexOf("## NOX 1.0.86") < readme.indexOf("## NOX 1.0.85"))
+        assertTrue(readme.contains("## NOX 1.0.87"))
+        assertTrue(readme.indexOf("## NOX 1.0.87") < readme.indexOf("## NOX 1.0.86"))
         assertTrue(readme.contains("Version185Test.kt"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version185Test.kt").isFile)
     }

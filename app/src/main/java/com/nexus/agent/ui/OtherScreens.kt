@@ -448,9 +448,10 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     var floatingCallButtonDraft by remember { mutableStateOf(s.floatingCallButton) }
     // 1.0.84 — 앱 모양 플로팅 버튼 (평소에도 화면 가장자리에 떠 있고 탭하면 바로 호출 · 기본 켜짐)
     var floatingButtonDraft by remember { mutableStateOf(s.floatingButtonEnabled) }
-    // 1.0.85 — 시선 마우스 (전면 카메라 미리보기 없이 눈동자 시선 + 눈 2번 깜박임 클릭)
+    // 1.0.85 — 시선 마우스 (전면 카메라 미리보기 없이 눈동자 시선 + 클릭)
     var gazeDraft by remember { mutableStateOf(s.gazeCursorEnabled) }
     var gazeHeadDraft by remember { mutableFloatStateOf(s.gazeHeadMix) }
+    var gazeModeDraft by remember { mutableStateOf(s.gazeClickMode) }
     var gazeSaved by remember { mutableStateOf(false) }
     // 1.0.56 — 호출어로 깨우기 · 호출어 입력
     var wakeWordEnabledDraft by remember { mutableStateOf(s.wakeWordEnabled) }
@@ -837,19 +838,44 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             )
         }
 
-        // 1.0.85 — 화면 제어/센서: 시선 마우스 (눈동자 시선 + 눈 2번 깜박임 클릭)
+        // 1.0.87 — 화면 제어/센서: 시선 마우스 (응시 클릭 기본 · 입 벌리기 · 눈 2번 깜박임 선택)
         SectionCard(
-            "화면 제어 · 센서 — 시선 마우스 (눈동자 + 2번 깜박임)",
-            "전면 카메라를 미리보기 없이 켜서 홍채(눈동자) 움직임만으로 커서를 옮기고, 눈을 두 번 연속 깜박이면 그 자리를 클릭해요. 고개를 움직일 필요 없어요(기본은 순수 눈동자 100%)."
+            "화면 제어 · 센서 — 시선 마우스 (응시 클릭 기본)",
+            "전면 카메라를 미리보기 없이 켜서 눈동자(홍채) 움직임으로 커서를 옮기고, 커서가 한 지점에 0.85초 머무르면 클릭해요(기본 = 응시 클릭). 200ms 부터 커서 주위에 파란 원형 링이 차오르고, 클릭 뒤 0.9초 쿨다운은 커서를 36dp 밖으로 옮기면 즉시 풀려요."
         ) {
             ToggleRow(
-                "시선 마우스 (눈동자 + 2번 깜박임)",
-                "전면 카메라로 눈동자만 읽어 커서를 움직여요. 화면에 카메라 미리보기는 전혀 보이지 않아요. 눈을 두 번 깜박이면 첫 깜박임 직전에 고정한 위치를 클릭해요. 접근성 화면 제어 + 카메라 + 다른 앱 위에 표시 권한이 필요해요",
+                "시선 마우스 (응시 클릭)",
+                "전면 카메라로 눈동자를 읽어 커서를 움직여요. 화면에 카메라 미리보기는 전혀 보이지 않아요. 기본은 응시 클릭 — 커서가 한 곳에 0.85초 머물면 클릭해요. 접근성 화면 제어 + 카메라 + 다른 앱 위에 표시 권한이 필요해요",
                 gazeDraft,
             ) { gazeDraft = it }
             Text(
-                "고개 미세 보정 ${kotlin.math.round(gazeHeadDraft * 100)}% (기본 0% = 순수 눈동자만)",
-                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 8.dp),
+                "클릭 방식",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 10.dp),
+            )
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    AgentSettings.GAZE_CLICK_MODE_DWELL to "응시 클릭 (기본)",
+                    AgentSettings.GAZE_CLICK_MODE_MOUTH to "입 벌리기",
+                    AgentSettings.GAZE_CLICK_MODE_BLINK to "눈 2번 깜박임",
+                ).forEach { (mode, label) ->
+                    FilterChip(
+                        selected = gazeModeDraft == mode,
+                        onClick = { gazeModeDraft = mode },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Text(
+                when (AgentSettings.cleanGazeClickMode(gazeModeDraft)) {
+                    AgentSettings.GAZE_CLICK_MODE_MOUTH -> "입을 살짝 벌리면(jawOpen 45% 이상) 커서 자리를 클릭해요 · 0.9초 쿨다운"
+                    AgentSettings.GAZE_CLICK_MODE_BLINK -> "눈을 두 번 연속 깜박이면 커서 자리를 클릭해요 · 깜박이는 동안에도 커서는 멈추지 않아요"
+                    else -> "커서가 한 곳(36dp 이내 또는 같은 버튼 위)에 0.85초 머물면 클릭해요 · 200ms부터 파란 링이 차오르고, 클릭 뒤 0.9초 쿨다운은 다른 곳으로 옮기면 즉시 풀려요"
+                },
+                fontSize = 11.5.sp, color = NexusColors.Faint, modifier = Modifier.padding(top = 4.dp),
+            )
+            Text(
+                "고개 미세 보정 ${kotlin.math.round(gazeHeadDraft * 100)}% (기본 20% = 눈동자 80% + 고개 20%)",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 10.dp),
             )
             Slider(
                 value = gazeHeadDraft,
@@ -857,7 +883,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 valueRange = 0f..AgentSettings.GAZE_HEAD_MIX_MAX,
             )
             Text(
-                "0%면 고개를 전혀 움직이지 않고 눈동자만으로 커서를 움직여요. 필요할 때만 조금 섞어 보세요(최대 30%).",
+                "20%면 고개를 크게 움직이지 않아도 작은 홍채 떨림을 고개 위치가 보정해 줘요. 0%는 순수 눈동자만, 최대 50%.",
                 fontSize = 11.5.sp, color = NexusColors.Faint,
             )
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -876,6 +902,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                     }
                     s.gazeCursorEnabled = gazeDraft
                     s.gazeHeadMix = gazeHeadDraft
+                    s.gazeClickMode = gazeModeDraft
                     runCatching { com.nexus.agent.gaze.GazeCursorService.sync(activity) }
                     gazeSaved = true
                     activity.toast("저장됐어요")
@@ -896,6 +923,14 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                         activity.toast("시선 마우스를 시작하지 못했어요 — 카메라·다른 앱 위에 표시 권한을 확인해 주세요")
                     }
                 }) { Text("시선 5점 보정하기") }
+                OutlinedButton(onClick = {
+                    if (!s.gazeCursorEnabled) {
+                        activity.toast("먼저 시선 마우스를 켜고 [저장]을 눌러 주세요")
+                        return@OutlinedButton
+                    }
+                    val ok = runCatching { com.nexus.agent.gaze.GazeCursorService.recenterZero() }.getOrDefault(false)
+                    activity.toast(if (ok) "정면을 다시 맞추는 중… 화면 중앙을 잠시 바라봐 주세요" else "시선 마우스가 켜져 있을 때 눌러 주세요")
+                }) { Text("정면 다시 맞추기") }
                 if (s.gazeCalibration.isNotBlank()) {
                     val cal = remember(s.gazeCalibration) { com.nexus.agent.gaze.GazeCalibration.fromJson(s.gazeCalibration) }
                     Badge(if (cal != null) "5점 보정됨" else "기본 감도", if (cal != null) NexusColors.Green else NexusColors.Amber)
@@ -905,7 +940,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             }
             Text(
                 "지금 설정: " + (if (s.gazeCursorEnabled) "시선 마우스 켜짐" else "시선 마우스 꺼짐") +
-                    " · " + (if (s.gazeCalibration.isNotBlank()) "5점 보정 저장됨" else "기본 감도(보정 전)") +
+                    " · " + AgentSettings.gazeClickModeLabel(s.gazeClickMode) +
+                    " · " + (if (s.gazeCalibration.isNotBlank()) "5점 보정 저장됨" else "기본 감도(자동 영점 보정)") +
                     " · 고개 보정 ${kotlin.math.round(s.gazeHeadMix * 100)}%",
                 fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 6.dp),
             )

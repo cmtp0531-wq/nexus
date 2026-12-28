@@ -92,8 +92,10 @@ data class SettingsSnapshot(
     val gazeCursorEnabled: Boolean = Settings.GAZE_CURSOR_ENABLED_DEFAULT,
     /** 1.0.85 — 5점 시선 보정 JSON (빈 문자열이면 기본 감도) */
     val gazeCalibration: String = "",
-    /** 1.0.85 — 고개 미세 보정 비율 (0 = 순수 눈동자 100%, 최대 0.30) */
+    /** 1.0.85 — 고개 미세 보정 비율 (1.0.87 기본 0.20 = 눈동자 80% + 고개 20%, 최대 0.50) */
     val gazeHeadMix: Float = Settings.GAZE_HEAD_MIX_DEFAULT,
+    /** 1.0.87 — 시선 클릭 방식: dwell(응시 클릭 · 기본) / mouth(입 벌리기) / blink(눈 2번 깜박임) */
+    val gazeClickMode: String = Settings.GAZE_CLICK_MODE_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
     val wakeWord: String = Settings.WAKE_WORD_DEFAULT,
     /** 1.0.81 — 음성인식 맥락 자동 교정 토글 */
@@ -169,6 +171,7 @@ data class SettingsSnapshot(
             .put("gazeCursorEnabled", gazeCursorEnabled)
             .put("gazeCalibration", gazeCalibration)
             .put("gazeHeadMix", gazeHeadMix.toDouble())
+            .put("gazeClickMode", gazeClickMode)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
             .put("voiceContextCorrection", voiceContextCorrection)
@@ -211,6 +214,7 @@ data class SettingsSnapshot(
         wakeCalibrationOffsetDb = Settings.clampWakeCalibrationOffset(wakeCalibrationOffsetDb),
         gazeCalibration = Settings.cleanGazeCalibration(gazeCalibration),
         gazeHeadMix = Settings.clampGazeHeadMix(gazeHeadMix),
+        gazeClickMode = Settings.cleanGazeClickMode(gazeClickMode),
     )
 
     companion object {
@@ -285,6 +289,7 @@ data class SettingsSnapshot(
                 gazeCursorEnabled = o.optBoolean("gazeCursorEnabled", Settings.GAZE_CURSOR_ENABLED_DEFAULT),
                 gazeCalibration = Settings.cleanGazeCalibration(o.optString("gazeCalibration", "")),
                 gazeHeadMix = Settings.clampGazeHeadMix(o.optDouble("gazeHeadMix", Settings.GAZE_HEAD_MIX_DEFAULT.toDouble()).toFloat()),
+                gazeClickMode = Settings.cleanGazeClickMode(o.optString("gazeClickMode", Settings.GAZE_CLICK_MODE_DEFAULT)),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),
                 voiceContextCorrection = o.optBoolean("voiceContextCorrection", Settings.VOICE_CONTEXT_CORRECTION_DEFAULT),

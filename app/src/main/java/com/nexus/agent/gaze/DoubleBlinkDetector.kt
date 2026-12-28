@@ -11,6 +11,11 @@ package com.nexus.agent.gaze
  *    두 번째 깜박임이 '완료'(다시 뜸)되면 [Action.CLICK] — 고정된 그 좌표에 접근성 클릭을 실행한다.
  *  - 두 번째 깜박임이 없거나(단순 생리적 깜박임) 시간이 지나면 [Action.CANCEL] — 고정만 풀고 클릭하지 않는다.
  *  - 클릭 뒤에는 [cooldownMs] 동안 무시해 세 번째 깜박임이 또 클릭으로 이어지지 않게 한다.
+ *
+ * 1.0.87 — 기본 클릭은 [DwellClickDetector](응시 클릭)로 바뀌었고, 이 검출기는 설정
+ * `gazeClickMode = "blink"` 옵션에서만 쓰인다. 서비스는 이 검출기의 `frozen` 으로
+ * 커서를 멈추지 않는다(1.0.85 의 FREEZE 고착으로 클릭 후 커서가 얼어붙던 문제 제거).
+ * 또 0.55 임계값은 내려다보는 각도·조명 변화에서 눈 감김으로 오인되기 쉬워 0.62 로 올렸다.
  */
 class DoubleBlinkDetector(
     val minClosedMs: Long = 20L,
@@ -103,8 +108,8 @@ class DoubleBlinkDetector(
     }
 
     companion object {
-        /** 1.0.85 — MediaPipe faceBlendshapes eyeBlinkLeft/eyeBlinkRight 평균이 이 값 이상이면 눈을 감은 것 */
-        const val BLINK_SCORE_THRESHOLD = 0.55f
+        /** 1.0.87 — MediaPipe faceBlendshapes eyeBlinkLeft/eyeBlinkRight 평균이 이 값 이상이면 눈을 감은 것 (0.55→0.62) */
+        const val BLINK_SCORE_THRESHOLD = 0.62f
         /** 양쪽 눈 평균 블렌드셰이프 점수로 의도적 깜박임(눈 감김) 판별 */
         fun isBlink(left: Float, right: Float, threshold: Float = BLINK_SCORE_THRESHOLD): Boolean =
             ((left + right) * 0.5f) >= threshold

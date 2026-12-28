@@ -16,7 +16,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
+import android.provider.Settings as AndroidSettings
 import android.util.Log
 import android.util.Size
 import androidx.camera.core.CameraSelector
@@ -36,20 +36,28 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.data.Settings
 import com.nexus.agent.voice.FloatingVoiceOverlay
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.concurrent.Executors
 
 /**
  * 1.0.85 — 시선 마우스 서비스.
- *
- *  "카메라를 사용자가 안보이게 키고 … 눈동자가 어딜 보고 있는지 예측해서 눈 2번 연속 깜박이면 클릭"
+ * 1.0.87 — 기본 클릭을 **응시 클릭(Dwell)** 으로 바꾸고, 클릭 후 커서가 멈추는 문제를 고쳤다.
  *
  *  - CameraX 에서 **Preview 유스케이스를 아예 만들지 않고 ImageAnalysis 만** 전면 카메라(LENS_FACING_FRONT)에
  *    바인딩한다 → 사용자 화면에 카메라 미리보기가 전혀 보이지 않는다.
- *  - MediaPipe FaceLandmarker(홍채 468~477 + eyeBlink 블렌드셰이프)로 프레임마다 시선을 예측한다.
- *  - 순수 눈동자(홍채) 움직임만으로 커서를 옮기고(고개 보정 기본 0%), 눈을 두 번 연속 깜박이면
- *    첫 깜박임 직전에 고정한 좌표에 접근성 클릭([NexusAccessibilityService.performGazeClick])을 실행한다.
+ *  - MediaPipe FaceLandmarker(홍채 468~477 + eyeBlink·jawOpen 블렌드셰이프)로 프레임마다 시선을 예측한다.
+ *  - 1.0.87 기본: 커서가 한 지점(36dp 이내 또는 같은 스냅 버튼)에 0.85초 머무르면 클릭([DwellClickDetector]).
+ *    200ms 부터 원형 프로그레스 링이 차오르고, 클릭 뒤 0.9초 쿨다운(36dp 밖으로 옮기면 즉시 해제).
+ *  - 1.0.87 FREEZE 고착 제거: 눈 깜박임은 응시 타이머만 잠시 멈출 뿐 커서를 얼리지 않는다.
+ *    눈 감김 오인(내려다보는 각도·조명)은 300ms 를 넘으면 무시해 커서가 절대 갇히지 않는다.
+ *  - 1.0.87 스레드 안정화: 접근성 [NexusAccessibilityService.clickableRects] 는 mainHandler.post 로
+ *    비동기 갱신해 MediaPipe 콜백 스레드가 절대 블로킹되지 않게 했고, 클릭 뒤 제스처 숨김은
+ *    400ms 안전 타임아웃으로 무조건 복구한다.
+ *  - 1.0.87 정밀도: 홍채 범위 ±0.10/±0.065 · 자동 정면 영점 보정(GazeAutoCenter 15프레임) ·
+ *    고개 미세 보정 기본 0.20(최대 0.50) · 스무딩 데드존/EMA 튜닝.
+ *  - 클릭 방식 설정 `gazeClickMode`: "dwell"(기본) / "mouth"(입 벌리기 jawOpen≥0.45) / "blink"(눈 2번 깜박임).
  *  - 포그라운드 서비스 타입 camera 로 다른 앱 위에서도 계속 동작한다.
  */
 class GazeCursorService : Service() {
@@ -63,8 +71,14 @@ class GazeCursorService : Service() {
         const val MIN_FRAME_GAP_MS = 33L
         /** 자석 스냅 대상(접근성 클릭 가능 요소) 갱신 간격 */
         const val SNAP_CACHE_MS = 300L
-        /** 설정(보정·고개 비율) 다시 읽기 간격 */
+        /** 설정(보정·고개 비율·클릭 방식) 다시 읽기 간격 */
         const val SETTINGS_REFRESH_MS = 400L
+        /** 1.0.87 — 연속으로 '눈 감김'으로 읽혀도 이 시간(300ms)을 넘으면 오인으로 보고 무시한다 (커서 정지 방지) */
+        const val MAX_CLOSED_HOLD_MS = 300L
+        /** 1.0.87 — 클릭 뒤 플로팅 오버레이/제스처 숨김을 무조건 복구하는 최대 안전 타임아웃 */
+        const val GESTURE_RESTORE_TIMEOUT_MS = 400L
+        /** 1.0.87 — 클릭 완료 콜백 뒤 복구까지 여유 시간 */
+        const val GESTURE_RESTORE_AFTER_DONE_MS = 120L
 
         @Volatile
         var running: Boolean = false
@@ -89,7 +103,7 @@ class GazeCursorService : Service() {
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
         fun hasOverlayPermission(context: Context): Boolean =
-            runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+            runCatching { AndroidSettings.canDrawOverlays(context) }.getOrDefault(false)
 
         fun hasPermissions(context: Context): Boolean = hasCameraPermission(context) && hasOverlayPermission(context)
 
@@ -115,6 +129,13 @@ class GazeCursorService : Service() {
             runningInstance?.mainHandler?.post {
                 runningInstance?.overlay?.setVisible(!on)
             }
+        }
+
+        /** 1.0.87 — "정면 다시 맞추기": 자동 영점을 지우고 다음 눈 뜬 15프레임 평균으로 정면을 다시 잡는다 */
+        fun recenterZero(): Boolean {
+            val inst = runningInstance ?: return false
+            inst.recenterRequested = true
+            return true
         }
     }
 
@@ -145,15 +166,22 @@ class GazeCursorService : Service() {
     // ── 시선 추적 상태 (MediaPipe 결과 스레드에서만 접근) ──
     private val smoother = GazeSmoother()
     private val blink = DoubleBlinkDetector()
+    private val mouth = MouthClickDetector()
+    private val autoCenter = GazeAutoCenter()
+    private val dwell by lazy { DwellClickDetector(radiusPx = DwellClickDetector.RADIUS_DP * resources.displayMetrics.density) }
     private var cursorPos: ScreenPoint? = null
-    private var frozenPos: ScreenPoint? = null
     private var lastGazeAt = 0L
     private var lastSettingsAt = 0L
     private var calibrationRaw: String? = null
     private var calibration: GazeCalibration? = null
-    private var headMix: Float = 0f
+    private var headMix: Float = Settings.GAZE_HEAD_MIX_DEFAULT
+    @Volatile private var clickMode: String = Settings.GAZE_CLICK_MODE_DEFAULT
+    @Volatile private var recenterRequested = false
     private var snapCachedAt = 0L
-    private var snapTargets: List<SnapTarget> = emptyList()
+    @Volatile private var snapTargets: List<SnapTarget> = emptyList()
+    @Volatile private var snapRefreshPending = false
+    private var closedSince = 0L
+    private val restoreGesture = Runnable { FloatingVoiceOverlay.setGestureHidden(false) }
 
     // ── 카메라 분석 ──
     private var lastAnalyzeAt = 0L
@@ -294,111 +322,176 @@ class GazeCursorService : Service() {
         }.onFailure { Log.w(TAG, "detectAsync failed: ${it.message}") }
     }
 
-    /** MediaPipe 결과 처리 (MediaPipe 스레드) */
+    /** MediaPipe 결과 처리 (MediaPipe 스레드) — 예외가 나도 스레드가 죽지 않게 격리한다 */
     private fun handleResult(result: FaceLandmarkerResult) {
+        try {
+            processResult(result)
+        } catch (e: Throwable) {
+            Log.w(TAG, "handleResult error: ${e.message}")
+        }
+    }
+
+    private fun processResult(result: FaceLandmarkerResult) {
         val now = SystemClock.uptimeMillis()
+        if (recenterRequested) {
+            recenterRequested = false
+            autoCenter.reset()
+            dwell.reset()
+            mainHandler.post { overlay?.clearProgress(); overlay?.setWaiting(false) }
+        }
+        refreshSettings(now)
+
         val face = result.faceLandmarks().firstOrNull()
         if (face == null) {
-            if (blink.frozen) {
-                blink.reset()
-                frozenPos = null
-                overlay?.setWaiting(false)
-            }
             eyesOpen = true
+            closedSince = 0L
+            dwell.reset()
+            mainHandler.post { overlay?.clearProgress(); overlay?.setWaiting(false) }
             return
         }
         val pts = face.map { FacePoint(it.x(), it.y()) }
-        val scores = HashMap<String, Float>(2)
+        val scores = HashMap<String, Float>(4)
         runCatching {
             result.faceBlendshapes().orElse(null)?.firstOrNull()?.forEach { c ->
                 val name = c.categoryName()
-                if (name == "eyeBlinkLeft" || name == "eyeBlinkRight") scores[name] = c.score()
+                if (name == "eyeBlinkLeft" || name == "eyeBlinkRight" || name == "jawOpen") scores[name] = c.score()
             }
         }
-        val closed = DoubleBlinkDetector.isBlinkFromScores(scores)
-        eyesOpen = !closed
-
-        val action = blink.update(now, closed)
-        when (action) {
-            DoubleBlinkDetector.Action.FREEZE -> {
-                // 첫 깜박임 시작 — 눈 감기 직전의 안정된 커서 좌표를 고정 (동공이 말려 올라가는 벨 현상 차단)
-                frozenPos = cursorPos
-                overlay?.setWaiting(true)
-            }
-            DoubleBlinkDetector.Action.CANCEL -> {
-                // 단순 생리적 깜박임 — 고정만 풀고 클릭하지 않는다
-                frozenPos = null
-                overlay?.setWaiting(false)
-                cursorPos?.let { smoother.reset(it) }
-            }
-            DoubleBlinkDetector.Action.CLICK -> {
-                val p = frozenPos ?: cursorPos
-                frozenPos = null
-                overlay?.setWaiting(false)
-                if (p != null) {
-                    overlay?.ripple()
-                    smoother.reset(p)
-                    cursorPos = p
-                    clickAt(p)
-                }
-            }
-            DoubleBlinkDetector.Action.NONE -> {}
+        val blinkClosed = DoubleBlinkDetector.isBlinkFromScores(scores)
+        if (blinkClosed) {
+            if (closedSince == 0L) closedSince = now
+        } else {
+            closedSince = 0L
         }
+        // 1.0.87 — 진짜 깜박임(≤300ms)만 잠깐 커서를 붙잡는다. 내려다보는 각도·조명 때문에 closed 로
+        // 오인돼도 300ms 가 넘으면 무시하므로 커서가 절대 얼어붙지 않는다 (1.0.85 FREEZE 고착 수리).
+        val closedBrief = closedSince != 0L && (now - closedSince) <= MAX_CLOSED_HOLD_MS
+        eyesOpen = !closedBrief
+        val jawOpen = scores["jawOpen"] ?: 0f
 
-        val rawGaze = GazeMath.gazeFromLandmarks(pts)
-        if (rawGaze == null) return
-        if (!closed) latestGaze.value = rawGaze
-        if (blink.frozen) return   // 고정 중에는 커서를 움직이지 않는다
-        if (closed) return
+        val rawGaze = GazeMath.gazeFromLandmarks(pts) ?: return
+        if (!closedBrief) latestGaze.value = rawGaze
+
         val w = screenW.toFloat()
         val h = screenH.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        refreshSettings(now)
-        val blended = if (headMix > 0f) GazeMath.blendHead(rawGaze, GazeMath.headRatio(pts), headMix) else rawGaze
-        val cal = calibration
-        val mapped = if (cal != null && cal.valid) cal.map(blended, w, h) else GazeMath.heuristicMap(blended, w, h)
-        val radiusPx = GazeSnap.DEFAULT_RADIUS_DP * resources.displayMetrics.density
-        val snapped = GazeSnap.snap(mapped, snapTargetsNow(now), radiusPx)
-        val dtMs = if (lastGazeAt > 0L) (now - lastGazeAt).toFloat() else 33f
-        lastGazeAt = now
-        val next = smoother.update(snapped, dtMs)
-        cursorPos = next
-        overlay?.moveTo(next.x, next.y)
+        var clickPoint: ScreenPoint? = null
+        val mode = clickMode
+
+        // blink 옵션: 커서는 절대 고정하지 않고 CLICK 만 사용한다 (frozen 무시 → FREEZE 고착 없음)
+        if (mode == Settings.GAZE_CLICK_MODE_BLINK) {
+            val action = blink.update(now, closedBrief && blinkClosed)
+            when (action) {
+                DoubleBlinkDetector.Action.FREEZE -> mainHandler.post { overlay?.setWaiting(true) }
+                DoubleBlinkDetector.Action.CANCEL -> mainHandler.post { overlay?.setWaiting(false) }
+                DoubleBlinkDetector.Action.CLICK -> {
+                    mainHandler.post { overlay?.setWaiting(false) }
+                    clickPoint = cursorPos
+                }
+                DoubleBlinkDetector.Action.NONE -> {}
+            }
+        } else if (mode == Settings.GAZE_CLICK_MODE_MOUTH) {
+            if (!closedBrief && mouth.update(now, jawOpen)) clickPoint = cursorPos
+        }
+
+        if (closedBrief) {
+            // 눈을 감은 동안(진짜 깜박임)의 홍채(동공 말림)는 쓰지 않고 커서를 그 프레임만 유지한다.
+            // 응시 타이머만 일시정지 — 300ms 를 넘으면 위에서 closedBrief=false 가 되므로 절대 갇히지 않는다.
+            lastGazeAt = now
+            if (mode == Settings.GAZE_CLICK_MODE_DWELL) dwell.pause(now)
+        } else {
+            val blended = if (headMix > 0f) GazeMath.blendHead(rawGaze, GazeMath.headRatio(pts), headMix) else rawGaze
+            val cal = calibration
+            val mapped = if (cal != null && cal.valid) cal.map(blended, w, h)
+            else GazeMath.heuristicMap(autoCenter.observe(blended), w, h)
+            val radiusPx = GazeSnap.DEFAULT_RADIUS_DP * resources.displayMetrics.density
+            val targets = snapTargets
+            val nearest = GazeSnap.nearest(mapped, targets, radiusPx)
+            val snapped = GazeSnap.snap(mapped, targets, radiusPx)
+            val dtMs = if (lastGazeAt > 0L) (now - lastGazeAt).toFloat() else 33f
+            lastGazeAt = now
+            val next = smoother.update(snapped, dtMs)
+            cursorPos = next
+            overlay?.moveTo(next.x, next.y)
+            requestSnapRefresh(now)
+
+            if (mode == Settings.GAZE_CLICK_MODE_DWELL) {
+                val key = if (nearest != null) targets.indexOf(nearest).takeIf { it >= 0 } else null
+                val action = dwell.update(now, next.x, next.y, targetKey = key, eyesClosed = false)
+                val progress = dwell.progress
+                if (progress > 0f) overlay?.setProgress(progress) else overlay?.clearProgress()
+                if (action == DwellClickDetector.Action.CLICK) clickPoint = next
+            }
+        }
+
+        val cp = clickPoint
+        if (cp != null) {
+            overlay?.clearProgress()
+            overlay?.setWaiting(false)
+            overlay?.ripple()
+            clickAt(cp)
+        }
     }
 
     private fun refreshSettings(now: Long) {
         if (lastSettingsAt > 0L && now - lastSettingsAt < SETTINGS_REFRESH_MS) return
         lastSettingsAt = now
         val s = runCatching { (application as NexusApp).settings }.getOrNull() ?: return
-        headMix = runCatching { s.gazeHeadMix }.getOrDefault(0f)
+        headMix = runCatching { s.gazeHeadMix }.getOrDefault(Settings.GAZE_HEAD_MIX_DEFAULT)
         val raw = runCatching { s.gazeCalibration }.getOrDefault("")
         if (raw != calibrationRaw) {
             calibrationRaw = raw
             calibration = GazeCalibration.fromJson(raw)
         }
+        val m = runCatching { s.gazeClickMode }.getOrDefault(Settings.GAZE_CLICK_MODE_DEFAULT)
+        if (m != clickMode) {
+            clickMode = m
+            dwell.reset()
+            blink.reset()
+            mouth.reset()
+            mainHandler.post { overlay?.clearProgress(); overlay?.setWaiting(false) }
+        }
     }
 
-    private fun snapTargetsNow(now: Long): List<SnapTarget> {
-        if (now - snapCachedAt >= SNAP_CACHE_MS) {
-            snapCachedAt = now
-            snapTargets = runCatching {
-                NexusAccessibilityService.instance?.clickableRects().orEmpty().map { r: Rect ->
+    /**
+     * 1.0.87 — 스냅 대상 갱신은 반드시 mainHandler.post 로 비동기 실행한다.
+     * MediaPipe 결과 콜백 스레드에서 clickableRects() 를 직접 부르면 클릭 직후 바인더/메인 대기로
+     * 결과 스레드가 멈춰 커서가 얼어붙을 수 있었다.
+     */
+    private fun requestSnapRefresh(now: Long) {
+        if (now - snapCachedAt < SNAP_CACHE_MS || snapRefreshPending) return
+        snapCachedAt = now
+        snapRefreshPending = true
+        mainHandler.post {
+            try {
+                val rects = runCatching { NexusAccessibilityService.instance?.clickableRects().orEmpty() }.getOrDefault(emptyList())
+                snapTargets = rects.map { r: Rect ->
                     SnapTarget(r.exactCenterX(), r.exactCenterY(), r.width().toFloat(), r.height().toFloat())
                 }
-            }.getOrDefault(emptyList())
+            } finally {
+                snapRefreshPending = false
+            }
         }
-        return snapTargets
     }
 
     private fun clickAt(p: ScreenPoint) {
         mainHandler.post {
             val svc = NexusAccessibilityService.instance
+            mainHandler.removeCallbacks(restoreGesture)
             if (svc != null) {
                 // 제스처 중에는 플로팅 창(상단 배지·앱 모양 버튼)이 터치를 가로채지 않게 잠시 숨긴다
                 FloatingVoiceOverlay.setGestureHidden(true)
-                svc.performGazeClick(p.x, p.y) {
-                    mainHandler.postDelayed({ FloatingVoiceOverlay.setGestureHidden(false) }, 120L)
+                // 1.0.87 — 어떤 경우에도(콜백 누락·예외·바인더 지연) 최대 400ms 뒤 무조건 복구하는 안전장치
+                mainHandler.postDelayed(restoreGesture, GESTURE_RESTORE_TIMEOUT_MS)
+                runCatching {
+                    svc.performGazeClick(p.x, p.y) {
+                        mainHandler.removeCallbacks(restoreGesture)
+                        mainHandler.postDelayed(restoreGesture, GESTURE_RESTORE_AFTER_DONE_MS)
+                    }
+                }.onFailure {
+                    mainHandler.removeCallbacks(restoreGesture)
+                    FloatingVoiceOverlay.setGestureHidden(false)
                 }
             } else {
                 FloatingVoiceOverlay.setGestureHidden(false)
@@ -410,7 +503,7 @@ class GazeCursorService : Service() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         val ch = NotificationChannel(CHANNEL_ID, "시선 마우스", NotificationManager.IMPORTANCE_LOW)
-        ch.description = "전면 카메라로 눈동자를 읽어 커서를 움직이고, 눈 2번 깜박임으로 클릭합니다 (화면에 미리보기 없음)"
+        ch.description = "전면 카메라로 눈동자를 읽어 커서를 움직이고, 머물면(응시 클릭) 클릭합니다 (화면에 미리보기 없음)"
         ch.setShowBadge(false)
         nm.createNotificationChannel(ch)
     }
@@ -423,7 +516,7 @@ class GazeCursorService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("시선 마우스 켜짐")
-            .setContentText("눈동자로 커서를 움직이고, 눈 2번 깜박이면 클릭해요 (미리보기 없음)")
+            .setContentText("눈동자로 커서를 움직이고, 머물면 클릭해요 (미리보기 없음)")
             .setOngoing(true)
             .setContentIntent(open)
             .build()
@@ -433,6 +526,8 @@ class GazeCursorService : Service() {
         disposed = true
         if (runningInstance === this) runningInstance = null
         running = false
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching { FloatingVoiceOverlay.setGestureHidden(false) }
         runCatching { cameraProvider?.unbindAll() }
         runCatching { landmarker?.close() }
         landmarker = null

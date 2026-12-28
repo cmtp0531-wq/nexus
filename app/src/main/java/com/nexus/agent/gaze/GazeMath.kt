@@ -17,7 +17,8 @@ import org.json.JSONObject
  *  - [GazeCalibration] : 중앙·좌상·우상·좌하·우하 5점 보정으로 (eyeX, eyeY) → 화면 [0..width, 0..height] 아핀 사상.
  *  - [GazeSmoother] : 적응형 EMA 스무딩 + 떨림 데드존 (작은 떨림 무시 · 빠른 이동은 즉시 따라감).
  *  - [GazeSnap] : 접근성 트리의 클릭 가능한 버튼 bounds 로 자석 스냅 (작은 아이콘도 잘 맞게).
- *  - [blendHead] : 고개 미세 보정(선택 · 기본값 0f = 순수 눈동자 100%, 최대 30%).
+ *  - [blendHead] : 고개 미세 보정(1.0.87 기본 0.20 = 눈동자 80% + 고개 20%, 최대 50%).
+ *  - [GazeAutoCenter] : 1.0.87 자동 정면 영점 보정 — 처음 눈 뜬 15프레임 평균을 정면(0.5)으로 잡는다.
  */
 
 /** 얼굴 랜드마크 한 점 (정규화 0..1) */
@@ -55,9 +56,15 @@ object GazeMath {
     const val FOREHEAD = 10
     const val CHIN = 152
 
-    /** 보정 전 기본 시선 범위: 정면(0.5)에서 홍채 비율이 ±이 값만큼 움직이면 화면 끝에 닿는다 */
-    const val DEFAULT_RANGE_X = 0.16f
-    const val DEFAULT_RANGE_Y = 0.16f
+    /**
+     * 1.0.87 — 현실적인 홍채 이동 범위: MediaPipe 홍채 중심(468·473)은 가로 ±0.10, 세로 ±0.065 정도만 움직인다.
+     * 보정 전 기본 시선 범위: 정면(0.5)에서 홍채 비율이 ±이 값만큼 움직이면 화면 끝에 닿는다.
+     */
+    const val DEFAULT_RANGE_X = 0.10f
+    const val DEFAULT_RANGE_Y = 0.065f
+
+    /** 1.0.87 — 자동 정면 영점 보정에 쓰는 첫 눈 뜬 프레임 수 */
+    const val AUTO_ZERO_FRAMES = 15
 
     /**
      * 한쪽 눈의 홍채 상대 위치를 잰다.
@@ -114,9 +121,9 @@ object GazeMath {
         return GazePoint(hx, (vy * 1.6f - 0.3f).coerceIn(0f, 1f))
     }
 
-    /** 순수 눈동자 시선 [eye] 와 고개 비율 [head] 을 [headMix] 비율로 섞는다 (0 = 눈동자만, 0.3 = 최대) */
+    /** 순수 눈동자 시선 [eye] 와 고개 비율 [head] 을 [headMix] 비율로 섞는다 (0 = 눈동자만, 최대 0.50 · 기본 0.20) */
     fun blendHead(eye: GazePoint, head: GazePoint?, headMix: Float): GazePoint {
-        val w = headMix.coerceIn(0f, 0.30f)
+        val w = headMix.coerceIn(0f, 0.50f)
         if (head == null || w <= 0f) return eye
         return GazePoint(
             x = (eye.x * (1f - w) + head.x * w).coerceIn(0f, 1f),
@@ -273,15 +280,17 @@ class GazeCalibration(val samples: List<CalibrationSample>) {
 
 /**
  * 1.0.85 — 적응형 EMA 스무딩 + 떨림 데드존 (One-Euro 스타일 속도 적응형).
+ * 1.0.87 — 데드존 5→6px, minAlpha 0.22→0.28, speedRef 1200→900 으로 튜닝:
+ *  작은 떨림은 더 확실히 잡고, 시선을 옮길 때는 쫀득하고 빠르게 따라온다.
  *  - 목표가 현재 커서에서 [deadzonePx] 안쪽이면 무시한다 (작은 떨림·미세 흔들림 차단).
  *  - 빠르게 시선을 옮길 때는 속도에 비례해 [maxAlpha](≈0.95) 로 거의 즉시 따라가고,
- *    천천히 움직일 때는 [minAlpha](≈0.22) 로 부드럽게 따라간다.
+ *    천천히 움직일 때는 [minAlpha](≈0.28) 로 부드럽게 따라간다.
  */
 class GazeSmoother(
-    private val minAlpha: Float = 0.22f,
+    private val minAlpha: Float = 0.28f,
     private val maxAlpha: Float = 0.95f,
-    private val speedRefPxPerSec: Float = 1_200f,
-    private val deadzonePx: Float = 5f,
+    private val speedRefPxPerSec: Float = 900f,
+    private val deadzonePx: Float = 6f,
 ) {
     var current: ScreenPoint? = null
         private set
@@ -307,6 +316,59 @@ class GazeSmoother(
         val next = ScreenPoint(cur.x + dx * alpha, cur.y + dy * alpha)
         current = next
         return next
+    }
+}
+
+/**
+ * 1.0.87 — 자동 정면 영점 보정(Auto Zero-Offset).
+ *
+ * 서비스 시작(또는 "정면 다시 맞추기") 뒤 처음 눈 뜬 [frames](15)프레임의 시선 평균을
+ * 정면(0.5, 0.5)으로 잡는다. 태블릿을 내려다보는 각도나 카메라 위치 때문에 눈동자 중심이
+ * 0.5 에서 치우쳐 있어도 화면 중앙이 정면이 되어 화면 구석구석까지 닿는다.
+ *  - 표본을 모으는 동안에는 (0.5, 0.5) 를 돌려줘 커서가 화면 중앙에 머문다.
+ *  - 표본이 다 차면 [centered] 로 (0.5 + gaze − center) 를 돌려준다.
+ */
+class GazeAutoCenter(val frames: Int = GazeMath.AUTO_ZERO_FRAMES) {
+    var count: Int = 0
+        private set
+    var centerX: Float = 0.5f
+        private set
+    var centerY: Float = 0.5f
+        private set
+
+    private var sumX: Float = 0f
+    private var sumY: Float = 0f
+
+    val ready: Boolean get() = count >= frames
+
+    fun reset() {
+        count = 0
+        sumX = 0f
+        sumY = 0f
+        centerX = 0.5f
+        centerY = 0.5f
+    }
+
+    /** 한 프레임 관찰하고 영점 적용된 시선 좌표를 돌려준다 */
+    fun observe(gaze: GazePoint): GazePoint {
+        if (count < frames) {
+            sumX += gaze.x
+            sumY += gaze.y
+            count++
+            centerX = sumX / count
+            centerY = sumY / count
+            if (count < frames) return GazePoint(0.5f, 0.5f)
+        }
+        return centered(gaze)
+    }
+
+    /** 현재 영점 기준으로 시선을 (0.5, 0.5) 정면화한다 */
+    fun centered(gaze: GazePoint): GazePoint {
+        if (count == 0) return gaze
+        return GazePoint(
+            x = (0.5f + gaze.x - centerX).coerceIn(0f, 1f),
+            y = (0.5f + gaze.y - centerY).coerceIn(0f, 1f),
+        )
     }
 }
 

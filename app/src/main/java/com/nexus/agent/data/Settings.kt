@@ -539,10 +539,18 @@ class Settings(context: Context) {
         get() = p.getString("gaze_calibration", "") ?: ""
         set(v) { p.edit().putString("gaze_calibration", cleanGazeCalibration(v)).apply(); bump() }
 
-    /** 1.0.85 — 고개 미세 보정 비율 (0 = 순수 눈동자 100% · 0~0.30). 기본 0 이라 고개를 움직이지 않는다 */
+    /** 1.0.85 — 고개 미세 보정 비율 (0 = 순수 눈동자 100% · 0~0.50). 1.0.87 기본 0.20 (눈동자 80% + 고개 20%) */
     var gazeHeadMix: Float
         get() = clampGazeHeadMix(p.getFloat("gaze_head_mix", GAZE_HEAD_MIX_DEFAULT))
         set(v) { p.edit().putFloat("gaze_head_mix", clampGazeHeadMix(v)).apply(); bump() }
+
+    /**
+     * 1.0.87 — 시선 클릭 방식: "dwell"(응시 클릭 · 기본) / "mouth"(입 벌리기 jawOpen≥0.45) / "blink"(눈 2번 깜박임).
+     * 사용자가 "눈 두번 깜박일때 하면 안돼"라고 해서 기본을 응시 클릭으로 바꿨다.
+     */
+    var gazeClickMode: String
+        get() = cleanGazeClickMode(p.getString("gaze_click_mode", GAZE_CLICK_MODE_DEFAULT))
+        set(v) { p.edit().putString("gaze_click_mode", cleanGazeClickMode(v)).apply(); bump() }
 
     /**
      * 1.0.56 — 호출어로 깨우기 (기본 켜짐).
@@ -705,6 +713,7 @@ class Settings(context: Context) {
             gazeCursorEnabled = gazeCursorEnabled,
             gazeCalibration = gazeCalibration,
             gazeHeadMix = gazeHeadMix,
+            gazeClickMode = gazeClickMode,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
             voiceContextCorrection = voiceContextCorrection,
@@ -779,6 +788,7 @@ class Settings(context: Context) {
         e.putBoolean("gaze_cursor_enabled", c.gazeCursorEnabled)
         e.putString("gaze_calibration", cleanGazeCalibration(c.gazeCalibration))
         e.putFloat("gaze_head_mix", clampGazeHeadMix(c.gazeHeadMix))
+        e.putString("gaze_click_mode", cleanGazeClickMode(c.gazeClickMode))
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
         e.putBoolean("voice_context_correction", c.voiceContextCorrection)
@@ -910,11 +920,27 @@ class Settings(context: Context) {
 
         /** 1.0.85 — 시선 마우스 기본 꺼짐 (설정에서 켜거나 "시선마우스 켜" 인라인 명령으로 켠다) */
         const val GAZE_CURSOR_ENABLED_DEFAULT = false
-        /** 1.0.85 — 고개 미세 보정 비율 기본 0 (순수 눈동자 100%) · 최대 30% */
-        const val GAZE_HEAD_MIX_DEFAULT = 0f
-        const val GAZE_HEAD_MIX_MAX = 0.30f
+        /** 1.0.85 — 고개 미세 보정 비율 · 1.0.87 기본 0.20 (눈동자 80% + 고개 20%) · 최대 50% */
+        const val GAZE_HEAD_MIX_DEFAULT = 0.20f
+        const val GAZE_HEAD_MIX_MAX = 0.50f
         fun clampGazeHeadMix(v: Float): Float =
             if (v.isNaN() || v.isInfinite()) GAZE_HEAD_MIX_DEFAULT else v.coerceIn(0f, GAZE_HEAD_MIX_MAX)
+
+        /** 1.0.87 — 시선 클릭 방식: 응시 클릭(기본) / 입 벌리기 / 눈 2번 깜박임 */
+        const val GAZE_CLICK_MODE_DWELL = "dwell"
+        const val GAZE_CLICK_MODE_MOUTH = "mouth"
+        const val GAZE_CLICK_MODE_BLINK = "blink"
+        const val GAZE_CLICK_MODE_DEFAULT = GAZE_CLICK_MODE_DWELL
+        val GAZE_CLICK_MODES: List<String> = listOf(GAZE_CLICK_MODE_DWELL, GAZE_CLICK_MODE_MOUTH, GAZE_CLICK_MODE_BLINK)
+        fun cleanGazeClickMode(v: String?): String {
+            val t = v?.trim()?.lowercase().orEmpty()
+            return if (t in GAZE_CLICK_MODES) t else GAZE_CLICK_MODE_DEFAULT
+        }
+        fun gazeClickModeLabel(v: String?): String = when (cleanGazeClickMode(v)) {
+            GAZE_CLICK_MODE_MOUTH -> "입 벌리기"
+            GAZE_CLICK_MODE_BLINK -> "눈 2번 깜박임"
+            else -> "응시 클릭"
+        }
 
         /** 1.0.85 — 5점 보정 JSON 정리: 비어 있으면 "", JSON 객체이고 samples 가 4개 이상일 때만 저장 */
         fun cleanGazeCalibration(v: String?): String {

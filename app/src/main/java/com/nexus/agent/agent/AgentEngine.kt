@@ -530,7 +530,7 @@ class AgentEngine(private val app: NexusApp) {
                 is InlineCommandParser.Command.GazeCursor -> {
                     app.settings.gazeCursorEnabled = cmd.on
                     if (cmd.on) {
-                        if (com.nexus.agent.gaze.GazeCursorService.start(app)) "시선 마우스를 켰어요. 눈동자로 커서를 움직이고, 눈을 두 번 깜박이면 클릭해요."
+                        if (com.nexus.agent.gaze.GazeCursorService.start(app)) "시선 마우스를 켰어요. 눈동자로 커서를 움직이고, 한 곳에 0.85초 머물면 클릭해요."
                         else "시선 마우스를 켜지 못했어요 — 카메라 권한과 '다른 앱 위에 표시' 권한을 확인해 주세요."
                     } else {
                         com.nexus.agent.gaze.GazeCursorService.stop(app)

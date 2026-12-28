@@ -48,6 +48,8 @@ class NexusAccessibilityService : AccessibilityService() {
 
         /** 1.0.62 — Freefall 스타일 빠른 탭. 1.0.85 — 50ms → 75ms: 삼성 One UI·커스텀 뷰에서 너무 짧은 터치가 씹히지 않게 */
         const val TAP_DURATION_MS = 75L
+        /** 1.0.87 — 시선 클릭 완료 콜백 최후 안전 타임아웃 (이 시간이 지나면 무조건 완료로 처리) */
+        const val GAZE_CLICK_TIMEOUT_MS = 350L
 
         /** 1.0.62 — 길게 누르기 제스처 길이 (롱프레스 타임아웃보다 길게) */
         const val LONG_PRESS_DURATION_MS = 800L
@@ -424,8 +426,10 @@ class NexusAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 1.0.85 — 시선 마우스(눈 2번 깜박임) 클릭: 좌표를 클램프해 dispatchGesture 로 탭하고 완료되면 [onDone] 을 부른다.
+     * 1.0.85 — 시선 마우스 클릭: 좌표를 클램프해 dispatchGesture 로 탭하고 완료되면 [onDone] 을 부른다.
      * 호출 스레드와 무관하게 메인 스레드에서 실행한다.
+     * 1.0.87 — 콜백이 오지 않거나 제스처가 지연돼도 최대 [GAZE_CLICK_TIMEOUT_MS] 뒤 무조건 onDone(false) 로
+     * 끝내 오버레이·제스처 숨김이 잡히는 일을 막는다.
      */
     fun performGazeClick(x: Float, y: Float, onDone: (Boolean) -> Unit = {}) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -441,6 +445,8 @@ class NexusAccessibilityService : AccessibilityService() {
                 done = true
                 onDone(ok)
             }
+            // 1.0.87 — 최후 안전 타임아웃: 콜백이 영영 오지 않아도 완료 처리
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish(false) }, GAZE_CLICK_TIMEOUT_MS)
             runCatching {
                 dispatchGesture(g, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
