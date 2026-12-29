@@ -617,8 +617,9 @@ class Version136Test {
     @Test fun fastScreenControlConstantsAndSource() {
         // 1.0.90 — 화면 조작 스텝 hedge 1.2초 → 0.4초 (가장 빠른 AI 즉답)
         assertEquals(400L, AgentEngine.FAST_STEP_HEDGE_MS)
-        assertEquals(960, AgentEngine.FAST_SHOT_MAX_DIM)
-        assertEquals(55, AgentEngine.FAST_SHOT_QUALITY)
+        // 1.0.96 — Set-of-Mark 해상도 상향: 960 → 1080 · 품질 55 → 62
+        assertEquals(1080, AgentEngine.FAST_SHOT_MAX_DIM)
+        assertEquals(62, AgentEngine.FAST_SHOT_QUALITY)
         assertEquals(320, AgentEngine.FAST_ACTION_MAX_TOKENS)
         assertEquals(350L, AgentEngine.SCREEN_SWITCH_WAIT_MAX_MS)
         assertEquals(60L, AgentEngine.SCREEN_SWITCH_WAIT_STEP_MS)

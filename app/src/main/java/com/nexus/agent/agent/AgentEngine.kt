@@ -139,6 +139,8 @@ data class ChatItem(
 data class AgentState(
     val running: Boolean = false,
     val goal: String = "",
+    /** 1.0.96 — 진행 카드 제목: 내부 설계 장문 대신 보여 줄 깔끔한 사용자 친화 작업명 (비어 있으면 [TaskProgressUi.taskTitle] 이 만든다) */
+    val taskTitle: String = "",
     val stepNo: Int = 0,
     val maxSteps: Int = 60,
     val status: String = "대기 중",
@@ -679,6 +681,53 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 1.0.88 — 지금 진행 중인 모카식 2단 채팅의 1단계 첫 반응 작업 */
     private var quickAckJob: Job? = null
+
+    /** 1.0.96 — 작업형 요청이 시작될 때 성격 맞춤 착수 말풍선을 만드는 작업 */
+    private var taskQuickAckJob: Job? = null
+
+    /**
+     * 1.0.96 — 피클 스타일: 실제 작업(CODING · FILE · DEVICE · SEARCH · 백그라운드 웹 등)이 시작되면
+     * 초고속 AI(TaskDomain.FAST)가 사용자의 성격·말투 지침(personalityInstruction()) 그대로 1줄 착수 말풍선을 먼저 띄운다
+     * (예: "알았어. 3D 씬 만들고 영상 녹화해 줄게."). 본 작업은 기다리지 않고 바로 진행하며, 900ms 안에 못 오거나
+     * 말투 지침이 비어 있으면 아무 말풍선도 띄우지 않는다. 랜덤 고정 문구는 쓰지 않는다.
+     */
+    private fun launchTaskQuickAck(goal: String) {
+        if (!TaskQuickAck.ENABLED) return
+        if (!TaskQuickAck.shouldAck(goal)) return
+        if (app.voiceCallActive) return
+        if (currentSession()?.isLocalOnly == true || currentLocalOnly) return
+        if (runCatching { app.router.isOffline() }.getOrDefault(false)) return
+        // 성격·말투 지침이 비어 있으면 띄우지 않는다 (성격 미반영 고정 문구 금지)
+        val system = TaskQuickAck.buildSystemPrompt(app.settings.agentNameOr(), app.settings.personalityInstruction()) ?: return
+        val sid = callSessionId.get() ?: _activeSessionId.value ?: -1L
+        val recent = priorConversationTurns().takeLast(2).joinToString("\n") { "${it.first}: ${it.second.take(120)}" }
+        taskQuickAckJob?.cancel()
+        taskQuickAckJob = app.appScope.launch(callSessionId.asContextElement(sid)) {
+            val raw = withTimeoutOrNull(TaskQuickAck.TIMEOUT_MS) {
+                runCatching {
+                    app.router.complete(
+                        hedgeAfterMs = 250L,
+                        attemptTimeoutMs = TaskQuickAck.TIMEOUT_MS,
+                        domain = TaskDomain.FAST,
+                        intent = IntentKind.SMALL_TALK,
+                    ) {
+                        LlmRequest(
+                            system = system,
+                            user = TaskQuickAck.buildUserPrompt(goal, recent),
+                            temperature = 0.5, maxTokens = TaskQuickAck.MAX_TOKENS, json = false, fast = true,
+                        )
+                    }.text
+                }.getOrNull()
+            }
+            val ack = TaskQuickAck.sanitize(raw) ?: return@launch
+            // 이미 본 작업의 답변이 올라왔으면 착수 말풍선은 띄우지 않는다
+            val msgs = roomMessages()
+            val lastUserIdx = msgs.indexOfLast { it.role == Role.USER }
+            val answeredSince = lastUserIdx >= 0 && msgs.drop(lastUserIdx + 1).any { it.role == Role.NEXUS && !it.quickAck }
+            if (answeredSince) return@launch
+            addChat(ChatItem(Role.NEXUS, ack, model = TaskQuickAck.MODEL_LABEL, quickAck = true))
+        }
+    }
 
     /**
      * 1.0.88 — 모카식 2단 채팅 1단계: 초고속 AI 모델(Gemini Flash / Groq 등 · TaskDomain.FAST)이
@@ -1313,6 +1362,8 @@ class AgentEngine(private val app: NexusApp) {
         cancelProactive()
         quickAckJob?.cancel()
         quickAckJob = null
+        taskQuickAckJob?.cancel()
+        taskQuickAckJob = null
         val sid = _activeSessionId.value ?: -1L
         pendingBySession.remove(sid)
         val running = sessionJobs.remove(sid)
@@ -1580,8 +1631,8 @@ class AgentEngine(private val app: NexusApp) {
                 running = true, goal = goal, status = "말의 의도를 파악하는 중…",
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
                 chatting = true, stageMood = Mood.THINKING,
-                thought = "사용자 말과 직전 대화를 함께 읽고 어떤 경로로 처리할지 판단하는 중…",
-                thinkingLog = "사용자 말과 직전 대화를 함께 읽고 어떤 경로로 처리할지 판단하는 중…",
+                thought = "요청 파악 중…",
+                thinkingLog = "요청 파악 중…",
             )
             job = launchProcessing { runAiRoute(goal, conversation) }
             return
@@ -1700,6 +1751,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
                 chatting = false, stageMood = Mood.WORKING,
             )
+            launchTaskQuickAck(goal)
             job = launchProcessing { runFileExport(goal, fileExportPlan, conversation) }
             return
         }
@@ -1752,6 +1804,7 @@ class AgentEngine(private val app: NexusApp) {
                 chatting = true, coding = true, codingSteps = CodingFlow.productionSteps(),
                 stageMood = Mood.THINKING,
             )
+            launchTaskQuickAck(goal)
             job = launchProcessing { runCoding(goal, conversation) }
             return
         }
@@ -1765,6 +1818,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = System.currentTimeMillis(), requestSummary = summary,
                 chatting = true, stageMood = Mood.WORKING,
             )
+            launchTaskQuickAck(goal)
             job = launchProcessing { runWriting(goal, conversation) }
             return
         }
@@ -1778,6 +1832,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = now, chatting = true, requestSummary = goal.take(120), research = true,
                 stageMood = Mood.SCRUTINIZING,
             )
+            launchTaskQuickAck(goal)
             job = launchProcessing { runWebAnswer(goal, conversation, deep = true) }
             return
         }
@@ -1793,6 +1848,7 @@ class AgentEngine(private val app: NexusApp) {
                 startedAt = now, chatting = true, requestSummary = goal.take(120), research = true,
                 stageMood = Mood.SCRUTINIZING,
             )
+            launchTaskQuickAck(goal)
             job = launchProcessing { runWebAnswer(goal, conversation, deep) }
             return
         }
@@ -1807,6 +1863,7 @@ class AgentEngine(private val app: NexusApp) {
                 chatting = true, deepThink = true, deepSteps = emptyList(),
                 stageMood = Mood.THINKING,
             )
+            launchTaskQuickAck(goal)
             job = launchProcessing { runDeepThink(goal, conversation) }
             return
         }
@@ -1825,6 +1882,7 @@ class AgentEngine(private val app: NexusApp) {
                 status = if (deep) "심층 리서치 준비 중…" else "웹에서 검색하는 중…",
                 startedAt = now, chatting = true, requestSummary = goal.take(120), research = true, stageMood = Mood.SCRUTINIZING,
             )
+            launchTaskQuickAck(goal)
             job = launchProcessing { runWebAnswer(goal, conversation, deep) }
             return
         }
@@ -1854,6 +1912,7 @@ class AgentEngine(private val app: NexusApp) {
             startedAt = System.currentTimeMillis(), requestSummary = summary, stageMood = Mood.THINKING,
             screenControl = true,
         )
+        launchTaskQuickAck(goal)
         job = launchProcessing { runDevice(goal, conversation, maxSteps, backgroundWeb) }
     }
 
@@ -1865,7 +1924,6 @@ class AgentEngine(private val app: NexusApp) {
      */
     private suspend fun runAiRoute(goal: String, conversation: String) {
         val recent = priorConversationTurns().takeLast(IntentRouter.CONTEXT_TURNS)
-        think("직전 대화 ${recent.size}턴을 맥락으로 함께 읽는 중…")
         val letter = kotlinx.coroutines.withTimeoutOrNull(IntentRouter.ROUTER_TIMEOUT_MS) {
             runCatching {
                 app.router.complete(hedgeAfterMs = 300L, attemptTimeoutMs = 1_500L, domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK) {
@@ -1874,9 +1932,18 @@ class AgentEngine(private val app: NexusApp) {
             }.getOrElse { if (it is CancellationException) throw it; null }
         }
         // 1.0.81 — 현재 화면·문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐")은 라우터 응답과 무관하게 기기 조작(DEVICE)
-        val route = if (IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
+        val route0 = if (IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
         else letter?.let { IntentRouter.parseRoute(it) } ?: IntentRouter.fallbackRoute(goal)
+        // 1.0.96 — 외부 파일 조회·다운로드·깃허브/백그라운드 요청("앱뒤에서 크롬에서 깃허브 열어서 apk파일 불러와줘")은
+        //          파일 생성(FILE)이나 빈 약속(CHAT)으로 새지 않고 실제 GitHub/백그라운드 웹 도구를 호출하는 루프로 보낸다
+        val bgTools = GitHubPolicy.isGitHubWork(goal) || BackgroundWebPolicy.isBackgroundRequest(goal)
+        val route = when {
+            bgTools && (route0 == AiRoute.FILE || route0 == AiRoute.CHAT) -> AiRoute.DEVICE
+            else -> IntentRouter.refineRoute(route0, goal)
+        }
         think(IntentRouter.thoughtFor(route, goal))
+        // 1.0.96 — 작업형 경로로 정해졌으면 성격 맞춤 착수 말풍선을 먼저 띄운다 (일반 대화 CHAT 에서는 띄우지 않는다)
+        if (route != AiRoute.CHAT) launchTaskQuickAck(goal)
         when (route) {
             AiRoute.CHAT -> {
                 lastWasTask = false
@@ -1906,6 +1973,12 @@ class AgentEngine(private val app: NexusApp) {
                     think("PDF·문서 같은 실제 파일을 만들어 달라는 말로 판단 → 파일 생성기로 바로 만든다")
                     set { it.copy(chatting = false, status = "문서를 만드는 중…", stageMood = Mood.WORKING) }
                     runFileExport(goal, plan, conversation)
+                } else if (bgTools) {
+                    // 1.0.96 — 파일 생성 계획이 없는 외부 파일 조회·다운로드 요청은 파일 경로·잡담으로 보내지 않고 백그라운드 도구 루프로 실행한다
+                    lastWasDevice = true
+                    think("외부 파일 조회·다운로드 요청 → 백그라운드 도구로 실행한다")
+                    set { it.copy(chatting = false, maxSteps = app.settings.maxSteps, screenControl = true, status = "명령을 분석하는 중", stageMood = Mood.THINKING) }
+                    runDevice(goal, conversation, app.settings.maxSteps, backgroundWeb = true)
                 } else {
                     set { it.copy(chatting = true, status = "생각 중…", stageMood = Mood.THINKING) }
                     runChat(goal, conversation)
@@ -1942,7 +2015,8 @@ class AgentEngine(private val app: NexusApp) {
                         lastWasDevice = true
                         think("이 기기(태블릿)를 직접 조작하는 명령으로 판단 → 기기 조작 도구를 실행한다")
                         set { it.copy(chatting = false, maxSteps = app.settings.maxSteps, screenControl = true, status = "명령을 분석하는 중", stageMood = Mood.THINKING) }
-                        runDevice(goal, conversation, app.settings.maxSteps)
+                        // 1.0.96 — 깃허브/백그라운드 웹 요청은 숨은 웹·GitHub 도구를 쓸 수 있게 backgroundHint 를 켜고 돌린다
+                        runDevice(goal, conversation, app.settings.maxSteps, backgroundWeb = bgTools || BackgroundWebPolicy.shouldUseBackground(goal))
                     }
                 }
             }
@@ -1966,6 +2040,7 @@ class AgentEngine(private val app: NexusApp) {
         screenSwitchApprovedGoal = null
         // 1.0.53 — 화면 조작·도구 실행은 복잡한 작업 → 사고과정 카드 표시 대상
         set { it.copy(screenControl = true) }
+        set { it.copy(taskTitle = TaskProgressUi.taskTitle(goal, _state.value.requestSummary, "화면 조작")) }
         if (screenLock.isLocked) set { it.copy(status = "다른 대화방의 화면 작업이 끝나길 기다리는 중…") }
         screenLock.withLock { run(goal, conversation, maxSteps, backgroundHint = backgroundWeb) }
     }
@@ -2805,6 +2880,7 @@ class AgentEngine(private val app: NexusApp) {
 
     private suspend fun runWriting(goal: String, conversationContext: String) {
         val startedAt = System.currentTimeMillis()
+        set { it.copy(taskTitle = TaskProgressUi.taskTitle(goal, _state.value.requestSummary, "글쓰기")) }
         var finalText = ""
         var status = "failed"
         var model = ""
@@ -2902,6 +2978,7 @@ class AgentEngine(private val app: NexusApp) {
      */
     private suspend fun runFileExport(goal: String, plan: FileExportPlan, conversationContext: String) {
         val startedAt = System.currentTimeMillis()
+        set { it.copy(taskTitle = TaskProgressUi.taskTitle(goal, _state.value.requestSummary, "문서 만들기")) }
         val voice = app.voiceCallActive
         val turns = priorConversationTurns().map { FileExportText.Turn(it.first == "사용자", it.second) }
         val prior = FileExportText.findPrior(goal, plan, turns)
@@ -3138,6 +3215,7 @@ class AgentEngine(private val app: NexusApp) {
         var sources: List<WebSource> = emptyList()
         // 1.0.53 — 웹 검색·심층리서치는 복잡한 작업 → 사고과정 카드 표시 대상
         set { it.copy(research = true) }
+        set { it.copy(taskTitle = TaskProgressUi.taskTitle(goal, _state.value.requestSummary, "웹 검색")) }
         val voice = app.voiceCallActive
         val pageLimit = WebAnswer.pageCount(deep)
         val excerptChars = WebAnswer.pageExcerptChars(deep)
@@ -3355,6 +3433,7 @@ class AgentEngine(private val app: NexusApp) {
         var model = ""
         var mood: Mood? = Mood.COMPLETE
         set { it.copy(coding = true) }
+        set { it.copy(taskTitle = TaskProgressUi.taskTitle(goal, _state.value.requestSummary, "코딩 작업")) }
         var steps = _state.value.codingSteps.ifEmpty { CodingFlow.productionSteps() }
         fun publish(s: List<CodingStep>) { steps = s; set { it.copy(codingSteps = s) } }
         // 1.0.36 — 현재 활성/직전 아티팩트(또는 같은 대화의 직전 코드) 자동 인식
@@ -4440,10 +4519,10 @@ class AgentEngine(private val app: NexusApp) {
         const val SCREEN_MID_IDLE_MAX_MS = 120L
         /** 1.0.62 — 화면 조작 스텝 뒤 idle 대기 상한 (450ms → 250ms, Freefall 스타일) */
         const val SCREEN_STEP_IDLE_MAX_MS = 250L
-        /** 경량 Set-of-Mark 캡처 최대 변 (1280 → 960) */
-        const val FAST_SHOT_MAX_DIM = 960
-        /** 경량 캡처 JPEG 품질 (70 → 55) */
-        const val FAST_SHOT_QUALITY = 55
+        /** 경량 Set-of-Mark 캡처 최대 변 (1280 → 960 → 1.0.96 1080: 작은 아이콘·글자가 뭉개져 좌표가 어긋나던 현상 완화) */
+        const val FAST_SHOT_MAX_DIM = 1080
+        /** 경량 캡처 JPEG 품질 (70 → 55 → 1.0.96 62: 작은 아이콘 선명도 보호) */
+        const val FAST_SHOT_QUALITY = 62
         /** 화면 조작 JSON 응답 최대 토큰 (1.0.90 — 1024 → 320: 가장 빠른 AI 가 0.3~0.5초 안에 {reason, action} JSON 만 뱉게 한다) */
         const val FAST_ACTION_MAX_TOKENS = 320
         /** 앱 전환 뒤 화면이 바뀌길 기다리는 최대 폴링 (900ms → 350ms) */
@@ -4696,6 +4775,8 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.36 — 도구 호출 없이 "열었습니다/실행했습니다"라고 거짓 완료 보고하는 것을 차단하는 가드 카운트
         var falseDoneGuards = 0
         val startedAt = System.currentTimeMillis()
+        // 1.0.96 — 진행 카드 제목: 사용자 친화 작업명 (예: GitHub 최신 APK 확인 · 화면 조작)
+        set { it.copy(taskTitle = TaskProgressUi.taskTitle(goal, _state.value.requestSummary, "화면 조작")) }
         var preSnap: ScreenSnapshot? = null
         // 한 작업 안에서는 마지막으로 잘 답한 모델을 계속 쓴다 (모델이 자꾸 바뀌며 했던 일을 반복하는 문제 방지)
         var sticky: String? = null
@@ -5063,6 +5144,8 @@ class AgentEngine(private val app: NexusApp) {
                             // 없는 번호(예: 1000)를 찍었다 → 다음 스텝은 Vision 스크린샷을 첨부해 실제 버튼 위치를 보게 한다
                             forceVisionNext = true
                         }
+                        // 1.0.96 — 피클 스타일 실시간 진행: 지금 실행하는 구체적 행동을 진행 카드에 바로 보여 준다 (예: '편집' 클릭 중…)
+                        if (!loopBlocked && prev == null) set { it.copy(status = TaskProgressUi.actionStatus(action.name, action.args)) }
                         var result = if (loopBlocked) {
                             // 1.0.85 — A→B→A 왕복·동일 요소 반복은 실행하지 않고 재클릭 금지 목록에 남긴다
                             forceVisionNext = true
@@ -5624,6 +5707,21 @@ class AgentEngine(private val app: NexusApp) {
                     val note = if (want != null && pages < want) " (요청한 ${want}장보다 ${pages}장 분량으로 부족함 — 내용을 더 늘려 다시 저장하라)" else ""
                     ExecResult(r.ok, r.message + (if (pages > 0) " · 실제 ${pages}장" else "") + note, file = r.attachment)
                 }
+                // 1.0.96 — 외부 URL(깃허브 릴리스 APK·에셋·일반 파일 링크)을 내려받아 채팅 다운로드·공유 카드로 전달
+                "download_file" -> {
+                    val url = strArg("url", "link", "address")
+                    if (url.isBlank()) return ExecResult(false, "download_file 에는 url 이 필요해요.")
+                    set { it.copy(status = "파일 내려받는 중…") }
+                    val r = DeviceTools.downloadUrlToOutbox(app, url, strArg("name", "filename", "file"), githubToken())
+                    ExecResult(r.ok, r.message, file = r.attachment)
+                }
+                // 1.0.96 — 기기 안 기존 파일을 아웃박스로 복사해 채팅 다운로드·공유 카드로 띄운다
+                "attach_file" -> {
+                    val path = strArg("path", "file", "name")
+                    if (path.isBlank()) return ExecResult(false, "attach_file 에는 path 가 필요해요.")
+                    val r = DeviceTools.attachFileToOutbox(app, path)
+                    ExecResult(r.ok, r.message, file = r.attachment)
+                }
                 "open_file" -> {
                     val (ok, msg) = DeviceTools.openFile(ctx, strArg("path", "file", "name"))
                     ExecResult(ok, msg, uiAction = ok)
@@ -6184,12 +6282,30 @@ class AgentEngine(private val app: NexusApp) {
                 "tap" -> {
                     needSvc()?.let { return it }
                     val (w, h) = svc!!.screenSize()
-                    val nx = (intArg("x") ?: 500).coerceIn(0, 1000); val ny = (intArg("y") ?: 500).coerceIn(0, 1000)
-                    val px = nx * w / 1000f; val py = ny * h / 1000f
-                    val under = snap?.elements?.filter { it.bounds.contains(px.toInt(), py.toInt()) }?.minByOrNull { it.bounds.width() * it.bounds.height() }
+                    val rawX = intArg("x") ?: 500
+                    val rawY = intArg("y") ?: 500
+                    // 1.0.96 — 비전 탭 좌표 자석 스냅: 1000 초과 픽셀 좌표는 비율로 역산하고, 반경 44px 안의 버튼·입력칸이면 중심으로 당긴다
+                    val boxes = snap?.elements.orEmpty()
+                        .filter { it.clickable || it.editable }
+                        .map { TapCoordinateResolver.Box(it.index, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, it.clickable, it.editable, it.text) }
+                    val resolved = TapCoordinateResolver.resolve(rawX, rawY, w, h, boxes)
+                    val px = resolved.px
+                    val py = resolved.py
+                    val snappedEl = snap?.elements?.firstOrNull { it.index == resolved.snappedIndex }
+                    val under = snappedEl ?: snap?.elements
+                        ?.filter { it.bounds.contains(px.toInt(), py.toInt()) }
+                        ?.minByOrNull { it.bounds.width() * it.bounds.height() }
                     gate(under?.text.orEmpty())?.let { return it }
+                    // 1.0.96 — tap 에도 클릭 통과 오버레이 표시. FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE 이라 터치를 가로채지 않는다 (반드시 tap 전에 띄운다)
+                    svc.showTapIndicator(
+                        px, py,
+                        (under?.text.orEmpty().ifBlank { snappedEl?.role.orEmpty() }).ifBlank { "탭" }.take(15),
+                        "tap",
+                        under?.bounds,
+                    )
                     val ok = svc.tap(px, py)
-                    ExecResult(ok, if (ok) "(${nx},${ny}) 누름" else "누르기 실패", uiAction = true)
+                    val note = if (resolved.snapped) " → '${under?.text.orEmpty().ifBlank { under?.role.orEmpty() }}' 요소 중심으로 보정" else ""
+                    ExecResult(ok, if (ok) "(${resolved.nx},${resolved.ny}) 누름$note" else "누르기 실패", uiAction = true)
                 }
                 "type" -> {
                     needSvc()?.let { return it }
@@ -6323,8 +6439,15 @@ class AgentEngine(private val app: NexusApp) {
         val cx = el.bounds.exactCenterX()
         val cy = el.bounds.exactCenterY()
         val hasBounds = el.bounds.width() > 1 && el.bounds.height() > 1 && cx >= 0f && cy >= 0f
+        // 1.0.96 — 중심 좌표를 먼저 터치하고, 그 터치가 실패(제스처 취소·좌표 무효)하면 ACTION_CLICK 폴백.
+        //          터치가 전달됐는데도 UI 가 반응하지 않으면 호출부의 tapRecoveryAfterNoChange 가 ACTION_CLICK ↔ 중심 탭을 교차 시도한다.
         if (hasBounds && runCatching { svc.tap(cx, cy) }.getOrDefault(false)) return true
         // 좌표 터치가 실패하거나 좌표가 유효하지 않을 때만 접근성 ACTION_CLICK 으로 폴백한다
+        return actionClick(el)
+    }
+
+    /** 1.0.96 — 요소(또는 가까운 clickable 부모)에 접근성 ACTION_CLICK 을 보낸다. tapRecovery 교차 시도에서도 쓴다 */
+    private fun actionClick(el: UiElement): Boolean {
         var n: android.view.accessibility.AccessibilityNodeInfo? = el.node
         var depth = 0
         while (n != null && depth < 6) {
@@ -6381,7 +6504,8 @@ class AgentEngine(private val app: NexusApp) {
 
     /**
      * 1.0.84 — 클릭·탭 뒤 화면이 그대로일 때 시도하는 안전한 대안 (See → Act → Verify 의 Verify).
-     *  ① 같은 위치를 손가락으로 직접 터치 (접근성 클릭을 무시하는 커스텀 뷰·타임라인 대응)
+     *  ① 같은 요소를 다른 방법으로 교차 시도 — 1.0.96: ACTION_CLICK ↔ 중심 탭
+     *     (click: 좌표 탭이 무시됐으면 ACTION_CLICK → 중심 탭 · tap(비전 좌표): 반경 44px 안 버튼을 찾아 ACTION_CLICK → 그 중심 탭)
      *  ② 가로로 스크롤되는 영역이 있으면 왼쪽으로 밀어 숨은 항목(타임라인 클립·가로 메뉴)을 드러낸다
      *  ③ 세로로 스크롤되는 영역이 있으면 아래로 스크롤
      * 뒤로 가기는 화면을 떠날 수 있어 자동으로 하지 않고, 모델에게 후보로 알려 준다.
@@ -6403,12 +6527,35 @@ class AgentEngine(private val app: NexusApp) {
             runCatching { svc.awaitTapSettle(NexusAccessibilityService.TAP_SETTLE_MIN_MS) }
             return runCatching { svc.snapshot() }.getOrNull()
         }
-        // ① 같은 위치 직접 터치 (좌표 탭이 아니라 요소 클릭이었을 때만)
-        if (action.name == "click" && base != null) {
-            val id = action.args.optString("id", action.args.optString("index")).trim().toDoubleOrNull()?.toInt()
-            val label = PlanFirst.targetLabel(action).orEmpty()
-            val target = elementAt(base, id) ?: (if (label.isNotBlank()) ScreenActions.find(base, label) else null)
+        // ① 같은 요소를 다른 방법으로 교차 시도 (1.0.96 — ACTION_CLICK ↔ 중심 탭)
+        //    좌표 탭이 dispatchGesture 완료(true)를 돌려줘도 UI 가 반응하지 않는 네이티브·리사이클러뷰·특수 뷰 대응
+        if ((action.name == "click" || action.name == "tap") && base != null) {
+            val target: UiElement? = if (action.name == "click") {
+                val id = action.args.optString("id", action.args.optString("index")).trim().toDoubleOrNull()?.toInt()
+                val label = PlanFirst.targetLabel(action).orEmpty()
+                elementAt(base, id) ?: (if (label.isNotBlank()) ScreenActions.find(base, label) else null)
+            } else {
+                val (sw, sh) = svc.screenSize()
+                fun tapArg(k: String, d: Int): Int = action.args.optString(k).trim().toDoubleOrNull()?.toInt() ?: d
+                val boxes = base.elements.filter { it.clickable || it.editable }.map {
+                    TapCoordinateResolver.Box(it.index, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, it.clickable, it.editable, it.text)
+                }
+                val res = TapCoordinateResolver.resolve(tapArg("x", 500), tapArg("y", 500), sw, sh, boxes)
+                base.elements.firstOrNull { it.index == res.snappedIndex }
+                    ?: base.elements.filter { it.clickable || it.editable }
+                        .filter { it.bounds.contains(res.px.toInt(), res.py.toInt()) }
+                        .minByOrNull { it.bounds.width() * it.bounds.height() }
+            }
             if (target != null) {
+                // ① 접근성 ACTION_CLICK
+                tried += ScreenVerify.RECOVERY_ACTION_CLICK
+                if (actionClick(target)) {
+                    val snap = settleAndSnap()
+                    if (changedSinceBefore(snap)) {
+                        return TapRecoveryResult(true, false, snap, tried.toList(), hasHorizontal, hasVertical)
+                    }
+                }
+                // ② 중심 좌표 직접 탭 (반경 안 버튼 중심으로 자석 스냅된 경우 가장자리 빗나감도 보정)
                 tried += ScreenVerify.RECOVERY_DIRECT_TAP
                 svc.tap(target.bounds.exactCenterX(), target.bounds.exactCenterY())
                 val snap = settleAndSnap()

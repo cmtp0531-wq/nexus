@@ -7,6 +7,26 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.96 — 🎯 화면 조작 비전/비비전 클릭 정확도·속도 수리 · 좌표 자석 스냅 · 사고 과정 오라우팅 수리 · 착수 퀵애크 · 실시간 진행 카드 · 파일 [공유]·download_file
+
+- **제보 (2026-12-29 22:52)**: `"오히려 비전보다 비전 안쓸때가 더 빠르고 근데 클릭 정확도는 둘다 떨어짐"` (`화면 조작`)
+- **제보 (2026-12-29 23:00 스크린샷)**: `"이것봐 사고 과정이 너무 이상하지 않아?"` — `"내가 안보이게 앱뒤에서 크롬에서 깃허브 열어서 가장 최근에 수정된 프로젝트 apk파일 불러와줘"`가 `AiRoute.FILE`(PDF·문서 생성)로 잘못 분류돼 파일 계획이 없어 일반 잡담으로 빠졌고, `"사용자 말(...)과 직전 대화를 함께 읽고 판단:"` 로그가 반복됐다.
+- **CapturePolicy 비-비전 우선 (`agent/ActionRouteCache.kt`)**: 1.0.85의 "클릭 요소 절반(50%) 이상이 라벨 없음 → 비전" 기준이 일반 앱에서 라벨 없는 아이콘이 조금만 섞여도 스크린샷·비전 추론을 켜 느려졌다. `UNLABELED_VISION_PERCENT = 85` · `UNLABELED_MIN_CLICKABLES = 3` 로 조정해 **게임·커스텀 전용 화면(클릭 3개 이상·그 85% 이상 라벨 없음)** 만 비전을 쓰고, 빈 트리(<3) · 웹뷰/캔버스 · 직전 실패·무변화·탭 무변화·강제 비전일 때만 스크린샷을 첨부한다.
+- **`ScreenModel.kt` 위치·컨테이너 구분**: 각 요소 줄의 `@(x,y)`(0~1000 정규화 중심 좌표)로 상단/하단·좌우 위치를 구분하고, 화면 면적 **45% 이상**을 덮는 거대 clickable 래퍼(카드·목록 그룹)에는 `[넓은영역]` 표시를 붙여(`ScreenReader.WIDE_AREA_PERCENT = 45` · `isWideArea`) 안쪽의 실제 버튼과 혼동하지 않게 했다. 헤더·기기 조작 프롬프트에도 `@(x,y)`·`[넓은영역]` 설명을 추가.
+- **비전 탭 좌표 자석 스냅 (`agent/TapCoordinateResolver.kt` 신규 · 순수 함수)**: `tap(x,y)` 실행 전 ① 1000을 넘는 픽셀 좌표는 화면 크기로 0~1000 비율을 역산하고, ② 변환된 `(px,py)` 반경 **44px**(`SNAP_RADIUS_PX`) 안에 clickable/editable 요소가 있으면(화면 **35% 미만**인 실제 버튼·입력칸) 가장 가까운 요소의 중심으로 자동 스냅한다. 게임·캔버스처럼 UI 요소가 없거나 거대 래퍼뿐이면 원래 좌표를 그대로 탭한다.
+- **`tap`에도 클릭 통과 오버레이**: `svc.showTapIndicator(...)`를 `svc.tap` 전에 호출(위치·보정된 요소 표시). `TapIndicatorOverlay.WINDOW_FLAGS` 는 `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN` 이라 터치를 가로채지 않는다.
+- **`clickNode` 정확도 강화 (`AgentEngine.kt`)**: 중심 좌표 `svc.tap` 우선 → 실패(제스처 취소·좌표 무효) 시 공통 `actionClick(el)` 로 `ACTION_CLICK` 폴백. `TapRecovery`(`tapRecoveryAfterNoChange`)는 같은 요소 재시도 시 **`ACTION_CLICK` ↔ 중심 탭 교차 시도**(`ScreenVerify.RECOVERY_ACTION_CLICK`)를 하고, `tap`(비전 좌표)도 반경 44px 안의 요소를 찾아 교차 시도한다.
+- **Set-of-Mark 해상도 소폭 상향**: `FAST_SHOT_MAX_DIM` 960 → **1080**, `FAST_SHOT_QUALITY` 55 → **62** — 작은 아이콘·글자가 뭉개져 좌표가 어긋나던 현상 완화.
+- **의도 라우팅 오분류 차단 (`ai/IntentRouter.kt` · `agent/AgentEngine.kt`)**: `IntentRouter.thoughtFor` 가 사용자 문장을 따옴표로 되풀이하지 않고 `"요청 파악 · $what → ${route.label}"` 로 간결하게 출력한다. `IntentRouter.refineRoute(route, goal)` 는 `FileExportIntent.detect(goal) != null` 일 때만 `AiRoute.FILE` 을 허용하고, `불러와·다운로드·apk·깃허브·앱뒤·백그라운드·크롬` 같은 외부 파일 조회·웹/GitHub 요청(`isExternalFileFetch`)은 `DEVICE`(도구 루프)로 돌린다. `runAiRoute` 는 `GitHubPolicy.isGitHubWork` · `BackgroundWebPolicy.isBackgroundRequest` 요청이 `FILE`/`CHAT` 으로 빠지지 않게 `backgroundWeb` 도구 루프로 보내고, 라우터 시스템 프롬프트의 FILE 정의에 "기존 파일 불러오기·다운로드는 FILE 아님"을 명시했다. `"사용자 말과 직전 대화를 함께 읽고 어떤 경로로 처리할지 판단하는 중…"` · `"직전 대화 N턴을 맥락으로 함께 읽는 중…"` 로그를 `요청 파악 중…` 1줄로 정리.
+- **작업 시작 성격 맞춤 빠른 첫 말풍선 (`agent/TaskQuickAck.kt` 신규 · `AgentEngine.kt` `launchTaskQuickAck`)**: 제보 `"이럴때 빠른 ai로 알았어. 3d씬 만들고 영상녹화해줄게 말하고 피클처럼 무슨 작업 진행중 10:01초 지남 이런거. 이거 클릭하는중 이거 하는중 이렇게 뜨게 하고 피클처럼"`. CODING · FILE · DEVICE · SEARCH · 백그라운드 웹 등 **작업형 경로가 시작될 때** 초고속 모델(`TaskDomain.FAST`)이 사용자의 **`personalityInstruction()` 말투·성격을 그대로 반영**한 1줄 착수 말풍선(예: `"알았어. 3D 씬 만들고 영상 녹화해 줄게."`)을 `quickAck` 말풍선으로 먼저 띄우고 본 작업은 기다리지 않고 바로 실행한다. 랜덤 고정 문구 금지(`USES_RANDOM_TEMPLATE=false`) · 말투 지침이 비어 있으면 표시하지 않음 · 타임아웃 **900ms** (`TIMEOUT_MS`) · 일반 잡담(CHAT)에서는 띄우지 않는다.
+- **피클 스타일 실시간 작업 진행 카드 (`agent/TaskProgressUi.kt` 신규 · `AgentState.taskTitle` · `ui/HomeScreen.kt` `TaskProgressCard`)**:
+  - 제목은 내부 설계 장문(`상태는 Terrain(heightmap)…`) 대신 `TaskProgressUi.taskTitle` 로 만든 **깔끔한 사용자 친화 작업명(35자 이내)** (예: `GitHub 최신 APK 확인` · `화면 조작`).
+  - 헤더 상태 배지 옆에 **실시간 경과 시간** `0:12 지남` · `10:01 지남` (`TaskProgressUi.elapsedLabel(startedAt, now)` · `LaunchedEffect(state.running, state.startedAt)` + `delay(1000L)` 로 1초마다 갱신).
+  - 현재 실행 행동 한 줄을 실시간 표시 — `TaskProgressUi.actionStatus` 로 `'편집' 클릭 중…` · `아키텍처 설계 중…` · `코드 작성 중…` · `웹페이지 확인 중…` (실행 루프가 매 행동 전 `status`를 갱신하고, 코딩 카드에도 상태 줄 추가).
+- **채팅 파일 카드 `[공유]` 버튼 (`ui/HomeScreen.kt` `GeneratedFileCard`)**: `[다운로드]` → `[열기]` → **`[공유]`** → `[보관함에 저장]` 순서. `VideoEditor.shareFile(context, File(att.path), att.mime)`(FileProvider 기반 Android 공유 시트)로 카톡·메일·외부 앱에 바로 보낸다.
+- **외부/기기 파일을 채팅 다운로드·공유 카드로 전달 (`agent/DeviceTools.kt` · `AgentEngine.kt` · `Prompt.kt` · `GemStore.kt`)**: `download_file{"url","name"}` — HTTP(S)·GitHub 릴리스 APK/에셋을 내려받아(리다이렉트 추적 · GitHub 도메인에만 `Authorization: Bearer` 토큰) 아웃박스 + `Download/NOX/` 에 저장하고 `GeneratedFileAttachment` 로 반환해 `GeneratedFileCard` 가 바로 뜬다. `attach_file{"path"}` — 기기 안 기존 파일을 아웃박스로 복사해 카드로 띄운다. `Prompt` 의 `# 행동`·기기 조작 프롬프트에 안내 추가("불러와줘/받아줘" → `download_file`, FILE 경로 아님).
+- **테스트**: `Version196Test.kt` — `TapCoordinateResolver` 0~1000 변환 · 1000 초과 픽셀 좌표 자동 정규화 · 반경 44px 자석 스냅 · 거대 컨테이너(≥35%) 비스냅 · `ScreenReader.isWideArea` 45% 기준과 `[넓은영역]` 표기 · `CapturePolicy` 비-비전 우선 · `showTapIndicator` 플래그·호출 순서 · `IntentRouter` 오라우팅 회귀("apk파일 불러와줘" → FILE 아님) · `thoughtFor` 사용자 말 반복 없음 · `TaskQuickAck` 말투 반영·900ms 타임아웃 · `elapsedLabel` 경과 시간 포맷(`0:12 지남` · `10:01 지남`) · `GeneratedFileCard` 공유 버튼 · `download_file`/`attach_file` 배선 · 버전 96/1.0.96.
+
 ## NOX 1.0.95 — 🖐️ 손 인식 신뢰도·기울임·진입 완화 ("손이 카메라에 있는데 없다고함" 수리)
 
 - **제보 (2026-12-29 20:12)**: "아니 걍 손 인식부터가 잘안됨 손이 카메라에 있는데 없다고함" — 1.0.94 에서 손 오탐을 막기 위해 신뢰도와 기하 검증을 너무 빡세게 올린 결과, 실내 조명·태블릿 전면 카메라에서 실제 손이 카메라 앞에 있어도 전부 걸러져 인식이 안 되었다.

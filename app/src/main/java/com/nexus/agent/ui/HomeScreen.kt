@@ -136,7 +136,9 @@ import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Prompt
 import com.nexus.agent.agent.ReadReceipts
 import com.nexus.agent.agent.Role
+import com.nexus.agent.agent.TaskProgressUi
 import com.nexus.agent.agent.ThoughtPolicy
+import com.nexus.agent.agent.VideoEditor
 import com.nexus.agent.agent.WebAnswer
 import com.nexus.agent.agent.WebSource
 import com.nexus.agent.ai.OfflineChatPolicy
@@ -1695,6 +1697,7 @@ fun Bubble(
  * 1.0.25 — 채팅 파일 다운로드 첨부 카드.
  * [다운로드] → MediaStore.Downloads 의 Download/NOX/ 에 실제 저장 + 토스트,
  * [열기] → FileProvider 로 기본 뷰어에서 열기,
+ * 1.0.96 — [공유] → VideoEditor.shareFile(FileProvider) 로 안드로이드 공유 시트를 바로 띄운다 (카톡·메일 등),
  * [보관함에 저장] → 사용자가 원할 때만 라이브러리 탭에 저장.
  */
 @Composable
@@ -1764,6 +1767,15 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
             CardAction("열기", glyph = Glyph.PLAY) {
                 val (ok, msg) = DeviceTools.openOutbox(context, att)
                 if (!ok) android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            // 1.0.96 — [공유] 버튼: FileProvider 기반 안드로이드 공유 시트로 카톡·메일·외부 앱에 바로 보낸다
+            CardAction("공유", glyph = Glyph.SHARE) {
+                val shareFile = File(att.path)
+                if (!shareFile.isFile) {
+                    android.widget.Toast.makeText(context, "공유할 파일이 없어요", android.widget.Toast.LENGTH_SHORT).show()
+                } else if (!VideoEditor.shareFile(context, shareFile, att.mime.ifBlank { "*/*" })) {
+                    android.widget.Toast.makeText(context, "공유할 앱이 없어요", android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
             CardAction("보관함에 저장", glyph = Glyph.LIBRARY) {
                 val lib = app?.library
@@ -1953,6 +1965,19 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
     val summary = state.requestSummary.ifBlank { state.goal }.trim()
     val model = activeModel.ifBlank { state.activeModel }
     val ok = state.lastStatus == "done"
+    // 1.0.96 — 피클 스타일 실시간 경과 시간 타이머 (startedAt 기준 · 작업 중 1초마다 LaunchedEffect 로 갱신)
+    var elapsedNow by remember(state.startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.running, state.startedAt) {
+        if (state.running && state.startedAt > 0L) {
+            while (true) {
+                elapsedNow = System.currentTimeMillis()
+                delay(1000L)
+            }
+        }
+    }
+    val elapsedText = if (state.running) TaskProgressUi.elapsedLabel(state.startedAt, elapsedNow) else ""
+    // 1.0.96 — 작업 제목: 내부 설계 장문 대신 깔끔한 사용자 친화 작업명 ("GitHub 최신 APK 확인" · "화면 조작" 등)
+    val titleText = state.taskTitle.ifBlank { TaskProgressUi.taskTitle(state.goal, state.requestSummary) }
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
             .clip(shape).background(NexusColors.Panel)
@@ -1967,30 +1992,36 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
             else GlyphIcon(if (ok) Glyph.CHECK else Glyph.CLOSE, if (ok) NexusColors.Green else NexusColors.Red, size = 15.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        when {
+                            deep -> if (state.running) DeepThink.progressTitle(state.deepSteps.size, true)
+                            else if (state.lastStatus == "done") DeepThink.progressTitle(state.deepSteps.size, false, state.deepSteps.count { it.state == CodingStageState.DONE })
+                            else "깊게 생각하기 · " + if (state.lastStatus == "stopped") "중지됨" else "실패"
+                            coding -> if (state.running) "코딩 작업 · 진행 중" else "코딩 작업 · " + when (state.lastStatus) {
+                                "done" -> "완료 (${state.codingSteps.size}단계)"
+                                "stopped" -> "중지됨"
+                                else -> "실패"
+                            }
+                            // 1.0.80 — 클로드식 사고 과정: "요청 정리 · 완료 (0단계)" 같은 형식 표기 대신 실제 판단을 보여 준다
+                            state.running -> "생각 과정 · 사고 중"
+                            else -> "생각 과정 · " + when (state.lastStatus) {
+                                "done" -> "완료"
+                                "stopped" -> "중지됨"
+                                else -> "실패"
+                            }
+                        },
+                        color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    // 1.0.96 — 피클 스타일 실시간 경과 시간 (0:12 지남 · 10:01 지남)
+                    if (elapsedText.isNotBlank()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(elapsedText, color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                }
+                // 1.0.96 — 작업 제목은 내부 설계 장문("상태는 Terrain(heightmap)…") 대신 깔끔한 사용자 친화 작업명
                 Text(
-                    when {
-                        deep -> if (state.running) DeepThink.progressTitle(state.deepSteps.size, true)
-                        else if (state.lastStatus == "done") DeepThink.progressTitle(state.deepSteps.size, false, state.deepSteps.count { it.state == CodingStageState.DONE })
-                        else "깊게 생각하기 · " + if (state.lastStatus == "stopped") "중지됨" else "실패"
-                        coding -> if (state.running) "코딩 작업 · 진행 중" else "코딩 작업 · " + when (state.lastStatus) {
-                            "done" -> "완료 (${state.codingSteps.size}단계)"
-                            "stopped" -> "중지됨"
-                            else -> "실패"
-                        }
-                        // 1.0.80 — 클로드식 사고 과정: "요청 정리 · 완료 (0단계)" 같은 형식 표기 대신 실제 판단을 보여 준다
-                        state.running -> "생각 과정 · 사고 중"
-                        else -> "생각 과정 · " + when (state.lastStatus) {
-                            "done" -> "완료"
-                            "stopped" -> "중지됨"
-                            else -> "실패"
-                        }
-                    },
-                    color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
-                )
-                // 1.0.80 — 기본은 1줄 요약(지금 실제로 생각 중인 판단 한 줄), 탭하면 전체 사고 로그가 펼쳐진다
-                val thoughtOneLine = state.thought.trim().lineSequence().lastOrNull()?.trim().orEmpty()
-                Text(
-                    (if (state.running) thoughtOneLine.ifBlank { summary } else summary).ifBlank { "요청을 살피는 중" },
+                    (if (state.running) titleText else summary).ifBlank { "요청을 살피는 중" },
                     color = NexusColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, lineHeight = 20.sp,
                 )
             }
@@ -2009,13 +2040,23 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Spinner(NexusColors.Mist, 12.dp)
                             Spacer(Modifier.width(8.dp))
-                            Text(state.status.ifBlank { "종합 정리 중" }, color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                            Text(TaskProgressUi.currentAction(state.status, true), color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
                         }
                     } else if (model.isNotBlank()) {
                         Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
                     }
                 } else if (coding) {
                     state.codingSteps.forEach { cs -> CodingStepRow(cs) }
+                    // 1.0.96 — 지금 실행 중인 구체적 행동 한 줄 ("아키텍처 설계 중…" · "코드 작성 중…" · "'편집' 클릭 중…")
+                    if (state.running) {
+                        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spinner(NexusColors.Mist, 12.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(TaskProgressUi.currentAction(state.status, true), color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                        }
+                    } else if (model.isNotBlank()) {
+                        Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
+                    }
                 } else {
                     val lastStepThought = state.steps.lastOrNull()?.thought.orEmpty().trim()
                     val liveThought = state.thought.trim()
@@ -2048,7 +2089,7 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Spinner(NexusColors.Mist, 12.dp)
                             Spacer(Modifier.width(8.dp))
-                            Text(state.status.ifBlank { "다음 단계 실행 중" }, color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                            Text(TaskProgressUi.currentAction(state.status, state.running), color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
                         }
                     } else if (model.isNotBlank()) {
                         Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)

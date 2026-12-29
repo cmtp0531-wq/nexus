@@ -527,10 +527,11 @@ class Version185Test {
         assertTrue(e.contains("라벨 없는 버튼·아이콘(+ 등)·타임라인 클립·게임 버튼은 이미지에서 실제 위치를 찾아 tap"))
         assertTrue(e.contains("if (wantShot) forceVisionNext = false"))
 
-        // CapturePolicy: 라벨 없는 커스텀 뷰·직전 탭 무변화·강제 Vision → 스크린샷 첨부
+        // CapturePolicy: 1.0.96 — 라벨 없는 아이콘이 조금 섞인 일반 앱(절반·85% 미만)은 비-비전 유지, 85% 이상 라벨 없는 커스텀/게임 화면만 비전
         assertFalse(CapturePolicy.shouldCaptureScreenshot(20, 8, false, false, false))
         assertFalse(CapturePolicy.shouldCaptureScreenshot(20, 8, false, false, false, unlabeledClickable = 3))
-        assertTrue("클릭 요소 절반 이상이 라벨 없음(VITA·게임·아이콘)", CapturePolicy.shouldCaptureScreenshot(20, 8, false, false, false, unlabeledClickable = 4))
+        assertFalse("1.0.96 일반 앱은 라벨 없는 아이콘이 절반이어도 비-비전", CapturePolicy.shouldCaptureScreenshot(20, 8, false, false, false, unlabeledClickable = 4))
+        assertTrue("1.0.96 게임·커스텀 전용(클릭 3개 이상 · 85% 이상 라벨 없음) → 비전", CapturePolicy.shouldCaptureScreenshot(20, 8, false, false, false, unlabeledClickable = 7))
         assertTrue("직전 탭 무변화 → Vision 스크린샷", CapturePolicy.shouldCaptureScreenshot(20, 8, false, false, false, lastTapUnchanged = true))
         assertTrue("없는 번호·루프 차단 → 강제 Vision", CapturePolicy.shouldCaptureScreenshot(20, 8, false, false, false, forceVision = true))
         assertTrue(CapturePolicy.shouldCaptureScreenshot(20, 8, false, false, true))
@@ -765,9 +766,9 @@ class Version185Test {
 
     @Test fun versionBumpedTo185() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=95"))
-        assertTrue(props.contains("versionName=1.0.95"))
-        assertEquals(95, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=96"))
+        assertTrue(props.contains("versionName=1.0.96"))
+        assertEquals(96, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

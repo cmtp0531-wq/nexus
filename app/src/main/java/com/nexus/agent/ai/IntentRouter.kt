@@ -99,9 +99,11 @@ object IntentRouter {
             "- CODING: the user clearly asks to BUILD or FIX code (an app, game, website, script) right now.\n" +
             "- SCHEDULE: recurring schedule, reminder, or appointment.\n" +
             "- FILE: the user asks to CREATE or CONVERT an actual file (.pdf, .docx, .txt, .html) right now — e.g. \"11장 pdf 만들어\", \"이거 pdf로 만들어\", \"워드 파일로 뽑아줘\", \"make a 11-page PDF\". This is NEVER SEARCH even when the word PDF appears; questions about HOW to make a PDF (\"pdf 만드는 법\") are CHAT or SEARCH, not FILE.\n" +
+            "- FILE is ONLY for creating or converting a new document (PDF/Word). A request to FIND, FETCH, DOWNLOAD or bring an EXISTING file (e.g. \"apk파일 불러와줘\", \"깃허브에서 다운로드\", \"가장 최근에 수정된 프로젝트 apk\") is NEVER FILE — choose DEVICE (background web / GitHub tools).\n" +
             "\n" +
             "Important rules:\n" +
             "- A request to make or convert a PDF/Word file must be routed to FILE, never to SEARCH.\n" +
+            "- \"불러와줘\", \"다운로드\", \"apk\", \"깃허브\", \"앱뒤에서\", \"백그라운드\", \"크롬\" 같은 외부 파일 조회·다운로드·웹/GitHub 요청은 파일을 새로 만드는 것이 아니므로 절대 FILE 이 아니다 — DEVICE 로 보내 뒷단 도구가 실제로 가져오게 한다.\n" +
             "- A request about the CURRENT screen or open document — e.g. \"67페이지로 이동\", \"30쪽으로 가\", \"지금 파일 열려있는데\", \"이 화면 봐봐\" — is DEVICE (read/operate this tablet's current screen), NEVER SEARCH.\n" +
             "- Complaints, corrections, questions and refusals such as \"왜 ~ 여는데\", \"~하라고 했잖아\", \"하지 마\", \"아니 ~\" describe a WRONG action the assistant just took. Route to what the user actually wanted (often REMOTE or DEVICE), never to the wrong pipeline.\n" +
             "- A noun like \"웹페이지\", \"앱\", \"사이트\", \"게임\" alone is NEVER CODING. Only choose CODING when the user clearly asks to create or fix code.\n" +
@@ -139,6 +141,35 @@ object IntentRouter {
         return null
     }
 
+    /** 1.0.96 — 파일 생성(FILE)이 아니라 외부 파일을 찾아 불러오거나 다운로드/웹·GitHub에서 가져오려는 요청 낱말 */
+    val FILE_FETCH_WORDS: List<String> = listOf(
+        "불러와", "불러오", "불러줘", "가져와", "가져오", "다운로드", "다운받",
+        "apk", "깃허브", "깃헙", "github", "앱뒤", "앱 뒤", "뒤에서", "백그라운드", "크롬", "chrome",
+        "웹에서", "사이트에서", "인터넷에서", "링크", "url",
+    )
+
+    /**
+     * 1.0.96 — 실제 PDF·문서 생성(FileExportIntent.detect != null)이 아니라면 FILE 경로를 금지해야 하는 요청인가.
+     *  "내가 안보이게 앱뒤에서 크롬에서 깃허브 열어서 가장 최근에 수정된 프로젝트 apk파일 불러와줘" 처럼
+     *  외부 파일을 조회·다운로드하는 말은 파일 생성이 아니다.
+     */
+    fun isExternalFileFetch(goal: String): Boolean {
+        val t = goal.lowercase()
+        if (FileExportIntent.detect(goal) != null) return false
+        return FILE_FETCH_WORDS.any { t.contains(it) }
+    }
+
+    /**
+     * 1.0.96 — AI 라우터·폴백이 고른 경로를 규칙으로 한 번 더 다듬는다.
+     *  - FILE 은 실제 파일 생성 계획(FileExportIntent.detect != null)이 있을 때만 허용한다.
+     *  - 계획이 없는데 FILE 이면: 외부 파일 조회·다운로드·웹/GitHub 요청은 도구 루프(DEVICE)로, 나머지는 대화(CHAT)로 보낸다.
+     */
+    fun refineRoute(route: AiRoute, goal: String): AiRoute {
+        if (route != AiRoute.FILE) return route
+        if (FileExportIntent.detect(goal) != null) return AiRoute.FILE
+        return if (isExternalFileFetch(goal)) AiRoute.DEVICE else AiRoute.CHAT
+    }
+
     /**
      * AI 라우터 응답이 없거나 해석할 수 없을 때의 안전한 폴백.
      *  - 문맥·항의 문장에는 키워드 규칙을 되도록 쓰지 않고, 잠금해제·원격 기기 조작만 원격/기기로 보낸다.
@@ -161,9 +192,11 @@ object IntentRouter {
         return AiRoute.CHAT
     }
 
-    /** 라우터가 고른 경로를 사람이 읽는 "생각 과정" 한 줄로 만든다 */
+    /**
+     * 라우터가 고른 경로를 사람이 읽는 "생각 과정" 한 줄로 만든다.
+     * 1.0.96 — 사용자 문장을 통째로 따옴표로 되풀이하던 어색한 로그를 "요청 파악 · $what → ${route.label}" 로 간결하게 정리.
+     */
     fun thoughtFor(route: AiRoute, goal: String): String {
-        val g = goal.trim().replace(Regex("\\s+"), " ").take(60)
         val what = when (route) {
             AiRoute.CHAT -> "실행할 조작은 없고 대화로 답하면 되는 말"
             AiRoute.DEVICE -> "이 태블릿을 직접 조작해 달라는 말"
@@ -174,6 +207,6 @@ object IntentRouter {
             AiRoute.SCHEDULE -> "예약·일정을 등록해 달라는 말"
             AiRoute.FILE -> "PDF·문서 같은 실제 파일을 만들어 달라는 말"
         }
-        return "사용자 말(\"$g\")과 직전 대화를 함께 읽고 판단: $what → ${route.label} 경로 선택"
+        return "요청 파악 · $what → ${route.label}"
     }
 }

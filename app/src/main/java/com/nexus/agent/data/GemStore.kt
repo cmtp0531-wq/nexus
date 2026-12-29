@@ -476,7 +476,8 @@ object GemPolicy {
             // 1.0.25 — 앱·웹을 직접 열어 화면 조작으로 편집하는 커넥터
             "canva_open_edit", "docs_open_edit", "open_service",
         ),
-        "fileCreate" to listOf("save_file", "save_docx", "save_pdf", "open_file"),
+        // 1.0.96 — download_file · attach_file 로 외부/기기 파일을 채팅 다운로드·공유 카드로 전달
+        "fileCreate" to listOf("save_file", "save_docx", "save_pdf", "open_file", "download_file", "attach_file"),
         "schedule" to listOf("set_alarm", "set_timer", "create_schedule", "list_schedules", "delete_schedule"),
         "mediaGen" to listOf("generate_image", "make_video"),
     )

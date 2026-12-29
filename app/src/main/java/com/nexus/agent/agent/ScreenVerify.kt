@@ -19,6 +19,8 @@ import com.nexus.agent.data.StepLog
 object ScreenVerify {
     /** 탭 뒤 화면이 그대로일 때 시도하는 대안 이름 */
     const val RECOVERY_DIRECT_TAP = "direct_tap"
+    /** 1.0.96 — 접근성 ACTION_CLICK 교차 시도 (좌표 탭을 삼키는 뷰·리사이클러뷰 대응) */
+    const val RECOVERY_ACTION_CLICK = "action_click"
     const val RECOVERY_SCROLL_HORIZONTAL = "scroll_horizontal"
     const val RECOVERY_SCROLL_VERTICAL = "scroll_vertical"
 

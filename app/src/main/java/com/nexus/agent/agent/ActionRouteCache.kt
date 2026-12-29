@@ -17,11 +17,21 @@ object CapturePolicy {
     const val MIN_CLICKABLE_ELEMENTS = 3
 
     /**
+     * 1.0.96 — 라벨 없는 클릭 요소가 이 비율(%) 이상일 때만 게임·커스텀 뷰 전용 화면으로 보고 스크린샷을 첨부한다.
+     *  1.0.85 의 "절반 이상(50%)" 기준은 일반 앱에서 라벨 없는 아이콘이 몇 개 섞여도 비전을 자주 켜
+     *  비전 추론·스크린샷 캡처 때문에 몇 배 느려졌다 — 일반 앱에서는 비-비전 초고속 경로를 우선한다.
+     */
+    const val UNLABELED_VISION_PERCENT = 85
+    /** 1.0.96 — 라벨 없음 규칙을 적용할 최소 클릭 요소 수 (이보다 적으면 위의 빈 트리 규칙이 이미 캡처) */
+    const val UNLABELED_MIN_CLICKABLES = 3
+
+    /**
      * 이번 스텝에 스크린샷을 첨부할지 결정한다.
-     *  - 직전 스텝이 실패([lastFailed])했거나 화면 변화가 없었으면 [lastNoChange] → 캡처
+     *  - 직전 스텝이 실패([lastFailed])했거나 화면 변화가 없었으면 [lastNoChange], 직전 탭 무변화, 강제 비전 → 캡처
      *  - 클릭/입력 가능한 요소가 3개 미만이거나 전체 요소가 3개 미만 → 캡처
      *  - 웹뷰/게임(Canvas · SurfaceView) 전용 화면 → 캡처
-     *  - 그 외에는 접근성 텍스트 트리만 보낸다 (스크린샷 없음)
+     *  - 클릭 요소가 3개 이상이고 그 85% 이상이 라벨 없는 커스텀 뷰(게임 버튼 등)일 때만 캡처
+     *  - 그 외의 일반 앱 화면(라벨 없는 아이콘이 조금 섞여 있어도)은 접근성 텍스트 트리만 보낸다 (스크린샷 없음)
      */
     fun shouldCaptureScreenshot(
         totalElements: Int,
@@ -39,8 +49,11 @@ object CapturePolicy {
         if (lastFailed || lastNoChange || lastTapUnchanged || forceVision) return true
         if (totalElements < MIN_CLICKABLE_ELEMENTS || clickableElements < MIN_CLICKABLE_ELEMENTS) return true
         if (hasWebViewOrCanvas) return true
-        // 1.0.85 — 클릭 가능한 요소의 절반 이상에 글자·뷰ID 힌트가 없으면(라벨 없는 아이콘 버튼·커스텀 뷰) 스크린샷을 함께 보낸다
-        if (clickableElements > 0 && unlabeledClickable * 2 >= clickableElements) return true
+        // 1.0.96 — 라벨 없는 클릭 요소가 거의 전부(85% 이상 · 3개 이상)인 게임·커스텀 전용 화면만 비전을 켜고,
+        //           라벨 없는 아이콘이 조금 섞인 일반 앱은 비전 없이 텍스트 트리만으로 초고속 처리한다.
+        if (clickableElements >= UNLABELED_MIN_CLICKABLES &&
+            unlabeledClickable * 100 >= clickableElements * UNLABELED_VISION_PERCENT
+        ) return true
         return false
     }
 }

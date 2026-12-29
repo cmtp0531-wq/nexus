@@ -42,8 +42,17 @@ object ScreenReader {
     /** 1.0.37 — 비밀번호 입력창(isPassword)의 글자는 AI에게 보내기 전에 항상 이 값으로 가린다 */
     const val PASSWORD_MASK = "••••"
 
+    /** 1.0.96 — 화면 면적의 이 비율(%) 이상을 덮는 clickable 래퍼(카드·목록 그룹 전체)는 [넓은영역]으로 표시한다 */
+    const val WIDE_AREA_PERCENT = 45
+    const val WIDE_AREA_FRACTION = WIDE_AREA_PERCENT / 100f
+
     private const val MAX_ELEMENTS = 160
     private const val MAX_TEXT = 70
+
+    /** 1.0.96 — 이 요소가 화면 대부분(45% 이상)을 덮는 거대 래퍼 컨테이너인가 (안쪽의 실제 버튼과 혼동 방지) */
+    fun isWideArea(width: Int, height: Int, screenW: Int, screenH: Int): Boolean =
+        width > 0 && height > 0 && screenW > 0 && screenH > 0 &&
+            width.toLong() * height.toLong() * 100L >= screenW.toLong() * screenH.toLong() * WIDE_AREA_PERCENT
 
     fun capture(windows: List<AccessibilityWindowInfo>, activeRoot: AccessibilityNodeInfo?, ownPkg: String, screenW: Int, screenH: Int): ScreenSnapshot {
         val roots = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
@@ -72,7 +81,9 @@ object ScreenReader {
 
         val sb = StringBuilder()
         sb.append("앞에 있는 앱: ").append(if (ownFront) "NOX(이 앱)" else frontPkg.ifBlank { "알 수 없음" })
-        sb.append(" · 화면 ").append(screenW).append("x").append(screenH).append(" (좌표는 0~1000 비율)").append('\n')
+        sb.append(" · 화면 ").append(screenW).append("x").append(screenH)
+            .append(" (좌표는 0~1000 비율 · @(x,y)=요소 중심 좌표, 상단/하단·좌우 비교에 써라 · [넓은영역]=화면 45% 이상을 덮는 큰 클릭 래퍼라 안쪽의 실제 버튼을 우선하라)")
+            .append('\n')
         if (ownFront) sb.append("(NOX 앱 화면은 목록에서 뺐습니다. 작업할 앱을 open_app 으로 여세요.)\n")
         if (elements.isEmpty() && !ownFront) sb.append("(읽을 수 있는 화면 요소가 없습니다. 게임·영상·보안 화면이거나 아직 로딩 중일 수 있습니다.)\n")
         for (e in elements) {
@@ -92,6 +103,8 @@ object ScreenReader {
             if (e.checked == true) flags += "선택됨"
             if (e.focused) flags += "포커스"
             if (e.password) flags += "비밀번호"
+            // 1.0.96 — 화면 45% 이상을 덮는 거대 clickable 래퍼(카드·목록 그룹 전체)는 [넓은영역]으로 표시해 안쪽 버튼과 혼동하지 않게 한다
+            if (e.clickable && isWideArea(e.bounds.width(), e.bounds.height(), screenW, screenH)) flags += "넓은영역"
             if (flags.isNotEmpty()) sb.append(' ').append(flags.joinToString(","))
             sb.append('\n')
         }

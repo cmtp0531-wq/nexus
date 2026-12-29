@@ -27,6 +27,9 @@ import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.LlmRequest
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -580,6 +583,111 @@ object DeviceTools {
 
     /** 열기 버튼: FileProvider URI 로 기본 뷰어 앱에서 바로 연다. */
     fun openOutbox(ctx: Context, att: GeneratedFileAttachment): Pair<Boolean, String> = openFile(ctx, att.path)
+
+    /** 1.0.96 — GitHub 도메인에만 토큰을 보낸다 (다른 사이트로 토큰 유출 금지) */
+    private fun isGitHubHost(url: String): Boolean = runCatching {
+        val host = URL(url).host.lowercase()
+        host == "github.com" || host.endsWith(".github.com") || host == "githubusercontent.com" || host.endsWith(".githubusercontent.com")
+    }.getOrDefault(false)
+
+    /**
+     * 1.0.96 — 외부 URL(http/https · GitHub 릴리스 APK·에셋·일반 파일 링크)을 내려받아 아웃박스 + Download/NOX 에 저장하고
+     * 채팅 다운로드·공유 카드([다운로드]·[열기]·[공유]·[보관함에 저장])로 전달한다.
+     * [token] 은 GitHub 도메인에만 Authorization: Bearer 로 붙여 비공개 릴리스 에셋도 받는다.
+     */
+    fun downloadUrlToOutbox(ctx: Context, url: String, name: String = "", token: String = ""): OutboxResult {
+        val start = url.trim()
+        if (!start.startsWith("http://") && !start.startsWith("https://")) {
+            return OutboxResult(false, "download_file 에는 http(s) URL 이 필요해요: $start")
+        }
+        return try {
+            var current = start
+            var hops = 0
+            while (true) {
+                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 60_000
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "NOX-Android/1.0.96")
+                    setRequestProperty("Accept", "*/*")
+                    if (token.isNotBlank() && isGitHubHost(current)) setRequestProperty("Authorization", "Bearer $token")
+                }
+                val code = try { conn.responseCode } catch (e: Exception) {
+                    conn.disconnect()
+                    return OutboxResult(false, "다운로드 실패: ${e.message?.take(160)}")
+                }
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (loc.isNullOrBlank()) return OutboxResult(false, "다운로드 실패: 리다이렉트 위치 없음 (HTTP $code)")
+                    current = URL(URL(current), loc).toString()
+                    if (++hops > 6) return OutboxResult(false, "다운로드 실패: 리다이렉트가 너무 많아요")
+                    continue
+                }
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    return OutboxResult(false, "다운로드 실패: HTTP $code ($current)")
+                }
+                val contentType = conn.contentType.orEmpty().substringBefore(';').trim()
+                var fileName = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                if (fileName.isBlank()) {
+                    val cd = conn.getHeaderField("Content-Disposition").orEmpty()
+                    val m = Regex("filename\\*?=(?:UTF-8''|\\\")?([^\\\";]+)", RegexOption.IGNORE_CASE).find(cd)
+                    fileName = m?.groupValues?.getOrNull(1)?.let { runCatching { URLDecoder.decode(it.trim(), "UTF-8") }.getOrDefault(it) }.orEmpty()
+                }
+                if (fileName.isBlank()) fileName = URL(current).path.substringAfterLast('/').ifBlank { "download_${System.currentTimeMillis()}.bin" }
+                val fallbackExt = when {
+                    contentType.contains("zip", true) -> "zip"
+                    contentType.contains("apk", true) || contentType.contains("android.package", true) -> "apk"
+                    contentType.contains("pdf", true) -> "pdf"
+                    contentType.contains("json", true) -> "json"
+                    else -> "bin"
+                }
+                if (!fileName.contains('.')) fileName = "$fileName.$fallbackExt"
+                val dir = outboxDir(ctx)
+                val safe = com.nexus.agent.data.LibraryCodec.safeName(fileName, "download.$fallbackExt")
+                val f = File(dir, com.nexus.agent.data.LibraryCodec.uniqueName(dir.listFiles()?.map { it.name }?.toSet().orEmpty(), safe))
+                conn.inputStream.use { input -> f.outputStream().use { out -> input.copyTo(out) } }
+                conn.disconnect()
+                if (!f.isFile || f.length() <= 0L) {
+                    runCatching { f.delete() }
+                    return OutboxResult(false, "다운로드 실패: 내려받은 파일이 비어 있어요")
+                }
+                val mime = contentType.ifBlank { mimeOf(f.extension.lowercase()) }
+                val att = autoDownloadToPublic(ctx, GeneratedFileAttachment.create(f.name, mime, f.length(), f.absolutePath))
+                return OutboxResult(
+                    true,
+                    "파일을 내려받았어요: ${att.name} (${att.sizeLabel()}). 채팅 다운로드·공유 카드로 전달했다 — [열기]·[공유]·[다운로드]로 바로 쓰거나 카톡·메일로 보낼 수 있다." +
+                        (if (att.savedToDownloads) " · Download/NOX 에 저장됨" else ""),
+                    att,
+                )
+            }
+            OutboxResult(false, "다운로드 실패")
+        } catch (e: Exception) {
+            OutboxResult(false, "다운로드 실패: ${e.message?.take(160)}")
+        }
+    }
+
+    /** 1.0.96 — 기기 안의 기존 파일을 아웃박스로 복사해 채팅 다운로드·공유 카드로 띄운다 ([열기]·[공유]·[다운로드]). */
+    fun attachFileToOutbox(ctx: Context, pathIn: String): OutboxResult {
+        val f = resolveFile(ctx, pathIn) ?: return OutboxResult(false, "파일을 찾지 못했어요: $pathIn")
+        if (!f.isFile) return OutboxResult(false, "파일이 아니에요: ${f.name}")
+        return try {
+            val dir = outboxDir(ctx)
+            val existing = dir.listFiles()?.map { it.name }?.toSet().orEmpty()
+            val target = File(dir, com.nexus.agent.data.LibraryCodec.uniqueName(existing, com.nexus.agent.data.LibraryCodec.safeName(f.name, "file.bin")))
+            if (f.canonicalPath != target.canonicalPath) f.copyTo(target, overwrite = false)
+            val mime = mimeOf(target.extension.lowercase())
+            val att = autoDownloadToPublic(ctx, GeneratedFileAttachment.create(target.name, mime, target.length(), target.absolutePath))
+            OutboxResult(
+                true,
+                "파일을 채팅 다운로드·공유 카드로 가져왔어요: ${att.name} (${att.sizeLabel()})" + (if (att.savedToDownloads) " · Download/NOX 에 저장됨" else ""),
+                att,
+            )
+        } catch (e: Exception) {
+            OutboxResult(false, "파일을 가져오지 못했어요: ${e.message?.take(160)}")
+        }
+    }
 
     /** 파일 이름에 맞는 MIME 을 돌려준다 (docx 등 MimeTypeMap 이 모르는 형식 포함). */
     private fun mimeOf(ext: String): String = when (ext.lowercase()) {
