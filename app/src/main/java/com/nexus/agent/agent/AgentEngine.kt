@@ -19,6 +19,7 @@ import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.ai.NanoBananaApi
 import com.nexus.agent.ai.OfflineChat
 import com.nexus.agent.ai.OfflineChatPolicy
+import com.nexus.agent.ai.ModelRoutePlanner
 import com.nexus.agent.ai.TaskDomain
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.ChatSession
@@ -811,6 +812,46 @@ class AgentEngine(private val app: NexusApp) {
         lastWasTask = false
         _state.value = AgentState(status = "대기 중")
         app.sessionStore.setActive(s.id)
+        return true
+    }
+
+    /**
+     * 1.0.93 — 지금 열려 있는 대화방을 그대로 유지한 채 로컬 AI ↔ 온라인 AI 로 이어 간다.
+     *
+     *  - 새 방을 만들지 않는다: 같은 대화방 id·메시지·맥락(_chat)을 그대로 둔다.
+     *  - 바뀌는 것은 ChatSession.isLocalOnly 와 currentLocalOnly 뿐이며, 짧은 시스템 안내만 덧붙인다.
+     *  - 다음 메시지부터 runChat 이 이 방의 기존 대화 맥락을 그대로 로컬/온라인 AI 에 넘긴다.
+     */
+    fun toggleCurrentChatLocal(enable: Boolean): Boolean {
+        if (isStaleBackgroundCall()) return false
+        if (_state.value.running) return false
+        val cur = currentSession() ?: return false
+        if (!AutomationChatGuard.canAgentUseRoom(cur.mode)) return false
+        cancelProactive()
+        currentLocalOnly = enable
+        if (cur.isLocalOnly == enable) return true
+        val now = System.currentTimeMillis()
+        // 같은 방 id·메시지는 그대로 두고 isLocalOnly 만 바꿔 저장한다.
+        app.sessionStore.upsert(LocalChatSwitch.apply(cur, enable, now))
+        app.sessionStore.setActive(cur.id)
+        val notice = LocalChatSwitch.statusMessage(enable)
+        if (_chat.value.lastOrNull()?.text != notice) {
+            _chat.value = (_chat.value + ChatItem(Role.SYSTEM, notice)).takeLast(200)
+            persistCurrentSession()
+        }
+        _state.value = AgentState(status = if (enable) "로컬 AI로 이어가는 중" else "온라인 AI로 이어가는 중")
+        return true
+    }
+
+    /**
+     * 1.0.93 — 오프라인 전송 실패 배너에서 [이 대화에서 로컬 AI로 이어 답하기].
+     * 현재 방을 로컬 모드로 바꾼 뒤 실패한 마지막 사용자 메시지를 같은 방에서 자동 재전송한다.
+     */
+    fun continueCurrentChatWithLocal(): Boolean {
+        if (_state.value.running) return false
+        val failed = _chat.value.lastOrNull { it.role == Role.USER && it.sendFailed }
+        if (!toggleCurrentChatLocal(true)) return false
+        if (failed != null) return resendFailedById(failed.id)
         return true
     }
 
@@ -2161,12 +2202,17 @@ class AgentEngine(private val app: NexusApp) {
      */
     /** 1.0.52 — 작은 로컬 모델용 짧은 지침. 온라인용 긴 지침을 넣으면 그것만으로 입력 한도가 찬다 */
     private fun localChatSystem(): String {
-        val gem = activeGem()?.let { "\n" + gemBlock().trim().take(600) }.orEmpty()
-        val personality = app.settings.personalityInstruction().trim().take(300).let { if (it.isEmpty()) "" else "\n말투: $it" }
-        val mem = memoryBlock().take(1200).let { if (it.isEmpty()) "" else "\n" + it }
+        // 1.0.93 — 시간대 앵무새·빈 약속 반복 수리: 시각은 참고용으로만 두고, 매 턴 시간대 잡담을 금지한다.
+        //          메모리 블록도 600자로 줄여 실제 대화 맥락(user)에 입력 토큰을 더 남긴다.
+        val gem = activeGem()?.let { "\n" + gemBlock().trim().take(400) }.orEmpty()
+        val personality = app.settings.personalityInstruction().trim().take(240).let { if (it.isEmpty()) "" else "\n말투: $it" }
+        val mem = memoryBlock().take(600).let { if (it.isEmpty()) "" else "\n" + it }
         return "너의 이름은 ${app.settings.agentNameOr()}이다. 한국어로 자연스럽고 간결하게 답한다. 답 앞에 이름을 붙이지 않는다. " +
             "앞 대화의 맥락을 이어서 답한다. " +
-            Prompt.currentTimeLine() + " — 지금 시각을 기준으로 낮/밤·시간대를 판단해서 답한다. " +
+            "현재 시각: ${Prompt.currentTimeLine()} (참고용 — 사용자가 시간을 물을 때만 짧게 언급하고, 시간대 인사·잡담을 반복하지 마라.) " +
+            "이 한 번의 답변 안에서 바로 실행·출력하라. '준비 중', '바로 낼게', '곧 해줄게', '기다려'처럼 예고만 하고 본론을 미루지 마라. " +
+            "사용자가 문제 출제·요약·설명·작성을 요구하면(예: 'ㅇ', '빨리 내라고', '내줘'), 미루지 말고 지금 이 답변에서 바로 문제/내용을 작성해 출력하라. " +
+            "직전 답변과 같은 문구(예: 시간대 인사, 준비 중)를 반복하지 마라. " +
             "이미 끝났다·보고 왔다고 한 일은 완료된 과거로만 다루고 아직 하는 중처럼 되묻지 않는다. [이전 대화 흐름] 같은 내부 라벨은 말하지 않는다. " +
             "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem
     }
@@ -2380,14 +2426,19 @@ class AgentEngine(private val app: NexusApp) {
                 val chatSwitch: (String) -> Unit = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } }
                 val chatReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
-                    val isLocal = item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID
+                    // 1.0.93 — 오프라인·로컬 전용 턴은 LAN PC 로컬 AI 까지 포함해 작은 로컬 지침과 압축 문맥을 쓴다.
+                    val localProvider = item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID ||
+                        ModelRoutePlanner.isLocalBaseUrl(app.catalog.provider(item.providerId)?.baseUrl)
+                    val isLocal = offline || localProvider
                     // 1.0.58 — 온라인 모델에는 최근 대화를 실제 user/assistant 멀티턴 messages(historyTurns)로 넘긴다.
                     //          로컬 소형 모델은 입력 한도가 작아 기존처럼 텍스트 문맥(# 이전 대화)으로 넘긴다.
+                    // 1.0.93 — 로컬에는 최근 빈 약속 턴을 걸러 낸 짧은 문맥 + 원래 사용자 요구를 넣어 문맥이 잘리지 않게 한다.
                     // 1.0.73 — 통화 중 패스트트랙은 최근 6턴만 짧게 싣는다 (입력 토큰·첫 토큰 지연 축소)
                     val turns = if (isLocal) emptyList() else if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns
+                    val localContext = if (isLocal) LocalReplyGuard.compactConversation(prior, goal) else conversation
                     LlmRequest(
                         system = (if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote) + voiceContextNote(),
-                        user = buildChatUser(if (isLocal) goal else aiUserGoal, if (voice && quick) "" else conversation, attachments, pluginData, turns),
+                        user = buildChatUser(if (isLocal) goal else aiUserGoal, if (isLocal) localContext else if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
                         onPartial = if (offline) ({ t -> set { it.copy(streamText = InlineCommandParser.stripTags(t), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                         imagesJpegB64 = if (item.vision) images else emptyList(),
@@ -2405,7 +2456,7 @@ class AgentEngine(private val app: NexusApp) {
                     build = chatReq,
                 ) else null
                 replyStreamed = streamed?.streamed == true
-                val reply = streamed?.reply ?: app.router.complete(
+                var reply = streamed?.reply ?: app.router.complete(
                     requireVision = images.isNotEmpty(),
                     prefer = gemPrefer(),
                     hedgeAfterMs = when { offline -> -1L; voice -> VOICE_FAST_HEDGE_MS; quick -> QUICK_HEDGE_MS; else -> 6_000L },
@@ -2417,6 +2468,54 @@ class AgentEngine(private val app: NexusApp) {
                     onSwitch = chatSwitch,
                     build = chatReq,
                 )
+                // 1.0.93 — 로컬 AI 빈 약속 자동 재시도 가드: "바로 낼게 / 준비 중 / 기다려"만 80자 이하로 남기면
+                //          같은 턴에서 한 번 더 보정 요청해 실제 문제·내용을 바로 출력하게 한다.
+                val localProvider = reply.item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID ||
+                    ModelRoutePlanner.isLocalBaseUrl(app.catalog.provider(reply.item.providerId)?.baseUrl)
+                val localTurn = offline || localProvider
+                val firstClean = InlineCommandParser.stripTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first)
+                if (localTurn && LocalReplyGuard.isDeferredEmptyPromise(goal, conversation, firstClean)) {
+                    set { it.copy(streamText = "", status = "로컬 AI가 바로 답하도록 다시 요청하는 중…") }
+                    val retryUser = buildChatUser(goal, LocalReplyGuard.compactConversation(prior, goal), attachments, pluginData, emptyList()) +
+                        "\n\n" + LocalReplyGuard.correctionPrompt(goal, conversation)
+                    val retry = runCatching {
+                        app.router.complete(
+                            requireVision = images.isNotEmpty(),
+                            prefer = gemPrefer(),
+                            hedgeAfterMs = -1L,
+                            attemptTimeoutMs = 300_000L,
+                            domain = actualDomain,
+                            localOnly = true,
+                            intent = fastIntent,
+                            onPick = chatPick,
+                            onSwitch = chatSwitch,
+                        ) { item ->
+                            set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
+                            LlmRequest(
+                                system = localChatSystem() + "\n\n" + LocalReplyGuard.RETRY_SYSTEM_NOTE,
+                                user = retryUser,
+                                historyTurns = emptyList(),
+                                onPartial = if (offline) ({ t -> set { it.copy(streamText = InlineCommandParser.stripTags(t), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
+                                imagesJpegB64 = if (item.vision) images else emptyList(),
+                                temperature = minOf(params.temperature, 0.5),
+                                maxTokens = params.maxTokens,
+                                json = false,
+                            )
+                        }
+                    }.getOrNull()
+                    val retryClean = retry?.let { InlineCommandParser.stripTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(it.text)).first) }.orEmpty()
+                    if (retry != null && retryClean.isNotBlank() && !LocalReplyGuard.isDeferredEmptyPromise(goal, conversation, retryClean)) {
+                        reply = retry
+                        // 보정 답변이 완성됐으니 그 앞의 빈 약속 스트림 조각은 남기지 않는다.
+                        replyStreamed = false
+                    } else {
+                        // 두 번 모두 빈 약속이면 그 문구를 화면에 남기지 않고 솔직한 안내로 바꾼다.
+                        reply = retry?.copy(text = LocalReplyGuard.STILL_DEFERRED_MESSAGE)
+                            ?: reply.copy(text = LocalReplyGuard.STILL_DEFERRED_MESSAGE)
+                        replyStreamed = false
+                    }
+                    set { it.copy(streamText = "") }
+                }
                 model = app.catalog.labelFor(reply.item)
                 // AI 가 답변 끝에 붙인 [mood:NAME] 태그를 떼어 내고 표정으로 반영한다 (1.0.19)
                 // 1.0.30 — 혹시 JSON 껍데기가 남았으면 answer 본문만 꺼낸 뒤 태그를 뗀다

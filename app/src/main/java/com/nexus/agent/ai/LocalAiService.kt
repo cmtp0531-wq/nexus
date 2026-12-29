@@ -115,6 +115,8 @@ class LocalAiService : Service() {
             loadedKey = key
         }
         val (sys, usr) = LocalPrompt.fit(system, user, limits.input)
+        // 1.0.93 — LiteRT-LM 0.19.1 의 SamplerConfig(topK, topP, temperature, seed)에는 repeatPenalty 가 없다.
+        //          지원되지 않는 파라미터를 억지로 넣지 않고, 프롬프트 지침·빈 약속 가드·문맥 압축으로 반복을 억제한다.
         val config = ConversationConfig(
             systemInstruction = sys.takeIf { it.isNotBlank() }?.let { Contents.of(it) },
             samplerConfig = SamplerConfig(topK = LocalLlmClient.MAX_TOP_K, topP = 0.95, temperature = temperature),
@@ -224,10 +226,16 @@ object LocalPrompt {
 
     private fun keepHead(text: String, limit: Int): String = keepTail(text.reversed(), limit).reversed()
 
-    /** 시스템 지침은 최대 1/3, 나머지는 사용자 글(최신 질문이 맨 뒤)에 준다 */
+    /**
+     * 시스템 지침은 최대 1/3, 나머지는 사용자 글(최신 질문·직전 맥락이 맨 뒤)에 준다.
+     * 1.0.93 — system 이 커도 user 예산을 최소 2/3 확보하고, user 는 뒤쪽(최신 요청)을 남겨 자르지 않는다.
+     */
     fun fit(system: String, user: String, inputLimit: Int): Pair<String, String> {
-        val sys = keepHead(system.trim(), inputLimit / 3)
-        return sys to keepTail(user.trim(), (inputLimit - estimateTokens(sys)).coerceAtLeast(32))
+        val limit = inputLimit.coerceAtLeast(64)
+        val sysBudget = minOf(limit / 3, (limit - 64).coerceAtLeast(0))
+        val sys = keepHead(system.trim(), sysBudget)
+        val userBudget = (limit - estimateTokens(sys)).coerceAtLeast(32)
+        return sys to keepTail(user.trim(), userBudget)
     }
 
     /** 내려받다 만 안내 페이지·포인터 파일처럼 모델이 아닌 것을 엔진에 넣지 않는다. 문제 없으면 null */

@@ -119,7 +119,7 @@ class Version157Test {
         // 일반 대화 · 초고속 대화 · 로컬 AI
         assertTrue(e.contains("val withMemory = withVault + memorySuffix()"))
         assertTrue(e.contains("Prompt.multiBubbleInstruction() + memorySuffix() + gemBlockNow"))
-        assertTrue(e.contains("val mem = memoryBlock().take(1200)"))
+        assertTrue(e.contains("val mem = memoryBlock().take(600)"))
         // 학습 · 글쓰기 · 검색/심층리서치
         assertTrue(e.contains("val sys = withGem + memorySuffix() + (if (personality.isEmpty())"))
         assertTrue(e.contains("}.trim() + gemBlock() + memorySuffix() + projectSuffix()"))
@@ -397,8 +397,8 @@ class Version157Test {
     @Test fun versionIs157() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=92"))
-        assertTrue(props.contains("versionName=1.0.92"))
+        assertTrue(props.contains("versionCode=93"))
+        assertTrue(props.contains("versionName=1.0.93"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.57"))
         assertTrue(readme.contains("Version157Test.kt"))

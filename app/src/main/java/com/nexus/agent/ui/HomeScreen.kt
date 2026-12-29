@@ -451,7 +451,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
         app.agent.newSession()
     }
 
-    // 1.0.45 — 오프라인 안내에서 [로컬 AI 새 채팅으로 전환]: 실패한 메시지를 새 로컬 AI 대화방 입력창에 담아 준다
+    // 1.0.45 — 오프라인 안내에서 [새 로컬 AI 채팅으로 분리]: 실패한 메시지를 새 로컬 AI 대화방 입력창에 담아 준다
     fun switchToLocalChat() {
         if (state.running) return
         val failedText = chat.lastOrNull { it.sendFailed }?.text.orEmpty()
@@ -460,6 +460,15 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
             attachments = emptyList()
             input = failedText
         }
+    }
+
+    // 1.0.93 — [이 대화에서 로컬 AI로 이어 답하기]: 방을 그대로 두고 로컬로 전환한 뒤 실패한 메시지를 바로 재전송
+    fun continueCurrentChatWithLocal() {
+        if (state.running) return
+        replyTarget = null
+        attachments = emptyList()
+        input = ""
+        app.agent.continueCurrentChatWithLocal()
     }
 
     // 1.0.38 — 사이드바는 [NexusRoot] 최상위 푸시 분할 레이아웃이 그린다. 홈은 자기 콘텐츠만 채운다.
@@ -525,6 +534,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         replyTarget = replyTarget,
                         onReplyChange = { replyTarget = it },
                         localOnly = activeLocalOnly,
+                        onContinueLocal = { continueCurrentChatWithLocal() },
                         onSwitchLocal = { switchToLocalChat() },
                     )
                 }
@@ -692,6 +702,7 @@ private fun ChatColumn(
     replyTarget: ChatItem? = null,
     onReplyChange: (ChatItem?) -> Unit = {},
     localOnly: Boolean = false,
+    onContinueLocal: () -> Unit = {},
     onSwitchLocal: () -> Unit = {},
 ) {
     val app = activity.app
@@ -1011,14 +1022,24 @@ private fun ChatColumn(
                 Column(Modifier.weight(1f)) {
                     Text("${OfflineChatPolicy.OFFLINE_TITLE}", color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     Text(OfflineChatPolicy.OFFLINE_QUESTION, color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp)
-                }
-                Spacer(Modifier.width(6.dp))
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Mist)
-                        .bouncyClick { onSwitchLocal() }.padding(horizontal = 11.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(OfflineChatPolicy.SWITCH_LOCAL_LABEL, color = NexusColors.Bg, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Spacer(Modifier.height(7.dp))
+                    // 1.0.93 — 기본은 현재 대화를 그대로 이어 로컬 AI로 답하기, 원하면 새 로컬 대화로 분리
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(NexusColors.Mist)
+                            .bouncyClick { onContinueLocal() }.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text(OfflineChatPolicy.CONTINUE_LOCAL_LABEL, color = NexusColors.Bg, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel)
+                            .bouncyClick { onSwitchLocal() }.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(OfflineChatPolicy.SWITCH_LOCAL_LABEL, color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
                 }
             }
         }
@@ -2686,6 +2707,10 @@ fun ModelChip(activity: MainActivity) {
     val keyVer by app.secure.version.collectAsState()
     var open by remember { mutableStateOf(false) }
     val s = app.settings
+    // 1.0.93 — 현재 대화방의 로컬 전용 여부: 상단 모델 메뉴에서 같은 방을 유지한 채 온라인↔로컬 전환
+    val sessions by app.sessionStore.sessions.collectAsState()
+    val activeId by app.agent.activeSessionId.collectAsState()
+    val currentLocal = remember(sessions, activeId) { sessions.firstOrNull { it.id == activeId }?.isLocalOnly == true }
     val routingMode = remember(ver) { s.routingMode }
     val singleKey = remember(ver) { s.singleModelKey }
     // 1.0.42 — 후보 필터(디스크·키 확인)를 IO 로 빼고, 계산 중에는 이전 목록을 유지해 상단 모델명이 깜빡이지 않게
@@ -2725,6 +2750,27 @@ fun ModelChip(activity: MainActivity) {
                 leadingIcon = { GlyphIcon(Glyph.BOLT, NexusColors.Mist, size = 16.dp) },
                 trailingIcon = { if (s.routingMode != "single") GlyphIcon(Glyph.CHECK, NexusColors.Mist, size = 16.dp) },
                 onClick = { s.routingMode = "auto"; open = false },
+            )
+            // 1.0.93 — 현재 대화를 그대로 유지하며 로컬 AI ↔ 온라인 AI 로 이어하기
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(if (currentLocal) OfflineChatPolicy.CONTINUE_ONLINE_LABEL else "현재 대화에서 로컬 AI로 이어하기", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(if (currentLocal) "같은 대화 맥락 그대로 온라인 모델로 답해요" else "기존 대화 맥락 그대로 오프라인 AI로 답해요", fontSize = 12.sp, color = NexusColors.Dim)
+                    }
+                },
+                leadingIcon = { GlyphIcon(Glyph.CLOUD, NexusColors.Mist, size = 16.dp) },
+                onClick = { app.agent.toggleCurrentChatLocal(!currentLocal); open = false },
+            )
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(OfflineChatPolicy.NEW_LOCAL_CHAT_LABEL, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("기존 대화와 분리된 새 로컬 AI 대화방을 열어요", fontSize = 12.sp, color = NexusColors.Dim)
+                    }
+                },
+                leadingIcon = { GlyphIcon(Glyph.PLUS, NexusColors.Mist, size = 16.dp) },
+                onClick = { app.agent.newLocalChat(); open = false },
             )
             if (chain.isEmpty()) {
                 DropdownMenuItem(text = { Text("API 키를 넣은 모델이 없어요 → 설정 › AI 엔진") }, onClick = { open = false })
