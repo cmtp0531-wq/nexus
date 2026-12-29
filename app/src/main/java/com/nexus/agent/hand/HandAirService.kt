@@ -108,12 +108,12 @@ class HandAirService : Service() {
         const val ANALYSIS_WIDTH = 480
         const val ANALYSIS_HEIGHT = 360
         const val MIN_FRAME_GAP_MS = 40L
-        /** 1.0.92 — 오탐 차단: 손 감지 신뢰도 상향 (1.0.91: 0.4/0.4/0.4 → 0.65/0.60/0.55) */
-        const val HAND_DETECTION_CONFIDENCE = 0.65f
-        const val HAND_PRESENCE_CONFIDENCE = 0.60f
-        const val HAND_TRACKING_CONFIDENCE = 0.55f
-        /** 1.0.92 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 손만 채택 */
-        const val HANDEDNESS_MIN_SCORE = 0.60f
+        /** 1.0.94 — 오탐 차단: 손 감지 신뢰도 대폭 상향 (1.0.92: 0.65/0.60/0.55 → 0.72/0.70/0.68) */
+        const val HAND_DETECTION_CONFIDENCE = 0.72f
+        const val HAND_PRESENCE_CONFIDENCE = 0.70f
+        const val HAND_TRACKING_CONFIDENCE = 0.68f
+        /** 1.0.94 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 손만 채택 (0.60 → 0.70) */
+        const val HANDEDNESS_MIN_SCORE = 0.70f
         /** 1.0.92 — 얼굴/머리 영역 차단: FaceLandmarker 모델 · 5~6프레임(약 250ms)마다 1번만 얼굴 좌표 갱신 */
         const val FACE_MODEL_ASSET = "face_landmarker.task"
         const val FACE_DETECT_INTERVAL_MS = HandHeadFilter.FACE_UPDATE_INTERVAL_MS
@@ -252,7 +252,7 @@ class HandAirService : Service() {
     private val leftSlot = HandSlot(HandSide.LEFT)
     /** 오른손 슬롯 — 왼손과 완전히 독립 */
     private val rightSlot = HandSlot(HandSide.RIGHT)
-    /** 1.0.92 — 새 손 진입 게이트: isPlausibleHand 를 연속 3프레임 통과한 손만 채택 (순간 노이즈 오탐 차단) */
+    /** 1.0.94 — 새 손 진입 게이트: isPlausibleHand·isPlausibleHand3D·allJointsCollapsed 를 연속 4프레임 통과한 손만 채택 */
     private val leftGate = HandPresenceGate()
     private val rightGate = HandPresenceGate()
     /** 1.0.92 — 사용자 맞춤형 손 모양 목록 (Settings.handCustomPosesJson → CustomHandPoseMatcher) */
@@ -260,6 +260,9 @@ class HandAirService : Service() {
     @Volatile private var recenterRequested = false
     private var lastSettingsAt = 0L
     @Volatile private var sensitivity = Settings.HAND_SENSITIVITY_DEFAULT
+    /** 1.0.94 — 터치패드 스크롤 감도 / 자연스러운 스크롤(방향) 설정 */
+    @Volatile private var scrollSensitivity = Settings.HAND_SCROLL_SENSITIVITY_DEFAULT
+    @Volatile private var scrollNatural = Settings.HAND_SCROLL_NATURAL_DEFAULT
     @Volatile private var gestureMap: HandGestureMap = HandGestureMap.default()
     private var lastFrameAt = 0L
     private var lastActionSide: HandSide? = null
@@ -590,10 +593,16 @@ class HandAirService : Service() {
         lastSettingsAt = now
         val s = runCatching { (application as NexusApp).settings }.getOrNull() ?: return
         sensitivity = runCatching { s.handSensitivity }.getOrDefault(Settings.HAND_SENSITIVITY_DEFAULT)
+        scrollSensitivity = runCatching { s.handScrollSensitivity }.getOrDefault(Settings.HAND_SCROLL_SENSITIVITY_DEFAULT)
+        scrollNatural = runCatching { s.handScrollNatural }.getOrDefault(Settings.HAND_SCROLL_NATURAL_DEFAULT)
         gestureMap = runCatching { HandGestureMap.fromJson(s.handGestureMapJson) }.getOrDefault(HandGestureMap.default())
         customPoses = runCatching { CustomHandPose.listFromJson(s.handCustomPosesJson) }.getOrDefault(emptyList())
         leftSlot.detector.map = gestureMap
         rightSlot.detector.map = gestureMap
+        leftSlot.detector.scrollSensitivity = scrollSensitivity
+        rightSlot.detector.scrollSensitivity = scrollSensitivity
+        leftSlot.detector.scrollNaturalScroll = scrollNatural
+        rightSlot.detector.scrollNaturalScroll = scrollNatural
         leftSlot.customMatcher.poses = customPoses
         rightSlot.customMatcher.poses = customPoses
     }
@@ -606,13 +615,15 @@ class HandAirService : Service() {
     private fun overlayFor(side: HandSide): GazeCursorOverlay? =
         if (side == HandSide.LEFT) leftOverlay else rightOverlay
 
-    /** 1.0.92 — 슬롯에 넘길 손 한 프레임 준비 결과 */
-    private data class HandPass(val pts: List<HandPoint>?, val world: List<Vec3>?, val headBlocked: Boolean)
+    /** 1.0.94 — 슬롯에 넘길 손 한 프레임 준비 결과 · evict = 연속 2회 구조 검증 실패로 슬롯 즉시 초기화·커서 숨김 */
+    private data class HandPass(val pts: List<HandPoint>?, val world: List<Vec3>?, val headBlocked: Boolean, val evict: Boolean = false)
 
     /**
-     * 1.0.92 — 한 손 프레임 준비:
+     * 1.0.94 — 한 손 프레임 준비:
      *  ① 머리/얼굴 제외 박스(`HandHeadFilter.isHandTouchingHead`)에 닿은 손 → `headBlocked = true` (그 프레임 즉시 차단)
-     *  ② 해부학적 손 구조 검증 `HandAirMath.isPlausibleHand` 을 `HandPresenceGate`(연속 3프레임)로 통과한 손만 채택
+     *  ② 해부학적 손 구조 검증 `isPlausibleHand` + `allJointsCollapsed` 즉시 기각 + worldLandmarks 3D `isPlausibleHand3D`
+     *     를 `HandPresenceGate`(연속 4프레임)로 통과한 손만 채택 — MediaPipe 가 오탐을 tracking 으로 물고 가는 고착도 차단.
+     *  ③ `isPlausibleHand` 검증에 연속 2회 실패하면 holdMs 유예 없이 `evict = true` 로 슬롯을 즉시 비우고 커서를 숨긴다.
      *  얼굴이 카메라에 안 잡혔으면 head == null → 차단 없이 정상 통과한다.
      */
     private fun admitHand(pts: List<HandPoint>?, world: List<Vec3>?, head: HeadExclusionBox?, gate: HandPresenceGate, now: Long): HandPass {
@@ -624,8 +635,19 @@ class HandAirService : Service() {
             gate.reset()
             return HandPass(pts, world, headBlocked = true)
         }
-        val ok = gate.onFrame(now, HandAirMath.isPlausibleHand(pts))
-        return if (ok) HandPass(pts, world, false) else HandPass(null, null, false)
+        // 1.0.94 — 3D worldLandmarks 가 있으면 실제 사람 손 크기(0.04m~0.22m)·뼈 비율·자기교차까지 검증
+        val plausible3d = if (world != null && world.size >= HandAirMath.LANDMARK_COUNT) {
+            HandAirMath.isPlausibleHand3D(pts, world)
+        } else true
+        val plausible = HandAirMath.isPlausibleHand(pts) && !HandAirMath.allJointsCollapsed(pts) && plausible3d
+        val ok = gate.onFrame(now, plausible)
+        if (ok) return HandPass(pts, world, false)
+        // 1.0.94 — 연속 2회 구조 검증 실패 → 유예 없이 슬롯 초기화·커서 숨김
+        if (gate.shouldEvict) {
+            gate.reset()
+            return HandPass(null, null, false, evict = true)
+        }
+        return HandPass(null, null, false)
     }
 
     private fun processResult(result: HandLandmarkerResult) {
@@ -687,8 +709,19 @@ class HandAirService : Service() {
 
         val rightPass = admitHand(rightPts, rightWorld, head, rightGate, now)
         val leftPass = admitHand(leftPts, leftWorld, head, leftGate, now)
+        // 1.0.94 — 연속 2회 구조 검증 실패(evict)는 holdMs 유예 없이 슬롯을 비우고 커서를 숨긴다
+        if (rightPass.evict) rightSlot.evict()
+        if (leftPass.evict) leftSlot.evict()
         val rightRes = rightSlot.process(now, rightPass.pts, w, h, sensitivity, rightPass.world, rightPass.headBlocked)
         val leftRes = leftSlot.process(now, leftPass.pts, w, h, sensitivity, leftPass.world, leftPass.headBlocked)
+        if (rightPass.evict) {
+            runCatching { rightOverlay?.clearProgress() }
+            runCatching { rightOverlay?.setWaiting(false) }
+        }
+        if (leftPass.evict) {
+            runCatching { leftOverlay?.clearProgress() }
+            runCatching { leftOverlay?.setWaiting(false) }
+        }
 
         applySlotResult(rightRes, now)
         applySlotResult(leftRes, now)
@@ -761,6 +794,11 @@ class HandAirService : Service() {
             is HandAction.Scroll -> {
                 lastActionSide = side; lastActionAt = now
                 scrollBy(action.direction)
+            }
+            is HandAction.ScrollDelta -> {
+                // 1.0.94 — 노트북 터치패드식 거리 비례 연속 스크롤
+                lastActionSide = side; lastActionAt = now
+                performTouchpadScroll(action.x, action.y, action.dyPx)
             }
             HandAction.Back -> {
                 lastActionSide = side; lastActionAt = now
@@ -890,6 +928,24 @@ class HandAirService : Service() {
                     FloatingVoiceOverlay.setGestureHidden(false)
                 }
             } else {
+                FloatingVoiceOverlay.setGestureHidden(false)
+            }
+        }
+    }
+
+    /**
+     * 1.0.94 — 공중 터치패드 연속 스크롤: 두 손가락 이동 거리에 비례한 dyPx(px · + = 아래 내용)만큼
+     * 짧은 스와이프를 이어 보내 부드럽게 스크롤한다(거리 비례 · 방향 반전 설정 반영).
+     */
+    private fun performTouchpadScroll(x: Float, y: Float, dyPx: Float) {
+        if (dyPx.isNaN() || kotlin.math.abs(dyPx) < 0.5f) return
+        mainHandler.post {
+            val svc = NexusAccessibilityService.instance ?: return@post
+            hideGestureBriefly()
+            runCatching {
+                svc.performTouchpadScroll(x, y, dyPx) { restoreGestureSoon() }
+            }.onFailure {
+                mainHandler.removeCallbacks(restoreGesture)
                 FloatingVoiceOverlay.setGestureHidden(false)
             }
         }

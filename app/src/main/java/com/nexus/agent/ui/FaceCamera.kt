@@ -3,7 +3,9 @@ package com.nexus.agent.ui
 import android.content.Context
 import android.os.SystemClock
 import android.util.Size
+import androidx.annotation.OptIn
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -97,6 +99,7 @@ internal class FaceCameraSession(
         }, mainExecutor)
     }
 
+    @OptIn(ExperimentalGetImage::class)
     private fun analyze(proxy: ImageProxy) {
         val now = SystemClock.elapsedRealtime()
         if (disposed || busy.get() || now - lastAcceptedAt < MIN_ANALYSIS_INTERVAL_MS) {

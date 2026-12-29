@@ -49,6 +49,8 @@ sealed interface HandAction {
     data class LongPress(val x: Float, val y: Float) : HandAction
     /** 두 손가락 스크롤: 방향 +1 = 아래로(다음 내용), -1 = 위로 */
     data class Scroll(val direction: Int) : HandAction
+    /** 1.0.94 — 노트북 터치패드식 거리 비례 연속 스크롤: dyPx > 0 = 아래로(다음 내용), < 0 = 위로 */
+    data class ScrollDelta(val x: Float, val y: Float, val dyPx: Float) : HandAction
     /** 뒤로가기 */
     object Back : HandAction
     /** 홈 화면 */
@@ -114,6 +116,28 @@ object HandAirMath {
     /** 손가락 뼈대 길이 합(뿌리→중간→끝마디→손끝) / 손바닥 길이 비율 범위 */
     const val PLAUSIBLE_FINGER_BONE_MIN = 0.35f
     const val PLAUSIBLE_FINGER_BONE_MAX = 3.5f
+    /** 1.0.94 — worldLandmarks(미터 단위 3D) 손바닥 길이(손목 0 ~ 중지 뿌리 9) 실제 사람 손 범위 4cm~22cm */
+    const val PLAUSIBLE_PALM_3D_MIN = 0.04f
+    const val PLAUSIBLE_PALM_3D_MAX = 0.22f
+    /** 1.0.94 — 3D 손바닥 가로 폭 / 손바닥 길이 비율 범위 (3D) */
+    const val PLAUSIBLE_PALM_3D_WIDTH_MIN = 0.30f
+    const val PLAUSIBLE_PALM_3D_WIDTH_MAX = 1.35f
+    /** 1.0.94 — 3D 손가락 뼈대 길이 합 / 손바닥 길이 비율 범위 (3D) */
+    const val PLAUSIBLE_3D_FINGER_BONE_MIN = 0.40f
+    const val PLAUSIBLE_3D_FINGER_BONE_MAX = 3.3f
+    /** 1.0.94 — 21개 관절 최대 pairwise 거리 / 손바닥 길이 범위 (관절 간 분산 · 너무 뭉치거나 펑퍼짐하면 오탐) */
+    const val PLAUSIBLE_SPREAD_MIN = 0.50f
+    const val PLAUSIBLE_SPREAD_MAX = 4.60f
+    /** 1.0.94 — 가장 가까운 두 관절 사이 거리 / 손바닥 길이 최소값 (관절이 한 점에 뭉개진 오탐 차단 · 엄지+검지 집기처럼 정상적으로 붙은 관절은 통과) */
+    const val PLAUSIBLE_MIN_JOINT_GAP = 0.012f
+    /** 1.0.94 — 자기교차 검증: 손목~중지MCP 축과 검지/소지 MCP 방향의 최소 코사인 (같은 쪽에 몰리면 손이 아니다) */
+    const val PLAUSIBLE_AXIS_COS_MIN = 0.30f
+    /** 1.0.94 — allJointsCollapsed: 21개 관절 최대 분산 / 손바닥 길이가 이 값 미만이면 완전히 찌그러진 것 */
+    const val COLLAPSED_SPREAD_RATIO = 0.60f
+    /** 1.0.94 — allJointsCollapsed: 네 손가락 끝이 손바닥 안에서 이 비율보다 좁게 겹치면 비현실적 */
+    const val COLLAPSED_TIP_SPREAD_RATIO = 0.06f
+    /** 1.0.94 — allJointsCollapsed: 손끝이 손바닥 중심에서 이 비율 × 손바닥 길이 안에 있으면 "손바닥 안쪽" */
+    const val COLLAPSED_TIP_INSIDE_RATIO = 0.90f
 
     // ── 1.0.92 — 겹치지 않는 제스처 구분 상수 ──
     /** 집기(PINCH)에서 중지·약지·소지가 "손바닥과 분리" 되었다고 보는 손끝 거리 비율 (중지뿌리 기준) */
@@ -223,7 +247,124 @@ object HandAirMath {
             val ratio = bone / palmLen
             if (ratio < PLAUSIBLE_FINGER_BONE_MIN || ratio > PLAUSIBLE_FINGER_BONE_MAX) return false
         }
+        // 1.0.94 — 관절 간 최소/최대 분산: 21개 관절이 한 점에 뭉개지거나 비현실적으로 펑퍼짐한 오탐 차단
+        var maxPair = 0f
+        var minPair = Float.MAX_VALUE
+        for (i in 0 until LANDMARK_COUNT) {
+            for (j in i + 1 until LANDMARK_COUNT) {
+                val d = dist3(pts[i], pts[j])
+                if (d > maxPair) maxPair = d
+                if (d < minPair) minPair = d
+            }
+        }
+        if (maxPair / palmLen < PLAUSIBLE_SPREAD_MIN || maxPair / palmLen > PLAUSIBLE_SPREAD_MAX) return false
+        if (minPair / palmLen < PLAUSIBLE_MIN_JOINT_GAP) return false
+        // 1.0.94 — 자기교차: 손목~중지MCP 축과 검지·소지 MCP 방향이 일관되지 않으면(같은 쪽으로 꺾임) 오탐
+        val vx = pts[MIDDLE_MCP].x - wrist.x
+        val vy = pts[MIDDLE_MCP].y - wrist.y
+        val ix = pts[INDEX_MCP].x - wrist.x
+        val iy = pts[INDEX_MCP].y - wrist.y
+        val px = pts[PINKY_MCP].x - wrist.x
+        val py = pts[PINKY_MCP].y - wrist.y
+        val vLen = hypot(vx, vy)
+        val iLen = hypot(ix, iy)
+        val pLen = hypot(px, py)
+        if (vLen <= 1e-5f || iLen <= 1e-5f || pLen <= 1e-5f) return false
+        val cosIndex = (vx * ix + vy * iy) / (vLen * iLen)
+        val cosPinky = (vx * px + vy * py) / (vLen * pLen)
+        if (cosIndex < PLAUSIBLE_AXIS_COS_MIN || cosPinky < PLAUSIBLE_AXIS_COS_MIN) return false
+        val crossIndex = vx * iy - vy * ix
+        val crossPinky = vx * py - vy * px
+        if (crossIndex * crossPinky > 0f) return false
         return true
+    }
+
+    /**
+     * 1.0.94 — worldLandmarks(미터 단위 3D) 기반 해부학적 손 검증.
+     * 2D [isPlausibleHand] 를 먼저 통과한 손에 대해:
+     *  ① 3D 손바닥 길이(손목 0 ~ 중지 뿌리 9)가 실제 사람 손 크기 `0.04m..0.22m`
+     *  ② 3D 손바닥 가로 폭 / 손바닥 길이 `0.30..1.35`, 손목~검지MCP · 손목~소지MCP 변 ≥ 0.45×손바닥
+     *  ③ 4손가락 3D 뼈대 길이 합 / 손바닥 길이 `0.40..3.3`
+     *  ④ 21개 관절 최대/최소 분산과 자기교차(손목~중지MCP 축 vs 검지·소지 MCP 방향) — 2D 와 3D 모두 검사
+     *  배경·이불·얼굴은 3D 길이/비율이 실제 손 범위에서 벗어나는 오탐이 많아 이 검증으로 걸러진다.
+     */
+    fun isPlausibleHand3D(points: List<HandPoint>?, world: List<Vec3>?): Boolean {
+        if (!isPlausibleHand(points)) return false
+        if (world == null || world.size < LANDMARK_COUNT) return false
+        for (p in world) if (!p.x.isFinite() || !p.y.isFinite() || !p.z.isFinite()) return false
+        val wrist = world[WRIST]
+        val middle = world[MIDDLE_MCP]
+        val palm = (middle - wrist).length()
+        if (palm < PLAUSIBLE_PALM_3D_MIN || palm > PLAUSIBLE_PALM_3D_MAX) return false
+        val width = (world[PINKY_MCP] - world[INDEX_MCP]).length()
+        val widthRatio = width / palm
+        if (widthRatio < PLAUSIBLE_PALM_3D_WIDTH_MIN || widthRatio > PLAUSIBLE_PALM_3D_WIDTH_MAX) return false
+        val sideIndex = (world[INDEX_MCP] - wrist).length() / palm
+        val sidePinky = (world[PINKY_MCP] - wrist).length() / palm
+        if (sideIndex < PLAUSIBLE_PALM_SIDE_MIN || sidePinky < PLAUSIBLE_PALM_SIDE_MIN) return false
+        for (f in listOf(Finger.INDEX, Finger.MIDDLE, Finger.RING, Finger.PINKY)) {
+            val bone = (world[f.pip] - world[f.mcp]).length() +
+                (world[f.dip] - world[f.pip]).length() +
+                (world[f.tip] - world[f.dip]).length()
+            val ratio = bone / palm
+            if (ratio < PLAUSIBLE_3D_FINGER_BONE_MIN || ratio > PLAUSIBLE_3D_FINGER_BONE_MAX) return false
+        }
+        var maxPair = 0f
+        var minPair = Float.MAX_VALUE
+        for (i in 0 until LANDMARK_COUNT) {
+            for (j in i + 1 until LANDMARK_COUNT) {
+                val d = (world[i] - world[j]).length()
+                if (d > maxPair) maxPair = d
+                if (d < minPair) minPair = d
+            }
+        }
+        if (maxPair / palm < PLAUSIBLE_SPREAD_MIN || maxPair / palm > PLAUSIBLE_SPREAD_MAX) return false
+        if (minPair / palm < PLAUSIBLE_MIN_JOINT_GAP) return false
+        val axis = middle - wrist
+        val idx = world[INDEX_MCP] - wrist
+        val pnk = world[PINKY_MCP] - wrist
+        val axisLen = axis.length()
+        if (axisLen <= 1e-5f) return false
+        val cosIndex = axis.dot(idx) / (axisLen * idx.length().coerceAtLeast(1e-6f))
+        val cosPinky = axis.dot(pnk) / (axisLen * pnk.length().coerceAtLeast(1e-6f))
+        if (cosIndex < PLAUSIBLE_AXIS_COS_MIN || cosPinky < PLAUSIBLE_AXIS_COS_MIN) return false
+        if (axis.cross(idx).dot(axis.cross(pnk)) > 0f) return false
+        return true
+    }
+
+    /**
+     * 1.0.94 — 21개 관절이 완전히 비현실적으로 찌그러졌거나 네 손가락 끝이 손바닥 안쪽에서
+     * 서로 겹쳐 있는지 — 새 손을 4프레임 게이트에서 즉시 기각하는 용도.
+     *  - 최대 관절 간 거리 / 손바닥 길이 < [COLLAPSED_SPREAD_RATIO](0.60) → 모든 관절이 한 점에 뭉개짐
+     *  - 네 손끝이 손바닥 중심 [COLLAPSED_TIP_INSIDE_RATIO](0.90)×손바닥 안에 있으면서 손끝끼리 퍼짐이
+     *    [COLLAPSED_TIP_SPREAD_RATIO](0.06)×손바닥 미만 → 손가락 끝이 손바닥 안에 말도 안 되게 겹침
+     * 정상 주먹·집기 자세는 손끝 퍼짐이 1×손바닥 이상 남으므로 걸리지 않는다.
+     */
+    fun allJointsCollapsed(points: List<HandPoint>?): Boolean {
+        if (!isUsable(points)) return true
+        val pts = points!!
+        val palmLen = dist3(pts[WRIST], pts[MIDDLE_MCP])
+        if (palmLen < 1e-4f) return true
+        var maxPair = 0f
+        for (i in 0 until LANDMARK_COUNT) {
+            for (j in i + 1 until LANDMARK_COUNT) {
+                val d = dist3(pts[i], pts[j])
+                if (d > maxPair) maxPair = d
+            }
+        }
+        if (maxPair / palmLen < COLLAPSED_SPREAD_RATIO) return true
+        val tips = intArrayOf(INDEX_TIP, MIDDLE_TIP, RING_TIP, PINKY_TIP)
+        var tipSpread = 0f
+        for (a in tips.indices) {
+            for (b in a + 1 until tips.size) {
+                val d = dist3(pts[tips[a]], pts[tips[b]])
+                if (d > tipSpread) tipSpread = d
+            }
+        }
+        val center = cursorPoint(pts)
+        val allInside = tips.all { dist3(pts[it], center) < palmLen * COLLAPSED_TIP_INSIDE_RATIO }
+        if (allInside && tipSpread / palmLen < COLLAPSED_TIP_SPREAD_RATIO) return true
+        return false
     }
 
     /** 손가락 끝이 손바닥 중심(중지 뿌리 9)에서 손바닥 길이의 [ratio] 배 이상 떨어져 있으면 손바닥과 분리된 것 */
@@ -466,9 +607,12 @@ object HandHeadFilter {
 }
 
 /**
- * 1.0.92 — 새로 나타난 손 진입 게이트 (순수 Kotlin · 단위 테스트 대상).
- *  - `isPlausibleHand` 를 연속 [REQUIRED_FRAMES](3) 프레임 통과해야 손으로 채택한다 → 순간적인 노이즈 오탐을 완전 차단.
+ * 1.0.94 — 새로 나타난 손 진입 게이트 (순수 Kotlin · 단위 테스트 대상).
+ *  - `isPlausibleHand` · `allJointsCollapsed` · `isPlausibleHand3D` 를 연속 [REQUIRED_FRAMES](4) 프레임 통과해야 손으로 채택한다
+ *    → MediaPipe LIVE_STREAM 이 한 번 오탐을 잡으면 tracking 으로 계속 물고 가는 고착까지 차단.
  *  - 한 프레임이라도 해부학적 검증에 실패하면 연속 카운트를 0으로 되돌린다.
+ *  - [REJECT_LIMIT](2) 프레임 연속으로 실패하면 [shouldEvict] 가 true — 서비스가 그 슬롯을 즉시 초기화하고 커서를 숨긴다
+ *    (손이 잠깐 사라진 뒤 holdMs 유예 중이라도 오탐이 두 프레임 연속 잡히면 잔류하지 않는다).
  *  - 손이 잠깐(≤ [holdMs] 300ms) 안 잡혀 카메라 프레임이 비어도 이미 채택된 손은 유지한다.
  */
 class HandPresenceGate(
@@ -476,8 +620,10 @@ class HandPresenceGate(
     private val holdMs: Long = HandIntentGuard.LOST_GRACE_MS,
 ) {
     companion object {
-        /** 새 손은 이만큼 연속으로 손 구조 검증을 통과해야 한다 */
-        const val REQUIRED_FRAMES = 3
+        /** 새 손은 이만큼 연속으로 손 구조 검증을 통과해야 한다 (1.0.94: 3 → 4프레임) */
+        const val REQUIRED_FRAMES = 4
+        /** 1.0.94 — 손 구조 검증에 이만큼 연속 실패하면 슬롯을 즉시 초기화·커서 숨김 */
+        const val REJECT_LIMIT = 2
     }
 
     var streak: Int = 0
@@ -486,12 +632,19 @@ class HandPresenceGate(
         private set
     var admitted: Boolean = false
         private set
+    /** 1.0.94 — 연속으로 손 구조 검증에 실패한 횟수 */
+    var rejectStreak: Int = 0
+        private set
 
     fun reset() {
         streak = 0
         lastFrameAt = -1L
         admitted = false
+        rejectStreak = 0
     }
+
+    /** 1.0.94 — 연속 실패가 [REJECT_LIMIT] 에 도달해 이 슬롯을 즉시 비워야 하는지 */
+    val shouldEvict: Boolean get() = rejectStreak >= REJECT_LIMIT
 
     /** 한 프레임 관찰 — [plausible] 가 이번 프레임 손 구조 검증을 통과했는지 */
     fun onFrame(nowMs: Long, plausible: Boolean): Boolean {
@@ -499,8 +652,10 @@ class HandPresenceGate(
         if (!plausible) {
             streak = 0
             admitted = false
+            rejectStreak++
             return false
         }
+        rejectStreak = 0
         streak++
         if (streak >= requiredFrames) admitted = true
         return admitted
@@ -515,6 +670,101 @@ class HandPresenceGate(
             return false
         }
         return admitted
+    }
+}
+
+/** 1.0.94 — 터치패드 스크롤 한 단계의 결과 (dyPx > 0 = 아래로/다음 내용, < 0 = 위로) */
+data class TouchpadScrollStep(val dyPx: Float, val anchorY: Float, val fingerY: Float)
+
+/**
+ * 1.0.94 — 노트북 터치패드식 거리 비례 연속 스크롤 엔진 (순수 Kotlin · 단위 테스트 대상).
+ *
+ * 두 손가락 V(검지+중지 · [HandTrigger.TWO_FINGER_SCROLL])가 잡히면:
+ *  - 첫 프레임에 기준 Y좌표 `anchorY` 를 잡고, 매 프레임 `deltaY = prevY - fingerY`(손을 위로 올리면 +)를 누적한다.
+ *  - 누적 이동이 데드존 [DEADZONE](0.008 · 카메라 정규화 좌표)을 넘으면 그 이동 거리에 비례한 화면 px
+ *    `movedNorm × screenH × GAIN_PX(2.4) × sensitivity` 를 pending 에 더한다 — 조금 움직이면 조금, 크게 움직이면 많이 스크롤.
+ *  - 기본 방향(자연스러운 스크롤 [naturalScroll] = true): 손가락을 위로(y 감소) 올리면 `dyPx > 0` = 아래 내용 보기,
+ *    아래로 내리면 `dyPx < 0` = 위 내용 보기 (노트북 터치패드 표준). false 면 방향을 반전한다.
+ *  - 스크롤이 뚝뚝 끊기지 않게 [SMOOTH_INTERVAL_MS](100ms) 마다 한 번만 방출하고, 그 사이 이동은 pending 에 쌓아 두었다가
+ *    다음 방출 때 한꺼번에 내보낸다. 한 번에 내보내는 상한은 [MAX_EMIT_PX](560px) 이고 넘친 분은 다음 방출로 이월한다
+ *    (전체 이동 거리가 보존되어 거리 비례가 유지된다).
+ *  - 300ms 넘게 프레임이 오지 않으면 손이 끊긴 것으로 보고 다음 프레임을 새 anchor 로 잡는다.
+ */
+class HandTouchpadScroller(
+    var sensitivity: Float = 1f,
+    var naturalScroll: Boolean = true,
+) {
+    companion object {
+        /** 손가락 미세 떨림을 무시하는 데드존 (정규화 좌표 · 누적 이동량 기준) */
+        const val DEADZONE = 0.008f
+        /** 연속 스크롤 방출 간격 (약 10Hz · 90~120ms 범위의 부드러운 스크롤) */
+        const val SMOOTH_INTERVAL_MS = 100L
+        /** 정규화 이동량 → 화면 px 배율 (× screenH × sensitivity) */
+        const val GAIN_PX = 2.4f
+        /** 한 번 방출의 최소 px — 이보다 작으면 다음 프레임으로 미룬다 */
+        const val MIN_EMIT_PX = 4f
+        /** 한 번 방출의 최대 px — 넘친 분은 pending 에 남겨 다음 방출로 이월 */
+        const val MAX_EMIT_PX = 560f
+        const val MIN_SCREEN_H = 320f
+        /** 이 시간 넘게 손이 안 잡히면 스크롤 제스처가 끊긴 것으로 본다 */
+        const val MAX_INACTIVE_MS = 300L
+    }
+
+    var anchorY: Float? = null
+        private set
+    var lastEmitAt: Long = Long.MIN_VALUE / 4
+        private set
+    var lastEmittedPx: Float = 0f
+        private set
+
+    private var prevY: Float = 0f
+    private var accumulatedY: Float = 0f
+    private var pendingPx: Float = 0f
+    private var lastFrameAt: Long = 0L
+
+    fun reset() {
+        anchorY = null
+        prevY = 0f
+        accumulatedY = 0f
+        pendingPx = 0f
+        lastFrameAt = 0L
+        lastEmitAt = Long.MIN_VALUE / 4
+        lastEmittedPx = 0f
+    }
+
+    /**
+     * 두 손가락의 현재 세로 위치 [fingerY](카메라 정규화 0..1 · 위가 0)를 받아 이번 프레임에 내보낼 스크롤 px 를 돌려준다.
+     * 첫 프레임 · 간격이 끊긴 프레임은 anchorY 만 잡고 null 을 돌려준다.
+     */
+    fun onFrame(nowMs: Long, fingerY: Float, screenH: Float): TouchpadScrollStep? {
+        if (!fingerY.isFinite()) return null
+        val anchor = anchorY
+        if (anchor == null || nowMs - lastFrameAt > MAX_INACTIVE_MS) {
+            reset()
+            anchorY = fingerY
+            prevY = fingerY
+            lastFrameAt = nowMs
+            return null
+        }
+        lastFrameAt = nowMs
+        val deltaY = prevY - fingerY // 손을 위로 올리면 + (y 감소)
+        prevY = fingerY
+        accumulatedY += deltaY
+        if (abs(accumulatedY) <= DEADZONE) return null
+        val movedNorm = accumulatedY
+        accumulatedY = 0f
+        val h = screenH.coerceAtLeast(MIN_SCREEN_H)
+        val gain = GAIN_PX * sensitivity.coerceIn(0.2f, 3.0f)
+        val sign = if (naturalScroll) 1f else -1f
+        pendingPx += movedNorm * h * gain * sign
+        val elapsed = if (lastEmitAt <= 0L) Long.MAX_VALUE else nowMs - lastEmitAt
+        if (elapsed < SMOOTH_INTERVAL_MS) return null
+        if (abs(pendingPx) < MIN_EMIT_PX) return null
+        val out = pendingPx.coerceIn(-MAX_EMIT_PX, MAX_EMIT_PX)
+        pendingPx -= out
+        lastEmitAt = nowMs
+        lastEmittedPx = out
+        return TouchpadScrollStep(out, anchor, fingerY)
     }
 }
 
@@ -1024,6 +1274,12 @@ class HandGestureDetector(
 
     val tracker = HandFingerTracker()
     val snapshot: HandJointSnapshot? get() = tracker.lastSnapshot
+    /** 1.0.94 — 노트북 터치패드식 거리 비례 연속 스크롤 엔진 */
+    val touchpadScroller = HandTouchpadScroller()
+    /** 1.0.94 — 터치패드 스크롤 감도 (설정 handScrollSensitivity · 0.3×~3.0×) */
+    var scrollSensitivity: Float = 1f
+    /** 1.0.94 — 자연스러운 스크롤 토글 (true: 손가락 위로 = 아래 내용 보기) */
+    var scrollNaturalScroll: Boolean = true
 
     /** 지금 길게 집어 드래그 중인지 */
     var dragging: Boolean = false
@@ -1070,8 +1326,18 @@ class HandGestureDetector(
         scrollAnchorY = null
         scrollStableSince = -1L
         scrollFired = false
+        touchpadScroller.reset()
         lastFireTrigger = null
         lastFireAt = Long.MIN_VALUE / 4
+    }
+
+    /** 1.0.94 — 전환 쿨다운 통과 여부만 확인하고 발동을 기록한다 (ScrollDelta 처럼 mapped() 대신 직접 동작을 만드는 경로용) */
+    private fun allowFire(trigger: HandTrigger, nowMs: Long): Boolean {
+        val prev = lastFireTrigger
+        if (prev != null && prev != trigger && nowMs - lastFireAt < GESTURE_SWITCH_COOLDOWN_MS) return false
+        lastFireTrigger = trigger
+        lastFireAt = nowMs
+        return true
     }
 
     /**
@@ -1098,15 +1364,17 @@ class HandGestureDetector(
         rawPoints: List<HandPoint>?,
         cursor: ScreenPoint,
         blocked: Boolean = false,
+        /** 1.0.94 — 화면 높이(px) · 0 이면 레거시 고정 SCROLL_STEP 경로 */
+        screenHeightPx: Float = 0f,
     ): HandAction? {
         val pts = rawPoints
-        // 1.0.92 — INDEX_TAP 이 NONE(기본)이면 검지 까딱 판정을 꺼서 주먹·집기 동작을 막지 않는다
+        // 1.0.92 — INDEX_TAP 이 NONE(기본)이면 검지 까닥 판정을 꺼서 주먹·집기 동작을 막지 않는다
         tracker.indexTapEnabled = map.actionFor(HandTrigger.INDEX_TAP) != HandActionType.NONE
         val snap = if (blocked || pts == null || !HandAirMath.isUsable(pts)) {
             tracker.update(nowMs, null)
             null
         } else tracker.update(nowMs, pts)
-        return detect(nowMs, pts, snap, cursor, blocked)
+        return detect(nowMs, pts, snap, cursor, blocked, screenHeightPx)
     }
 
     /**
@@ -1119,6 +1387,8 @@ class HandGestureDetector(
         snap: HandJointSnapshot?,
         cursor: ScreenPoint,
         blocked: Boolean = false,
+        /** 1.0.94 — 화면 높이(px) · 0 이면 레거시 고정 SCROLL_STEP 경로(단위 테스트 호환) */
+        screenHeightPx: Float = 0f,
     ): HandAction? {
         if (blocked || pts == null || !HandAirMath.isUsable(pts) || snap == null) {
             cancelPoseStates()
@@ -1250,6 +1520,7 @@ class HandGestureDetector(
         }
 
         // ③ 두 손가락(검지+중지) 밀기 — 기본은 스크롤, 다른 액션이면 250ms 유지 후 한 번 발동
+        // 1.0.94 — SCROLL 계열은 노트북 터치패드식 거리 비례 연속 스크롤(HandTouchpadScroller)로 처리한다
         if (gesture == HandTrigger.TWO_FINGER_SCROLL) {
             cancelPinch()
             threeSince = -1L
@@ -1257,7 +1528,20 @@ class HandGestureDetector(
             openSince = -1L
             openFired = false
             val y = (pts[HandAirMath.INDEX_TIP].y + pts[HandAirMath.MIDDLE_TIP].y) * 0.5f
-            if (map.actionFor(HandTrigger.TWO_FINGER_SCROLL) == HandActionType.SCROLL) {
+            val mappedScroll = map.actionFor(HandTrigger.TWO_FINGER_SCROLL)
+            val isScroll = mappedScroll == HandActionType.SCROLL ||
+                mappedScroll == HandActionType.SCROLL_DOWN || mappedScroll == HandActionType.SCROLL_UP
+            if (isScroll) {
+                if (screenHeightPx > 0f) {
+                    // 1.0.94 — 실제 서비스 경로: 손가락 이동 거리에 비례한 연속 터치패드 스크롤
+                    touchpadScroller.sensitivity = scrollSensitivity
+                    touchpadScroller.naturalScroll = if (mappedScroll == HandActionType.SCROLL_UP) !scrollNaturalScroll else scrollNaturalScroll
+                    val step = touchpadScroller.onFrame(nowMs, y, screenHeightPx)
+                    if (step == null) return null
+                    if (!allowFire(HandTrigger.TWO_FINGER_SCROLL, nowMs)) return null
+                    return HandAction.ScrollDelta(cursor.x, cursor.y, step.dyPx)
+                }
+                // 레거시(화면 높이 미지정 · 단위 테스트 호환): 고정 SCROLL_STEP 단위
                 val anchor = scrollAnchorY
                 if (anchor == null) {
                     scrollAnchorY = y
@@ -1272,6 +1556,7 @@ class HandGestureDetector(
                 }
                 return null
             }
+            touchpadScroller.reset()
             if (scrollStableSince < 0L) scrollStableSince = nowMs
             if (!scrollFired && nowMs - scrollStableSince >= POSE_STABLE_MS) {
                 val act = fire(HandTrigger.TWO_FINGER_SCROLL, cursor.x, cursor.y, nowMs)
@@ -1286,6 +1571,7 @@ class HandGestureDetector(
             scrollAnchorY = null
             scrollStableSince = -1L
             scrollFired = false
+            touchpadScroller.reset()
         }
 
         // ④ 세 손가락 — 220ms 유지 후 한 번 발동
@@ -1370,5 +1656,6 @@ class HandGestureDetector(
         scrollAnchorY = null
         scrollStableSince = -1L
         scrollFired = false
+        touchpadScroller.reset()
     }
 }

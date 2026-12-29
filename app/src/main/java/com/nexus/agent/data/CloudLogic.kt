@@ -104,6 +104,10 @@ data class SettingsSnapshot(
     val handGestureMapJson: String = com.nexus.agent.hand.HandGestureMap.DEFAULT_JSON,
     /** 1.0.92 — 사용자 맞춤형 손 모양(커스텀 포즈) 목록 JSON (CustomHandPose 배열) */
     val handCustomPosesJson: String = "[]",
+    /** 1.0.94 — 공중 터치패드 스크롤 감도 (0.3×~3.0× · 기본 1.0×) */
+    val handScrollSensitivity: Float = Settings.HAND_SCROLL_SENSITIVITY_DEFAULT,
+    /** 1.0.94 — 자연스러운 스크롤(터치패드 표준) 토글 */
+    val handScrollNatural: Boolean = Settings.HAND_SCROLL_NATURAL_DEFAULT,
     /** 1.0.88 — 채팅 2단 응답(초고속 AI 첫 반응 1줄) 토글 */
     val chatQuickAckEnabled: Boolean = Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
@@ -186,6 +190,8 @@ data class SettingsSnapshot(
             .put("handSensitivity", handSensitivity.toDouble())
             .put("handGestureMapJson", handGestureMapJson)
             .put("handCustomPosesJson", handCustomPosesJson)
+            .put("handScrollSensitivity", handScrollSensitivity.toDouble())
+            .put("handScrollNatural", handScrollNatural)
             .put("chatQuickAckEnabled", chatQuickAckEnabled)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
@@ -233,6 +239,7 @@ data class SettingsSnapshot(
         handSensitivity = Settings.clampHandSensitivity(handSensitivity),
         handGestureMapJson = Settings.cleanHandGestureMap(handGestureMapJson),
         handCustomPosesJson = Settings.cleanHandCustomPoses(handCustomPosesJson),
+        handScrollSensitivity = Settings.clampHandScrollSensitivity(handScrollSensitivity),
     )
 
     companion object {
@@ -312,6 +319,8 @@ data class SettingsSnapshot(
                 handSensitivity = Settings.clampHandSensitivity(o.optDouble("handSensitivity", Settings.HAND_SENSITIVITY_DEFAULT.toDouble()).toFloat()),
                 handGestureMapJson = Settings.cleanHandGestureMap(o.optString("handGestureMapJson", com.nexus.agent.hand.HandGestureMap.DEFAULT_JSON)),
                 handCustomPosesJson = Settings.cleanHandCustomPoses(o.optString("handCustomPosesJson", "[]")),
+                handScrollSensitivity = Settings.clampHandScrollSensitivity(o.optDouble("handScrollSensitivity", Settings.HAND_SCROLL_SENSITIVITY_DEFAULT.toDouble()).toFloat()),
+                handScrollNatural = o.optBoolean("handScrollNatural", Settings.HAND_SCROLL_NATURAL_DEFAULT),
                 chatQuickAckEnabled = o.optBoolean("chatQuickAckEnabled", Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),

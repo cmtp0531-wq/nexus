@@ -95,6 +95,12 @@ android {
     }
 }
 
+// 1.0.94 — 정적 분석(Android Lint): CI 의 'NEXUS APK 빌드' 는 assembleRelease 만 실행하므로
+// 릴리스 APK 빌드에 :app:lintDebug 를 연결해 GitHub Actions 가 워크플로 수정 없이도 Lint 를 돌린다.
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    dependsOn("lintDebug")
+}
+
 tasks.named("preBuild") {
     dependsOn(downloadSherpaOnnxAar)
 }
@@ -136,6 +142,15 @@ val downloadSherpaOnnxAar = tasks.register("downloadSherpaOnnxAar") {
             if (f.exists()) f.delete()
             if (!part.renameTo(f)) throw GradleException("sherpa-onnx AAR 저장 실패")
         }
+    }
+}
+
+// 1.0.94 — Android Lint(:app:lintDebug)가 androidTest classpath 를 해석할 때 오프라인 캐시에 없는
+// androidx.exifinterface:exifinterface:1.0.0 (mlkit 전이 의존)을 찾다가 실패하지 않도록,
+// 메인 클래스패스가 이미 버전 충돌 해소로 쓰고 있는 캐시된 1.3.2 로 고정한다.
+configurations.configureEach {
+    resolutionStrategy {
+        force("androidx.exifinterface:exifinterface:1.3.2")
     }
 }
 

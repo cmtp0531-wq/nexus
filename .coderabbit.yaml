@@ -1,0 +1,65 @@
+# CodeRabbit 리뷰 설정 — cmtp0531-wq/nexus (NOX · Android/Kotlin)
+# 사용자 선택 흐름: CodeRabbit + Android Lint.
+language: ko-KR
+early_access: false
+tone_instructions: >
+  한국어로 간결하게 리뷰한다. Android/Kotlin 앱에서 실제로 터지는 버그(크래시·메모리 누수·스레드 안전성·생명주기 누수·
+  Main thread 블로킹·권한/서비스 누락)를 최우선으로 지적하고, 추측성 스타일 지적은 최소화한다.
+
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  high_level_summary_placeholder: "@coderabbitai 요약"
+  auto_title_placeholder: "@coderabbitai"
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  sequence_diagrams: false
+  changed_files_summary: true
+  abort_on_close: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    base_branches:
+      - main
+  path_filters:
+    - "!**/build/**"
+    - "!**/.gradle/**"
+    - "!**/.kotlin/**"
+    - "!**/*.apk"
+    - "!**/*.aab"
+    - "!app/src/main/assets/**"
+  path_instructions:
+    - path: "app/src/main/java/**/*.kt"
+      instructions: |
+        Android/Kotlin 프로덕션 코드다. 아래를 특히 점검하라:
+        1. 버그: null 안전성, 인덱스 범위, Int/Long 오버플로, NaN/무한대 가드, 상태 머신 경계(ms 시간 단위 혼합, 쿨다운·타이머).
+        2. 메모리 누수: Service/Activity/Receiver/Executor/Handler/MediaPipe/카메라 콜백을 onDestroy 에서 해제하는지,
+           Context 누수, 리스너 해제 누락, 무한히 성장하는 컬렉션.
+        3. 스레드 안전성: 카메라 결과 스레드 · mainHandler · Executor 간 공유 상태의 가시성(@Volatile/동기화), race condition,
+           AtomicBoolean 중복 진입, coroutine 취소 누락.
+        4. Main thread 블로킹(디스크/네트워크/ML 추론)과 ANR 위험.
+        5. Android 생명주기: foreground service 타입/알림, 권한 검사, 오버레이·접근성 API 호출 스레드.
+        6. 이미 수리한 실기기 동작(손 제스처 오탐 차단, 터치패드 스크롤 등)을 되돌리는 회귀.
+    - path: "app/src/test/**/*.kt"
+      instructions: |
+        JUnit4 단위 테스트다. 테스트가 실제 동작(경계값·방향·비례·오류 입력)을 충분히 검증하는지,
+        버전/상수 갱신이 누락되지 않았는지 확인하라.
+    - path: ".github/workflows/**"
+      instructions: |
+        GitHub Actions 워크플로다. 권한(permissions), 시크릿 노출, 캐시 키, 릴리스 업로드 스텝의 실패 위험을 점검하라.
+  tools:
+    actionlint:
+      enabled: true
+    detekt:
+      enabled: true
+    ktlint:
+      enabled: true
+    github-checks:
+      enabled: true
+      timeout_ms: 90000
+
+chat:
+  auto_reply: true

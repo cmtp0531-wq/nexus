@@ -24,8 +24,8 @@ enum class HandSide(val label: String, val korean: String) {
 data class HandDetection(val handedness: String?, val x: Float)
 
 object HandDualMath {
-    /** 1.0.92 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 검출만 손으로 채택한다 (낮은 점수 = 손이 아닌 물체 오탐) */
-    const val MIN_HANDEDNESS_SCORE = 0.60f
+    /** 1.0.94 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 검출만 손으로 채택한다 (0.60 → 0.70 상향 · 낮은 점수 = 손이 아닌 물체 오탐) */
+    const val MIN_HANDEDNESS_SCORE = 0.70f
 
     fun isConfidentHandedness(score: Float): Boolean = !score.isNaN() && score >= MIN_HANDEDNESS_SCORE
 
@@ -165,6 +165,19 @@ class HandSlot(val side: HandSide) {
      */
     fun block(nowMs: Long): HandSlotResult = process(nowMs, null, 0f, 0f, 0f, null, headBlocked = true)
 
+    /**
+     * 1.0.94 — 손 구조 검증(isPlausibleHand · isPlausibleHand3D · allJointsCollapsed)에 연속 2회 실패했을 때
+     * holdMs 유예를 기다리지 않고 그 슬롯을 즉시 초기화하고 커서를 숨긴다 (오탐 잔류 방지).
+     */
+    fun evict(): HandSlotResult {
+        resetAllState()
+        hidden = true
+        lastSeenAt = -1L
+        lostResetDone = false
+        neverSeenSince = 0L
+        return HandSlotResult(side, cursorPos, visible = false, reset = true)
+    }
+
     /** 테스트용 — 핀치 클릭 직후 고정 시각을 직접 설정할 때 쓴다 */
     fun markClickedAt(nowMs: Long) {
         lastClickAt = nowMs
@@ -268,7 +281,8 @@ class HandSlot(val side: HandSide) {
         val intent = guard.update(nowMs, ratio, predicted, cursorPos, frozen = false)
         val next = intent.cursor
         cursorPos = next
-        val action = detector.detect(nowMs, pts, enriched, next, blocked = false)
+        // 1.0.94 — 화면 높이를 넘겨 노트북 터치패드식 거리 비례 연속 스크롤(ScrollDelta)을 받는다
+        val action = detector.detect(nowMs, pts, enriched, next, blocked = false, screenHeightPx = screenH)
         // 1.0.92 — 기본 제스처가 발동하지 않은 프레임에만 커스텀 손 모양(포즈) 매칭을 시도한다
         val finalAction: HandAction? = if (action != null) {
             customMatcher.suppress()

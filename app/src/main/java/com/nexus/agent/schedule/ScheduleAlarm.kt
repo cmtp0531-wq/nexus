@@ -1,5 +1,6 @@
 package com.nexus.agent.schedule
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,9 +8,11 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.nexus.agent.NexusApp
 import com.nexus.agent.data.PluginRegistry
 import com.nexus.agent.data.Schedule
@@ -86,6 +89,10 @@ object ScheduleAlarm {
 
     fun notify(ctx: Context, notifId: Int, title: String, text: String) {
         runCatching {
+            // 1.0.94 — Android 13+ 는 POST_NOTIFICATIONS 권한이 없으면 notify 가 조용히 무시된다
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) return
             ensureChannel(ctx)
             val nm = NotificationManagerCompat.from(ctx)
             val n = NotificationCompat.Builder(ctx, CHANNEL_ID)

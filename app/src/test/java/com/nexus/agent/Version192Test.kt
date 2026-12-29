@@ -336,27 +336,30 @@ class Version192Test {
 
     @Test
     fun presenceGateRequiresThreeConsecutivePlausibleFramesForNewHand() {
-        assertEquals(3, HandPresenceGate.REQUIRED_FRAMES)
-        val g = HandPresenceGate(requiredFrames = 3, holdMs = 300L)
-        // 순간 노이즈 1~2프레임은 커서를 띄우지 않는다
+        assertEquals(4, HandPresenceGate.REQUIRED_FRAMES)
+        val g = HandPresenceGate(requiredFrames = 4, holdMs = 300L)
+        // 순간 노이즈 1~3프레임은 커서를 띄우지 않는다
         assertFalse(g.onFrame(0L, true))
         assertFalse(g.onFrame(40L, true))
-        assertEquals(2, g.streak)
+        assertFalse(g.onFrame(80L, true))
+        assertEquals(3, g.streak)
         assertFalse(g.admitted)
-        // 3번째 연속 통과 → 채택
-        assertTrue(g.onFrame(80L, true))
+        // 4번째 연속 통과 → 채택
+        assertTrue(g.onFrame(120L, true))
         assertTrue(g.admitted)
-        // 한 프레임이라도 손 구조가 깨지면 즉시 불채택 + 연속 카운트 0
-        assertFalse(g.onFrame(120L, false))
+        // 한 프레임이라도 손 구조가 깨지면 즉시 불채택 + 연속 카운트 0 · 1회 실패는 아직 기각 전
+        assertFalse(g.onFrame(160L, false))
         assertFalse(g.admitted)
         assertEquals(0, g.streak)
-        // 다시 3프레임을 채워야 한다
-        assertFalse(g.onFrame(160L, true))
+        assertFalse(g.shouldEvict)
+        // 다시 4프레임을 채워야 한다
         assertFalse(g.onFrame(200L, true))
-        assertTrue(g.onFrame(240L, true))
+        assertFalse(g.onFrame(240L, true))
+        assertFalse(g.onFrame(280L, true))
+        assertTrue(g.onFrame(320L, true))
         // 짧은 결손(≤300ms)은 유지, 300ms 초과 결손은 초기화
         assertTrue("유예 안 결손 유지", g.onAbsent(400L))
-        assertFalse("유예 초과 결손 해제", g.onAbsent(600L))
+        assertFalse("유예 초과 결손 해제", g.onAbsent(640L))
         assertFalse(g.admitted)
         g.reset()
         assertEquals(0, g.streak)
@@ -367,22 +370,22 @@ class Version192Test {
     fun handAirServiceRaisesConfidenceFiltersHandednessAndGatesPlausibleHands() {
         val svc = mainSrc("hand/HandAirService.kt")
         val hand = svc
-        // 신뢰도 상향 0.65 / 0.60 / 0.55
-        assertTrue(hand.contains("const val HAND_DETECTION_CONFIDENCE = 0.65f"))
-        assertTrue(hand.contains("const val HAND_PRESENCE_CONFIDENCE = 0.60f"))
-        assertTrue(hand.contains("const val HAND_TRACKING_CONFIDENCE = 0.55f"))
+        // 신뢰도 상향 0.72 / 0.70 / 0.68 (1.0.94)
+        assertTrue(hand.contains("const val HAND_DETECTION_CONFIDENCE = 0.72f"))
+        assertTrue(hand.contains("const val HAND_PRESENCE_CONFIDENCE = 0.70f"))
+        assertTrue(hand.contains("const val HAND_TRACKING_CONFIDENCE = 0.68f"))
         assertTrue(hand.contains(".setMinHandDetectionConfidence(HAND_DETECTION_CONFIDENCE)"))
         assertTrue(hand.contains(".setMinHandPresenceConfidence(HAND_PRESENCE_CONFIDENCE)"))
         assertTrue(hand.contains(".setMinTrackingConfidence(HAND_TRACKING_CONFIDENCE)"))
         assertFalse("낡은 0.4 신뢰도 제거", hand.contains("HAND_CONFIDENCE = 0.4f"))
-        // handedness 점수 ≥ 0.60 인 손만 채택
-        assertTrue(hand.contains("const val HANDEDNESS_MIN_SCORE = 0.60f"))
+        // handedness 점수 ≥ 0.70 인 손만 채택 (1.0.94)
+        assertTrue(hand.contains("const val HANDEDNESS_MIN_SCORE = 0.70f"))
         assertTrue(hand.contains("val score = runCatching { hand?.score() }.getOrNull() ?: 0f"))
         assertTrue(hand.contains("if (!HandDualMath.isConfidentHandedness(score)) continue"))
-        assertEquals(0.60f, HandDualMath.MIN_HANDEDNESS_SCORE, 0.0001f)
-        assertTrue(HandDualMath.isConfidentHandedness(0.60f))
+        assertEquals(0.70f, HandDualMath.MIN_HANDEDNESS_SCORE, 0.0001f)
+        assertTrue(HandDualMath.isConfidentHandedness(0.70f))
         assertTrue(HandDualMath.isConfidentHandedness(0.93f))
-        assertFalse(HandDualMath.isConfidentHandedness(0.59f))
+        assertFalse(HandDualMath.isConfidentHandedness(0.69f))
         assertFalse(HandDualMath.isConfidentHandedness(Float.NaN))
         // 해부학적 검증 + 연속 3프레임 게이트를 서비스가 통과시킨 손만 슬롯에 넘긴다
         assertTrue(hand.contains("val leftGate = HandPresenceGate()"))
@@ -1132,9 +1135,9 @@ class Version192Test {
     @Test
     fun versionBumpedTo192() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=93"))
-        assertTrue(props.contains("versionName=1.0.93"))
-        assertEquals(93, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=94"))
+        assertTrue(props.contains("versionName=1.0.94"))
+        assertEquals(94, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.92"))
         assertTrue("1.0.92 이 1.0.91 보다 위에 있다", readme.indexOf("## NOX 1.0.92") < readme.indexOf("## NOX 1.0.91"))
@@ -1144,7 +1147,7 @@ class Version192Test {
             "HeadExclusionBox", "SCROLL_UP", "Hand3DPreview", "GESTURE_SWITCH_COOLDOWN_MS",
         ).forEach { kw -> assertTrue("README 에 $kw", readme.contains(kw)) }
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version192Test.kt").isFile)
-        assertEquals(93, com.nexus.agent.BuildConfig.VERSION_CODE)
+        assertEquals(94, com.nexus.agent.BuildConfig.VERSION_CODE)
         assertTrue(com.nexus.agent.BuildConfig.VERSION_NAME.startsWith("1.0."))
     }
 }
