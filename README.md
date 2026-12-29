@@ -7,6 +7,28 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.94 — 🖐️ "손 없는데 표시 뜸" 오탐 완전 차단 · 공중 터치패드식 거리 비례 연속 스크롤 · Android Lint + CodeRabbit 정적 분석
+
+- **손이 없는데 커서가 뜨는 오탐 완전 차단 (`hand/HandAirService.kt` · `hand/HandAirMath.kt` · `hand/HandDualTracker.kt`)**:
+  - MediaPipe `HandLandmarkerOptions` 신뢰도 대폭 상향 — `HAND_DETECTION_CONFIDENCE = 0.72f` · `HAND_PRESENCE_CONFIDENCE = 0.70f` · `HAND_TRACKING_CONFIDENCE = 0.68f` (1.0.92: 0.65/0.60/0.55) · handedness 점수 `HANDEDNESS_MIN_SCORE = 0.70f`(`HandDualMath.MIN_HANDEDNESS_SCORE`).
+  - **새 손 진입 게이트 강화**: `HandPresenceGate.REQUIRED_FRAMES = 4` (1.0.92: 3) — `isPlausibleHand` · `allJointsCollapsed` · `isPlausibleHand3D` 를 4프레임 연속 통과한 손만 채택해 `LIVE_STREAM` 이 오탐을 tracking 으로 물고 가는 고착을 차단.
+  - **`HandAirMath.isPlausibleHand3D(points, world)` 추가** — `worldLandmarks`(미터 단위 3D)의 손바닥 길이(손목 0 ~ 중지 뿌리 9)를 실제 사람 손 범위 **`0.04m..0.22m`**(`PLAUSIBLE_PALM_3D_MIN/MAX`)로 검증하고, 3D 손바닥 폭 비율 `0.30..1.35` · 손가락 3D 뼈대 비율 `0.40..3.3` · 21관절 최대/최소 분산(`PLAUSIBLE_SPREAD_MIN/MAX` 0.50..4.60 · `PLAUSIBLE_MIN_JOINT_GAP` 0.02) · 자기교차(손목~중지MCP 축과 검지·소지 MCP 방향 코사인 ≥ 0.30 및 반대쪽 교차)까지 검증한다.
+  - **2D `isPlausibleHand` 도 강화** — 관절 간 최소/최대 분산과 손목~중지MCP 축 vs 검지/소지 방향 일관성(자기교차) 검사 추가.
+  - **`allJointsCollapsed(points)`** — 21개 관절 최대 분산이 손바닥 길이의 0.60배 미만으로 완전히 찌그러졌거나, 네 손가락 끝이 손바닥 안쪽(0.90×손바닥)에서 퍼짐 0.06×손바닥 미만으로 겹치면 즉시 기각.
+  - **손 사라짐 후 잔류 방지** — `isPlausibleHand` 검증에 **연속 2회**(`HandPresenceGate.REJECT_LIMIT`) 실패하면 holdMs(300ms) 유예를 기다리지 않고 `HandSlot.evict()` 로 그 슬롯을 즉시 초기화하고 커서를 숨긴다.
+- **공중 터치패드식 거리 비례 연속 스크롤 (`hand/HandAirMath.kt` `HandTouchpadScroller` · `HandGestureConfig.kt` · `HandAirService.kt` · `agent/NexusAccessibilityService.kt`)**:
+  - 사용자 요청: "공중에서 터치패드가 있드시 하라고. 스크롤 손가락 위로 아래로 스크록할때 손가락의 거리로 위로가는건지 아래로 간 건지" — 고정 `SCROLL_STEP` 단위로 툭툭 끊기던 두 손가락 스크롤을 노트북 터치패드처럼 바꿨다.
+  - **`HandTouchpadScroller`** — 두 손가락 V(`TWO_FINGER_SCROLL`)가 잡힌 첫 프레임에 기준 Y좌표 `anchorY` 를 잡고, 매 프레임 `deltaY = prevY - fingerY`(손을 위로 올리면 +)를 누적한다. 누적 이동이 데드존 `0.008`(`DEADZONE`)을 넘으면 `이동량 × 화면높이 × GAIN_PX(2.4) × 감도` 만큼의 px 를 pending 에 더해 거리에 비례한 스크롤을 만든다(조금 움직이면 조금, 크게 움직이면 많이).
+  - **부드러운 연속 방출** — `SMOOTH_INTERVAL_MS = 100ms` 마다 한 번만 방출하고 그 사이 이동은 쌓아 두었다가 다음 방출에 함께 내보낸다. 한 번 상한 `MAX_EMIT_PX = 560px` 을 넘친 분은 다음 방출로 이월해 전체 이동 거리(비례)를 보존한다.
+  - **방향** — 기본 `naturalScroll = true`: 손가락을 위로 올리면 `dyPx > 0` = 아래 내용 보기, 아래로 내리면 `dyPx < 0` = 위 내용 보기(터치패드 표준). 새 동작 `HandAction.ScrollDelta(x, y, dyPx)` 를 `HandGestureDetector.detect(..., screenHeightPx)` 가 만들고 서비스가 `performTouchpadScroll(x, y, dyPx)` 로 실행한다.
+  - **`NexusAccessibilityService.performTouchpadScroll(x, y, dyPx)`** — dyPx 에 비례한 짧은 세로 스와이프(길이 최소 36px~화면 높이의 42%, 지속 70~115ms)를 `dispatchGesture` 로 보낸다. 450ms 전환 쿨다운에 막히지 않고 100ms 간격으로 이어 보내진다(기존 레거시 `HandAction.Scroll` 경로는 유지).
+  - **설정 UI 추가 (`data/Settings.kt` · `data/CloudLogic.kt` · `ui/OtherScreens.kt`)** — `터치패드 스크롤 감도`(0.3×~3.0× · 기본 1.0× · `hand_scroll_sensitivity`) 슬라이더와 `자연스러운 스크롤 (터치패드 표준)` 토글(`hand_scroll_natural`)을 추가하고 계정 동기화(`SettingsSnapshot`)에도 포함했다.
+- **정적 분석 · CodeRabbit (`.coderabbit.yaml` · `app/build.gradle.kts` · `.github/workflows/build-apk.yml`)**:
+  - `.coderabbit.yaml` — 한국어(`ko-KR`) 리뷰 · Android/Kotlin 버그·메모리 누수·스레드 안전성·생명주기 중점 `path_instructions` · detekt/ktlint/actionlint/github-checks 도구 설정.
+  - Android Lint(`:app:lintDebug`) 실행 및 통과 확인 — 기존 12개 오류(`MissingPermission` · CameraX `ExperimentalGetImage` opt-in · `Paint.alpha` Range · `MediaMuxer` WrongConstant)를 모두 고쳐 **Error 0개**(Warning 250 · Hint 2)로 정리.
+  - CI `NEXUS APK 빌드` 는 `assembleRelease` 를 실행하므로 `app/build.gradle.kts` 에서 `assembleRelease` 가 `lintDebug` 에 의존하게 연결해 GitHub Actions 가 Lint 를 함께 돌린다(워크플로 파일 수정 없이 — GitHub App 에 `workflows` 쓰기 권한이 없어 `.github/workflows/build-apk.yml` 의 별도 lint 단계는 적용 보류 · 패치 내용은 작업 보고 참조). 오프라인 Gradle 캐시에 `detekt` 플러그인이 없어 네트워크 의존이 생기는 외부 플러그인은 넣지 않고 내장 Android Lint + CodeRabbit 로 정적 분석을 구성했다. `:app:lintDebug --offline` 이 androidTest classpath 의 캐시에 없는 `exifinterface:1.0.0` 을 찾다 실패하지 않도록 메인 클래스패스가 쓰는 `1.3.2` 로 고정했다.
+- **테스트**: `Version194Test.kt` — 신뢰도 0.72/0.70/0.68 · handedness 0.70 · `HandPresenceGate` 4프레임·연속 2회 기각(evict) · `isPlausibleHand3D` 3D 손바닥 0.04~0.22m·비율·자기교차 검증 · `allJointsCollapsed` · `HandTouchpadScroller` 데드존·거리 비례·방향/반전·100ms 간격·560px 이월 · `ScrollDelta`·`performTouchpadScroll` 배선 · 설정/UI · `.coderabbit.yaml`·CI lint · 버전 94/1.0.94.
+
 ## NOX 1.0.93 — 🤖 로컬 AI 빈 약속·시간대 앵무새 반복 수리 · 빈 약속 1회 자동 보정 재시도 · 현재 대화 그대로 로컬↔온라인 이어하기
 
 - **사용자 제보 (2026-12-29 17:46)**: 로컬 AI(오프라인 · Gemma 4 E2B IT `litertlm`)가 `"새벽이네. 늦게까지 하긴."`만 매 턴 반복하고 `"바로 낼게 / 문제 준비 중이니까 기다려"`라고 예고만 한 채 문제를 하나도 내지 않았다 · 추가 지시 (17:50): `"그리고로컬 전환할때 걍 새대화말고 이어서가능하게"`

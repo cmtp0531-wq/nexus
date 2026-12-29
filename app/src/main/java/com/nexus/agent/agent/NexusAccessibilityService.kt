@@ -33,6 +33,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.max
 
 /**
@@ -52,6 +53,10 @@ class NexusAccessibilityService : AccessibilityService() {
         const val GAZE_CLICK_TIMEOUT_MS = 350L
         /** 1.0.88 — 공중 손 제스처 드래그(시작점→끝점 끌기) 완료 콜백 최후 안전 타임아웃 */
         const val GAZE_DRAG_TIMEOUT_MS = 900L
+        /** 1.0.94 — 공중 터치패드 연속 스크롤: 한 번의 스와이프 최소/최대 거리(화면 높이 비율) · 안전 타임아웃 */
+        const val TOUCHPAD_MIN_STROKE_PX = 36f
+        const val TOUCHPAD_MAX_STROKE_FRACTION = 0.42f
+        const val TOUCHPAD_TIMEOUT_MS = 400L
 
         /** 1.0.62 — 길게 누르기 제스처 길이 (롱프레스 타임아웃보다 길게) */
         const val LONG_PRESS_DURATION_MS = 800L
@@ -479,6 +484,50 @@ class NexusAccessibilityService : AccessibilityService() {
                 onDone(ok)
             }
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish(false) }, GAZE_DRAG_TIMEOUT_MS)
+            runCatching {
+                dispatchGesture(g, object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
+                    override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
+                }, null)
+            }.onFailure { finish(false) }
+        }
+    }
+
+    /**
+     * 1.0.94 — 공중 터치패드 연속 스크롤: 손가락 이동 거리에 비례한 [dyPx](px · + = 아래로/다음 내용 · - = 위로)만큼
+     * 짧은 세로 스와이프를 dispatchGesture 로 보낸다. 호출할 때마다 (~100ms 간격) 이어 보내면 손가락을 움직인 만큼만
+     * 부드럽게 연속 스크롤된다. 스와이프 길이는 화면 높이의 42% 로 제한하고 지속 시간은 70~115ms 로 짧게 유지해
+     * 다음 스크롤 스텝과 자연스럽게 이어진다. 완료·취소·타임아웃 중 먼저 오는 것으로 [onDone] 을 한 번만 부른다.
+     */
+    fun performTouchpadScroll(x: Float, y: Float, dyPx: Float, onDone: (Boolean) -> Unit = {}) {
+        if (!dyPx.isFinite() || abs(dyPx) < 0.5f) {
+            onDone(false)
+            return
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val (w, h) = screenSize()
+            val cx = x.coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
+            val cy = y.coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
+            val maxStroke = (h * TOUCHPAD_MAX_STROKE_FRACTION).coerceAtLeast(TOUCHPAD_MIN_STROKE_PX)
+            val dist = abs(dyPx).coerceIn(TOUCHPAD_MIN_STROKE_PX, maxStroke)
+            // dyPx > 0(아래 내용) → 손가락을 아래→위로 쓸기 (startY > endY)
+            val dir = if (dyPx > 0f) 1f else -1f
+            val half = dist * 0.5f
+            val maxCenter = (h - 4f - half).coerceAtLeast(4f + half)
+            val centerY = cy.coerceIn(4f + half, maxCenter)
+            val startY = centerY + dir * half
+            val endY = centerY - dir * half
+            val duration = (70f + dist * 0.08f).toLong().coerceIn(70L, 115L)
+            val p = Path().apply { moveTo(cx, startY); lineTo(cx, endY) }
+            val g = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(p, 0, duration)).build()
+            var done = false
+            fun finish(ok: Boolean) {
+                if (done) return
+                done = true
+                onDone(ok)
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish(false) }, TOUCHPAD_TIMEOUT_MS)
             runCatching {
                 dispatchGesture(g, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)

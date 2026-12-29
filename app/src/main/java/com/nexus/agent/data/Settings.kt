@@ -588,6 +588,22 @@ class Settings(context: Context) {
         get() = cleanHandCustomPoses(p.getString("hand_custom_poses", "[]") ?: "[]")
         set(v) { p.edit().putString("hand_custom_poses", cleanHandCustomPoses(v)).apply(); bump() }
 
+    /**
+     * 1.0.94 — 공중 터치패드 스크롤 감도 (0.3×~3.0× · 기본 1.0×).
+     * 두 손가락(검지+중지)을 올리거나 내린 거리(정규화)를 화면 px 로 바꿀 때 곱하는 배율이다.
+     */
+    var handScrollSensitivity: Float
+        get() = clampHandScrollSensitivity(p.getFloat("hand_scroll_sensitivity", HAND_SCROLL_SENSITIVITY_DEFAULT))
+        set(v) { p.edit().putFloat("hand_scroll_sensitivity", clampHandScrollSensitivity(v)).apply(); bump() }
+
+    /**
+     * 1.0.94 — 자연스러운 스크롤(터치패드 표준) 토글.
+     * 기본 true: 두 손가락을 위로 올리면 화면이 아래로(다음 내용) 내려가고, 아래로 내리면 위 내용을 본다.
+     */
+    var handScrollNatural: Boolean
+        get() = p.getBoolean("hand_scroll_natural", HAND_SCROLL_NATURAL_DEFAULT)
+        set(v) { p.edit().putBoolean("hand_scroll_natural", v).apply(); bump() }
+
     // 1.0.90 — 1초 응시 유지 클릭(보조 응시 클릭) 설정은 완전히 제거했다.
 
     /**
@@ -764,6 +780,8 @@ class Settings(context: Context) {
             handSensitivity = handSensitivity,
             handGestureMapJson = handGestureMapJson,
             handCustomPosesJson = handCustomPosesJson,
+            handScrollSensitivity = handScrollSensitivity,
+            handScrollNatural = handScrollNatural,
             chatQuickAckEnabled = chatQuickAckEnabled,
             wakeWordEnabled = wakeWordEnabled,
             wakeWord = wakeWord,
@@ -844,6 +862,8 @@ class Settings(context: Context) {
         e.putFloat("hand_sensitivity", clampHandSensitivity(c.handSensitivity))
         e.putString("hand_gesture_map", cleanHandGestureMap(c.handGestureMapJson))
         e.putString("hand_custom_poses", cleanHandCustomPoses(c.handCustomPosesJson))
+        e.putFloat("hand_scroll_sensitivity", clampHandScrollSensitivity(c.handScrollSensitivity))
+        e.putBoolean("hand_scroll_natural", c.handScrollNatural)
         e.putBoolean("chat_quick_ack_enabled", c.chatQuickAckEnabled)
         e.putBoolean("wake_word_enabled", c.wakeWordEnabled)
         e.putString("wake_word", cleanWakeWord(c.wakeWord))
@@ -1010,6 +1030,14 @@ class Settings(context: Context) {
         fun cleanHandGestureMap(v: String?): String = com.nexus.agent.hand.HandGestureMap.clean(v)
         /** 1.0.92 — 사용자 맞춤형 손 모양 JSON 정리 (비어 있거나 깨지면 "[]" · 최대 24개) */
         fun cleanHandCustomPoses(v: String?): String = com.nexus.agent.hand.CustomHandPose.clean(v)
+        /** 1.0.94 — 공중 터치패드 스크롤 감도 (0.3× ~ 3.0× · 기본 1.0×) */
+        const val HAND_SCROLL_SENSITIVITY_DEFAULT = 1.0f
+        const val HAND_SCROLL_SENSITIVITY_MIN = 0.3f
+        const val HAND_SCROLL_SENSITIVITY_MAX = 3.0f
+        fun clampHandScrollSensitivity(v: Float): Float =
+            if (v.isNaN() || v.isInfinite()) HAND_SCROLL_SENSITIVITY_DEFAULT else v.coerceIn(HAND_SCROLL_SENSITIVITY_MIN, HAND_SCROLL_SENSITIVITY_MAX)
+        /** 1.0.94 — 자연스러운 스크롤 기본값 (손가락 위로 = 화면 아래로/다음 내용) */
+        const val HAND_SCROLL_NATURAL_DEFAULT = true
         /** 1.0.90 — 채팅 빠른 첫 반응(2단 응답) 완전 비활성화 (사용자: "빠른 답변은 컨셉이 안맞아 … 읽지도 않아") */
         const val CHAT_QUICK_ACK_ENABLED_DEFAULT = false
 

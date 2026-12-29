@@ -109,38 +109,33 @@ private class IndicatorView(ctx: Context) : View(ctx) {
     private var box: Rect? = null
 
     // 1.0.81 — 진회색 둥근 커서 팔레트 (#3F3F46 채우기 · #A1A1AA·#D4D4D8 테두리·리플 · #27272A 알약)
+    // 1.0.94 — alpha(235/108/120/240/226/190)를 색상 ARGB 값에 직접 합쳐 넣는다 (Paint.setAlpha 대신 — Lint Range 오류 제거)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = TapIndicatorOverlay.RING_COLOR
+        color = 0xEBA1A1AA.toInt()
         strokeWidth = 2.6f * density
-        alpha = 235
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = TapIndicatorOverlay.FILL_COLOR
-        alpha = 108
+        color = 0x6C3F3F46.toInt()
     }
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = TapIndicatorOverlay.RIPPLE_COLOR
+        color = 0x78D4D4D8.toInt()
         strokeWidth = 1.4f * density
-        alpha = 120
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = TapIndicatorOverlay.RIPPLE_COLOR
-        alpha = 240
+        color = 0xF0D4D4D8.toInt()
     }
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = TapIndicatorOverlay.DEEP_COLOR
-        alpha = 226
+        color = 0xE227272A.toInt()
     }
     private val pillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.2f * density
-        color = TapIndicatorOverlay.RING_COLOR
-        alpha = 190
+        color = 0xBEA1A1AA.toInt()
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = TapIndicatorOverlay.TEXT_COLOR

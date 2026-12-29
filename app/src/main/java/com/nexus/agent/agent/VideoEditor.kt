@@ -1,5 +1,6 @@
 package com.nexus.agent.agent
 
+import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -89,6 +90,7 @@ object VideoEditor {
      * 구간 자르기 (재인코딩 없이 스트림 복사).
      * 시작점은 이전 키프레임으로 맞춰지고, 선택 구간 안에 샘플이 있는 트랙만 muxer 에 넣는다.
      */
+    @SuppressLint("WrongConstant") // 1.0.94 — MediaExtractor.sampleFlags 를 MediaMuxer 샘플 플래그로 그대로 넘긴다 (SYNC=KEY_FRAME 값 동일)
     fun trim(src: File, dst: File, startMs: Long, endMs: Long): Boolean {
         if (!src.isFile || endMs <= startMs) return false
         val extractor = MediaExtractor()

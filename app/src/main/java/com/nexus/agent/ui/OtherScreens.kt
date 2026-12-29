@@ -457,6 +457,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
     // 1.0.90 — 상대 이동 감도 · 나만의 손동작 매핑 초안 · 실시간 마디 미니 뷰
     var handAirDraft by remember { mutableStateOf(s.handAirGestureEnabled) }
     var handSensitivityDraft by remember { mutableFloatStateOf(s.handSensitivity) }
+    // 1.0.94 — 공중 터치패드식 거리 비례 연속 스크롤 감도 · 자연스러운 스크롤(방향) 토글
+    var handScrollSensitivityDraft by remember { mutableFloatStateOf(s.handScrollSensitivity) }
+    var handScrollNaturalDraft by remember { mutableStateOf(s.handScrollNatural) }
     var handMapDraft by remember { mutableStateOf(com.nexus.agent.hand.HandGestureMap.fromJson(s.handGestureMapJson)) }
     var handAirSaved by remember { mutableStateOf(false) }
     val handJoints by com.nexus.agent.hand.HandAirService.latestJoints.collectAsState()
@@ -1015,6 +1018,25 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 "검지 끝이 가리키는 위치 그대로 커서가 따라가요. 감도를 올리면 카메라 유효 박스가 좁아져 손을 조금만 움직여도 화면 끝까지 닿아요(기본 1.5×).",
                 fontSize = 11.5.sp, color = NexusColors.Faint,
             )
+            // 1.0.94 — 공중 터치패드식 거리 비례 연속 스크롤 (감도 · 자연스러운 스크롤 토글)
+            Text(
+                "터치패드 스크롤 감도 ${String.format(Locale.US, "%.1f", handScrollSensitivityDraft)}× (기본 1.0× · 0.3×~3.0×)",
+                fontSize = 12.sp, color = NexusColors.Dim, modifier = Modifier.padding(top = 10.dp),
+            )
+            Slider(
+                value = handScrollSensitivityDraft,
+                onValueChange = { v -> handScrollSensitivityDraft = AgentSettings.clampHandScrollSensitivity(v) },
+                valueRange = AgentSettings.HAND_SCROLL_SENSITIVITY_MIN..AgentSettings.HAND_SCROLL_SENSITIVITY_MAX,
+            )
+            ToggleRow(
+                "자연스러운 스크롤 (터치패드 표준)",
+                "켜면 두 손가락(검지+중지)을 위로 올릴 때 화면이 아래로(다음 내용) 내려가고, 아래로 내리면 위 내용을 봐요. 끄면 반대로 움직여요. 두 손가락을 움직인 거리에 비례해 부드럽게 연속으로 스크롤해요.",
+                handScrollNaturalDraft,
+            ) { handScrollNaturalDraft = it }
+            Text(
+                "두 손가락을 올리거나 내린 거리가 멀수록 더 많이 스크롤되고, 조금만 움직이면 조금만 스크롤돼요 (약 0.1초 간격으로 이어서 부드럽게).",
+                fontSize = 11.5.sp, color = NexusColors.Faint,
+            )
             // 실시간 마디 추적 미니 뷰 + 1.0.92 3D 손 뼈대 프리뷰
             Text("실시간 손가락 마디 추적 · 3D 손 뼈대", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
             Card(
@@ -1206,6 +1228,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                     }
                     s.handAirGestureEnabled = handAirDraft
                     s.handSensitivity = handSensitivityDraft
+                    s.handScrollSensitivity = handScrollSensitivityDraft
+                    s.handScrollNatural = handScrollNaturalDraft
                     s.handGestureMapJson = handMapDraft.toJson()
                     s.handCustomPosesJson = com.nexus.agent.hand.CustomHandPose.listToJson(customPosesDraft)
                     if (handAirDraft) {
@@ -1231,6 +1255,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             Text(
                 "지금 설정: " + (if (s.handAirGestureEnabled) "공중 손 제스처 켜짐" else "공중 손 제스처 꺼짐") +
                     " · 감도 ${String.format(Locale.US, "%.1f", s.handSensitivity)}×" +
+                    " · 터치패드 스크롤 ${String.format(Locale.US, "%.1f", s.handScrollSensitivity)}×(" + (if (s.handScrollNatural) "자연스러운" else "일반") + ")" +
                     " · 왼손 L / 오른손 R 커서" +
                     " · 내 손 모양 ${com.nexus.agent.hand.CustomHandPose.listFromJson(s.handCustomPosesJson).size}개" +
                     " · 120fps 보간" +

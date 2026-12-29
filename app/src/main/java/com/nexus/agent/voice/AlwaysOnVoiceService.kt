@@ -1,6 +1,7 @@
 package com.nexus.agent.voice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -1432,6 +1433,7 @@ class AlwaysOnVoiceService : Service() {
      *  - AEC+NS 가 모두 가능한 기기는 통화용 음성처리가 붙는 VOICE_COMMUNICATION 소스를 먼저 열고, 아니면 VOICE_RECOGNITION 을 연다.
      *  - 통화 소스에서 이펙트를 하나도 못 붙이면 녹음기를 닫고 두 번째 소스(VOICE_RECOGNITION)로 다시 시도한다.
      */
+    @SuppressLint("MissingPermission") // 1.0.94 — 서비스를 시작하기 전에 RECORD_AUDIO 권한을 확인하고(852 · 2415행) 들어온다
     @Synchronized
     private fun ensureRecorder(): AudioRecord? {
         recorder?.let { r -> if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) return r }
