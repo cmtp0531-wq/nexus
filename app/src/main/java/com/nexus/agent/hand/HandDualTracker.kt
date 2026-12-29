@@ -24,8 +24,8 @@ enum class HandSide(val label: String, val korean: String) {
 data class HandDetection(val handedness: String?, val x: Float)
 
 object HandDualMath {
-    /** 1.0.94 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 검출만 손으로 채택한다 (0.60 → 0.70 상향 · 낮은 점수 = 손이 아닌 물체 오탐) */
-    const val MIN_HANDEDNESS_SCORE = 0.70f
+    /** 1.0.95 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 검출만 손으로 채택한다 (1.0.94: 0.70 → 0.52 완화 — 실제 손이 걸러지지 않게) */
+    const val MIN_HANDEDNESS_SCORE = 0.52f
 
     fun isConfidentHandedness(score: Float): Boolean = !score.isNaN() && score >= MIN_HANDEDNESS_SCORE
 
@@ -166,7 +166,7 @@ class HandSlot(val side: HandSide) {
     fun block(nowMs: Long): HandSlotResult = process(nowMs, null, 0f, 0f, 0f, null, headBlocked = true)
 
     /**
-     * 1.0.94 — 손 구조 검증(isPlausibleHand · isPlausibleHand3D · allJointsCollapsed)에 연속 2회 실패했을 때
+     * 1.0.95 — 손 구조 검증(isPlausibleHand · isPlausibleHand3D · allJointsCollapsed)에 연속 4회 실패했을 때
      * holdMs 유예를 기다리지 않고 그 슬롯을 즉시 초기화하고 커서를 숨긴다 (오탐 잔류 방지).
      */
     fun evict(): HandSlotResult {

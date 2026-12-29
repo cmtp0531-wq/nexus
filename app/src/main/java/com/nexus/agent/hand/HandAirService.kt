@@ -84,8 +84,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - 미리보기 없음(CameraX ImageAnalysis 만) · `foregroundServiceType="camera"` · 시선 마우스와 카메라 단독 점유.
  *
  * 1.0.92 — 120fps·오탐차단·3D예측·커스텀 손모양·얼굴/머리 차단:
- *  - **오탐 차단**: HandLandmarker 신뢰도 상향(`HAND_DETECTION_CONFIDENCE` 0.65 · `HAND_PRESENCE_CONFIDENCE` 0.60 ·
- *    `HAND_TRACKING_CONFIDENCE` 0.55) + handedness 점수 ≥ `HANDEDNESS_MIN_SCORE`(0.60)인 손만 채택 +
+ *  - **오탐 차단(1.0.94 · 1.0.95 완화)**: HandLandmarker 신뢰도 `HAND_DETECTION_CONFIDENCE` 0.52 · `HAND_PRESENCE_CONFIDENCE` 0.50 ·
+ *    `HAND_TRACKING_CONFIDENCE` 0.45 + handedness 점수 ≥ `HANDEDNESS_MIN_SCORE`(0.52)인 손만 채택 +
  *    해부학적 손 검증 `HandAirMath.isPlausibleHand` 를 새 손은 연속 3프레임 통과(`HandPresenceGate`)해야 커서를 띄운다.
  *  - **얼굴/머리 영역 차단**: 번들된 `face_landmarker.task` 로 FaceLandmarker 를 함께 돌려
  *    5~6프레임(250ms)마다 1번씩만 얼굴 윤곽을 갱신해 `lastHeadBox`(HeadExclusionBox · 유효 1500ms)에 캐시한다.
@@ -108,12 +108,12 @@ class HandAirService : Service() {
         const val ANALYSIS_WIDTH = 480
         const val ANALYSIS_HEIGHT = 360
         const val MIN_FRAME_GAP_MS = 40L
-        /** 1.0.94 — 오탐 차단: 손 감지 신뢰도 대폭 상향 (1.0.92: 0.65/0.60/0.55 → 0.72/0.70/0.68) */
-        const val HAND_DETECTION_CONFIDENCE = 0.72f
-        const val HAND_PRESENCE_CONFIDENCE = 0.70f
-        const val HAND_TRACKING_CONFIDENCE = 0.68f
-        /** 1.0.94 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 손만 채택 (0.60 → 0.70) */
-        const val HANDEDNESS_MIN_SCORE = 0.70f
+        /** 1.0.95 — 손 인식 완화: 1.0.94 의 0.72/0.70/0.68 은 실내 조명·태블릿 전면 카메라에서 실제 손까지 전부 걸러서 0.52/0.50/0.45 로 낮춘다 */
+        const val HAND_DETECTION_CONFIDENCE = 0.52f
+        const val HAND_PRESENCE_CONFIDENCE = 0.50f
+        const val HAND_TRACKING_CONFIDENCE = 0.45f
+        /** 1.0.95 — handedness(왼손/오른손) 분류 점수가 이 값 이상인 손만 채택 (1.0.94: 0.70 → 0.52) */
+        const val HANDEDNESS_MIN_SCORE = 0.52f
         /** 1.0.92 — 얼굴/머리 영역 차단: FaceLandmarker 모델 · 5~6프레임(약 250ms)마다 1번만 얼굴 좌표 갱신 */
         const val FACE_MODEL_ASSET = "face_landmarker.task"
         const val FACE_DETECT_INTERVAL_MS = HandHeadFilter.FACE_UPDATE_INTERVAL_MS
@@ -252,7 +252,7 @@ class HandAirService : Service() {
     private val leftSlot = HandSlot(HandSide.LEFT)
     /** 오른손 슬롯 — 왼손과 완전히 독립 */
     private val rightSlot = HandSlot(HandSide.RIGHT)
-    /** 1.0.94 — 새 손 진입 게이트: isPlausibleHand·isPlausibleHand3D·allJointsCollapsed 를 연속 4프레임 통과한 손만 채택 */
+    /** 1.0.95 — 새 손 진입 게이트: isPlausibleHand·isPlausibleHand3D·allJointsCollapsed 를 연속 2프레임 통과한 손만 채택 */
     private val leftGate = HandPresenceGate()
     private val rightGate = HandPresenceGate()
     /** 1.0.92 — 사용자 맞춤형 손 모양 목록 (Settings.handCustomPosesJson → CustomHandPoseMatcher) */
@@ -615,15 +615,16 @@ class HandAirService : Service() {
     private fun overlayFor(side: HandSide): GazeCursorOverlay? =
         if (side == HandSide.LEFT) leftOverlay else rightOverlay
 
-    /** 1.0.94 — 슬롯에 넘길 손 한 프레임 준비 결과 · evict = 연속 2회 구조 검증 실패로 슬롯 즉시 초기화·커서 숨김 */
+    /** 1.0.95 — 슬롯에 넘길 손 한 프레임 준비 결과 · evict = 연속 4회 구조 검증 실패로 슬롯 즉시 초기화·커서 숨김 */
     private data class HandPass(val pts: List<HandPoint>?, val world: List<Vec3>?, val headBlocked: Boolean, val evict: Boolean = false)
 
     /**
      * 1.0.94 — 한 손 프레임 준비:
      *  ① 머리/얼굴 제외 박스(`HandHeadFilter.isHandTouchingHead`)에 닿은 손 → `headBlocked = true` (그 프레임 즉시 차단)
      *  ② 해부학적 손 구조 검증 `isPlausibleHand` + `allJointsCollapsed` 즉시 기각 + worldLandmarks 3D `isPlausibleHand3D`
-     *     를 `HandPresenceGate`(연속 4프레임)로 통과한 손만 채택 — MediaPipe 가 오탐을 tracking 으로 물고 가는 고착도 차단.
-     *  ③ `isPlausibleHand` 검증에 연속 2회 실패하면 holdMs 유예 없이 `evict = true` 로 슬롯을 즉시 비우고 커서를 숨긴다.
+     *     를 `HandPresenceGate`(1.0.95: 연속 2프레임)로 통과한 손만 채택 — MediaPipe 가 오탐을 tracking 으로 물고 가는 고착도 차단.
+     *     worldLandmarks 가 null/비어 있으면 `isPlausibleHand3D` 가 2D 검증만으로 통과시킨다.
+     *  ③ `isPlausibleHand` 검증에 연속 4회(`REJECT_LIMIT`) 실패하면 holdMs 유예 없이 `evict = true` 로 슬롯을 즉시 비우고 커서를 숨긴다.
      *  얼굴이 카메라에 안 잡혔으면 head == null → 차단 없이 정상 통과한다.
      */
     private fun admitHand(pts: List<HandPoint>?, world: List<Vec3>?, head: HeadExclusionBox?, gate: HandPresenceGate, now: Long): HandPass {
@@ -635,14 +636,12 @@ class HandAirService : Service() {
             gate.reset()
             return HandPass(pts, world, headBlocked = true)
         }
-        // 1.0.94 — 3D worldLandmarks 가 있으면 실제 사람 손 크기(0.04m~0.22m)·뼈 비율·자기교차까지 검증
-        val plausible3d = if (world != null && world.size >= HandAirMath.LANDMARK_COUNT) {
-            HandAirMath.isPlausibleHand3D(pts, world)
-        } else true
+        // 1.0.95 — worldLandmarks(3D) 가 없으면 isPlausibleHand3D 가 2D isPlausibleHand 만으로 통과시킨다
+        val plausible3d = HandAirMath.isPlausibleHand3D(pts, world)
         val plausible = HandAirMath.isPlausibleHand(pts) && !HandAirMath.allJointsCollapsed(pts) && plausible3d
         val ok = gate.onFrame(now, plausible)
         if (ok) return HandPass(pts, world, false)
-        // 1.0.94 — 연속 2회 구조 검증 실패 → 유예 없이 슬롯 초기화·커서 숨김
+        // 1.0.95 — 연속 4회 구조 검증 실패 → 유예 없이 슬롯 초기화·커서 숨김
         if (gate.shouldEvict) {
             gate.reset()
             return HandPass(null, null, false, evict = true)
@@ -709,7 +708,7 @@ class HandAirService : Service() {
 
         val rightPass = admitHand(rightPts, rightWorld, head, rightGate, now)
         val leftPass = admitHand(leftPts, leftWorld, head, leftGate, now)
-        // 1.0.94 — 연속 2회 구조 검증 실패(evict)는 holdMs 유예 없이 슬롯을 비우고 커서를 숨긴다
+        // 1.0.95 — 연속 4회 구조 검증 실패(evict)는 holdMs 유예 없이 슬롯을 비우고 커서를 숨긴다
         if (rightPass.evict) rightSlot.evict()
         if (leftPass.evict) leftSlot.evict()
         val rightRes = rightSlot.process(now, rightPass.pts, w, h, sensitivity, rightPass.world, rightPass.headBlocked)

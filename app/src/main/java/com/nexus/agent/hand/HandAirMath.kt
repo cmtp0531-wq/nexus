@@ -18,6 +18,11 @@ import kotlin.math.sqrt
  *          제스처 기준 완화(PINCH_RATIO 0.50/해제 0.62 · EXT_ON 0.48/EXT_OFF 0.28 · CURL_BENT 0.28/CURL_OPEN 0.48 ·
  *          주먹 0.20초 · 손바닥 0.25초 · 세 손가락 0.22초) · 진입 게이트 100ms/3프레임 · 핀치 즉시 클릭(PINCH_MIN_MS 30ms ·
  *          PINCH_MAX_CLICK_MS 1200ms · pinchStartCursor 에서 1회 발사) · `HandIntentGuard` 핀치 잠금 최대 150ms.
+ * 1.0.95 — **손 인식 신뢰도·기울임·진입 완화**: 1.0.94 에서 오탐을 막으려 너무 빡세게 올렸던 검증 때문에 실제 손이 카메라 앞에 있어도
+ *          전부 걸러지던 문제를 고친다. `isPlausibleHand`/`isPlausibleHand3D` 의 2D/3D 자기교차 검사와 검지·소지 MCP 축 코사인(0.30)
+ *          제한을 제거(손날이 카메라를 향하면 검지·소지
+ *          MCP 가 같은 쪽에 투영된다) · 3D 손바닥 `0.025m..0.28m` · 2D 폭 최소 0.18 · 손가락 뼈 최소 0.25 · worldLandmarks 가
+ *          null/비어 있으면 `isPlausibleHand` 만으로 통과 · `HandPresenceGate` `REQUIRED_FRAMES` 2 · `REJECT_LIMIT` 4.
  * 1.0.92 — **오탐 차단 + 겹치지 않는 제스처**:
  *          · `OneEuroFilter2D` 를 120fps 보간과 맞춰 튜닝(minCutoff 1.8 · beta 20 · dCutoff 1.0 — 정지 지터는 더 잡고
  *            빠른 이동은 즉각 반응).
@@ -108,30 +113,28 @@ object HandAirMath {
     /** 손바닥 길이(손목 0 ~ 중지 뿌리 9) 유효 범위 (3D · 미터/정규화 좌표) */
     const val PLAUSIBLE_PALM_MIN = 0.045f
     const val PLAUSIBLE_PALM_MAX = 0.48f
-    /** 손바닥 삼각형(손목·검지MCP·소지MCP) 가로 폭 / 손바닥 길이 비율 범위 */
-    const val PLAUSIBLE_PALM_WIDTH_MIN = 0.30f
+    /** 손바닥 삼각형(손목·검지MCP·소지MCP) 가로 폭 / 손바닥 길이 비율 범위 (1.0.95: 0.30 → 0.18 — 손을 기울였을 때 통과) */
+    const val PLAUSIBLE_PALM_WIDTH_MIN = 0.18f
     const val PLAUSIBLE_PALM_WIDTH_MAX = 1.30f
     /** 손목~검지MCP · 손목~소지MCP 변 길이 / 손바닥 길이 최소 비율 */
     const val PLAUSIBLE_PALM_SIDE_MIN = 0.45f
-    /** 손가락 뼈대 길이 합(뿌리→중간→끝마디→손끝) / 손바닥 길이 비율 범위 */
-    const val PLAUSIBLE_FINGER_BONE_MIN = 0.35f
+    /** 손가락 뼈대 길이 합(뿌리→중간→끝마디→손끝) / 손바닥 길이 비율 범위 (1.0.95: 0.35 → 0.25 — 손을 기울였을 때 통과) */
+    const val PLAUSIBLE_FINGER_BONE_MIN = 0.25f
     const val PLAUSIBLE_FINGER_BONE_MAX = 3.5f
-    /** 1.0.94 — worldLandmarks(미터 단위 3D) 손바닥 길이(손목 0 ~ 중지 뿌리 9) 실제 사람 손 범위 4cm~22cm */
-    const val PLAUSIBLE_PALM_3D_MIN = 0.04f
-    const val PLAUSIBLE_PALM_3D_MAX = 0.22f
-    /** 1.0.94 — 3D 손바닥 가로 폭 / 손바닥 길이 비율 범위 (3D) */
-    const val PLAUSIBLE_PALM_3D_WIDTH_MIN = 0.30f
+    /** 1.0.95 — worldLandmarks(미터 단위 3D) 손바닥 길이(손목 0 ~ 중지 뿌리 9) 여유 범위 2.5cm~28cm (1.0.94: 0.04~0.22) */
+    const val PLAUSIBLE_PALM_3D_MIN = 0.025f
+    const val PLAUSIBLE_PALM_3D_MAX = 0.28f
+    /** 1.0.95 — 3D 손바닥 가로 폭 / 손바닥 길이 비율 범위 (3D · 0.30 → 0.18) */
+    const val PLAUSIBLE_PALM_3D_WIDTH_MIN = 0.18f
     const val PLAUSIBLE_PALM_3D_WIDTH_MAX = 1.35f
-    /** 1.0.94 — 3D 손가락 뼈대 길이 합 / 손바닥 길이 비율 범위 (3D) */
-    const val PLAUSIBLE_3D_FINGER_BONE_MIN = 0.40f
+    /** 1.0.95 — 3D 손가락 뼈대 길이 합 / 손바닥 길이 비율 범위 (3D · 0.40 → 0.25) */
+    const val PLAUSIBLE_3D_FINGER_BONE_MIN = 0.25f
     const val PLAUSIBLE_3D_FINGER_BONE_MAX = 3.3f
     /** 1.0.94 — 21개 관절 최대 pairwise 거리 / 손바닥 길이 범위 (관절 간 분산 · 너무 뭉치거나 펑퍼짐하면 오탐) */
     const val PLAUSIBLE_SPREAD_MIN = 0.50f
     const val PLAUSIBLE_SPREAD_MAX = 4.60f
     /** 1.0.94 — 가장 가까운 두 관절 사이 거리 / 손바닥 길이 최소값 (관절이 한 점에 뭉개진 오탐 차단 · 엄지+검지 집기처럼 정상적으로 붙은 관절은 통과) */
     const val PLAUSIBLE_MIN_JOINT_GAP = 0.012f
-    /** 1.0.94 — 자기교차 검증: 손목~중지MCP 축과 검지/소지 MCP 방향의 최소 코사인 (같은 쪽에 몰리면 손이 아니다) */
-    const val PLAUSIBLE_AXIS_COS_MIN = 0.30f
     /** 1.0.94 — allJointsCollapsed: 21개 관절 최대 분산 / 손바닥 길이가 이 값 미만이면 완전히 찌그러진 것 */
     const val COLLAPSED_SPREAD_RATIO = 0.60f
     /** 1.0.94 — allJointsCollapsed: 네 손가락 끝이 손바닥 안에서 이 비율보다 좁게 겹치면 비현실적 */
@@ -227,8 +230,9 @@ object HandAirMath {
      * 1.0.92 — 해부학적 손 구조 검증. 손이 아닌 물체(얼굴·벽·이불·옷 등)를 MediaPipe 가 손으로 잘못 잡은 것을 걸러낸다.
      *  ① 손바닥 길이(손목 0 ~ 중지 뿌리 9 · 3D)가 `PLAUSIBLE_PALM_MIN(0.045) .. PLAUSIBLE_PALM_MAX(0.48)` 안
      *  ② 손목·검지MCP·소지MCP 삼각형이 찌그러지지 않음 — 가로 폭(검지MCP~소지MCP) / 손바닥 길이 비율
-     *     `0.30 .. 1.30`, 두 변(손목~검지MCP · 손목~소지MCP) / 손바닥 길이 ≥ 0.45
-     *  ③ 검지·중지·약지·소지의 뼈대 합이 각각 `palmLen × 0.35` 이상, `palmLen × 3.5` 이하
+     *     `0.18 .. 1.30`, 두 변(손목~검지MCP · 손목~소지MCP) / 손바닥 길이 ≥ 0.45
+     *  ③ 검지·중지·약지·소지의 뼈대 합이 각각 `palmLen × 0.25` 이상, `palmLen × 3.5` 이하
+     *  1.0.95 — 손을 옆으로 기울이거나 손날이 카메라를 향할 때 정상 손을 버리던 자기교차·축 방향 코사인(0.30) 검사 제거.
      */
     fun isPlausibleHand(points: List<HandPoint>?): Boolean {
         if (!isUsable(points)) return false
@@ -259,38 +263,25 @@ object HandAirMath {
         }
         if (maxPair / palmLen < PLAUSIBLE_SPREAD_MIN || maxPair / palmLen > PLAUSIBLE_SPREAD_MAX) return false
         if (minPair / palmLen < PLAUSIBLE_MIN_JOINT_GAP) return false
-        // 1.0.94 — 자기교차: 손목~중지MCP 축과 검지·소지 MCP 방향이 일관되지 않으면(같은 쪽으로 꺾임) 오탐
-        val vx = pts[MIDDLE_MCP].x - wrist.x
-        val vy = pts[MIDDLE_MCP].y - wrist.y
-        val ix = pts[INDEX_MCP].x - wrist.x
-        val iy = pts[INDEX_MCP].y - wrist.y
-        val px = pts[PINKY_MCP].x - wrist.x
-        val py = pts[PINKY_MCP].y - wrist.y
-        val vLen = hypot(vx, vy)
-        val iLen = hypot(ix, iy)
-        val pLen = hypot(px, py)
-        if (vLen <= 1e-5f || iLen <= 1e-5f || pLen <= 1e-5f) return false
-        val cosIndex = (vx * ix + vy * iy) / (vLen * iLen)
-        val cosPinky = (vx * px + vy * py) / (vLen * pLen)
-        if (cosIndex < PLAUSIBLE_AXIS_COS_MIN || cosPinky < PLAUSIBLE_AXIS_COS_MIN) return false
-        val crossIndex = vx * iy - vy * ix
-        val crossPinky = vx * py - vy * px
-        if (crossIndex * crossPinky > 0f) return false
+        // 1.0.95 — 2D 자기교차 검사와 cosIndex/cosPinky < 0.30 제한 제거:
+        //   손날이 카메라를 향하거나 손을 옆으로 기울이면 실제 손도 검지·소지 MCP 가 같은 쪽에 투영되어 정상 손이 버려졌다.
         return true
     }
 
     /**
      * 1.0.94 — worldLandmarks(미터 단위 3D) 기반 해부학적 손 검증.
      * 2D [isPlausibleHand] 를 먼저 통과한 손에 대해:
-     *  ① 3D 손바닥 길이(손목 0 ~ 중지 뿌리 9)가 실제 사람 손 크기 `0.04m..0.22m`
-     *  ② 3D 손바닥 가로 폭 / 손바닥 길이 `0.30..1.35`, 손목~검지MCP · 손목~소지MCP 변 ≥ 0.45×손바닥
-     *  ③ 4손가락 3D 뼈대 길이 합 / 손바닥 길이 `0.40..3.3`
-     *  ④ 21개 관절 최대/최소 분산과 자기교차(손목~중지MCP 축 vs 검지·소지 MCP 방향) — 2D 와 3D 모두 검사
+     *  ① 3D 손바닥 길이(손목 0 ~ 중지 뿌리 9)가 실제 사람 손 크기 `0.025m..0.28m` (1.0.95 완화)
+     *  ② 3D 손바닥 가로 폭 / 손바닥 길이 `0.18..1.35`, 손목~검지MCP · 손목~소지MCP 변 ≥ 0.45×손바닥
+     *  ③ 4손가락 3D 뼈대 길이 합 / 손바닥 길이 `0.25..3.3` (1.0.95 완화)
+     *  ④ 21개 관절 최대/최소 분산 (1.0.95 부터 자기교차·축 코사인 검사 제거)
+     *  1.0.95 — worldLandmarks 가 null 이거나 21개보다 적으면 2D [isPlausibleHand] 만으로 통과시켜 3D 누락 때문에 손이 사라지지 않게 한다.
      *  배경·이불·얼굴은 3D 길이/비율이 실제 손 범위에서 벗어나는 오탐이 많아 이 검증으로 걸러진다.
      */
     fun isPlausibleHand3D(points: List<HandPoint>?, world: List<Vec3>?): Boolean {
         if (!isPlausibleHand(points)) return false
-        if (world == null || world.size < LANDMARK_COUNT) return false
+        // 1.0.95 — worldLandmarks 가 null/비어 있으면 2D isPlausibleHand 만으로 통과 (3D 누락 때문에 손이 사라지지 않게)
+        if (world == null || world.size < LANDMARK_COUNT) return true
         for (p in world) if (!p.x.isFinite() || !p.y.isFinite() || !p.z.isFinite()) return false
         val wrist = world[WRIST]
         val middle = world[MIDDLE_MCP]
@@ -320,21 +311,13 @@ object HandAirMath {
         }
         if (maxPair / palm < PLAUSIBLE_SPREAD_MIN || maxPair / palm > PLAUSIBLE_SPREAD_MAX) return false
         if (minPair / palm < PLAUSIBLE_MIN_JOINT_GAP) return false
-        val axis = middle - wrist
-        val idx = world[INDEX_MCP] - wrist
-        val pnk = world[PINKY_MCP] - wrist
-        val axisLen = axis.length()
-        if (axisLen <= 1e-5f) return false
-        val cosIndex = axis.dot(idx) / (axisLen * idx.length().coerceAtLeast(1e-6f))
-        val cosPinky = axis.dot(pnk) / (axisLen * pnk.length().coerceAtLeast(1e-6f))
-        if (cosIndex < PLAUSIBLE_AXIS_COS_MIN || cosPinky < PLAUSIBLE_AXIS_COS_MIN) return false
-        if (axis.cross(idx).dot(axis.cross(pnk)) > 0f) return false
+        // 1.0.95 — 3D 자기교차 검사와 cosIndex/cosPinky < 0.30 제한 제거 (기울인 손 통과)
         return true
     }
 
     /**
      * 1.0.94 — 21개 관절이 완전히 비현실적으로 찌그러졌거나 네 손가락 끝이 손바닥 안쪽에서
-     * 서로 겹쳐 있는지 — 새 손을 4프레임 게이트에서 즉시 기각하는 용도.
+     * 서로 겹쳐 있는지 — 새 손 진입 게이트에서 즉시 기각하는 용도.
      *  - 최대 관절 간 거리 / 손바닥 길이 < [COLLAPSED_SPREAD_RATIO](0.60) → 모든 관절이 한 점에 뭉개짐
      *  - 네 손끝이 손바닥 중심 [COLLAPSED_TIP_INSIDE_RATIO](0.90)×손바닥 안에 있으면서 손끝끼리 퍼짐이
      *    [COLLAPSED_TIP_SPREAD_RATIO](0.06)×손바닥 미만 → 손가락 끝이 손바닥 안에 말도 안 되게 겹침
@@ -608,11 +591,11 @@ object HandHeadFilter {
 
 /**
  * 1.0.94 — 새로 나타난 손 진입 게이트 (순수 Kotlin · 단위 테스트 대상).
- *  - `isPlausibleHand` · `allJointsCollapsed` · `isPlausibleHand3D` 를 연속 [REQUIRED_FRAMES](4) 프레임 통과해야 손으로 채택한다
- *    → MediaPipe LIVE_STREAM 이 한 번 오탐을 잡으면 tracking 으로 계속 물고 가는 고착까지 차단.
+ *  - `isPlausibleHand` · `allJointsCollapsed` · `isPlausibleHand3D` 를 연속 [REQUIRED_FRAMES](2) 프레임 통과해야 손으로 채택한다
+ *    → 1.0.95: 4 → 2프레임 — 손을 들자마자 2프레임(약 80ms)이면 커서가 즉시 뜬다.
  *  - 한 프레임이라도 해부학적 검증에 실패하면 연속 카운트를 0으로 되돌린다.
- *  - [REJECT_LIMIT](2) 프레임 연속으로 실패하면 [shouldEvict] 가 true — 서비스가 그 슬롯을 즉시 초기화하고 커서를 숨긴다
- *    (손이 잠깐 사라진 뒤 holdMs 유예 중이라도 오탐이 두 프레임 연속 잡히면 잔류하지 않는다).
+ *  - [REJECT_LIMIT](4) 프레임 연속으로 실패하면 [shouldEvict] 가 true — 서비스가 그 슬롯을 즉시 초기화하고 커서를 숨긴다
+ *    → 1.0.95: 2 → 4프레임 — 잠깐 흔들린 손이 바로 쫓겨나지 않는다.
  *  - 손이 잠깐(≤ [holdMs] 300ms) 안 잡혀 카메라 프레임이 비어도 이미 채택된 손은 유지한다.
  */
 class HandPresenceGate(
@@ -620,10 +603,10 @@ class HandPresenceGate(
     private val holdMs: Long = HandIntentGuard.LOST_GRACE_MS,
 ) {
     companion object {
-        /** 새 손은 이만큼 연속으로 손 구조 검증을 통과해야 한다 (1.0.94: 3 → 4프레임) */
-        const val REQUIRED_FRAMES = 4
-        /** 1.0.94 — 손 구조 검증에 이만큼 연속 실패하면 슬롯을 즉시 초기화·커서 숨김 */
-        const val REJECT_LIMIT = 2
+        /** 새 손은 이만큼 연속으로 손 구조 검증을 통과해야 한다 (1.0.95: 4 → 2프레임 — 즉시 커서 표시) */
+        const val REQUIRED_FRAMES = 2
+        /** 손 구조 검증에 이만큼 연속 실패하면 슬롯을 즉시 초기화·커서 숨김 (1.0.95: 2 → 4프레임 — 잠깐 흔들린 손 유지) */
+        const val REJECT_LIMIT = 4
     }
 
     var streak: Int = 0

@@ -150,36 +150,42 @@ class Version194Test {
     @Test
     fun confidenceThresholdsHandednessAndGateAreRaised() {
         val svc = mainSrc("hand/HandAirService.kt")
-        assertTrue(svc.contains("const val HAND_DETECTION_CONFIDENCE = 0.72f"))
-        assertTrue(svc.contains("const val HAND_PRESENCE_CONFIDENCE = 0.70f"))
-        assertTrue(svc.contains("const val HAND_TRACKING_CONFIDENCE = 0.68f"))
-        assertTrue(svc.contains("const val HANDEDNESS_MIN_SCORE = 0.70f"))
+        // 1.0.95 — 손 인식 완화: 0.72/0.70/0.68 → 0.52/0.50/0.45 · handedness 0.52
+        assertTrue(svc.contains("const val HAND_DETECTION_CONFIDENCE = 0.52f"))
+        assertTrue(svc.contains("const val HAND_PRESENCE_CONFIDENCE = 0.50f"))
+        assertTrue(svc.contains("const val HAND_TRACKING_CONFIDENCE = 0.45f"))
+        assertTrue(svc.contains("const val HANDEDNESS_MIN_SCORE = 0.52f"))
         assertTrue(svc.contains(".setMinHandDetectionConfidence(HAND_DETECTION_CONFIDENCE)"))
         assertTrue(svc.contains(".setMinHandPresenceConfidence(HAND_PRESENCE_CONFIDENCE)"))
         assertTrue(svc.contains(".setMinTrackingConfidence(HAND_TRACKING_CONFIDENCE)"))
+        assertFalse("1.0.94 낡은 신뢰도 제거", svc.contains("const val HAND_DETECTION_CONFIDENCE = 0.72f"))
         assertFalse("1.0.92 낡은 신뢰도 제거", svc.contains("const val HAND_DETECTION_CONFIDENCE = 0.65f"))
-        assertEquals(0.70f, HandDualMath.MIN_HANDEDNESS_SCORE, 0.0001f)
-        assertTrue(HandDualMath.isConfidentHandedness(0.70f))
+        assertEquals(0.52f, HandDualMath.MIN_HANDEDNESS_SCORE, 0.0001f)
+        assertTrue(HandDualMath.isConfidentHandedness(0.52f))
         assertTrue(HandDualMath.isConfidentHandedness(0.91f))
-        assertFalse(HandDualMath.isConfidentHandedness(0.69f))
+        assertFalse(HandDualMath.isConfidentHandedness(0.51f))
         assertFalse(HandDualMath.isConfidentHandedness(Float.NaN))
 
-        assertEquals(4, HandPresenceGate.REQUIRED_FRAMES)
-        assertEquals(2, HandPresenceGate.REJECT_LIMIT)
+        // 1.0.95 — 2프레임 진입 · 4회 연속 실패 시 evict
+        assertEquals(2, HandPresenceGate.REQUIRED_FRAMES)
+        assertEquals(4, HandPresenceGate.REJECT_LIMIT)
         val g = HandPresenceGate()
-        // 3프레임까지는 채택하지 않는다 (1.0.92: 3프레임 → 1.0.94: 4프레임)
+        // 1프레임은 아직 채택하지 않는다
         assertFalse(g.onFrame(0L, true))
-        assertFalse(g.onFrame(40L, true))
-        assertFalse(g.onFrame(80L, true))
         assertFalse(g.admitted)
-        assertTrue(g.onFrame(120L, true))
+        // 2번째 연속 통과 → 즉시 채택
+        assertTrue(g.onFrame(40L, true))
         assertTrue(g.admitted)
 
-        // 1회 실패는 아직 기각 전, 2회 연속 실패 → shouldEvict
+        // 3회 연속 실패는 아직 기각 전, 4회 연속 실패 → shouldEvict
+        assertFalse(g.onFrame(80L, false))
+        assertFalse(g.shouldEvict)
+        assertFalse(g.onFrame(120L, false))
+        assertFalse(g.shouldEvict)
         assertFalse(g.onFrame(160L, false))
         assertFalse(g.shouldEvict)
         assertFalse(g.onFrame(200L, false))
-        assertTrue("연속 2회 isPlausibleHand 실패 → 즉시 초기화·커서 숨김", g.shouldEvict)
+        assertTrue("연속 4회 검증 실패 → 즉시 초기화·커서 숨김", g.shouldEvict)
         assertFalse(g.admitted)
         // 성공하면 실패 연속 카운트가 초기화된다
         g.reset()
@@ -188,6 +194,7 @@ class Version194Test {
         assertFalse(g.onFrame(280L, false))
         assertFalse(g.shouldEvict)
         assertFalse(g.onFrame(320L, true))
+        assertTrue(g.onFrame(360L, true))
         assertFalse("성공 후 다시 1회 실패는 아직 기각 전", g.shouldEvict)
     }
 
@@ -228,8 +235,9 @@ class Version194Test {
 
     @Test
     fun isPlausibleHand3DValidatesRealHandSizeAndRejectsFakes() {
-        assertEquals(0.04f, HandAirMath.PLAUSIBLE_PALM_3D_MIN, 0.0001f)
-        assertEquals(0.22f, HandAirMath.PLAUSIBLE_PALM_3D_MAX, 0.0001f)
+        // 1.0.95 — 3D 손바닥 0.025m~0.28m (1.0.94: 0.04~0.22)
+        assertEquals(0.025f, HandAirMath.PLAUSIBLE_PALM_3D_MIN, 0.0001f)
+        assertEquals(0.28f, HandAirMath.PLAUSIBLE_PALM_3D_MAX, 0.0001f)
         val pts = openPalm2d()
 
         // 정상 손 (3D): 손바닥 0.095m · 뼈 비율 정상 — 어떤 자세든 통과
@@ -241,17 +249,17 @@ class Version194Test {
             assertTrue("정상 3D 손 #$i 통과", HandAirMath.isPlausibleHand3D(pts, world))
         }
 
-        // ① 3D 손바닥이 실제 사람 손 범위 밖 — 3cm(너무 작음) · 25cm(너무 큼)
-        val tiny = hand3d(EXT3, EXT3, EXT3, EXT3, scale = 0.03f / 0.095f)
-        assertTrue((tiny[HandAirMath.MIDDLE_MCP] - tiny[HandAirMath.WRIST]).length() < 0.04f)
-        assertFalse("3D 손바닥 3cm → 오탐 기각", HandAirMath.isPlausibleHand3D(pts, tiny))
-        val huge = hand3d(EXT3, EXT3, EXT3, EXT3, scale = 0.25f / 0.095f)
-        assertTrue((huge[HandAirMath.MIDDLE_MCP] - huge[HandAirMath.WRIST]).length() > 0.22f)
-        assertFalse("3D 손바닥 25cm → 오탐 기각", HandAirMath.isPlausibleHand3D(pts, huge))
+        // ① 3D 손바닥이 실제 사람 손 범위 밖 — 2cm(너무 작음) · 30cm(너무 큼)
+        val tiny = hand3d(EXT3, EXT3, EXT3, EXT3, scale = 0.02f / 0.095f)
+        assertTrue((tiny[HandAirMath.MIDDLE_MCP] - tiny[HandAirMath.WRIST]).length() < 0.025f)
+        assertFalse("3D 손바닥 2cm → 오탐 기각", HandAirMath.isPlausibleHand3D(pts, tiny))
+        val huge = hand3d(EXT3, EXT3, EXT3, EXT3, scale = 0.30f / 0.095f)
+        assertTrue((huge[HandAirMath.MIDDLE_MCP] - huge[HandAirMath.WRIST]).length() > 0.28f)
+        assertFalse("3D 손바닥 30cm → 오탐 기각", HandAirMath.isPlausibleHand3D(pts, huge))
 
-        // ② worldLandmarks 없음/부족/NaN → 손이 아니다
-        assertFalse("world null", HandAirMath.isPlausibleHand3D(pts, null))
-        assertFalse("world 10개", HandAirMath.isPlausibleHand3D(pts, hand3d().take(10)))
+        // ② 1.0.95 — worldLandmarks 없음/부족 → 2D isPlausibleHand 만으로 통과, NaN 은 기각
+        assertTrue("world null → 2D 통과", HandAirMath.isPlausibleHand3D(pts, null))
+        assertTrue("world 10개 → 2D 통과", HandAirMath.isPlausibleHand3D(pts, hand3d().take(10)))
         val nanWorld = hand3d().toMutableList().also { it[HandAirMath.INDEX_TIP] = Vec3(Float.NaN, 0f, 0f) }
         assertFalse("world NaN", HandAirMath.isPlausibleHand3D(pts, nanWorld))
 
@@ -259,24 +267,23 @@ class Version194Test {
         val bad2d = hand2d().also { for (j in 6..8) it[j] = it[HandAirMath.INDEX_MCP] }
         assertFalse("2D 검증 실패 → 3D 도 실패", HandAirMath.isPlausibleHand3D(bad2d, hand3d()))
 
-        // ④ 3D 자기교차 — 검지·소지 MCP 가 손목~중지MCP 축의 같은 쪽으로 몰림
-        //   (다른 비율 검사는 통과하고 자기교차에서만 걸리도록 소지 MCP 를 검지 쪽으로 옮긴다)
+        // ④ 1.0.95 — 3D 자기교차 검사 제거: 검지·소지 MCP 가 손목~중지MCP 축의 같은 쪽에 몰려도 기울인 손으로 통과
         val sameSide = hand3d(EXT3, EXT3, EXT3, EXT3).toMutableList().also {
             it[HandAirMath.PINKY_MCP] = Vec3(-0.001f, -0.085f, 0f)
         }
         val sameSidePalm = (sameSide[HandAirMath.MIDDLE_MCP] - sameSide[HandAirMath.WRIST]).length()
         val sameSideWidth = (sameSide[HandAirMath.PINKY_MCP] - sameSide[HandAirMath.INDEX_MCP]).length()
-        assertTrue("전제: 폭 비율은 통과 범위", sameSideWidth / sameSidePalm in 0.30f..1.35f)
-        assertFalse("같은 쪽에 몰린 손가락 → 자기교차 기각", HandAirMath.isPlausibleHand3D(pts, sameSide))
+        assertTrue("전제: 폭 비율은 통과 범위", sameSideWidth / sameSidePalm in 0.18f..1.35f)
+        assertTrue("기울인 손 자기교차 제거 → 통과", HandAirMath.isPlausibleHand3D(pts, sameSide))
 
-        // ⑤ 3D 손가락 뼈가 비현실적으로 긴 오탐 (뼈 합 4.0×손바닥 → 1.0m 초과)
+        // ⑤ 3D 손가락 뼈가 비현실적으로 긴 오탐 (뼈 합 4.2×손바닥 → 1.0m)
         val longFinger3d = hand3d(EXT3, CURL3, CURL3, CURL3).toMutableList().also {
             val m = it[HandAirMath.INDEX_MCP]
             it[HandAirMath.INDEX_PIP] = Vec3(m.x, m.y - 0.20f, 0f)
             it[HandAirMath.INDEX_DIP] = Vec3(m.x, m.y - 0.30f, 0f)
             it[HandAirMath.INDEX_TIP] = Vec3(m.x, m.y - 0.40f, 0f)
         }
-        assertFalse("3D 손가락 뼈 4.0× → 기각", HandAirMath.isPlausibleHand3D(pts, longFinger3d))
+        assertFalse("3D 손가락 뼈 4.2× → 기각", HandAirMath.isPlausibleHand3D(pts, longFinger3d))
 
         // ⑥ 21개 관절이 한 점에 찌그러진 3D 오탐
         val collapsed3d = hand3d(EXT3, EXT3, EXT3, EXT3).toMutableList().also {
@@ -293,17 +300,17 @@ class Version194Test {
         listOf(openPalm2d(), twoFinger2d(), fist2d()).forEachIndexed { i, h ->
             assertTrue("정상 2D 손 #$i", HandAirMath.isPlausibleHand(h))
         }
-        // 자기교차: 검지·소지 MCP 가 손목~중지MCP 축의 같은 쪽으로 몰림 (너비·변·뼈 비율은 통과 범위)
+        // 1.0.95 — 자기교차 검사 제거: 검지·소지 MCP 가 손목~중지MCP 축의 같은 쪽으로 몰려도 기울인 손으로 통과
         val sameSide = hand2d().also {
             it[HandAirMath.INDEX_MCP] = HandPoint(0.40f, 0.615f, 0f)
             it[HandAirMath.PINKY_MCP] = HandPoint(0.48f, 0.625f, 0f)
         }
-        assertFalse("검지·소지 같은 쪽 → 자기교차 기각", HandAirMath.isPlausibleHand(sameSide))
-        // 손목~중지MCP 축과 반대 방향(손가락이 손목보다 아래로 꺾임)
+        assertTrue("기울인 손 자기교차 제거 → 통과", HandAirMath.isPlausibleHand(sameSide))
+        // 손목~중지MCP 축과 반대 방향(손가락이 손목보다 아래로 꺾임) — 폭/변 비율 검사에서 기각
         val reversed = hand2d().also {
             it[HandAirMath.INDEX_MCP] = HandPoint(0.42f, 0.84f, 0f)
         }
-        assertFalse("검지가 손목 축 반대 방향 → 기각", HandAirMath.isPlausibleHand(reversed))
+        assertFalse("손바닥 폭이 비현실적으로 넓어짐 → 기각", HandAirMath.isPlausibleHand(reversed))
         // 관절이 한 점에 뭉개짐 (손목·중지MCP 만 두고 나머지가 같은 점)
         val merged = hand2d().also {
             for (i in 1 until 21) if (i != HandAirMath.MIDDLE_MCP) it[i] = HandPoint(it[HandAirMath.WRIST].x + 0.001f, it[HandAirMath.WRIST].y - 0.001f, 0f)
@@ -602,18 +609,21 @@ class Version194Test {
     }
 
     @Test
-    fun versionBumpedTo194AndReadmeUpdated() {
+    fun versionBumpedTo195AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(94, code)
-        assertTrue(props.contains("versionName=1.0.94"))
+        assertEquals(95, code)
+        assertTrue(props.contains("versionName=1.0.95"))
         val readme = rootFile("README.md").readText()
+        assertTrue(readme.contains("## NOX 1.0.95"))
+        assertTrue("1.0.95 가 1.0.94 보다 위에 있다", readme.indexOf("## NOX 1.0.95") in 0 until readme.indexOf("## NOX 1.0.94"))
         assertTrue(readme.contains("## NOX 1.0.94"))
-        assertTrue("1.0.94 가 1.0.93 보다 위에 있다", readme.indexOf("## NOX 1.0.94") in 0 until readme.indexOf("## NOX 1.0.93"))
         assertTrue(readme.contains("isPlausibleHand3D"))
         assertTrue(readme.contains("HandTouchpadScroller"))
         assertTrue(readme.contains(".coderabbit.yaml"))
         assertTrue(readme.contains("performTouchpadScroll"))
-        assertEquals(94, BuildConfig.VERSION_CODE)
+        assertTrue(readme.contains("PLAUSIBLE_PALM_3D_MIN"))
+        assertTrue(readme.contains("REQUIRED_FRAMES = 2"))
+        assertEquals(95, BuildConfig.VERSION_CODE)
     }
 }

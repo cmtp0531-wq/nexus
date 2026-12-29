@@ -7,6 +7,21 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.95 — 🖐️ 손 인식 신뢰도·기울임·진입 완화 ("손이 카메라에 있는데 없다고함" 수리)
+
+- **제보 (2026-12-29 20:12)**: "아니 걍 손 인식부터가 잘안됨 손이 카메라에 있는데 없다고함" — 1.0.94 에서 손 오탐을 막기 위해 신뢰도와 기하 검증을 너무 빡세게 올린 결과, 실내 조명·태블릿 전면 카메라에서 실제 손이 카메라 앞에 있어도 전부 걸러져 인식이 안 되었다.
+- **MediaPipe 신뢰도·handedness 현실화 (`hand/HandAirService.kt` · `hand/HandDualTracker.kt`)**:
+  - `HAND_DETECTION_CONFIDENCE = 0.52f` (1.0.94: 0.72) · `HAND_PRESENCE_CONFIDENCE = 0.50f` (0.70) · `HAND_TRACKING_CONFIDENCE = 0.45f` (0.68).
+  - `HANDEDNESS_MIN_SCORE = 0.52f` · `HandDualMath.MIN_HANDEDNESS_SCORE = 0.52f` (0.70) — 실제 손의 왼손/오른손 분류 점수가 0.52 만 넘으면 채택한다.
+- **과도한 기하 검증 완화 (`hand/HandAirMath.kt`)**:
+  - `isPlausibleHand` 와 `isPlausibleHand3D` 에서 손을 옆으로 기울이거나 비틀 때 실제 손을 탈락시키던 **자기교차 검사(`crossIndex * crossPinky > 0f`, `axis.cross(idx).dot(axis.cross(pnk)) > 0f`)와 `cosIndex`/`cosPinky < 0.30` 제한을 제거**했다 — 손날이 카메라를 향하면 실제 손도 검지·소지 MCP 가 같은 쪽에 투영된다.
+  - 3D 손바닥 크기 범위를 `0.025m..0.28m`(`PLAUSIBLE_PALM_3D_MIN=0.025f` · `PLAUSIBLE_PALM_3D_MAX=0.28f`, 1.0.94: 0.04~0.22)로 넓히고, 폭/뼈대 비율도 정상 손이 기울어졌을 때 통과하도록 여유를 두었다 (`PLAUSIBLE_PALM_WIDTH_MIN = 0.18f` · `PLAUSIBLE_FINGER_BONE_MIN = 0.25f` · 3D 폭/뼈 최소도 0.18/0.25).
+  - `worldLandmarks` 가 null 이거나 비어 있는 프레임에서는 `isPlausibleHand(points)` 만으로 통과시켜 3D 누락 때문에 손이 사라지지 않게 했다 (`isPlausibleHand3D(points, null)` → 2D 검증 결과).
+- **`HandPresenceGate` 빠른 반응 복구 (`hand/HandAirMath.kt`)**:
+  - `REQUIRED_FRAMES = 2` (1.0.94: 4) — 2프레임(약 80ms)만 확인되면 즉시 커서 표시.
+  - `REJECT_LIMIT = 4` (2) — 잠깐 흔들린 손이 바로 쫓겨나지 않는다(4프레임 연속 실패 시 evict).
+- **테스트**: `Version195Test.kt` — 완화된 신뢰도 0.52/0.50/0.45/0.52 · 기울어진 손 `isPlausibleHand`/`isPlausibleHand3D` 통과 · `world == null` 2D 폴백 통과 · `HandPresenceGate` 2프레임 진입·4회 실패 evict · 버전 95/1.0.95.
+
 ## NOX 1.0.94 — 🖐️ "손 없는데 표시 뜸" 오탐 완전 차단 · 공중 터치패드식 거리 비례 연속 스크롤 · Android Lint + CodeRabbit 정적 분석
 
 - **손이 없는데 커서가 뜨는 오탐 완전 차단 (`hand/HandAirService.kt` · `hand/HandAirMath.kt` · `hand/HandDualTracker.kt`)**:

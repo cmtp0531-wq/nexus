@@ -275,10 +275,10 @@ class Version192Test {
     fun isPlausibleHandRejectsNonHandShapesAndAcceptsRealHands() {
         assertEquals(0.045f, HandAirMath.PLAUSIBLE_PALM_MIN, 0.0001f)
         assertEquals(0.48f, HandAirMath.PLAUSIBLE_PALM_MAX, 0.0001f)
-        assertEquals(0.30f, HandAirMath.PLAUSIBLE_PALM_WIDTH_MIN, 0.0001f)
+        assertEquals(0.18f, HandAirMath.PLAUSIBLE_PALM_WIDTH_MIN, 0.0001f)
         assertEquals(1.30f, HandAirMath.PLAUSIBLE_PALM_WIDTH_MAX, 0.0001f)
         assertEquals(0.45f, HandAirMath.PLAUSIBLE_PALM_SIDE_MIN, 0.0001f)
-        assertEquals(0.35f, HandAirMath.PLAUSIBLE_FINGER_BONE_MIN, 0.0001f)
+        assertEquals(0.25f, HandAirMath.PLAUSIBLE_FINGER_BONE_MIN, 0.0001f)
         assertEquals(3.5f, HandAirMath.PLAUSIBLE_FINGER_BONE_MAX, 0.0001f)
 
         // 정상 손 (굽힘/폄 어떤 자세든 손 구조는 유지된다)
@@ -336,27 +336,24 @@ class Version192Test {
 
     @Test
     fun presenceGateRequiresThreeConsecutivePlausibleFramesForNewHand() {
-        assertEquals(4, HandPresenceGate.REQUIRED_FRAMES)
-        val g = HandPresenceGate(requiredFrames = 4, holdMs = 300L)
-        // 순간 노이즈 1~3프레임은 커서를 띄우지 않는다
+        // 1.0.95 — 게이트 완화: 2프레임이면 채택 · 4회 연속 실패해야 evict
+        assertEquals(2, HandPresenceGate.REQUIRED_FRAMES)
+        val g = HandPresenceGate(requiredFrames = 2, holdMs = 300L)
+        // 순간 노이즈 1프레임은 커서를 띄우지 않는다
         assertFalse(g.onFrame(0L, true))
-        assertFalse(g.onFrame(40L, true))
-        assertFalse(g.onFrame(80L, true))
-        assertEquals(3, g.streak)
+        assertEquals(1, g.streak)
         assertFalse(g.admitted)
-        // 4번째 연속 통과 → 채택
-        assertTrue(g.onFrame(120L, true))
+        // 2번째 연속 통과 → 채택
+        assertTrue(g.onFrame(40L, true))
         assertTrue(g.admitted)
         // 한 프레임이라도 손 구조가 깨지면 즉시 불채택 + 연속 카운트 0 · 1회 실패는 아직 기각 전
-        assertFalse(g.onFrame(160L, false))
+        assertFalse(g.onFrame(80L, false))
         assertFalse(g.admitted)
         assertEquals(0, g.streak)
         assertFalse(g.shouldEvict)
-        // 다시 4프레임을 채워야 한다
-        assertFalse(g.onFrame(200L, true))
-        assertFalse(g.onFrame(240L, true))
-        assertFalse(g.onFrame(280L, true))
-        assertTrue(g.onFrame(320L, true))
+        // 다시 2프레임을 채워야 한다
+        assertFalse(g.onFrame(120L, true))
+        assertTrue(g.onFrame(160L, true))
         // 짧은 결손(≤300ms)은 유지, 300ms 초과 결손은 초기화
         assertTrue("유예 안 결손 유지", g.onAbsent(400L))
         assertFalse("유예 초과 결손 해제", g.onAbsent(640L))
@@ -370,22 +367,22 @@ class Version192Test {
     fun handAirServiceRaisesConfidenceFiltersHandednessAndGatesPlausibleHands() {
         val svc = mainSrc("hand/HandAirService.kt")
         val hand = svc
-        // 신뢰도 상향 0.72 / 0.70 / 0.68 (1.0.94)
-        assertTrue(hand.contains("const val HAND_DETECTION_CONFIDENCE = 0.72f"))
-        assertTrue(hand.contains("const val HAND_PRESENCE_CONFIDENCE = 0.70f"))
-        assertTrue(hand.contains("const val HAND_TRACKING_CONFIDENCE = 0.68f"))
+        // 손 인식 완화 0.52 / 0.50 / 0.45 (1.0.95 — 1.0.94: 0.72/0.70/0.68)
+        assertTrue(hand.contains("const val HAND_DETECTION_CONFIDENCE = 0.52f"))
+        assertTrue(hand.contains("const val HAND_PRESENCE_CONFIDENCE = 0.50f"))
+        assertTrue(hand.contains("const val HAND_TRACKING_CONFIDENCE = 0.45f"))
         assertTrue(hand.contains(".setMinHandDetectionConfidence(HAND_DETECTION_CONFIDENCE)"))
         assertTrue(hand.contains(".setMinHandPresenceConfidence(HAND_PRESENCE_CONFIDENCE)"))
         assertTrue(hand.contains(".setMinTrackingConfidence(HAND_TRACKING_CONFIDENCE)"))
         assertFalse("낡은 0.4 신뢰도 제거", hand.contains("HAND_CONFIDENCE = 0.4f"))
-        // handedness 점수 ≥ 0.70 인 손만 채택 (1.0.94)
-        assertTrue(hand.contains("const val HANDEDNESS_MIN_SCORE = 0.70f"))
+        // handedness 점수 ≥ 0.52 인 손만 채택 (1.0.95 완화 — 1.0.94: 0.70)
+        assertTrue(hand.contains("const val HANDEDNESS_MIN_SCORE = 0.52f"))
         assertTrue(hand.contains("val score = runCatching { hand?.score() }.getOrNull() ?: 0f"))
         assertTrue(hand.contains("if (!HandDualMath.isConfidentHandedness(score)) continue"))
-        assertEquals(0.70f, HandDualMath.MIN_HANDEDNESS_SCORE, 0.0001f)
-        assertTrue(HandDualMath.isConfidentHandedness(0.70f))
+        assertEquals(0.52f, HandDualMath.MIN_HANDEDNESS_SCORE, 0.0001f)
+        assertTrue(HandDualMath.isConfidentHandedness(0.52f))
         assertTrue(HandDualMath.isConfidentHandedness(0.93f))
-        assertFalse(HandDualMath.isConfidentHandedness(0.69f))
+        assertFalse(HandDualMath.isConfidentHandedness(0.51f))
         assertFalse(HandDualMath.isConfidentHandedness(Float.NaN))
         // 해부학적 검증 + 연속 3프레임 게이트를 서비스가 통과시킨 손만 슬롯에 넘긴다
         assertTrue(hand.contains("val leftGate = HandPresenceGate()"))
@@ -1135,9 +1132,9 @@ class Version192Test {
     @Test
     fun versionBumpedTo192() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=94"))
-        assertTrue(props.contains("versionName=1.0.94"))
-        assertEquals(94, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=95"))
+        assertTrue(props.contains("versionName=1.0.95"))
+        assertEquals(95, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.92"))
         assertTrue("1.0.92 이 1.0.91 보다 위에 있다", readme.indexOf("## NOX 1.0.92") < readme.indexOf("## NOX 1.0.91"))
@@ -1147,7 +1144,7 @@ class Version192Test {
             "HeadExclusionBox", "SCROLL_UP", "Hand3DPreview", "GESTURE_SWITCH_COOLDOWN_MS",
         ).forEach { kw -> assertTrue("README 에 $kw", readme.contains(kw)) }
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version192Test.kt").isFile)
-        assertEquals(94, com.nexus.agent.BuildConfig.VERSION_CODE)
+        assertEquals(95, com.nexus.agent.BuildConfig.VERSION_CODE)
         assertTrue(com.nexus.agent.BuildConfig.VERSION_NAME.startsWith("1.0."))
     }
 }
