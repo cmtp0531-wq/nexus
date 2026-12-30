@@ -205,6 +205,15 @@ class Settings(context: Context) {
         get() = p.getBoolean("notification_watch", NOTIFICATION_WATCH_DEFAULT)
         set(v) { p.edit().putBoolean("notification_watch", v).apply(); bump() }
 
+    /**
+     * 1.0.97 — 카톡식 답장 알림 (기본 켜짐).
+     * 앱을 보고 있지 않거나 다른 채팅방에 있을 때 NOX가 답장하면 상단 헤드업 알림으로 알려 주고,
+     * 누르면 그 답장이 온 채팅방을 바로 연다.
+     */
+    var replyNotifications: Boolean
+        get() = p.getBoolean("reply_notifications", REPLY_NOTIFICATIONS_DEFAULT)
+        set(v) { p.edit().putBoolean("reply_notifications", v).apply(); bump() }
+
     // ───────── 음성 ─────────
 
     /** "off" | "final" (결과만) | "progress" (진행 상황도) */
@@ -745,6 +754,7 @@ class Settings(context: Context) {
             // 1.0.65 — 나머지 모든 설정도 계정별로 빠짐없이 동기화한다
             remoteBrowserUrl = remoteBrowserUrl,
             notificationWatch = notificationWatch,
+            replyNotifications = replyNotifications,
             typecastVoiceId = typecastVoiceId,
             typecastVoiceName = typecastVoiceName,
             typecastModel = typecastModel,
@@ -826,6 +836,7 @@ class Settings(context: Context) {
         // 1.0.65 — 나머지 모든 설정도 계정 스냅샷에서 복원한다
         e.putString("remote_browser_url", cleanRemoteBrowserUrl(c.remoteBrowserUrl))
         e.putBoolean("notification_watch", c.notificationWatch)
+        e.putBoolean("reply_notifications", c.replyNotifications)
         e.putString("typecast_voice_id", c.typecastVoiceId.trim().take(80))
         e.putString("typecast_voice_name", c.typecastVoiceName.trim().take(60))
         e.putString("typecast_model", com.nexus.agent.voice.TypecastTuning.effectiveModel(c.typecastModel))
@@ -1072,6 +1083,8 @@ class Settings(context: Context) {
 
         /** 1.0.37 — 알림 감시 브리핑 기본 켜짐 */
         const val NOTIFICATION_WATCH_DEFAULT = true
+        /** 1.0.97 — 카톡식 답장 알림 기본값 (켜짐) */
+        const val REPLY_NOTIFICATIONS_DEFAULT = true
         fun cleanRemoteBrowserUrl(v: String?): String {
             val t = v.orEmpty().trim().take(200)
             return if (t.startsWith("http://") || t.startsWith("https://")) t else ""

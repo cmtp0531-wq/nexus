@@ -154,6 +154,9 @@ class MainActivity : FragmentActivity() {
     /** 1.0.80 — 통화 중 말 중간 끊기(Barge-in) 감시기: AI 가 말하는 동안 마이크를 계속 열어 둔다 */
     private var bargeInMonitor: com.nexus.agent.voice.BargeInMonitor? = null
 
+    /** 1.0.97 — 답장 알림을 탭했을 때 열 대화방 id. NexusRoot 가 읽어 switchSession + HOME 이동 후 비운다 */
+    val pendingReplySession = mutableStateOf<Long?>(null)
+
     /** 1.0.65 — 내 목소리만 듣기: SpeechRecognizer 전에 짧게 화자 확인하는 게이트 */
     private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var gateJob: Job? = null
@@ -178,6 +181,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 1.0.97 — 답장 알림을 눌러 앱이 열린 경우 그 채팅방으로 이동
+        handleReplyNotificationIntent(intent)
         // 1.0.56 — 호출어로 깨어난 경우 잠금화면 위에서도 바로 보이고 화면이 켜지게
         if (intent?.action == AlwaysOnVoiceService.ACTION_WAKE) showOnLockScreen()
         speech = SpeechInput(
@@ -280,8 +285,18 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleReplyNotificationIntent(intent)
         handleWakeIntent(intent)
         tryConsumeVoiceWake()
+    }
+
+    /** 1.0.97 — 답장 알림 인텐트에서 EXTRA_SESSION_ID 를 읽어 두고 한 번만 쓰이도록 지운다 */
+    private fun handleReplyNotificationIntent(intent: Intent?) {
+        val sid = com.nexus.agent.agent.ReplyPolicy.sessionFromIntent(intent)
+        if (sid > 0L) {
+            pendingReplySession.value = sid
+            intent?.removeExtra(com.nexus.agent.agent.ReplyNotifier.EXTRA_SESSION_ID)
+        }
     }
 
     private fun handleWakeIntent(intent: Intent?) {
@@ -608,6 +623,23 @@ fun NexusRoot(activity: MainActivity) {
     val loggedIn = account != null
     // 1.0.48 — 사이드바 하이라이트(activeId)는 현재 보고 있는 화면의 대화방(동영상·이미지·자동화·홈)과 항상 일치시킨다
     val agentActiveId by app.agent.activeSessionId.collectAsState()
+    // 1.0.97 — 답장 알림을 누르면 그 방을 열고, 화면·대화방을 NexusApp 에 기록해 알림 중복을 막는다
+    val pendingReplySession by activity.pendingReplySession
+    LaunchedEffect(pendingReplySession) {
+        val sid = pendingReplySession ?: return@LaunchedEffect
+        val opened = app.agent.syncActiveSessionId(sid)
+        if (opened) screen = Screen.HOME
+        com.nexus.agent.agent.ReplyNotifier.cancel(activity, sid)
+        activity.pendingReplySession.value = null
+    }
+    LaunchedEffect(screen, agentActiveId) {
+        val activeSid = agentActiveId
+        NexusApp.activeScreenName = screen.name
+        NexusApp.viewingHomeSessionId = if (screen == Screen.HOME) (activeSid ?: -1L) else -1L
+        if (screen == Screen.HOME && activeSid != null && activeSid > 0L) {
+            com.nexus.agent.agent.ReplyNotifier.cancel(activity, activeSid)
+        }
+    }
     val imageActiveId by app.imageChat.activeSessionId.collectAsState()
     val videoActiveId by app.videoChat.activeSessionId.collectAsState()
     val teamUi by app.team.state.collectAsState()

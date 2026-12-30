@@ -226,6 +226,8 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
                                                 go = go,
                                                 onReply = { replyTarget = TeamReplyTarget(m.fromRole, m.content) },
                                                 onReact = { e -> team.toggleReaction(m.id, e) },
+                                                // 1.0.97 — 자동화 협업실 방 id (mode="team")를 아티팩트 뷰어에 넘긴다. 아직 저장 방 동기화 전(0)이면 0L 로 막아 홈 방으로 새지 않게 한다
+                                                sessionId = session.chatId.takeIf { it > 0L } ?: 0L,
                                             )
                                         }
                                     }
@@ -648,6 +650,8 @@ private fun TeamMessageRow(
     go: (Screen) -> Unit,
     onReply: (() -> Unit)? = null,
     onReact: ((String) -> Unit)? = null,
+    /** 1.0.97 — 이 메시지가 속한 자동화 협업실 대화방 id */
+    sessionId: Long? = null,
 ) {
     if (m.kind == TeamMsgKind.STATUS || m.kind == TeamMsgKind.ERROR) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -724,7 +728,7 @@ private fun TeamMessageRow(
                 is MessagePart.Code -> {
                     if (part.block.code.isNotBlank()) {
                         if (idx > 0) Spacer(Modifier.height(10.dp))
-                        ChatCodeCard(part.block, codeNo, go)
+                        ChatCodeCard(part.block, codeNo, go, sessionId)
                         codeNo++
                     }
                 }
@@ -734,7 +738,7 @@ private fun TeamMessageRow(
         val art = m.artifact
         if (art != null && parts.none { it is MessagePart.Code }) {
             Spacer(Modifier.height(10.dp))
-            ChatCodeCard(remember(m.id, art) { CodeBlock(art.lang, art.code) }, codeNo, go)
+            ChatCodeCard(remember(m.id, art) { CodeBlock(art.lang, art.code) }, codeNo, go, sessionId)
         }
         if (m.sources.isNotEmpty()) SourceCard(m.sources)
         ReactionChips(m.reactions, Modifier.padding(top = 6.dp))

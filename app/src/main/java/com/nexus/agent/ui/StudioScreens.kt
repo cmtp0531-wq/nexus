@@ -89,7 +89,8 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
     fun openPreview(f: File) {
         val text = runCatching { f.readText() }.getOrNull() ?: return
         val ext = f.extension.lowercase()
-        ArtifactSheet.open(f.name, text, if (isPreviewableExt(ext)) ViewerTab.PREVIEW else ViewerTab.CODE)
+        // 1.0.97 — 보관함 파일은 원래 대화방과 연결돼 있지 않아 sessionId = null (지금 보고 있는 방으로 수정이 간다)
+        ArtifactSheet.open(f.name, text, if (isPreviewableExt(ext)) ViewerTab.PREVIEW else ViewerTab.CODE, sessionId = null)
     }
 
     fun deleteArtifact(f: File) {
@@ -180,7 +181,7 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         Text("실행 결과", color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         ClaudeButton("전체화면", {
-                            ArtifactSheet.open(artifactName.ifBlank { "untitled.html" }, source, ViewerTab.PREVIEW)
+                            ArtifactSheet.open(artifactName.ifBlank { "untitled.html" }, source, ViewerTab.PREVIEW, sessionId = null)
                         }, primary = false, compact = true, glyph = Glyph.ARTIFACT)
                         Spacer(Modifier.width(6.dp))
                         ClaudeButton("닫기", { preview = false }, primary = false, compact = true)

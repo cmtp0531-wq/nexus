@@ -7,6 +7,24 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.97 — 💬 아티팩트 오류 수정이 다른 채팅방으로 새는 버그 수리 · 카톡식 답장 헤드업 알림
+
+- **제보 (2026-12-30)**: `"아니 채팅에서 아티팩트 오류난거 고치랬는데 왜 다른 채팅에 보내짐//"` · `"아 그리고 녹스가 대답하면 카톡보내듯이 알림으로 뜨게해"`
+- **아티팩트가 있던 대화방으로만 수정 요청 (`ui/ArtifactViewer.kt` · `ui/HomeScreen.kt` · `ui/AutomationScreen.kt` · `ui/RichBlocks.kt` · `agent/AgentEngine.kt`)**:
+  - `ArtifactRequest` 에 **`sessionId: Long?`** 를 추가하고 `ArtifactSheet.open(name, source, startTab, sessionId)` 으로 그 아티팩트가 표시된 대화방 id 를 함께 넘긴다. 홈 채팅 `ChatCodeCard`·인라인 위젯은 그 말풍선이 속한 방 id, 자동화 협업실 `TeamMessageRow` 는 `session.chatId`(mode="team")를 넘기고, 보관함(`StudioScreens`)은 연결된 방이 없으므로 `null`(현재 방)이다.
+  - 뷰어의 오류 배너(`onFixError`)와 **[AI로 수정]** 은 `submitArtifactError(name, source, msg, request.sessionId)` · `submitArtifactEdit(name, source, ins, request.sessionId)` 로 `request.sessionId` 를 그대로 전달한다.
+  - **`ArtifactRouting`** (신규 · 순수 함수) — 요청한 방이 저장소에 없거나 **자동화 협업실(mode="team", `AutomationChatGuard.canAgentUseRoom` 실패)** 이면 엉뚱한 홈 채팅방으로 몰래 보내지 않고 `ArtifactRoute.Blocked` 로 막아 `lastArtifactFixNotice` 로 이유를 알린다.
+  - `fixArtifact` 는 `targetSid` 가 지금 보고 있는 방과 다르면 **`switchSession(targetSid)` 로 원래 방으로 먼저 전환**한 뒤 코딩 수정을 시작한다. 응답 중 대기 코루틴도 `callSessionId.asContextElement(targetSid)` 로 바인드해 `id == targetSid && !st.running` 을 기다리고 `startArtifactFix(name, source, msg, targetSid)` 를 실행한다.
+  - `startArtifactFix` 는 `withRoom(targetSid)` 로 `callSessionId` 를 고정한 안에서 `rememberArtifact`·`buildConversationContext`·`addChat`·`set` 을 실행하고 **`launchProcessing(sid)`** 로 그 방의 `sessionJobs[sid]`·`replyThisTurn`·`routeStaleBackgroundChat` 에 정확히 기록한다. 그래서 다른 방을 보는 중에 끝나도 원래 방 저장소에만 남는다.
+- **카톡식 답장 알림 (`agent/ReplyNotifier.kt` 신규 · `NexusApp.kt` · `ui/MainActivity.kt` · `agent/AgentEngine.kt`)**:
+  - 채널 `nox_reply`(**`IMPORTANCE_HIGH`** · 진동 · 잠금화면 공개) + **`NotificationCompat.MessagingStyle`** 로 같은 대화방의 최근 답장 **3개**까지 한 알림에 카톡처럼 쌓아 보여 준다 (`ReplyHistory` · `ReplyPolicy.MAX_STACK = 3`).
+  - 알림 탭 시 **`EXTRA_SESSION_ID`**(`com.nexus.agent.extra.REPLY_SESSION_ID`)를 `MainActivity` `onCreate`/`onNewIntent` 가 읽어 `syncActiveSessionId(sid)` + `Screen.HOME` 으로 **정확히 그 답장이 온 채팅방**을 열고 알림을 `cancel` 한다.
+  - 발송 정책 `ReplyPolicy.shouldNotify`: **`Role.NEXUS` 본 답변만** · `quickAck`(착수 1줄) 제외 · `Role.USER`/`Role.SYSTEM` 제외 · 통화 중(`voiceCallActive`) 제외 · **앱 포그라운드에서 그 방을 보고 있을 때**(`NexusApp.isAppInForeground` && `activeScreenName == "HOME"` && `viewingHomeSessionId == sessionId`)는 스킵 · 다른 화면·다른 방·백그라운드·화면 꺼짐일 때 띄운다. Android 13+ `POST_NOTIFICATIONS` 권한이 없으면 조용히 스킵.
+  - `AgentEngine.addChat` 은 `item.role == Role.NEXUS && !item.quickAck` 일 때 `targetSid = callSessionId.get() ?: _activeSessionId.value` 로 **`routeStaleBackgroundChat(item)` 전에** `ReplyNotifier.notifyReply(...)` 를 불러 백그라운드에서 끝난 다른 방 답장도 반드시 알림이 뜬다. `setGroup("nox_replies")` + 세션별 안정적 `notificationId(sessionId)` 로 같은 방 답장은 쌓이고 다른 방은 구분된다.
+  - **설정 토글**: `Settings.replyNotifications` (기본 **true**) · `reply_notifications` SharedPreferences · 계정 동기화(`SettingsSnapshot`) · 설정 홈 「답장 알림 (카톡식)」 스위치. 기존 설정값은 건드리지 않는다.
+  - 본문 미리보기 `ReplyPolicy.cleanPreview`: TTS 대본·태그·코드 펜스(`[코드]`)·마크다운 기호를 걷어 한 줄 140자로 정리.
+- **테스트**: `Version197Test.kt` — `ArtifactRouting` 원래 방 라우팅·`switchSession` 필요 판정·`team` 방 오전송 차단·없는 방 차단 · `ReplyPolicy.shouldNotify`(포그라운드 같은 방 무시 · 다른 방/백그라운드 발송 · `quickAck`·`USER`·`SYSTEM`·통화 중 제외 · 기본값 true) · `cleanPreview` · `notificationId` 안정 해시 · `ReplyHistory` 3개 스택 · `MessagingStyle`/`IMPORTANCE_HIGH`/`EXTRA_SESSION_ID` 배선 · `launchProcessing(sid)`·`callSessionId` 바인딩 · 버전 97/1.0.97.
+
 ## NOX 1.0.96 — 🎯 화면 조작 비전/비비전 클릭 정확도·속도 수리 · 좌표 자석 스냅 · 사고 과정 오라우팅 수리 · 착수 퀵애크 · 실시간 진행 카드 · 파일 [공유]·download_file
 
 - **제보 (2026-12-29 22:52)**: `"오히려 비전보다 비전 안쓸때가 더 빠르고 근데 클릭 정확도는 둘다 떨어짐"` (`화면 조작`)

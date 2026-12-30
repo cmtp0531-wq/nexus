@@ -291,6 +291,8 @@ class NexusApp : Application() {
         sync.start()
         // 예약 알림 채널 + 켜진 예약 알람 다시 걸기 (앱 업데이트·강제 종료 후 알람이 사라지는 것 대비)
         runCatching { ScheduleAlarm.ensureChannel(this) }
+        // 1.0.97 — 카톡식 답장 알림 채널(IMPORTANCE_HIGH) 미리 생성
+        runCatching { com.nexus.agent.agent.ReplyNotifier.ensureChannel(this) }
         runCatching { ScheduleAlarm.rescheduleAll(this, schedules) }
         // 1.0.37 — 알림 감시: 놓친 중요 알림(15분 넘게 안 지운 알림)만 앱 내 채팅에 조용히 브리핑한다 (설정 토글 notificationWatch)
         appScope.launch {
@@ -321,5 +323,10 @@ class NexusApp : Application() {
         @Volatile var isAppInForeground: Boolean = false
             private set
         private val startedActivities = AtomicInteger(0)
+
+        /** 1.0.97 — 지금 보고 있는 화면 이름(NexusRoot 가 갱신). 답장 알림을 띄울지 판단하는 데 쓴다 */
+        @Volatile var activeScreenName: String = "HOME"
+        /** 1.0.97 — 홈 화면에서 지금 보고 있는 대화방 id (홈이 아니면 -1) */
+        @Volatile var viewingHomeSessionId: Long = -1L
     }
 }

@@ -296,6 +296,16 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     NexusSwitch(app.settings.notificationWatch) { app.settings.notificationWatch = it }
                 }
+                // 1.0.97 — 카톡식 답장 알림 토글 (기본 켜짐)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("답장 알림 (카톡식)", color = NexusColors.Text, fontSize = 13.sp)
+                        Text("다른 앱을 쓰거나 다른 채팅방을 보고 있을 때 NOX가 답장하면 카톡처럼 상단 배너로 알려 줘요. 알림을 누르면 그 답장이 온 채팅방이 열려요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    NexusSwitch(app.settings.replyNotifications) { app.settings.replyNotifications = it }
+                }
             }
 
             // ── 1.0.37 암호화 로그인 금고 (VaultStore) — 1.0.65: 로그인한 계정에서만 사용 ──

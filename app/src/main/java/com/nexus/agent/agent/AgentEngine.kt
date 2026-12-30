@@ -670,13 +670,21 @@ class AgentEngine(private val app: NexusApp) {
 
     fun addChat(item: ChatItem) {
         if (item.role == Role.USER) consecutiveProactiveCount = 0
+        val sid = callSessionId.get() ?: _activeSessionId.value ?: -1L
         if (item.role != Role.USER && !item.quickAck) {
-            val sid = callSessionId.get() ?: _activeSessionId.value ?: -1L
             repliedThisTurn[sid] = true
         }
+        // 1.0.97 — NOX 본 답변은 카톡식 답장 알림 (백그라운드에서 끝난 다른 방 답장도 포함해 라우팅 전에 알린다)
+        if (item.role == Role.NEXUS && !item.quickAck) notifyReply(sid, item)
         if (routeStaleBackgroundChat(item)) return
         _chat.value = (_chat.value + item).takeLast(200)
         persistCurrentSession(touch = item.role == Role.USER)
+    }
+
+    /** 1.0.97 — 답장 알림 발송 (실패해도 채팅 흐름을 막지 않는다) */
+    private fun notifyReply(sid: Long, item: ChatItem) {
+        if (sid <= 0L) return
+        runCatching { ReplyNotifier.notifyReply(app, sid, item.text, item.time) }
     }
 
     /** 1.0.88 — 지금 진행 중인 모카식 2단 채팅의 1단계 첫 반응 작업 */
@@ -966,8 +974,8 @@ class AgentEngine(private val app: NexusApp) {
         return j
     }
 
-    private fun launchProcessing(block: suspend () -> Unit): Job {
-        val sid = _activeSessionId.value ?: -1L
+    private fun launchProcessing(forSid: Long? = null, block: suspend () -> Unit): Job {
+        val sid = forSid ?: _activeSessionId.value ?: -1L
         repliedThisTurn.remove(sid)
         val j = app.appScope.launch(callSessionId.asContextElement(sid)) {
             var turnError = ""
@@ -3763,62 +3771,108 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     /**
-     * 1.0.36 — 아티팩트 뷰어의 [AI로 수정]: 현재 아티팩트 전체 코드를 컨텍스트로 붙여
-     * AgentEngine 코딩 모드(runCoding)를 즉시 실행해 개선된 새 버전 아티팩트를 만든다.
+     * 1.0.97 — 아티팩트 수정 요청을 보내지 못한 이유 (아티팩트 뷰어가 토스트로 그대로 보여 준다)
      */
-    fun submitArtifactEdit(name: String, source: String, instruction: String): Boolean {
+    @Volatile var lastArtifactFixNotice: String = ""
+        private set
+
+    fun submitArtifactEdit(name: String, source: String, instruction: String): Boolean =
+        submitArtifactEdit(name, source, instruction, null)
+
+    /**
+     * 1.0.36/1.0.97 — 아티팩트 뷰어의 [AI로 수정]: 현재 아티팩트 전체 코드를 컨텍스트로 붙여
+     * AgentEngine 코딩 모드(runCoding)를 즉시 실행해 개선된 새 버전 아티팩트를 만든다.
+     * sessionId 는 그 아티팩트가 있던 대화방 — 다른 방에 열려 있는 아티팩트면 그 방으로 보낸다.
+     */
+    fun submitArtifactEdit(name: String, source: String, instruction: String, sessionId: Long?): Boolean {
         val ins = instruction.trim()
         if (ins.isEmpty()) return false
-        return fixArtifact(name, source, "아티팩트 수정 · $name: $ins")
+        return fixArtifact(name, source, "아티팩트 수정 · $name: $ins", sessionId)
     }
 
     /**
-     * 1.0.47 — 클로드식 아티팩트 오류 배너 탭: 실행 중 뜬 JS 오류를 그대로 현재 채팅방 AI 에게 보내
+     * 1.0.47 — 클로드식 아티팩트 오류 배너 탭: 실행 중 뜬 JS 오류를 그대로 그 아티팩트가 있던 채팅방 AI 에게 보내
      * "아티팩트 실행 중 이 오류가 떴어: <오류>\n이 오류를 바로 고쳐 줘." 로 즉시 수정 코드를 생성한다.
      */
-    fun submitArtifactError(name: String, source: String, error: String): Boolean {
+    fun submitArtifactError(name: String, source: String, error: String): Boolean =
+        submitArtifactError(name, source, error, null)
+
+    fun submitArtifactError(name: String, source: String, error: String, sessionId: Long?): Boolean {
         val msg = "아티팩트 실행 중 이 오류가 떴어: ${error.trim().take(400)}\n이 오류를 바로 고쳐 줘."
-        return fixArtifact(name, source, msg)
+        return fixArtifact(name, source, msg, sessionId)
     }
 
     /**
-     * 1.0.52 — 아티팩트 수정은 의도 분류를 거치지 않고 곧장 코딩 경로로 간다.
-     *  - 이 방에서 다른 답을 만드는 중이면 거절하지 않고, 끝나는 대로(그 방을 보고 있을 때) 이어서 고친다
+     * 1.0.52/1.0.97 — 아티팩트 수정은 의도 분류를 거치지 않고 곧장 코딩 경로로 간다.
+     *  - sessionId 가 있으면 반드시 그 대화방으로 보낸다: 지금 보고 있는 방과 다르면 switchSession 으로 먼저 맞춘다.
+     *  - 자동화 협업실(mode="team") 방·없는 방이면 엉뚱한 홈 채팅방으로 조용히 새지 않게 막고 이유를 남긴다.
+     *  - 그 방에서 다른 답을 만드는 중이면 거절하지 않고, 끝나는 대로(그 방을 보고 있을 때) 이어서 고친다.
      *  - 코딩 버튼을 몰래 켜 두지 않는다. 예전에는 한 번 고친 뒤로 모든 대화가 코딩으로 새었다
      */
-    private fun fixArtifact(name: String, source: String, msg: String): Boolean {
+    private fun fixArtifact(name: String, source: String, msg: String, sessionId: Long? = null): Boolean {
+        lastArtifactFixNotice = ""
+        val route = ArtifactRouting.resolve(
+            sessionId, _activeSessionId.value, ArtifactRouting.roomsOf(app.sessionStore.sessions.value),
+        )
+        if (route is ArtifactRoute.Blocked) {
+            lastArtifactFixNotice = route.message
+            return false
+        }
+        val targetSid = (route as ArtifactRoute.Use).sessionId
         cancelProactive()
-        val sid = _activeSessionId.value
-        if (_state.value.running) {
+        // 1.0.97 — 원래 대화방이 지금 보고 있는 방과 다르면 반드시 그 방으로 먼저 전환한다
+        if (_activeSessionId.value != targetSid) {
+            if (!switchSession(targetSid)) {
+                lastArtifactFixNotice = ArtifactRouting.MISSING_BLOCK_MESSAGE
+                return false
+            }
+        }
+        if (_state.value.running || sessionJobs[targetSid]?.isActive == true) {
             addChat(ChatItem(Role.SYSTEM, "지금 답변이 끝나는 대로 아티팩트를 고칠게요."))
-            app.appScope.launch {
-                kotlinx.coroutines.flow.combine(_activeSessionId, _state) { id, st -> id == sid && !st.running }.first { it }
-                startArtifactFix(name, source, msg)
+            app.appScope.launch(callSessionId.asContextElement(targetSid)) {
+                kotlinx.coroutines.flow.combine(_activeSessionId, _state) { id, st -> id == targetSid && !st.running }.first { it }
+                startArtifactFix(name, source, msg, targetSid)
             }
             return true
         }
-        startArtifactFix(name, source, msg)
+        startArtifactFix(name, source, msg, targetSid)
         return true
     }
 
-    private fun startArtifactFix(name: String, source: String, msg: String) {
-        rememberArtifact(name, source)
-        if (runCatching { app.router.isOffline() }.getOrDefault(false)) { start(msg); return }
-        val conversation = buildConversationContext(msg)
-        app.speaker.stop()
-        lastUserActivityAt = System.currentTimeMillis()
-        fastIntent = IntentKind.CODING
-        turnPurpose = PromptPurpose.CODING
-        currentMode = ChatSession.MODE_CODING
-        lastWasTask = true
-        lastWasDevice = false
-        addChat(userBubble(ChatItem(Role.USER, msg)))
-        _state.value = AgentState(
-            running = true, goal = msg, status = "아티팩트를 고치는 중…",
-            startedAt = System.currentTimeMillis(), requestSummary = msg.lineSequence().first().take(120),
-            chatting = true, coding = true, codingSteps = CodingFlow.productionSteps(), stageMood = Mood.THINKING,
-        )
-        job = launchProcessing { runCoding(msg, conversation) }
+    /** 1.0.97 — 시작 직전에 이 스레드가 다루는 방(callSessionId)을 targetSid 로 고정한다 */
+    private inline fun <T> withRoom(sid: Long, block: () -> T): T {
+        val prev = callSessionId.get()
+        callSessionId.set(sid)
+        return try { block() } finally {
+            if (prev != null && prev > 0L) callSessionId.set(prev) else callSessionId.remove()
+        }
+    }
+
+    private fun startArtifactFix(name: String, source: String, msg: String, targetSid: Long? = null) {
+        val sid = targetSid?.takeIf { it > 0L } ?: callSessionId.get()?.takeIf { it > 0L } ?: _activeSessionId.value ?: return
+        val room = app.sessionStore.sessions.value.firstOrNull { it.id == sid }
+        if (room != null && !AutomationChatGuard.canAgentUseRoom(room.mode)) return
+        withRoom(sid) {
+            rememberArtifact(name, source)
+            if (runCatching { app.router.isOffline() }.getOrDefault(false)) { start(msg); return@withRoom }
+            val conversation = buildConversationContext(msg)
+            app.speaker.stop()
+            lastUserActivityAt = System.currentTimeMillis()
+            fastIntent = IntentKind.CODING
+            turnPurpose = PromptPurpose.CODING
+            currentMode = ChatSession.MODE_CODING
+            lastWasTask = true
+            lastWasDevice = false
+            addChat(userBubble(ChatItem(Role.USER, msg)))
+            set {
+                AgentState(
+                    running = true, goal = msg, status = "아티팩트를 고치는 중…",
+                    startedAt = System.currentTimeMillis(), requestSummary = msg.lineSequence().first().take(120),
+                    chatting = true, coding = true, codingSteps = CodingFlow.productionSteps(), stageMood = Mood.THINKING,
+                )
+            }
+            job = launchProcessing(sid) { runCoding(msg, conversation) }
+        }
     }
 
     private fun finishCoding(text: String, status: String, model: String, startedAt: Long, mood: Mood?) {

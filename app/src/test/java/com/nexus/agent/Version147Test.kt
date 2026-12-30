@@ -287,7 +287,7 @@ $filler
     @Test fun artifactErrorTapSendsFixRequestToAi() {
         val a = artifactSrc()
         assertTrue(a.contains("onFixError: ((String) -> Unit)? = null"))
-        assertTrue(a.contains("a.agent.submitArtifactError(request.name, request.source, msg)"))
+        assertTrue(a.contains("a.agent.submitArtifactError(request.name, request.source, msg, request.sessionId)"))
         assertTrue(a.contains("탭해서 AI에게 오류 수정 시키기"))
         assertTrue(a.contains("withErrorHook(withThreeImportMap(withTailwindCdn(src)))"))
         assertTrue(a.contains("withThreeImportMap"))
@@ -369,10 +369,10 @@ $filler
         // 말풍선 안에서 InlineWidgetCard 로 바로 렌더링 + 아티팩트 카드로 빼지 않는다
         val h = homeSrc()
         assertTrue(h.contains("InlineChartPolicy.isInlineChart(part.block.lang, part.block.code)"))
-        assertTrue(h.contains("InlineWidgetCard(title = InlineChartPolicy.titleFor(part.block.code), source = part.block.code)"))
+        assertTrue(h.contains("InlineWidgetCard(title = InlineChartPolicy.titleFor(part.block.code), source = part.block.code, sessionId = sessionId)"))
         val rb = src("src/main/java/com/nexus/agent/ui/RichBlocks.kt")
         assertTrue(rb.contains("object InlineChartPolicy"))
-        assertTrue(rb.contains("fun InlineWidgetCard(title: String, source: String)"))
+        assertTrue(rb.contains("fun InlineWidgetCard(title: String, source: String, sessionId: Long? = null)"))
         assertTrue(rb.contains("InlineWidgetCard(title = b.title, source = b.source)"))
     }
 

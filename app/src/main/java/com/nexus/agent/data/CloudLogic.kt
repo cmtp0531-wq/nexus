@@ -110,6 +110,8 @@ data class SettingsSnapshot(
     val handScrollNatural: Boolean = Settings.HAND_SCROLL_NATURAL_DEFAULT,
     /** 1.0.88 — 채팅 2단 응답(초고속 AI 첫 반응 1줄) 토글 */
     val chatQuickAckEnabled: Boolean = Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT,
+    /** 1.0.97 — 카톡식 답장 알림 토글 (기본 켜짐) */
+    val replyNotifications: Boolean = Settings.REPLY_NOTIFICATIONS_DEFAULT,
     val wakeWordEnabled: Boolean = Settings.WAKE_WORD_ENABLED_DEFAULT,
     val wakeWord: String = Settings.WAKE_WORD_DEFAULT,
     /** 1.0.81 — 음성인식 맥락 자동 교정 토글 */
@@ -193,6 +195,7 @@ data class SettingsSnapshot(
             .put("handScrollSensitivity", handScrollSensitivity.toDouble())
             .put("handScrollNatural", handScrollNatural)
             .put("chatQuickAckEnabled", chatQuickAckEnabled)
+            .put("replyNotifications", replyNotifications)
             .put("wakeWordEnabled", wakeWordEnabled)
             .put("wakeWord", wakeWord)
             .put("voiceContextCorrection", voiceContextCorrection)
@@ -322,6 +325,7 @@ data class SettingsSnapshot(
                 handScrollSensitivity = Settings.clampHandScrollSensitivity(o.optDouble("handScrollSensitivity", Settings.HAND_SCROLL_SENSITIVITY_DEFAULT.toDouble()).toFloat()),
                 handScrollNatural = o.optBoolean("handScrollNatural", Settings.HAND_SCROLL_NATURAL_DEFAULT),
                 chatQuickAckEnabled = o.optBoolean("chatQuickAckEnabled", Settings.CHAT_QUICK_ACK_ENABLED_DEFAULT),
+                replyNotifications = o.optBoolean("replyNotifications", Settings.REPLY_NOTIFICATIONS_DEFAULT),
                 wakeWordEnabled = o.optBoolean("wakeWordEnabled", Settings.WAKE_WORD_ENABLED_DEFAULT),
                 wakeWord = Settings.cleanWakeWord(o.optString("wakeWord", Settings.WAKE_WORD_DEFAULT)),
                 voiceContextCorrection = o.optBoolean("voiceContextCorrection", Settings.VOICE_CONTEXT_CORRECTION_DEFAULT),

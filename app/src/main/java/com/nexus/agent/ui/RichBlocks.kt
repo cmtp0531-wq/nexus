@@ -1179,8 +1179,9 @@ private fun InlineWidgetBlock(b: RichBlock.Widget) {
 /** 1.0.47 — 말풍선 안 인라인 위젯·그래프 카드 (공개: RichBlock.Widget · 인라인 SVG/HTML 그래프 승격 겸용) */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun InlineWidgetCard(title: String, source: String) {
+fun InlineWidgetCard(title: String, source: String, sessionId: Long? = null) {
     val dark = NexusColors.isDark
+    val context = LocalContext.current
     var refreshKey by remember(title, source) { mutableIntStateOf(0) }
     val html = remember(source, dark, refreshKey) { widgetHtml(source, dark) }
     val bgColor = if (dark) 0xFF15161A.toInt() else 0xFFFFFFFF.toInt()
@@ -1197,7 +1198,14 @@ fun InlineWidgetCard(title: String, source: String) {
             )
             ClaudeButton("새로고침", { refreshKey += 1 }, compact = true, glyph = Glyph.REFRESH)
             Spacer(Modifier.width(4.dp))
-            ClaudeButton("크게 보기", { ArtifactSheet.open(title.replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(40) + ".html", html) }, compact = true, glyph = Glyph.ARTIFACT)
+            ClaudeButton("크게 보기", {
+                // 1.0.97 — 이 위젯이 있던 대화방 id 를 뷰어에 넘긴다. 자동화 화면이면 팀 방 id (없으면 0 → 홈 방으로 새지 않게 막음)
+                val app = context.applicationContext as? com.nexus.agent.NexusApp
+                val sid = sessionId ?: if (com.nexus.agent.NexusApp.activeScreenName == "AUTOMATION") {
+                    app?.team?.state?.value?.session?.chatId?.takeIf { it > 0L } ?: 0L
+                } else app?.agent?.activeSessionId?.value
+                ArtifactSheet.open(title.replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(40) + ".html", html, sessionId = sid)
+            }, compact = true, glyph = Glyph.ARTIFACT)
         }
         Box(Modifier.fillMaxWidth().height(WIDGET_HEIGHT_DP.dp).background(Color(bgColor))) {
             AndroidView(

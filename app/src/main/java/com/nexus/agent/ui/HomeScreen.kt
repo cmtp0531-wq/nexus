@@ -793,6 +793,8 @@ private fun ChatColumn(
                                     if (!app.agent.resendFailedById(item.id) && app.router.isOffline()) android.widget.Toast.makeText(app, OfflineChatPolicy.STILL_OFFLINE, android.widget.Toast.LENGTH_SHORT).show()
                                 }) else null,
                                 onDeleteFailed = if (item.role == Role.USER && item.sendFailed) ({ app.agent.deleteFailedById(item.id) }) else null,
+                                // 1.0.97 — 이 말풍선이 속한 대화방을 아티팩트 뷰어에 넘겨 수정 요청이 다른 방으로 새지 않게 한다
+                                sessionId = sessionId,
                             )
                         }
                     }
@@ -1349,6 +1351,8 @@ fun Bubble(
     onReact: ((String) -> Unit)? = null,
     onResend: (() -> Unit)? = null,
     onDeleteFailed: (() -> Unit)? = null,
+    /** 1.0.97 — 이 말풍선이 속한 대화방 id (아티팩트 수정 요청 라우팅용) */
+    sessionId: Long? = null,
 ) {
     val fresh = remember { System.currentTimeMillis() - item.time < 2500 }
     val vis = remember { MutableTransitionState(!fresh).apply { targetState = true } }
@@ -1650,9 +1654,9 @@ fun Bubble(
                                         if (idx > 0) Spacer(Modifier.height(10.dp))
                                         // 1.0.47 — 클로드처럼 짧은 그래프·차트·SVG 코드 블록(≤120줄)은 아티팩트 카드 대신 말풍선 안에서 바로 렌더링
                                         if (InlineChartPolicy.isInlineChart(part.block.lang, part.block.code)) {
-                                            InlineWidgetCard(title = InlineChartPolicy.titleFor(part.block.code), source = part.block.code)
+                                            InlineWidgetCard(title = InlineChartPolicy.titleFor(part.block.code), source = part.block.code, sessionId = sessionId)
                                         } else {
-                                            ChatCodeCard(part.block, codeNo, go)
+                                            ChatCodeCard(part.block, codeNo, go, sessionId)
                                         }
                                         codeNo++
                                     }
@@ -2298,7 +2302,7 @@ fun InputBar(
  * `편집`은 기존 코드 편집기(Screen.CODE)로 이어진다.
  */
 @Composable
-fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
+fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit, sessionId: Long? = null) {
     val context = LocalContext.current
     val ext = remember(block) { codeExtension(block.lang, block.code) }
     val artifact = remember(ext) { isPreviewableExt(ext) }
@@ -2311,7 +2315,12 @@ fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit) {
         saveArtifactAuto(context, name, block.code)
     }
     fun openViewer() {
-        ArtifactSheet.open(name, block.code, if (artifact) ViewerTab.PREVIEW else ViewerTab.CODE)
+        // 1.0.97 — 이 카드가 그려진 대화방(홈이면 현재 방, 자동화면 팀 방 id)을 그대로 뷰어에 넘긴다
+        val app = context.applicationContext as? com.nexus.agent.NexusApp
+        val sid = sessionId ?: if (com.nexus.agent.NexusApp.activeScreenName == "AUTOMATION") {
+            app?.team?.state?.value?.session?.chatId?.takeIf { it > 0L } ?: 0L
+        } else app?.agent?.activeSessionId?.value
+        ArtifactSheet.open(name, block.code, if (artifact) ViewerTab.PREVIEW else ViewerTab.CODE, sid)
     }
     Column(
         Modifier.fillMaxWidth()

@@ -88,6 +88,8 @@ data class ArtifactRequest(
     val name: String,
     val source: String,
     val startTab: ViewerTab = ViewerTab.PREVIEW,
+    /** 1.0.97 — 이 아티팩트가 있던 대화방 id. [AI로 수정]·오류 배너 수정 요청이 다른 방으로 새지 않게 그 방으로 보낸다 */
+    val sessionId: Long? = null,
 )
 
 /** 전역 한 장짜리 요청 — 어느 화면에서든 [open] 하면 NexusRoot 가 오버레이를 띄운다. */
@@ -96,8 +98,8 @@ object ArtifactSheet {
     /** 1.0.36 — 뷰어의 [AI로 수정] 으로 코딩 모드가 시작되면 홈 채팅으로 보내기 위한 신호 */
     var goHomeSignal by mutableIntStateOf(0)
 
-    fun open(name: String, source: String, startTab: ViewerTab = ViewerTab.PREVIEW) {
-        request = ArtifactRequest(name, source, startTab)
+    fun open(name: String, source: String, startTab: ViewerTab = ViewerTab.PREVIEW, sessionId: Long? = null) {
+        request = ArtifactRequest(name, source, startTab, sessionId)
     }
 
     fun close() { request = null }
@@ -268,15 +270,17 @@ fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
                                 html = previewHtml(request.source, request.name),
                                 modifier = Modifier.fillMaxSize(),
                                 refreshKey = refreshKey,
-                                // 1.0.47 — 빨간 오류 배너를 탭하면 뷰어가 닫히고 현재 채팅방 AI 에게 오류 수정을 바로 맡긴다
+                                // 1.0.47 — 빨간 오류 배너를 탭하면 뷰어가 닫히고 그 아티팩트가 있던 채팅방 AI 에게 오류 수정을 바로 맡긴다
+                                // 1.0.97 — request.sessionId 를 그대로 넘겨 다른 채팅방으로 보내지 않는다
                                 onFixError = { msg ->
                                     val a = app
-                                    if (a != null && a.agent.submitArtifactError(request.name, request.source, msg)) {
+                                    if (a != null && a.agent.submitArtifactError(request.name, request.source, msg, request.sessionId)) {
                                         Toast.makeText(context, "AI가 오류를 수정하기 시작했어요", Toast.LENGTH_SHORT).show()
                                         onClose()
                                         ArtifactSheet.requestGoHome()
                                     } else {
-                                        Toast.makeText(context, "지금은 다른 작업 중이에요", Toast.LENGTH_SHORT).show()
+                                        val why = a?.agent?.lastArtifactFixNotice.orEmpty().ifBlank { "지금은 다른 작업 중이에요" }
+                                        Toast.makeText(context, why, Toast.LENGTH_LONG).show()
                                     }
                                 },
                             )
@@ -322,14 +326,15 @@ fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
                                 val ins = editInput.trim()
                                 val a = app
                                 if (ins.isNotEmpty() && a != null) {
-                                    val ok = a.agent.submitArtifactEdit(request.name, request.source, ins)
+                                    val ok = a.agent.submitArtifactEdit(request.name, request.source, ins, request.sessionId)
                                     if (ok) {
                                         editInput = ""
                                         Toast.makeText(context, "AI가 아티팩트를 수정하기 시작했어요", Toast.LENGTH_SHORT).show()
                                         onClose()
                                         ArtifactSheet.requestGoHome()
                                     } else {
-                                        Toast.makeText(context, "지금은 다른 작업 중이에요", Toast.LENGTH_SHORT).show()
+                                        val why = a.agent.lastArtifactFixNotice.ifBlank { "지금은 다른 작업 중이에요" }
+                                        Toast.makeText(context, why, Toast.LENGTH_LONG).show()
                                     }
                                 }
                             },
