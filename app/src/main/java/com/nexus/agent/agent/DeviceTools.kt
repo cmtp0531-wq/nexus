@@ -377,6 +377,36 @@ object DeviceTools {
         }
     }
 
+    // ─────────── 1.0.98 — 파일 정리 도구 (mkdir · move_file · rename_file) ───────────
+
+    /** 1.0.98 — 파일 정리 도구가 다루는 허용 저장소 루트 (외부 저장소 전체: Download·Documents·Pictures 등 포함) */
+    @Suppress("DEPRECATION")
+    fun fileOrgRoot(): File = Environment.getExternalStorageDirectory()
+
+    private fun fileOrgGuard(): String? =
+        if (!hasAllFilesAccess()) "'모든 파일 접근' 권한이 없어 파일을 정리할 수 없습니다. 사용자가 NOX 설정 → 화면 제어 권한에서 권한을 켜야 합니다." else null
+
+    /** 1.0.98 — 폴더 생성 (상위 폴더 자동 생성 · 허용 저장소 밖·보호 경로 차단) */
+    fun mkdir(path: String): Pair<Boolean, String> {
+        fileOrgGuard()?.let { return false to it }
+        val r = FileOrganizer.mkdir(fileOrgRoot(), path)
+        return r.ok to r.message
+    }
+
+    /** 1.0.98 — 파일 이동 (대상 폴더 자동 생성 · 덮어쓰기 금지 · 허용 저장소 밖·보호 경로 차단) */
+    fun moveFile(from: String, to: String): Pair<Boolean, String> {
+        fileOrgGuard()?.let { return false to it }
+        val r = FileOrganizer.moveFile(fileOrgRoot(), from, to)
+        return r.ok to r.message
+    }
+
+    /** 1.0.98 — 파일 이름 변경 (확장자 누락 시 기존 확장자 유지 · 덮어쓰기 금지 · 경로 이탈 차단) */
+    fun renameFile(path: String, newName: String): Pair<Boolean, String> {
+        fileOrgGuard()?.let { return false to it }
+        val r = FileOrganizer.renameFile(fileOrgRoot(), path, newName)
+        return r.ok to r.message
+    }
+
     /** 텍스트 파일은 바로 읽고, PDF 는 글자 추출(Android 15+) 또는 페이지 이미지를 비전 모델로 판독한다. */
     suspend fun readFile(app: NexusApp, path: String, pages: String?): Pair<Boolean, String> {
         if (!hasAllFilesAccess()) return false to "'모든 파일 접근' 권한이 없어 파일을 읽을 수 없습니다."

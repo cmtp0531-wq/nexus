@@ -117,7 +117,7 @@ class Version179Test {
         // 5인자 오버로드
         assertEquals(48, WakeGate.effectiveThresholdDb(null, 38, auto = false, mediaActive = true, hasProfile = false))
         assertEquals(38, WakeGate.effectiveThresholdDb(null, 38, auto = false, mediaActive = true, hasProfile = true))
-        assertEquals(50, WakeGate.effectiveThresholdDb(null, 38, auto = true, mediaActive = true, hasProfile = false))
+        assertEquals(52, WakeGate.effectiveThresholdDb(null, 38, auto = true, mediaActive = true, hasProfile = false))
     }
 
     @Test
@@ -175,25 +175,25 @@ class Version179Test {
 
     @Test
     fun wakeGateTunedForNormalVoiceAt38DbAndAuto32To54() {
-        // 1.0.83 — 기본 40dB · 자동 감도 36~54dB · 마진 9dB · 기본 주변 소음 31dB
+        // 1.0.98 — 기본 40dB · 자동 감도 42~58dB · 마진 11dB · 기본 주변 소음 31dB
         assertEquals(40, Settings.WAKE_DB_DEFAULT)
         val st = mainSrc("data/Settings.kt")
         assertTrue(st.contains("const val WAKE_DB_DEFAULT = 40"))
 
-        assertEquals(9.0, WakeGate.AUTO_DB_OFFSET, 0.0001)
-        assertEquals(36.0, WakeGate.AUTO_DB_MIN, 0.0001)
-        assertEquals(54.0, WakeGate.AUTO_DB_MAX, 0.0001)
+        assertEquals(11.0, WakeGate.AUTO_DB_OFFSET, 0.0001)
+        assertEquals(42.0, WakeGate.AUTO_DB_MIN, 0.0001)
+        assertEquals(58.0, WakeGate.AUTO_DB_MAX, 0.0001)
         assertEquals(31.0, WakeGate.NOISE_FLOOR_DEFAULT, 0.0001)
-        // 첫 자동 기준 = 기본 주변 소음 31 + 9 = 40dB (WAKE_DB_DEFAULT 와 일치)
-        assertEquals(40, WakeGate.effectiveThresholdDb(null, 38, auto = true))
-        // 조용한 방(20dB) → 29 → 최소 36dB 로 클램프
-        assertEquals(36, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
-        assertEquals(38, WakeGate.effectiveThresholdDb(29.0, 38, auto = true))
-        // 보통 방(40dB) → 49dB · 평소 말투에 반응
-        assertEquals(49, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
-        // 어느 정도 소음(50dB) → 59dB · 시끄러운 곳(70dB) → 최대 54dB 로 클램프
-        assertEquals(54, WakeGate.effectiveThresholdDb(50.0, 38, auto = true))
-        assertEquals(54, WakeGate.effectiveThresholdDb(70.0, 38, auto = true))
+        // 첫 자동 기준 = 기본 주변 소음 31 + 11 = 42dB
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 38, auto = true))
+        // 조용한 방(20dB) → 31 → 최소 42dB 로 클램프
+        assertEquals(42, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
+        assertEquals(42, WakeGate.effectiveThresholdDb(29.0, 38, auto = true))
+        // 보통 방(40dB) → 51dB · 평소 말투에 반응
+        assertEquals(51, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
+        // 어느 정도 소음(50dB) → 61dB · 시끄러운 곳(70dB) → 최대 58dB 로 클램프
+        assertEquals(58, WakeGate.effectiveThresholdDb(50.0, 38, auto = true))
+        assertEquals(58, WakeGate.effectiveThresholdDb(70.0, 38, auto = true))
         // 자동 감도 OFF → 고정값 그대로
         assertEquals(38, WakeGate.effectiveThresholdDb(40.0, 38, auto = false))
         assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 44, auto = false))
@@ -217,8 +217,8 @@ class Version179Test {
     @Test
     fun versionBumpedTo179() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=97"))
-        assertTrue(props.contains("versionName=1.0.97"))
+        assertTrue(props.contains("versionCode=98"))
+        assertTrue(props.contains("versionName=1.0.98"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.79"))
         assertTrue(readme.contains("Version179Test.kt"))

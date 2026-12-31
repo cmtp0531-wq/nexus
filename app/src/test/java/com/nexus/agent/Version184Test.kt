@@ -51,13 +51,13 @@ class Version184Test {
         assertFalse(WakeGate.recognizerFallbackAllowed(false, 0.95f, 0.95f, 12))
         assertFalse(WakeGate.recognizerFallbackAllowed(false, 1.0f, 1.0f, 99))
 
-        // 인식 자체가 불가한 오류만 허용한다 (NO_MATCH·SPEECH_TIMEOUT 은 제외)
+        // 인식 자체가 불가한 네트워크·서버 오류만 허용한다 (NO_MATCH·SPEECH_TIMEOUT 제외, 1.0.98 — BUSY·CLIENT·AUDIO 같은 일시 오류도 폴백으로 깨우지 않는다)
         assertTrue(WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_NETWORK))
         assertTrue(WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_NETWORK_TIMEOUT))
         assertTrue(WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_SERVER))
-        assertTrue(WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY))
-        assertTrue(WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_CLIENT))
-        assertTrue(WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_AUDIO))
+        assertFalse("1.0.98 — BUSY 일시 오류는 폴백으로 깨우지 않는다", WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY))
+        assertFalse("1.0.98 — CLIENT 일시 오류는 폴백으로 깨우지 않는다", WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_CLIENT))
+        assertFalse("1.0.98 — AUDIO 일시 오류는 폴백으로 깨우지 않는다", WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_AUDIO))
         assertFalse("NO_MATCH 는 인식기가 동작한 것 — 폴백 대상 아님", WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_NO_MATCH))
         assertFalse("SPEECH_TIMEOUT 도 폴백 대상 아님", WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT))
         assertFalse(WakeGate.isRecognizerUnavailableError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS))
@@ -75,7 +75,7 @@ class Version184Test {
         assertTrue(svc.contains("WakeGate.recognizerFallbackAllowed(true, lastSpeaker, lastTemplate, mediaFrames)"))
         // 호출어 인식 결과에 오류 코드를 함께 남긴다
         assertTrue(svc.contains("val errorCode: Int? = null"))
-        assertTrue(svc.contains("if (!silence) { unavailable = true; lastError = error }"))
+        assertTrue(svc.contains("if (!silence) { lastError = error; unavailable = WakeGate.isRecognizerUnavailableError(error) }"))
         assertTrue(svc.contains("WakeWordCheck(\"\", \"\", unavailable = true, errorCode = lastError)"))
         // 인식기가 호출어를 못 들었을 때는 온디바이스 일치만으로 깨우지 않는다는 진단을 남긴다
         assertTrue(svc.contains("온디바이스 일치만으로는 깨우지 않음"))
@@ -98,26 +98,26 @@ class Version184Test {
 
     @Test
     fun calibrationFloorRaisedToMinWakeDb() {
-        // 1.0.84 — CALIBRATED_DB_MIN 30 → 36 (= MIN_WAKE_DB): 자동 보정이 문턱을 36 미만으로 깎지 못한다
-        assertEquals(36, WakeGate.CALIBRATED_DB_MIN)
+        // 1.0.98 — CALIBRATED_DB_MIN 36 → 42 (= MIN_WAKE_DB): 자동 보정이 문턱을 42 미만으로 깎지 못한다
+        assertEquals(42, WakeGate.CALIBRATED_DB_MIN)
         assertEquals(58, WakeGate.CALIBRATED_DB_MAX)
-        assertEquals(36.0, WakeGate.MIN_WAKE_DB, 0.0001)
-        assertEquals(36, WakeGate.applyCalibration(40, -6f))
-        assertEquals(36, WakeGate.applyCalibration(34, -6f))
-        assertEquals(36, WakeGate.applyCalibration(34, 0f))
-        assertEquals(36, WakeGate.applyCalibration(36, -1f))
-        assertEquals(40, WakeGate.applyCalibration(40, 0f))
+        assertEquals(42.0, WakeGate.MIN_WAKE_DB, 0.0001)
+        assertEquals(42, WakeGate.applyCalibration(40, -6f))
+        assertEquals(42, WakeGate.applyCalibration(34, -6f))
+        assertEquals(42, WakeGate.applyCalibration(34, 0f))
+        assertEquals(42, WakeGate.applyCalibration(36, -1f))
+        assertEquals(42, WakeGate.applyCalibration(40, 0f))
         assertEquals(58, WakeGate.applyCalibration(60, 8f))
-        // 자동 감도 + 보정 오프셋 −6 이어도 36 밑으로 내려가지 않는다
-        assertEquals(36, WakeGate.effectiveThresholdDb(null, 40, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -6f))
+        // 자동 감도 + 보정 오프셋 −6 이어도 42 밑으로 내려가지 않는다
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 40, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -6f))
         // 보정 성공 피드백을 반복해도 오프셋 자체의 한계(−6) 안에서만 내려간다
         var off = 0f
         repeat(10) { off = WakeGate.autoCalibrateThreshold(off, WakeGate.WakeCalibration.CONFIRMED, 0, db = 42.0, thresholdDb = 40) }
         assertEquals(-6f, off, 0.001f)
-        assertEquals(36, WakeGate.effectiveThresholdDb(null, 40, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = off))
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 40, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = off))
 
         val svc = serviceSrc()
-        assertTrue(svc.contains("const val CALIBRATED_DB_MIN = 36"))
+        assertTrue(svc.contains("const val CALIBRATED_DB_MIN = 42"))
         assertTrue(svc.contains("fun applyCalibration(thresholdDb: Int, calibrationOffsetDb: Float): Int {"))
     }
 
@@ -337,9 +337,9 @@ class Version184Test {
     @Test
     fun versionBumpedTo184() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=97"))
-        assertTrue(props.contains("versionName=1.0.97"))
-        assertEquals(97, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=98"))
+        assertTrue(props.contains("versionName=1.0.98"))
+        assertEquals(98, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.84"))
         assertTrue(readme.indexOf("## NOX 1.0.84") < readme.indexOf("## NOX 1.0.83"))

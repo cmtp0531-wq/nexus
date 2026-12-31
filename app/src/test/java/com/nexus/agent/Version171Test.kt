@@ -35,24 +35,24 @@ class Version171Test {
         assertEquals(40, Settings.WAKE_DB_DEFAULT)
         assertFalse(Settings.FLOATING_CALL_BUTTON_DEFAULT)
 
-        // 주변 소음이 없을 때(첫 샘플 전) 기본 31 + 9 = 40dB
-        assertEquals(40, WakeGate.effectiveThresholdDb(null, 38, auto = true))
-        // 조용한 방(20dB) → 29 이지만 최소 36dB 로 클램프 (1.0.83: 36~54)
-        assertEquals(36, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
-        assertEquals(38, WakeGate.effectiveThresholdDb(29.0, 38, auto = true))
-        // 보통 방(40dB) → 49dB · 평소 말투에 반응
-        assertEquals(49, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
-        // 어느 정도 소음(50dB) → 59dB · 최대 54dB 로 클램프
-        assertEquals(54, WakeGate.effectiveThresholdDb(50.0, 38, auto = true))
-        // 시끄러운 곳(70dB) → 79 이지만 최대 54dB 로 클램프
-        assertEquals(54, WakeGate.effectiveThresholdDb(70.0, 38, auto = true))
+        // 주변 소음이 없을 때(첫 샘플 전) 기본 31 + 11 = 42dB (1.0.98 — 하한 42)
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 38, auto = true))
+        // 조용한 방(20dB) → 31 이지만 최소 42dB 로 클램프 (1.0.98: 42~58)
+        assertEquals(42, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
+        assertEquals(42, WakeGate.effectiveThresholdDb(29.0, 38, auto = true))
+        // 보통 방(40dB) → 51dB · 평소 말투에 반응
+        assertEquals(51, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
+        // 어느 정도 소음(50dB) → 61dB · 최대 58dB 로 클램프
+        assertEquals(58, WakeGate.effectiveThresholdDb(50.0, 38, auto = true))
+        // 시끄러운 곳(70dB) → 81 이지만 최대 58dB 로 클램프
+        assertEquals(58, WakeGate.effectiveThresholdDb(70.0, 38, auto = true))
         // 자동 감도 OFF → 사용자가 고른 고정값 그대로
         assertEquals(44, WakeGate.effectiveThresholdDb(40.0, 44, auto = false))
         assertEquals(52, WakeGate.effectiveThresholdDb(20.0, 52, auto = false))
         assertEquals(67, WakeGate.effectiveThresholdDb(70.0, 67, auto = false))
-        // 범위 안에 딱 걸치는 경계 (1.0.83 — 36~54dB)
-        assertEquals(39, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
-        assertEquals(54, WakeGate.effectiveThresholdDb(54.0, 38, auto = true))
+        // 범위 안에 딱 걸치는 경계 (1.0.98 — 42~58dB)
+        assertEquals(42, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
+        assertEquals(58, WakeGate.effectiveThresholdDb(54.0, 38, auto = true))
     }
 
     @Test
@@ -143,7 +143,7 @@ class Version171Test {
 
         // 인식기 실패는 별도 표시(unavailable+errorCode) — 무음·못 알아들음(NO_MATCH/SPEECH_TIMEOUT)은 폴백 대상이 아니다
         assertTrue(svc.contains("var unavailable = false"))
-        assertTrue(svc.contains("if (!silence) { unavailable = true; lastError = error }"))
+        assertTrue(svc.contains("if (!silence) { lastError = error; unavailable = WakeGate.isRecognizerUnavailableError(error) }"))
         assertTrue(svc.contains("unavailable = true\n                    finish(null)"))
 
         // 호출어 OFF 경로 + 내 목소리 프로필 없음: dB 초과만으로 깨우지 않고 호출어 텍스트 확인을 거친다
@@ -452,9 +452,9 @@ class Version171Test {
     @Test
     fun version71AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=97"))
-        assertTrue(props.contains("versionName=1.0.97"))
-        assertEquals(97, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=98"))
+        assertTrue(props.contains("versionName=1.0.98"))
+        assertEquals(98, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.71"))
         assertTrue(readme.contains("Version171Test.kt"))

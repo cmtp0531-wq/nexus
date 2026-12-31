@@ -7,6 +7,29 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.98 — 🗂️ 핸드폰 파일 정리 도구·직결 라우팅 · 코딩 라우팅 일반 gemma 제외 · 호출어 큰 소리 오작동 차단
+
+- **제보 (2026-12-31 08:23 스크린샷)**: `"핸드폰의 파일들 카테고리별로 묶고 이름도 파일 내용따라 바꿔서 예쁘게 정리해줘"` → `실행할 조작이 없는 대화로 판단 → 대화 경로로 답한다`(`AiRoute.CHAT`/`runChat`)로 오판되고, 도구 없는 `Gemini 3.1 Flash Lite Preview`가 `"아침부터 파일 정리하느라 고생이네"` · `"내부 저장소의 파일들을 카테고리별로 분류하고 … 이름까지 수정해줄게"` · `"먼저 저장소 스캔부터 할 테니까 잠시만 기다려"` 같은 빈 약속만 반복했다.
+- **파일 정리 오라우팅 차단 (`ai/FileOrganizeIntent.kt` 신규 · `ai/IntentRouter.kt` · `ai/IntentGate.kt` · `ai/FastIntentRouter.kt` · `agent/AgentEngine.kt`)**:
+  - `FileOrganizeIntent.isRequest(goal)` — 저장소 낱말(핸드폰·휴대폰·내부 저장소·다운로드·폴더·파일·디렉토리…) + 정리 동작 낱말(정리·분류·묶·이동·옮기·이름 변경·리네임·폴더 생성·스캔·카테고리…)이 함께 있으면 true. `"파일 정리 방법 알려줘"` 같은 방법·추천 질문과 `"코드 정리해줘"` 같은 코드·글 문맥은 false.
+  - `AgentEngine.startInternal` 은 이 요청을 FAST AI 라우터(`IntentRouter.needsAiRouting` → `runAiRoute`)로 보내지 않고 **파일 도구를 실행하는 기기 도구 루프(`runDevice`)로 직결**한다. `runAiRoute` 도 라우터가 `CHAT`·`FILE` 을 골라도 `fileOrg` 이면 `route0 = AiRoute.DEVICE` 로 바로잡고, `IntentRouter.refineRoute` · `fallbackRoute` · `IntentGate.decide` · `FastIntentRouter.classifyByRules`(→ `IntentKind.WORK`)도 같은 규칙으로 막는다. 라우터 시스템 프롬프트에 "기기 안 파일 정리·분류·묶기·이동·이름 변경·폴더 생성·스캔은 DEVICE(파일 도구) — CHAT·FILE 아님" 규칙을 추가했다.
+  - **2차 안전망 (`agent/FileChatGuard.kt` 신규 · `Prompt.NO_FAKE_ACTION_GUIDE`)**: 대화 경로(`runChat`)로 새었을 때 도구 없이 `"스캔부터 할 테니까 기다려"` · `"정리 시작할게"` · `"분류하고 이름까지 수정해줄게"` 같은 빈 약속만 나오면(`isFileWorkEmptyPromise`) 그 문구를 지우고 정직한 안내(`CHAT_PATH_MESSAGE`)로 바꾼다. `NO_FAKE_ACTION_GUIDE` 에도 파일 정리를 도구 실행 없이 약속하지 말라는 지침을 추가했다.
+- **실제 파일 정리 도구 (`agent/FileOrganizer.kt` 신규 · `agent/DeviceTools.kt` · `agent/AgentEngine.kt` · `agent/Prompt.kt` · `agent/TaskProgressUi.kt`)**:
+  - `mkdir{"path"}` — 폴더 생성(상위 폴더 자동 생성 · 이미 있으면 안내).
+  - `move_file{"from","to"}` — 파일 이동(`to` 가 폴더거나 `/` 로 끝나면 그 안에 원래 이름으로, 없는 대상 폴더는 자동 생성 · 기존 파일 덮어쓰기 금지 · 없는 원본/폴더 이동 거부 · 시스템·앱 보호 경로 차단).
+  - `rename_file{"path","new_name"}` — 같은 폴더 안에서 이름 변경(확장자 누락 시 기존 확장자 유지 · `..`·`/` 경로 이탈 차단 · 덮어쓰기 금지).
+  - **삭제 도구는 추가하지 않았다.** 순수 헬퍼 `FileOrganizer.resolve` 가 `..` 경로 탈출, `/system` · `/data/data` · `Android/data` 같은 시스템·앱 보호 경로, 허용 저장소(`Environment.getExternalStorageDirectory()`) 밖 절대 경로·심볼릭 링크를 모두 거부한다. `DeviceTools.mkdir/moveFile/renameFile` 는 `hasAllFilesAccess()` 권한을 확인하고 `FileOrganizer` 를 호출한다.
+  - `Prompt.SYSTEM` · `COMPACT_DEVICE_SYSTEM` · `restrictSystem` 행동 목록에 세 도구의 스펙을 추가하고, 규칙 20 으로 **list_files → read_file → mkdir → move_file → rename_file 순서**, 대량 정리 시 실행 전 계획(이동/변경 목록)을 thought·progress 에 쓰고 실행 후 실제로 옮긴·바꾼 결과를 명확히 보고할 것을 안내했다. `TaskProgressUi.actionStatus` 는 `'…' 폴더 만드는 중…` · `'…' 옮기는 중…` · `'…' 이름 바꾸는 중…` 으로 표시한다. `mkdir/move_file/rename_file` 실행 후 `list_files`·`read_file` 캐시를 비운다.
+- **일반 gemma 코딩 제외 + 코딩 최상위 모델 잠금 (`ai/ModelSkills.kt` · `ai/FastIntentRouter.kt` · `ai/ModelRouter.kt`)**:
+  - `ModelSkills.profile`: 일반 `gemma` 계열(`gemma-3`·`gemma-4` 등 · `codegemma` 제외)을 `TaskDomain.CODING` 에서 **-50** 감점해 gemini 제공업체 코딩 가산점(+8)을 상쇄하고도 크게 뒤로 보낸다(`isPlainGemma`).
+  - `FastIntentRouter.isPlainGemma` · `dropPlainGemma` · `isLightweightCodingWeak`(일반 gemma 는 코딩 주력 제외) · `codingTier` · `orderCoding` — `CODING` 정렬을 **Claude(Opus/Sonnet) → OpenAI GPT 상위(GPT-5.x / o-series / Codex / GPT-4o·4.1, mini·nano 제외) → Gemini Pro(`gemini-*-pro`) → DeepSeek / Qwen(Coder) / Codestral / Devstral → 기타** 순으로 고정한다. 일반 gemma 와 저성능 소형 모델은 후보에서 빼되, **활성 모델이 전부 일반 gemma 뿐인 극단적 경우에는 최후 폴백으로 남긴다**. `ModelRouter.candidates` 는 CODING 경로에서 `orderCoding(noWeak)` 를 쓴다.
+- **호출어 큰 소리 오작동 차단 (`voice/AlwaysOnVoiceService.kt` `WakeGate`)**:
+  - 문턱 보수화: `MIN_WAKE_DB` 36 → **42.0** · `AUTO_DB_MIN = MIN_WAKE_DB`(42) · `CALIBRATED_DB_MIN` 36 → **42** · `AUTO_MARGIN_DB` 9 → **11.0** / `AUTO_DB_OFFSET` 9 → **11.0**(기본 주변 소음 31 + 11 = 42) · `AUTO_DB_MAX` 54 → **58.0**.
+  - **연속 발화 확인**: `WAKE_CONFIRM_FRAMES = 2` · `WAKE_CONFIRM_MS = 400` · `WakeGate.nextAboveStreak` · `WakeGate.sustainedWake` — 200ms 폴링에서 문턱을 **2프레임 연속(0.4초)** 넘었을 때만 깨움 확인(SpeechRecognizer/화자 분석)을 진행해 박수·쿵·문 닫힘 같은 1프레임 순간 피크를 거른다.
+  - **호출어 OFF 경로 강화**: `OFF_PATH_VOICED_MIN_FRAMES` 4 → **8** · `OFF_PATH_SPEAKER_THRESHOLD = 0.62f` · `WakeGate.offPathSpeakerAllowed` — 유성음 8프레임+ 이면서 화자 유사도 0.62 이상일 때만 깨운다.
+  - **strictFallbackOk 보수화**: `WakeGate.isRecognizerUnavailableError` 를 실제 네트워크·오프라인·서버 오류(`ERROR_NETWORK` · `ERROR_NETWORK_TIMEOUT` · `ERROR_SERVER`)로만 한정하고, `ERROR_RECOGNIZER_BUSY` · `ERROR_CLIENT` · `ERROR_AUDIO` 같은 일시 오류는 `unavailable` 로 보지 않아 엄격 폴백으로 깨우지 않는다.
+- **테스트**: `Version198Test.kt` — `FileOrganizeIntent` 스크린샷 문장·다양한 정리/이동/이름 변경/폴더 생성/스캔 문장 판별·질문 제외 · `IntentGate`/`IntentRouter`/`FastIntentRouter`/`AgentEngine` 라우팅 직결 · `FileChatGuard` 빈 약속 차단 · `FileOrganizer` 경로 탈출(`..`·`/system`·`/data/data`)·덮어쓰기 금지·폴더 자동 생성·확장자 유지·삭제 도구 없음(임시 폴더 실제 파일 연산) · `ModelSkills`/`FastIntentRouter` gemma 제외·코딩 우선순위 잠금·전부 gemma 폴백 · `WakeGate` 문턱 상향·연속 2프레임 확인·OFF 경로 8프레임/0.62·일시 오류 폴백 차단 · 버전 98/1.0.98.
+
 ## NOX 1.0.97 — 💬 아티팩트 오류 수정이 다른 채팅방으로 새는 버그 수리 · 카톡식 답장 헤드업 알림
 
 - **제보 (2026-12-30)**: `"아니 채팅에서 아티팩트 오류난거 고치랬는데 왜 다른 채팅에 보내짐//"` · `"아 그리고 녹스가 대답하면 카톡보내듯이 알림으로 뜨게해"`

@@ -100,6 +100,7 @@ object IntentRouter {
             "- SCHEDULE: recurring schedule, reminder, or appointment.\n" +
             "- FILE: the user asks to CREATE or CONVERT an actual file (.pdf, .docx, .txt, .html) right now — e.g. \"11장 pdf 만들어\", \"이거 pdf로 만들어\", \"워드 파일로 뽑아줘\", \"make a 11-page PDF\". This is NEVER SEARCH even when the word PDF appears; questions about HOW to make a PDF (\"pdf 만드는 법\") are CHAT or SEARCH, not FILE.\n" +
             "- FILE is ONLY for creating or converting a new document (PDF/Word). A request to FIND, FETCH, DOWNLOAD or bring an EXISTING file (e.g. \"apk파일 불러와줘\", \"깃허브에서 다운로드\", \"가장 최근에 수정된 프로젝트 apk\") is NEVER FILE — choose DEVICE (background web / GitHub tools).\n" +
+            "- FILE is NEVER for organizing, sorting, grouping, moving, renaming or scanning files/folders already on this device. A request like \"핸드폰의 파일들 카테고리별로 묶고 이름도 바꿔서 정리해줘\", \"다운로드 폴더 정리해줘\", \"파일 이름 바꿔줘\", \"폴더 만들어줘\" is DEVICE (file tools: list_files, mkdir, move_file, rename_file) — NEVER CHAT and NEVER FILE.\n" +
             "\n" +
             "Important rules:\n" +
             "- A request to make or convert a PDF/Word file must be routed to FILE, never to SEARCH.\n" +
@@ -107,6 +108,7 @@ object IntentRouter {
             "- A request about the CURRENT screen or open document — e.g. \"67페이지로 이동\", \"30쪽으로 가\", \"지금 파일 열려있는데\", \"이 화면 봐봐\" — is DEVICE (read/operate this tablet's current screen), NEVER SEARCH.\n" +
             "- Complaints, corrections, questions and refusals such as \"왜 ~ 여는데\", \"~하라고 했잖아\", \"하지 마\", \"아니 ~\" describe a WRONG action the assistant just took. Route to what the user actually wanted (often REMOTE or DEVICE), never to the wrong pipeline.\n" +
             "- A noun like \"웹페이지\", \"앱\", \"사이트\", \"게임\" alone is NEVER CODING. Only choose CODING when the user clearly asks to create or fix code.\n" +
+            "- Organizing/moving/renaming/scanning the tablet's files is a real action (DEVICE), NOT chat: never reply CHAT to a request to organize, sort, group, move, rename or scan files/folders on this device.\n" +
             "- Choose CHAT when the message is just a question, complaint, or conversation with no action to perform.\n" +
             "Reply with ONE word only."
 
@@ -159,12 +161,17 @@ object IntentRouter {
         return FILE_FETCH_WORDS.any { t.contains(it) }
     }
 
+    /** 1.0.98 — 기기 안 파일 정리·분류·묶기·이동·이름 변경·폴더 생성·스캔 요청인가 (절대 CHAT 으로 보내지 않는다) */
+    fun isFileOrganizeRequest(goal: String): Boolean = FileOrganizeIntent.isRequest(goal)
+
     /**
      * 1.0.96 — AI 라우터·폴백이 고른 경로를 규칙으로 한 번 더 다듬는다.
      *  - FILE 은 실제 파일 생성 계획(FileExportIntent.detect != null)이 있을 때만 허용한다.
      *  - 계획이 없는데 FILE 이면: 외부 파일 조회·다운로드·웹/GitHub 요청은 도구 루프(DEVICE)로, 나머지는 대화(CHAT)로 보낸다.
+     * 1.0.98 — 기기 안 파일 정리·이동·이름 변경·폴더 생성·스캔 요청은 라우터가 CHAT·FILE 로 골라도 항상 DEVICE(파일 도구 루프)로 보낸다.
      */
     fun refineRoute(route: AiRoute, goal: String): AiRoute {
+        if (FileOrganizeIntent.isRequest(goal)) return AiRoute.DEVICE
         if (route != AiRoute.FILE) return route
         if (FileExportIntent.detect(goal) != null) return AiRoute.FILE
         return if (isExternalFileFetch(goal)) AiRoute.DEVICE else AiRoute.CHAT
@@ -177,6 +184,8 @@ object IntentRouter {
      */
     fun fallbackRoute(goal: String): AiRoute {
         val t = goal.lowercase().trim()
+        // 1.0.98 — 기기 안 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 라우터 응답이 없어도 대화(CHAT)로 새지 않게 파일 도구 루프로 보낸다
+        if (FileOrganizeIntent.isRequest(goal)) return AiRoute.DEVICE
         // 1.0.81 — 파일 생성·변환 요청은 라우터가 답하지 못해도 웹 검색·글쓰기로 새지 않고 파일 생성 경로로 보낸다
         if (FileExportIntent.isFileExportRequest(goal)) return AiRoute.FILE
         // 1.0.81 — 현재 화면/문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐")은 기기 조작으로 보낸다

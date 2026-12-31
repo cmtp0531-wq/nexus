@@ -13,6 +13,7 @@ import com.nexus.agent.ai.AiRoute
 import com.nexus.agent.ai.ExportFormat
 import com.nexus.agent.ai.FileExportIntent
 import com.nexus.agent.ai.FileExportPlan
+import com.nexus.agent.ai.FileOrganizeIntent
 import com.nexus.agent.ai.PromptPurpose
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
@@ -1625,6 +1626,26 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.90 — 빠른 첫 반응(2단 응답) 비활성화: 일반 채팅은 본론 응답만 깔끔하게 보여 주고 읽는다
         //          (1.0.88 의 launchQuickAck 호출 제거 — ChatQuickAckPolicy.ENABLED=false 로 이중 차단)
 
+        // 1.0.98 — 파일 정리·분류·묶기·이동·이름 변경·폴더 생성·스캔 요청은 FAST AI 라우터(AiRoute.CHAT)로 보내지 않고
+        //          파일 도구(list_files·read_file·mkdir·move_file·rename_file)를 실행하는 기기 도구 루프로 직결한다.
+        //          (사용자 제보: "핸드폰의 파일들 카테고리별로 묶고 이름도... 정리해줘" → 대화 경로 → 도구 없는 모델의 빈 약속 반복)
+        val fileOrganizeRequest = attachments.isEmpty() && !schedulePre && !openPre && fileExportPlan == null &&
+            FileOrganizeIntent.isRequest(goal)
+        if (fileOrganizeRequest) {
+            lastWasTask = true
+            lastWasDevice = true
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, maxSteps = app.settings.maxSteps, status = "파일 정리 준비 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = false, screenControl = true, stageMood = Mood.WORKING,
+            )
+            launchTaskQuickAck(goal)
+            think("파일 정리·이동·이름 변경 요청으로 판단 → 파일 도구로 직접 실행한다")
+            job = launchProcessing { runDevice(goal, conversation, app.settings.maxSteps) }
+            return
+        }
+
         // 1.0.80 — FAST AI 라우터: 문맥·항의·복합 의도가 섞인 문장은 키워드/정규식 규칙보다 AI 가 먼저 판단한다
         //  사용자 지시: "아니 저거를 ai가 생각해야지 걍 확률로 하면 어떻게해"
         //  - 아주 짧은 0초 정형 명령("안녕", "뒤로 가", "설정 열어")만 규칙 경로로 바로 처리한다.
@@ -1940,7 +1961,9 @@ class AgentEngine(private val app: NexusApp) {
             }.getOrElse { if (it is CancellationException) throw it; null }
         }
         // 1.0.81 — 현재 화면·문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐")은 라우터 응답과 무관하게 기기 조작(DEVICE)
-        val route0 = if (IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
+        // 1.0.98 — 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 라우터가 무슨 글자를 답했든 절대 CHAT 으로 보내지 않고 DEVICE(파일 도구)로 직결한다
+        val fileOrg = FileOrganizeIntent.isRequest(goal)
+        val route0 = if (fileOrg || IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
         else letter?.let { IntentRouter.parseRoute(it) } ?: IntentRouter.fallbackRoute(goal)
         // 1.0.96 — 외부 파일 조회·다운로드·깃허브/백그라운드 요청("앱뒤에서 크롬에서 깃허브 열어서 apk파일 불러와줘")은
         //          파일 생성(FILE)이나 빈 약속(CHAT)으로 새지 않고 실제 GitHub/백그라운드 웹 도구를 호출하는 루프로 보낸다
@@ -2608,6 +2631,14 @@ class AgentEngine(private val app: NexusApp) {
                 finalText = InlineCommandParser.stripTags(clean)
                 // 1.0.74 — 태그가 없으면(통화 FAST 응답 등) 답변 문맥으로 말할 때의 표정을 고른다
                 mood = SpeakingMood.resolve(tagMood, clean)
+                // 1.0.98 — 파일 정리 요청이 대화 경로(runChat)로 새었을 때, 도구 없이 "스캔부터 할 테니까 기다려" 같은 빈 약속만 늘어놓으면
+                //          거짓 약속을 그대로 보여 주지 않고 정직한 안내로 바꾼다 (라우팅으로 먼저 막고, 이 가드는 2차 안전망이다)
+                if (FileChatGuard.isFileWorkEmptyPromise(goal, finalText)) {
+                    finalText = FileChatGuard.CHAT_PATH_MESSAGE
+                    mood = Mood.APOLOGETIC
+                    replyStreamed = false
+                    set { it.copy(streamText = "") }
+                }
                 status = "done"
             }
         } catch (e: TimeoutCancellationException) {
@@ -5219,7 +5250,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 바뀐 내용을 다시 확인할 수 있도록, 관련된 읽기 결과는 버린다
                             when (action.name) {
                                 "add_event" -> doneCache.keys.removeAll { it.startsWith("cal|") }
-                                "save_file", "save_docx", "save_pdf" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
+                                "save_file", "save_docx", "save_pdf", "mkdir", "move_file", "rename_file" -> doneCache.keys.removeAll { it.startsWith("list|") || it.startsWith("read|") }
                                 "create_schedule", "delete_schedule" -> doneCache.keys.removeAll { it.startsWith("schedlist|") }
                             }
                         }
@@ -5727,6 +5758,22 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 "list_files" -> {
                     val (ok, msg) = DeviceTools.listFiles(strArg("folder", "dir", "path").ifBlank { "Download" }, strArg("ext", "type").ifBlank { null })
+                    ExecResult(ok, msg)
+                }
+                // 1.0.98 — 파일 정리 도구: 폴더 생성 · 파일 이동 · 이름 변경 (삭제 도구는 없다)
+                "mkdir" -> {
+                    set { it.copy(status = "폴더 만드는 중…") }
+                    val (ok, msg) = DeviceTools.mkdir(strArg("path", "folder", "dir", "name"))
+                    ExecResult(ok, msg)
+                }
+                "move_file" -> {
+                    set { it.copy(status = "파일 옮기는 중…") }
+                    val (ok, msg) = DeviceTools.moveFile(strArg("from", "src", "source", "path"), strArg("to", "dest", "dst", "target"))
+                    ExecResult(ok, msg)
+                }
+                "rename_file" -> {
+                    set { it.copy(status = "파일 이름 바꾸는 중…") }
+                    val (ok, msg) = DeviceTools.renameFile(strArg("path", "file", "from"), strArg("new_name", "newName", "name", "to"))
                     ExecResult(ok, msg)
                 }
                 "read_file" -> {

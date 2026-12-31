@@ -42,30 +42,30 @@ class Version183Test {
 
     @Test
     fun noiseThresholdsBlockSilentRoomNoiseButKeepNormalSpeech() {
-        // 1.0.83 새 기준
-        assertEquals(36.0, WakeGate.MIN_WAKE_DB, 0.0001)
-        assertEquals(36.0, WakeGate.AUTO_DB_MIN, 0.0001)
-        assertEquals(54.0, WakeGate.AUTO_DB_MAX, 0.0001)
+        // 1.0.98 새 기준 (1.0.83 기준에서 문턱·마진 상향)
+        assertEquals(42.0, WakeGate.MIN_WAKE_DB, 0.0001)
+        assertEquals(42.0, WakeGate.AUTO_DB_MIN, 0.0001)
+        assertEquals(58.0, WakeGate.AUTO_DB_MAX, 0.0001)
         assertEquals(31.0, WakeGate.NOISE_FLOOR_DEFAULT, 0.0001)
-        assertEquals(9.0f, WakeGate.AUTO_MARGIN_DB, 0.0001f)
-        assertEquals(9.0, WakeGate.AUTO_DB_OFFSET, 0.0001)
+        assertEquals(11.0f, WakeGate.AUTO_MARGIN_DB, 0.0001f)
+        assertEquals(11.0, WakeGate.AUTO_DB_OFFSET, 0.0001)
         assertEquals(40, Settings.WAKE_DB_DEFAULT)
 
-        // 첫 자동 기준 = 기본 주변 소음 31 + 9 = 40dB (WAKE_DB_DEFAULT 와 일치)
-        assertEquals(40, WakeGate.effectiveThresholdDb(null, 40, auto = true))
-        // 조용한 방(20dB) → 29 이지만 하한 36dB 로 클램프 → 방 소음 30~35dB 에 깨지 않는다
-        assertEquals(36, WakeGate.effectiveThresholdDb(20.0, 40, auto = true))
-        assertEquals(36, WakeGate.effectiveThresholdDb(22.0, 40, auto = true))
-        assertFalse("34dB 방 소음은 문턱(40) 미만", WakeGate.isWake(34.0, WakeGate.effectiveThresholdDb(null, 40, auto = true)))
-        assertFalse("35dB 일상 소음도 하한 36 미만", WakeGate.isWake(35.0, WakeGate.effectiveThresholdDb(20.0, 40, auto = true)))
+        // 첫 자동 기준 = 기본 주변 소음 31 + 11 = 42dB
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 40, auto = true))
+        // 조용한 방(20dB) → 31 이지만 하한 42dB 로 클램프 → 방 소음 30~35dB 에 깨지 않는다
+        assertEquals(42, WakeGate.effectiveThresholdDb(20.0, 40, auto = true))
+        assertEquals(42, WakeGate.effectiveThresholdDb(22.0, 40, auto = true))
+        assertFalse("34dB 방 소음은 문턱(42) 미만", WakeGate.isWake(34.0, WakeGate.effectiveThresholdDb(null, 40, auto = true)))
+        assertFalse("35dB 일상 소음도 하한 42 미만", WakeGate.isWake(35.0, WakeGate.effectiveThresholdDb(20.0, 40, auto = true)))
         // 보통 말소리(50~70dB)는 그대로 문턱을 넘는다
         assertTrue("평소 말투 50dB 는 깨운다", WakeGate.isWake(50.0, WakeGate.effectiveThresholdDb(null, 40, auto = true)))
-        assertEquals(38, WakeGate.effectiveThresholdDb(29.0, 40, auto = true))
-        assertEquals(40, WakeGate.effectiveThresholdDb(31.0, 40, auto = true))
-        assertEquals(44, WakeGate.effectiveThresholdDb(35.0, 40, auto = true))
-        assertEquals(49, WakeGate.effectiveThresholdDb(40.0, 40, auto = true))
-        assertEquals(54, WakeGate.effectiveThresholdDb(45.0, 40, auto = true))
-        assertEquals(54, WakeGate.effectiveThresholdDb(70.0, 40, auto = true))
+        assertEquals(42, WakeGate.effectiveThresholdDb(29.0, 40, auto = true))
+        assertEquals(42, WakeGate.effectiveThresholdDb(31.0, 40, auto = true))
+        assertEquals(46, WakeGate.effectiveThresholdDb(35.0, 40, auto = true))
+        assertEquals(51, WakeGate.effectiveThresholdDb(40.0, 40, auto = true))
+        assertEquals(56, WakeGate.effectiveThresholdDb(45.0, 40, auto = true))
+        assertEquals(58, WakeGate.effectiveThresholdDb(70.0, 40, auto = true))
         // 자동 감도 OFF → 고정 설정값 그대로
         assertEquals(40, WakeGate.effectiveThresholdDb(20.0, 40, auto = false))
 
@@ -165,10 +165,11 @@ class Version183Test {
 
     @Test
     fun offPathRequiresVoicedFrames() {
-        assertEquals(4, WakeGate.OFF_PATH_VOICED_MIN_FRAMES)
-        assertTrue(WakeGate.offPathVoicedAllowed(4))
+        assertEquals(8, WakeGate.OFF_PATH_VOICED_MIN_FRAMES)
+        assertFalse("1.0.98 — 4프레임은 이제 부족", WakeGate.offPathVoicedAllowed(4))
+        assertTrue(WakeGate.offPathVoicedAllowed(8))
         assertTrue(WakeGate.offPathVoicedAllowed(9))
-        assertFalse(WakeGate.offPathVoicedAllowed(3))
+        assertFalse(WakeGate.offPathVoicedAllowed(7))
         assertFalse(WakeGate.offPathVoicedAllowed(0))
 
         // 유성음 프레임 실측: 무음·단발 충격음은 0, 피치 있는 발화(220Hz)는 4 이상
@@ -191,7 +192,7 @@ class Version183Test {
         )
         assertFalse("유성음 부족 분기에서는 깨우지 않는다", noiseBlock.contains("wakeApp("))
         assertTrue(noiseBlock.contains("유성음 프레임 부족"))
-        assertTrue(svc.contains("const val OFF_PATH_VOICED_MIN_FRAMES = 4"))
+        assertTrue(svc.contains("const val OFF_PATH_VOICED_MIN_FRAMES = 8"))
         assertTrue(svc.contains("fun offPathVoicedAllowed(voicedFrames: Int): Boolean = voicedFrames >= OFF_PATH_VOICED_MIN_FRAMES"))
         // 미디어 경로도 같은 voicedFrames 를 재사용한다
         assertTrue(svc.contains("val mediaFramesOff = WakeGate.mediaVoicedFrames(sample.frames, voicedFrames)"))
@@ -206,20 +207,20 @@ class Version183Test {
             "mediaThresholdDb 하한은 MIN_WAKE_DB 를 따른다",
             svc.contains("hasProfile -> (thresholdDb - MEDIA_PROFILE_DB_RELIEF.toInt()).coerceAtLeast(MIN_WAKE_DB.toInt())"),
         )
-        assertEquals(36, WakeGate.MIN_WAKE_DB.toInt())
-        // 프로필 있음 + 배경 음악: −4dB 완화 후에도 하한 36 미만으로 내려가지 않는다
-        assertEquals(36, WakeGate.mediaThresholdDb(36, mediaActive = true, hasProfile = true))
-        assertEquals(36, WakeGate.mediaThresholdDb(40, mediaActive = true, hasProfile = true))
-        assertEquals(38, WakeGate.mediaThresholdDb(42, mediaActive = true, hasProfile = true))
+        assertEquals(42, WakeGate.MIN_WAKE_DB.toInt())
+        // 프로필 있음 + 배경 음악: −4dB 완화 후에도 하한 42 미만으로 내려가지 않는다
+        assertEquals(42, WakeGate.mediaThresholdDb(36, mediaActive = true, hasProfile = true))
+        assertEquals(42, WakeGate.mediaThresholdDb(40, mediaActive = true, hasProfile = true))
+        assertEquals(42, WakeGate.mediaThresholdDb(42, mediaActive = true, hasProfile = true))
         assertEquals(50, WakeGate.mediaThresholdDb(54, mediaActive = true, hasProfile = true))
         // 프로필 없음 + 배경 음악: +10dB 가드 유지
         assertEquals(50, WakeGate.mediaThresholdDb(40, mediaActive = true, hasProfile = false))
         // 미디어가 아니면 그대로
         assertEquals(40, WakeGate.mediaThresholdDb(40, mediaActive = false, hasProfile = true))
-        // 자동 감도(31 + 9 = 40) + 미디어 프로필 relief(−4 = 36, 하한 36)
-        assertEquals(36, WakeGate.effectiveThresholdDb(null, 40, auto = true, mediaActive = true, hasProfile = true, calibrationOffsetDb = 0f))
-        // 자동 감도가 올라간 음악 바닥(50dB) → 54 → 50
-        assertEquals(50, WakeGate.effectiveThresholdDb(50.0, 40, auto = true, mediaActive = true, hasProfile = true, calibrationOffsetDb = 0f))
+        // 자동 감도(31 + 11 = 42) + 미디어 프로필 relief(−4 = 38, 하한 42)
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 40, auto = true, mediaActive = true, hasProfile = true, calibrationOffsetDb = 0f))
+        // 자동 감도가 올라간 음악 바닥(50dB) → 58 → 54
+        assertEquals(54, WakeGate.effectiveThresholdDb(50.0, 40, auto = true, mediaActive = true, hasProfile = true, calibrationOffsetDb = 0f))
     }
 
     // ─────────── ⑥ 서비스 상수·버전 ───────────
@@ -227,9 +228,9 @@ class Version183Test {
     @Test
     fun serviceSourceUsesStrengthenedWakeThresholds() {
         val svc = serviceSrc()
-        assertTrue(svc.contains("const val AUTO_MARGIN_DB = 9.0f"))
-        assertTrue(svc.contains("const val AUTO_DB_OFFSET = 9.0"))
-        assertTrue(svc.contains("const val MIN_WAKE_DB = 36.0"))
+        assertTrue(svc.contains("const val AUTO_MARGIN_DB = 11.0f"))
+        assertTrue(svc.contains("const val AUTO_DB_OFFSET = 11.0"))
+        assertTrue(svc.contains("const val MIN_WAKE_DB = 42.0"))
         assertTrue(svc.contains("const val AUTO_DB_MIN = MIN_WAKE_DB"))
         assertTrue(svc.contains("const val NOISE_FLOOR_DEFAULT = 31.0"))
         // 서비스 호출 경로는 그대로 (문턱 계산에 settings.wakeDbThreshold·autoWakeDb·보정 오프셋을 넘긴다)
@@ -240,9 +241,9 @@ class Version183Test {
     @Test
     fun versionBumpedTo183() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=97"))
-        assertTrue(props.contains("versionName=1.0.97"))
-        assertEquals(97, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=98"))
+        assertTrue(props.contains("versionName=1.0.98"))
+        assertEquals(98, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.83"))
         assertTrue(readme.contains("Version183Test.kt"))

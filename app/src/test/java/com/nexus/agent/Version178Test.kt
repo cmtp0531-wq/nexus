@@ -189,20 +189,20 @@ class Version178Test {
 
     @Test
     fun wakeGateLoweredForSmallVoiceAndShortFirstWord() {
-        // 1.0.83 — 무음·잡음 오작동 차단: 기본 40dB · 자동 감도 36~54dB · 마진 9dB · 기본 주변 소음 31dB
+        // 1.0.98 — 무음·잡음·큰 소리 오작동 차단: 기본 40dB · 자동 감도 42~58dB · 마진 11dB · 기본 주변 소음 31dB
         assertEquals(40, Settings.WAKE_DB_DEFAULT)
         assertTrue(Settings.ALWAYS_ON_VOICE_DEFAULT)
-        assertEquals(9.0, WakeGate.AUTO_DB_OFFSET, 0.0001)
-        assertEquals(36.0, WakeGate.AUTO_DB_MIN, 0.0001)
-        assertEquals(54.0, WakeGate.AUTO_DB_MAX, 0.0001)
+        assertEquals(11.0, WakeGate.AUTO_DB_OFFSET, 0.0001)
+        assertEquals(42.0, WakeGate.AUTO_DB_MIN, 0.0001)
+        assertEquals(58.0, WakeGate.AUTO_DB_MAX, 0.0001)
         assertEquals(0.35f, WakeGate.SHORT_SPEAKER_THRESHOLD, 0.0001f)
 
-        // 자동 감도: 주변 소음 + 9dB, 36~54dB 클램프 (첫 자동 기준 31+9=40dB)
-        assertEquals(40, WakeGate.effectiveThresholdDb(null, 38, auto = true))
-        assertEquals(36, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
-        assertEquals(39, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
-        assertEquals(49, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
-        assertEquals(54, WakeGate.effectiveThresholdDb(60.0, 38, auto = true))
+        // 자동 감도: 주변 소음 + 11dB, 42~58dB 클램프 (첫 자동 기준 31+11=42dB)
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 38, auto = true))
+        assertEquals(42, WakeGate.effectiveThresholdDb(20.0, 38, auto = true))
+        assertEquals(42, WakeGate.effectiveThresholdDb(30.0, 38, auto = true))
+        assertEquals(51, WakeGate.effectiveThresholdDb(40.0, 38, auto = true))
+        assertEquals(58, WakeGate.effectiveThresholdDb(60.0, 38, auto = true))
         assertEquals(38, WakeGate.effectiveThresholdDb(40.0, 38, auto = false))
 
         // 짧은 첫 마디(0.3초) 화자 판정: 0.35 이상이면 내 목소리로 통과, 유효 프레임이 모자라면 막지 않는다
@@ -332,8 +332,8 @@ class Version178Test {
     @Test
     fun versionBumpedTo178() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=97"))
-        assertTrue(props.contains("versionName=1.0.97"))
+        assertTrue(props.contains("versionCode=98"))
+        assertTrue(props.contains("versionName=1.0.98"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.78"))
         assertTrue(readme.contains("Version178Test.kt"))

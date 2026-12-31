@@ -94,6 +94,8 @@ object IntentGate {
     fun decide(text: String): Gate {
         val t = text.trim().lowercase()
         if (t.isEmpty()) return Gate.CHAT
+        // 1.0.98 — 기기 안 파일 정리·분류·묶기·이동·이름 변경·폴더 생성·스캔 요청은 질문 형태여도 대화(CHAT)가 아니라 기기 파일 도구(DEVICE)로 보낸다
+        if (FileOrganizeIntent.isRequest(text)) return Gate.DEVICE
         // 1.0.81 — "11장 pdf 만들어" 같은 실제 파일 생성·변환 요청은 기기 조작이 아니라 파일 생성 경로로 보낸다
         if (FileExportIntent.isFileExportRequest(text)) return Gate.CHAT
         // 1.0.81 — "67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐" 는 현재 화면/문서 조작(DEVICE)이다

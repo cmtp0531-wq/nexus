@@ -121,6 +121,8 @@ object ModelSkills {
         if (m.contains("llama-4") || m.contains("maverick")) { add(TaskDomain.CODING, -14) }
         if (m.contains("flash-lite")) { add(TaskDomain.CODING, -8); add(TaskDomain.WRITING, -4) }
         if (p == "groq" || p == "cerebras") { add(TaskDomain.CODING, -12) }
+        // 1.0.98 — 일반 gemma 계열(gemma-3·gemma-4 …)은 코딩 주력에서 제외: gemini 코딩 가산점(+8)을 상쇄하고도 -40 이상 큰 폭으로 감점한다
+        if (isPlainGemma(m)) { add(TaskDomain.CODING, -50) }
         if (m.contains("qwen") || m.contains("deepseek-v") || m.contains("kimi") || m.contains("glm")) { add(TaskDomain.CODING, 8) }
         // 1.0.49 — 자료조사·리서치: 장문·분석 특화(Gemini Pro · Claude · GPT · DeepSeek 등)를 우선, 경량·초고속 모델은 뒤로
         if (m.contains("claude")) { add(TaskDomain.RESEARCH, 16) }
@@ -147,6 +149,15 @@ object ModelSkills {
     }
 
     private fun regexHas(r: Regex, s: String): Boolean = r.containsMatchIn(s)
+
+    /**
+     * 1.0.98 — 일반 gemma 계열인가 (gemma-3·gemma-4 등 · codegemma 는 코딩 특화 모델이라 제외).
+     * 제공업체 gemini 의 코딩 가산점(+8) 때문에 일반 gemma 가 코딩 상위로 올라오던 문제를 막는다.
+     */
+    fun isPlainGemma(modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        return m.contains("gemma") && !m.contains("codegemma")
+    }
 
     /** 분야에 맞춰 등록된 모델을 강점 순으로 안정 정렬한다 (같은 점수는 원래 순서 유지). */
     fun order(items: List<ChainItem>, domain: TaskDomain): List<ChainItem> {

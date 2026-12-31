@@ -255,6 +255,8 @@ class ModelRouter(private val app: NexusApp) {
         val noWeak = if (premiumPath) FastIntentRouter.dropWeakSmall(byIntent) else byIntent
         val tuned = when {
             online && intent == IntentKind.DEVICE -> FastIntentRouter.orderDevice(noWeak, ewmaMs, slowUntil, nowMs)
+            // 1.0.98 — 코딩 경로는 Claude → GPT 상위 → Gemini Pro → DeepSeek/Qwen Coder/Codestral/Devstral → 기타 순으로 고정하고 일반 gemma 는 후보에서 뺀다
+            premiumPath && (effDomain == TaskDomain.CODING || intent == IntentKind.CODING) -> FastIntentRouter.orderCoding(noWeak)
             premiumPath -> FastIntentRouter.orderPremium(noWeak)
             else -> noWeak
         }

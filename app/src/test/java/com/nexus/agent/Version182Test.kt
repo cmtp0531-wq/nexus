@@ -106,9 +106,9 @@ class Version182Test {
 
     @Test
     fun mediaThresholdRelievesProfileBy4DbAndKeepsNoProfileGuard() {
-        // 프로필 있음 + 배경 음악: 38 → 34 => 하한 36 클램프, 30 → 26 => 36 클램프
-        assertEquals(36, WakeGate.mediaThresholdDb(38, mediaActive = true, hasProfile = true))
-        assertEquals(36, WakeGate.mediaThresholdDb(30, mediaActive = true, hasProfile = true))
+        // 프로필 있음 + 배경 음악: 1.0.98 하한 42 — 38 → 34 => 42 클램프, 30 → 26 => 42 클램프
+        assertEquals(42, WakeGate.mediaThresholdDb(38, mediaActive = true, hasProfile = true))
+        assertEquals(42, WakeGate.mediaThresholdDb(30, mediaActive = true, hasProfile = true))
         assertEquals(50, WakeGate.mediaThresholdDb(54, mediaActive = true, hasProfile = true))
         // 프로필 없음 + 배경 음악: 기존 +10dB 가드 유지
         assertEquals(48, WakeGate.mediaThresholdDb(38, mediaActive = true, hasProfile = false))
@@ -117,12 +117,12 @@ class Version182Test {
         assertEquals(38, WakeGate.mediaThresholdDb(38, mediaActive = false, hasProfile = true))
         assertEquals(38, WakeGate.mediaThresholdDb(38, mediaActive = false, hasProfile = false))
 
-        // 실제 문턱(자동 감도 · 서비스가 쓰는 보정 오프셋 포함 오버로드): 첫 기준 31 + 9 = 40 → 음악 중 프로필 있음 -4 = 36dB (하한 36)
-        assertEquals(36, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = true, hasProfile = true, calibrationOffsetDb = 0f))
-        // 자동 감도가 올라간 음악 바닥(50dB)에서도 54 → 50으로 완화해 목소리 피크를 잡는다
-        assertEquals(50, WakeGate.effectiveThresholdDb(50.0, 34, auto = true, mediaActive = true, hasProfile = true, calibrationOffsetDb = 0f))
-        // 평소(미디어 아님)와 기존 오버로드는 그대로
-        assertEquals(38, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -2f))
+        // 실제 문턱(자동 감도 · 서비스가 쓰는 보정 오프셋 포함 오버로드): 첫 기준 31 + 11 = 42 → 음악 중 프로필 있음 -4 = 38 → 하한 42
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = true, hasProfile = true, calibrationOffsetDb = 0f))
+        // 자동 감도가 올라간 음악 바닥(50dB) → 58 → 54로 완화해 목소리 피크를 잡는다
+        assertEquals(54, WakeGate.effectiveThresholdDb(50.0, 34, auto = true, mediaActive = true, hasProfile = true, calibrationOffsetDb = 0f))
+        // 평소(미디어 아님)와 기존 오버로드는 그대로 (1.0.98 하한 42)
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -2f))
         assertEquals(38, WakeGate.effectiveThresholdDb(null, 38, auto = false, mediaActive = true, hasProfile = true))
         assertEquals(48, WakeGate.effectiveThresholdDb(null, 38, auto = false, mediaActive = true, hasProfile = false))
 
@@ -414,9 +414,9 @@ class Version182Test {
     @Test
     fun versionBumpedTo182() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=97"))
-        assertTrue(props.contains("versionName=1.0.97"))
-        assertEquals(97, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=98"))
+        assertTrue(props.contains("versionName=1.0.98"))
+        assertEquals(98, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.82"))
         assertTrue(readme.indexOf("## NOX 1.0.82") < readme.indexOf("## NOX 1.0.81"))

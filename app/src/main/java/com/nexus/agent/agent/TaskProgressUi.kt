@@ -72,6 +72,9 @@ object TaskProgressUi {
             "attach_file" -> "파일 준비하는 중…"
             "save_pdf", "save_docx", "save_file" -> "문서 만드는 중…"
             "read_file", "list_files", "read_calendar", "read_notifications" -> "내용 확인 중…"
+            "mkdir" -> short(arg("path", "folder", "dir", "name")).let { if (it.isNotBlank()) "'$it' 폴더 만드는 중…" else "폴더 만드는 중…" }
+            "move_file" -> arg("from", "src", "source", "path").substringAfterLast('/').replace(Regex("\\s+"), " ").trim().take(14).let { if (it.isNotBlank()) "'$it' 옮기는 중…" else "파일 옮기는 중…" }
+            "rename_file" -> arg("path", "file", "from").substringAfterLast('/').replace(Regex("\\s+"), " ").trim().take(14).let { if (it.isNotBlank()) "'$it' 이름 바꾸는 중…" else "파일 이름 바꾸는 중…" }
             "remember" -> "기억 저장 중…"
             "wait" -> "잠시 기다리는 중…"
             "back" -> "뒤로 가는 중…"

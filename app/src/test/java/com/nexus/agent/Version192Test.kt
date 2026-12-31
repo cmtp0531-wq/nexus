@@ -1132,9 +1132,9 @@ class Version192Test {
     @Test
     fun versionBumpedTo192() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=97"))
-        assertTrue(props.contains("versionName=1.0.97"))
-        assertEquals(97, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=98"))
+        assertTrue(props.contains("versionName=1.0.98"))
+        assertEquals(98, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.92"))
         assertTrue("1.0.92 이 1.0.91 보다 위에 있다", readme.indexOf("## NOX 1.0.92") < readme.indexOf("## NOX 1.0.91"))
@@ -1144,7 +1144,7 @@ class Version192Test {
             "HeadExclusionBox", "SCROLL_UP", "Hand3DPreview", "GESTURE_SWITCH_COOLDOWN_MS",
         ).forEach { kw -> assertTrue("README 에 $kw", readme.contains(kw)) }
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version192Test.kt").isFile)
-        assertEquals(97, com.nexus.agent.BuildConfig.VERSION_CODE)
+        assertEquals(98, com.nexus.agent.BuildConfig.VERSION_CODE)
         assertTrue(com.nexus.agent.BuildConfig.VERSION_NAME.startsWith("1.0."))
     }
 }

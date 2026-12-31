@@ -80,11 +80,16 @@ object FastIntentRouter {
         }
     }
 
+    /** 1.0.98 — 기기 안 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청인가 (AiRoute.CHAT·runChat 으로 보내면 안 된다) */
+    fun isFileOrganizeRequest(text: String): Boolean = FileOrganizeIntent.isRequest(text)
+
     /** 규칙만으로 빠르게 분류한다 (0ms · 네트워크 없음). 애매하면 UNKNOWN. */
     fun classifyByRules(text: String): IntentKind {
         val g = text.trim()
         if (g.isEmpty()) return IntentKind.SMALL_TALK
         val low = g.lowercase()
+        // 1.0.98 — 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 짧게 써도 잡담(SMALL_TALK)·코딩(CODING)이 아니라 업무(도구 실행)다
+        if (FileOrganizeIntent.isRequest(g)) return IntentKind.WORK
         // 1) 코딩 — 코드 펜스·태그·명확한 제작 키워드
         if (g.contains("```")) return IntentKind.CODING
         if (Regex("(?i)<(html|!doctype|div|canvas|script)\\b").containsMatchIn(g)) return IntentKind.CODING
@@ -219,10 +224,69 @@ object FastIntentRouter {
     fun fastest(items: List<ChainItem>): ChainItem? =
         items.maxByOrNull { speedScore(it.providerId, it.modelId) }
 
+    /**
+     * 1.0.98 — 일반 gemma 계열인가 (gemma-3·gemma-4 등 · codegemma 는 코딩 특화 모델이라 제외).
+     * 사용자 제보: Claude·GPT·Gemini Pro 가 없거나 한도에 걸리면 일반 gemma 가 코딩 1순위로 올라왔다.
+     */
+    fun isPlainGemma(providerId: String, modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        return m.contains("gemma") && !m.contains("codegemma")
+    }
+
+    /** 1.0.98 — 코딩에서 일반 gemma·소형 모델을 제외한다 (활성 모델이 전부 일반 gemma 뿐인 극단적 경우에는 원래 목록을 유지) */
+    fun dropPlainGemma(items: List<ChainItem>): List<ChainItem> {
+        val kept = items.filterNot { isPlainGemma(it.providerId, it.modelId) }
+        return kept.ifEmpty { items }
+    }
+
+    /**
+     * 1.0.98 — CODING 전용 최상위 모델 등급 (낮을수록 우선 · 순수 로직):
+     *  0 = Claude (Opus · Sonnet 등 claude)
+     *  1 = OpenAI GPT 상위 (GPT-5.x · o-series · Codex · GPT-4o/4.1 · ChatGPT · mini/nano 제외)
+     *  2 = Gemini Pro (gemini-*-pro · gemma 제외)
+     *  3 = DeepSeek · Qwen (Coder 포함) · Codestral · Devstral · 코딩 특화 모델
+     *  4 = 기타 일반 모델
+     *  9 = 저성능 소형 모델 · 일반 gemma (후보에서 제외)
+     */
+    fun codingTier(item: ChainItem): Int {
+        val p = item.providerId.trim().lowercase()
+        val m = item.modelId.trim().lowercase()
+        if (isPlainGemma(p, m)) return 9
+        if (isWeakSmallModel(p, m)) return 9
+        if (isClaude(item)) return 0
+        if (isGptTop(item)) return 1
+        if (isGemini(item) && hasPart(m, "pro")) return 2
+        if (isDeepCoder(item)) return 3
+        return 4
+    }
+
+    /** 1.0.98 — OpenAI GPT 상위 모델인가 (GPT-5.x · o-series · Codex · GPT-4o/4.1 · ChatGPT, 경량 mini/nano 제외) */
+    private fun isGptTop(item: ChainItem): Boolean {
+        if (!isGpt(item)) return false
+        val m = item.modelId.trim().lowercase()
+        if (Regex("(^|[/\\-_.:])(mini|nano|small|tiny|instant)([/\\-_.:]|$)").containsMatchIn(m)) return false
+        if (m.contains("gpt-5") || m.contains("gpt-6") || m.contains("gpt-4.1") || m.contains("gpt-4o") || m.contains("gpt-4-turbo") || m.contains("chatgpt")) return true
+        return Regex("(^|[/\\-_.:])(o1|o3|o4|o5|codex)").containsMatchIn(m) || m.contains("codex")
+    }
+
+    /**
+     * 1.0.98 — CODING 전용 최상위 우선 정렬:
+     *  Claude (Opus/Sonnet) → OpenAI GPT 상위 (GPT-5.x / o-series / Codex) → Gemini Pro → DeepSeek / Qwen Coder / Codestral / Devstral → 기타.
+     *  일반 gemma 와 저성능 소형 모델은 후보에서 빼되, 활성 모델이 전부 일반 gemma 뿐인 극단적 경우에는 최후 폴백으로 남긴다.
+     */
+    fun orderCoding(items: List<ChainItem>): List<ChainItem> {
+        if (items.size <= 1) return items
+        val noWeak = dropWeakSmall(items)
+        val noGemma = dropPlainGemma(noWeak)
+        return noGemma.sortedWith(compareBy<ChainItem> { codingTier(it) })
+    }
+
     /** 이 모델이 경량/비전 모델이라 코딩 주력에서 빼야 하는지 (Llama 4 Scout·Flash-Lite·Haiku·Mini·8B…) */
     fun isLightweightCodingWeak(providerId: String, modelId: String): Boolean {
         val m = modelId.trim().lowercase()
         val p = providerId.trim().lowercase()
+        // 1.0.98 — 일반 gemma 계열(gemma-3·gemma-4 … · codegemma 제외)은 코딩 주력에서 제외
+        if (isPlainGemma(p, m)) return true
         // 1.0.52 — 속도만 빠른 서버라도 큰 모델(gpt-oss-120b · Qwen3 235B · GLM · Kimi)은 코딩을 맡길 만하다
         val big = m.contains("120b") || m.contains("235b") || m.contains("480b") || m.contains("glm-") || m.contains("kimi") || m.contains("coder")
         if (p == "groq" || p == "cerebras") return !big

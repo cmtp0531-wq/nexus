@@ -252,7 +252,8 @@ class Version181Test {
         assertTrue(engine.contains("job = launchProcessing { runFileExport(goal, fileExportPlan, conversation) }"))
         assertTrue(engine.contains("private suspend fun runFileExport(goal: String, plan: FileExportPlan, conversationContext: String)"))
         // 라우터·게이트·웹검색 모두 파일 생성을 검색으로 보내지 않는다
-        assertTrue(engine.contains("if (IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE"))
+        // 1.0.98 — 파일 정리 직결(fileOrg)이 앞에 붙어도 화면 맥락 요청은 DEVICE 로 보낸다
+        assertTrue(engine.contains("if (fileOrg || IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE"))
         assertTrue(engine.contains("AiRoute.FILE -> {"))
         assertTrue(mainSrc("ai/IntentRouter.kt").contains("FILE(\"파일 생성\")"))
         assertTrue(mainSrc("ai/IntentRouter.kt").contains("if (FileExportIntent.isFileExportRequest(goal)) return AiRoute.FILE"))
@@ -373,10 +374,10 @@ class Version181Test {
 
     @Test
     fun wakeGateAutoCalibrationLowersOnSuccessRaisesOnMisfireAndClamps() {
-        // 1.0.83 — 템플릿 0.83 · 평소 목소리 문턱 40dB · 자동 마진 9 · 하한 36
+        // 1.0.98 — 템플릿 0.83 · 평소 목소리 문턱 40dB · 자동 마진 11 · 하한 42
         assertEquals(0.83f, WakeGate.TEMPLATE_MATCH_THRESHOLD, 0.0001f)
-        assertEquals(9.0f, WakeGate.AUTO_MARGIN_DB, 0.0001f)
-        assertEquals(36.0, WakeGate.MIN_WAKE_DB, 0.0001)
+        assertEquals(11.0f, WakeGate.AUTO_MARGIN_DB, 0.0001f)
+        assertEquals(42.0, WakeGate.MIN_WAKE_DB, 0.0001)
         assertEquals(40, Settings.WAKE_DB_DEFAULT)
 
         // 호출어 인식 성공 → 문턱 근처면 −1.0, 여유 있으면 −0.5
@@ -389,12 +390,12 @@ class Version181Test {
         // 상하한 클램핑 (−6 .. +8)
         assertEquals(-6f, WakeGate.autoCalibrateThreshold(-5.5f, WakeGate.WakeCalibration.CONFIRMED, 0, db = 40.0, thresholdDb = 40), 0.001f)
         assertEquals(8f, WakeGate.autoCalibrateThreshold(7.5f, WakeGate.WakeCalibration.MISS, 3, db = 45.0, thresholdDb = 40), 0.001f)
-        // 최종 문턱 안전 범위 36~58dB (1.0.84 — 하한 30 → 36: 자동 보정이 MIN_WAKE_DB 밑으로 깎지 못한다)
-        assertEquals(36, WakeGate.CALIBRATED_DB_MIN)
-        assertEquals(36, WakeGate.applyCalibration(34, -6f))
+        // 최종 문턱 안전 범위 42~58dB (1.0.98 — 하한 36 → 42: 자동 보정이 MIN_WAKE_DB 밑으로 깎지 못한다)
+        assertEquals(42, WakeGate.CALIBRATED_DB_MIN)
+        assertEquals(42, WakeGate.applyCalibration(34, -6f))
         assertEquals(58, WakeGate.applyCalibration(60, 8f))
-        assertEquals(36, WakeGate.applyCalibration(34, 0f))
-        assertEquals(38, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -2f))
+        assertEquals(42, WakeGate.applyCalibration(34, 0f))
+        assertEquals(42, WakeGate.effectiveThresholdDb(null, 34, auto = true, mediaActive = false, hasProfile = true, calibrationOffsetDb = -2f))
         // 보정 토글 기본값
         assertTrue(Settings.VOICE_AUTO_CALIBRATE_DEFAULT)
         assertTrue(Settings.VOICE_CONTEXT_CORRECTION_DEFAULT)
@@ -676,9 +677,9 @@ class Version181Test {
     @Test
     fun versionBumpedTo181() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=97"))
-        assertTrue(props.contains("versionName=1.0.97"))
-        assertEquals(97, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=98"))
+        assertTrue(props.contains("versionName=1.0.98"))
+        assertEquals(98, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.81"))
         assertTrue(readme.indexOf("## NOX 1.0.81") < readme.indexOf("## NOX 1.0.80"))

@@ -90,18 +90,19 @@ object WakeGate {
     /** 16-bit PCM 조각의 음압 dB (0~96 스케일 · 조용한 방 ~35, 보통 말소리 ~65~75) */
     const val DB_SCALE_MAX = 96.0
 
-    // ─────────── 1.0.71 — 자동 dB 감도 (주변 소음 적응형 · 1.0.83 무음·잡음 오작동 차단) ───────────
+    // ─────────── 1.0.71 — 자동 dB 감도 (주변 소음 적응형 · 1.0.83 무음·잡음 오작동 차단 · 1.0.98 큰 소리 오작동 차단) ───────────
     /**
      * 1.0.83 — 자동 감도 마진: 주변 소음 EMA 보다 이만큼 커지면 깨운다 (6.5 → 9.0: 조용한 방의 일상 소음 30~35dB 차단).
-     * 기본 주변 소음(NOISE_FLOOR_DEFAULT 31.0) + 9.0 = 40 = WAKE_DB_DEFAULT 로 맞춘다.
+     * 1.0.98 — 9.0 → 11.0: 웃음·기침·웅성거림 같은 큰 소리에 덜 민감하게 한다. 기본 주변 소음(NOISE_FLOOR_DEFAULT 31.0) + 11.0 = 42 = MIN_WAKE_DB.
      */
-    const val AUTO_MARGIN_DB = 9.0f
+    const val AUTO_MARGIN_DB = 11.0f
     /** [AUTO_MARGIN_DB] 의 Double 별칭 (기존 코드·테스트 호환) */
-    const val AUTO_DB_OFFSET = 9.0
-    /** 자동 기준 최소·최대 (1.0.83 — 하한 28 → 36dB: 아무 말 안 했는데 방 소음으로 깨지 않는다) */
-    const val MIN_WAKE_DB = 36.0
+    const val AUTO_DB_OFFSET = 11.0
+    /** 자동 기준 최소·최대 (1.0.83 — 하한 28 → 36dB · 1.0.98 — 하한 36 → 42dB: 실생활 잡음·큰 소리에 덜 민감하게) */
+    const val MIN_WAKE_DB = 42.0
     const val AUTO_DB_MIN = MIN_WAKE_DB
-    const val AUTO_DB_MAX = 54.0
+    /** 1.0.98 — 자동 기준 최대 54 → 58dB (하한 상향에 맞춰 시끄러운 곳의 여유도 올림) */
+    const val AUTO_DB_MAX = 58.0
     /** 주변 소음 지수이동평균 가중치 */
     const val NOISE_FLOOR_ALPHA = 0.2
     /** 첫 샘플 전 기본 주변 소음 (1.0.83 — 27.5 → 31.0dB: 자동 감도 첫 기준 31+9=40dB = WAKE_DB_DEFAULT) */
@@ -111,8 +112,8 @@ object WakeGate {
     /** 보정 오프셋 안전 범위 (dB): 이 범위를 벗어나지 않는다 */
     const val CALIBRATION_OFFSET_MIN = -6f
     const val CALIBRATION_OFFSET_MAX = 8f
-    /** 보정 후 최종 문턱 안전 범위 (dB) — 1.0.84: 하한 30 → 36(= MIN_WAKE_DB). 자동 보정이 문턱을 36 밑으로 깎아 내리지 못한다 */
-    const val CALIBRATED_DB_MIN = 36
+    /** 보정 후 최종 문턱 안전 범위 (dB) — 1.0.84: 하한 30 → 36(= MIN_WAKE_DB) · 1.0.98: 하한 36 → 42(= MIN_WAKE_DB). 자동 보정이 문턱을 42 밑으로 깎아 내리지 못한다 */
+    const val CALIBRATED_DB_MIN = 42
     const val CALIBRATED_DB_MAX = 58
     /** 호출어가 SpeechRecognizer 로 확인됐을 때 내리는 폭 (문턱 근처 −1.0 · 여유 있을 때 −0.5) */
     const val CALIBRATION_SUCCESS_STEP = -1.0f
@@ -354,16 +355,32 @@ object WakeGate {
     const val FALLBACK_TEMPLATE_THRESHOLD = 0.88f
     const val FALLBACK_SPEAKER_THRESHOLD = 0.65f
     const val FALLBACK_MIN_FRAMES = 7
-    /** 1.0.83 — 호출어 OFF 경로에서 깨우기 전에 요구하는 최소 유성음(피치 있는 발화) 프레임 수 */
-    const val OFF_PATH_VOICED_MIN_FRAMES = 4
+    /** 1.0.98 — 순간 피크(박수·쿵·문 닫힘)를 거르기 위해 문턱 초과가 연속으로 이어져야 하는 폴링 프레임 수 (200ms × 2 = 0.4초) */
+    const val WAKE_CONFIRM_FRAMES = 2
+    /** 1.0.98 — 연속 확인에 필요한 최소 지속 시간 (ms) */
+    const val WAKE_CONFIRM_MS = POLL_MS * WAKE_CONFIRM_FRAMES
+    /** 1.0.83 — 호출어 OFF 경로에서 깨우기 전에 요구하는 최소 유성음(피치 있는 발화) 프레임 수 (1.0.98 — 4 → 8: 큰 소리·웃음만으로 깨지 않게) */
+    const val OFF_PATH_VOICED_MIN_FRAMES = 8
+    /** 1.0.98 — 호출어 OFF 경로에서 내 목소리로 인정하는 최소 화자 유사도 (기본 0.50 → 0.62 보수화) */
+    const val OFF_PATH_SPEAKER_THRESHOLD = 0.62f
+
+    /** 1.0.98 — 문턱 초과 연속 프레임 수 갱신 (문턱 미만이면 0으로 초기화) */
+    fun nextAboveStreak(prev: Int, loud: Boolean): Int = if (loud) prev + 1 else 0
+
+    /** 1.0.98 — 순간 피크가 아니라 [requiredFrames] 폴링 프레임 연속으로 문턱을 넘었는가 (기본 2프레임 = 0.4초 지속) */
+    fun sustainedWake(aboveStreak: Int, requiredFrames: Int = WAKE_CONFIRM_FRAMES): Boolean =
+        requiredFrames <= 1 || aboveStreak >= requiredFrames
+
+    /** 1.0.98 — 호출어 OFF 경로 화자 판정: 기본 0.50 보다 보수적인 [OFF_PATH_SPEAKER_THRESHOLD] 0.62 이상만 내 목소리로 본다 */
+    fun offPathSpeakerAllowed(similarity: Float?): Boolean = similarity != null && similarity >= OFF_PATH_SPEAKER_THRESHOLD
 
     /**
-     * 1.0.84 — SpeechRecognizer 가 "인식 자체를 할 수 없는" 오류인가 (네트워크·오프라인·서버·바쁨·클라이언트·오디오).
+     * 1.0.84 — SpeechRecognizer 가 "인식 자체를 할 수 없는" 오류인가 (네트워크·오프라인·서버).
      *  - ERROR_NO_MATCH · ERROR_SPEECH_TIMEOUT 은 인식기가 실제로 동작한 것이므로 여기에 넣지 않는다 → 절대 폴백으로 깨우지 않는다.
+     * 1.0.98 — ERROR_RECOGNIZER_BUSY · ERROR_CLIENT · ERROR_AUDIO 같은 일시 오류는 인식기 사용 불가로 보지 않는다 → strictFallbackOk 로 깨우지 않는다.
      */
     fun isRecognizerUnavailableError(error: Int): Boolean = when (error) {
-        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER,
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_AUDIO -> true
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> true
         else -> false
     }
 
@@ -382,7 +399,7 @@ object WakeGate {
         speakerSimilarity != null && speakerSimilarity >= FALLBACK_SPEAKER_THRESHOLD &&
         templateSimilarity != null && templateSimilarity >= FALLBACK_TEMPLATE_THRESHOLD
 
-    /** 1.0.83 — 호출어 OFF 경로 유성음 검사: 단순 쿵·문 닫힘·잡음처럼 피치 있는 발화 프레임이 부족하면 깨우지 않는다 */
+    /** 1.0.83 — 호출어 OFF 경로 유성음 검사: 단순 쿵·문 닫힘·잡음처럼 피치 있는 발화 프레임이 부족하면 깨우지 않는다 (1.0.98 — 8프레임+) */
     fun offPathVoicedAllowed(voicedFrames: Int): Boolean = voicedFrames >= OFF_PATH_VOICED_MIN_FRAMES
 
     /**
@@ -793,6 +810,8 @@ class AlwaysOnVoiceService : Service() {
         var deadReads = 0
         // 1.0.81 — 호출어 감도 자동 보정: 인식기를 열었는데 NO_MATCH·비호출어가 연속으로 난 횟수
         var misfireStreak = 0
+        // 1.0.98 — 순간 피크(박수·쿵·1프레임 큰 소리)를 거르는 연속 문턱 초과 폴링 프레임 수 (2프레임 = 0.4초 지속돼야 깨움 확인 진행)
+        var aboveStreak = 0
         // 1.0.79 — 대기 중 SpeechRecognizer 연속 리스닝 완전 제거: 이제 대기 감시는 오디오 포커스를 건드리지 않는
         //          AudioRecord + 1.8초 RingBuffer 만 돌고, SpeechRecognizer 는 호출어가 확정되어 통화(wakeApp)가
         //          시작된 뒤(listenForCommand)에만 연다.
@@ -903,10 +922,16 @@ class AlwaysOnVoiceService : Service() {
                 hasProfile = hasProfile,
                 calibrationOffsetDb = calibrationOffsetDb,
             )
-            if (!WakeGate.isWake(db, thresholdDb)) {
+            // 1.0.98 — 1프레임만 큰 소리(박수·쿵·문 닫힘)에는 반응하지 않고, 문턱을 2프레임 연속(0.4초) 넘었을 때만 깨움 확인을 진행한다
+            val loud = WakeGate.isWake(db, thresholdDb)
+            aboveStreak = WakeGate.nextAboveStreak(aboveStreak, loud)
+            if (!loud) {
                 noiseFloorDb = WakeGate.updateNoiseFloor(noiseFloorDb, db)
                 continue
             }
+            if (!WakeGate.sustainedWake(aboveStreak)) continue
+            // 지속 확인을 마쳤으니 다음 감지는 다시 2프레임부터 확인한다
+            aboveStreak = 0
 
             if (settings.wakeWordEnabled) {
                 val profile = app.voiceProfile.load()
@@ -1224,6 +1249,8 @@ class AlwaysOnVoiceService : Service() {
                 continue
             }
             if (WakeGate.speakerMatches(similarity, hasProfile = profile != null) && profile != null &&
+                // 1.0.98 — 호출어 OFF 경로는 화자 유사도 0.62 이상 + 유성음 8프레임 이상일 때만 깨운다 (큰 소리·옆 대화 차단)
+                WakeGate.offPathSpeakerAllowed(similarity) &&
                 WakeGate.offPathVoicedAllowed(voicedFrames)
             ) {
                 // 내 목소리 프로필이 있고 일치하면 바로 깨운다 (호출어 확인을 끈 경우의 기존 동작)
@@ -1377,7 +1404,8 @@ class AlwaysOnVoiceService : Service() {
                             return
                         }
                         // 1.0.71 — 무음·못 알아들음이 아닌 오류(네트워크·바인딩 등)만 '인식기 실패'로 표시
-                        if (!silence) { unavailable = true; lastError = error }
+                        // 1.0.98 — 인식 자체가 불가한 네트워크·서버 오류만 사용 불가(unavailable)로 본다. BUSY·CLIENT·AUDIO 같은 일시 오류는 깨우지 않는다
+                        if (!silence) { lastError = error; unavailable = WakeGate.isRecognizerUnavailableError(error) }
                         finish(null)
                     }
                     override fun onResults(results: Bundle?) {
