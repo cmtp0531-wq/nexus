@@ -1,0 +1,211 @@
+package com.nexus.agent.agent
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 1.0.99 — 모든 도구 반복 호출 무한루프 차단 · 무진행 조기 종료 · 단계 한도 연장 (순수 Kotlin · 단위 테스트 대상).
+ *
+ *  사용자 제보 (NOX 1.0.98 캡처): "파일정리해줘" → list_files 를 같은 인자로 끝없이 다시 부르며
+ *  "최대 단계(300)에 도달해 멈췄습니다. 지금까지: 파일 정리 시작 → Download 폴더 스캔 중" 으로 300스텝을 다 태웠다.
+ *   - 기존 [LoopGuard] 는 click·long_click·tap 만 추적해 list_files·read_file·mkdir·move_file·rename_file 같은
+ *     일반 도구의 반복을 막지 못했다.
+ *   - 같은 도구+인자를 **2회째** 부르면 경고를 관찰 결과·프롬프트에 넣고, **3회째** 부터는 실행을 차단한다.
+ *   - 연속 차단 2회 또는 같은 도구 실패 3회에 닿으면 300스텝까지 돌지 않고 즉시 정직하게 멈춘다.
+ *   - `모든 파일 접근` 권한 부족처럼 다시 시도해도 소용없는 실패는 **1회 실패 즉시** 멈추고 설정 경로를 안내한다.
+ *   - 진전(화면 변화 · 새 파일 변경 · 새 성공 도구)이 없는 스텝이 8회 연속이면 자동 중단한다.
+ *   - 진전이 있는 동안에는 maxSteps 한도에 닿아도 자동으로 연장해 일하다 말고 끊기지 않게 한다.
+ */
+object ToolLoopGuard {
+
+    /** 같은 도구+인자 2회째부터 경고 */
+    const val WARN_AT = 2
+    /** 같은 도구+인자 3회째부터 실행 차단 */
+    const val BLOCK_AT = 3
+    /** 연속 차단이 이 횟수에 닿으면 루프 즉시 종료 */
+    const val MAX_CONSECUTIVE_BLOCKS = 2
+    /** 같은 도구 실패가 이 횟수에 닿으면 루프 즉시 종료 */
+    const val MAX_SAME_FAILURES = 3
+    /** 무진행 스텝이 이 횟수 연속이면 루프 자동 중단 */
+    const val MAX_NON_PROGRESS = 8
+    /** 진전 중 maxSteps 자동 연장 단위 */
+    const val EXTEND_STEP = 50
+    /** 자동 연장을 포함한 절대 안전 상한 */
+    const val HARD_MAX_STEPS = 600
+
+    /** 2회째 반복 호출 때 관찰 결과·프롬프트에 붙이는 경고 문구 */
+    const val REPEAT_WARNING =
+        "이미 같은 도구를 실행했습니다 — 반복 금지, 다음 단계로 진행하거나 done 으로 마무리하라"
+
+    /** 권한 부족 안내에 쓰는 설정 경로 */
+    const val SETTINGS_PATH = "NOX 설정 → 화면 제어 권한"
+
+    /** `모든 파일 접근` 권한이 없을 때 1회 실패 즉시 보여 주는 정직한 안내 */
+    const val PERMISSION_STOP_MESSAGE =
+        "'모든 파일 접근' 권한이 없어 파일을 정리할 수 없어요. NOX 설정 → 화면 제어 권한에서 '모든 파일 접근' 권한을 켜 준 뒤 다시 시도해 줘."
+
+    /** 성공하면 '진전' 으로 세는 파일 변경 도구 */
+    val PROGRESS_TOOLS: Set<String> = setOf(
+        "mkdir", "move_file", "rename_file", "save_file", "save_docx", "save_pdf", "download_file", "attach_file",
+    )
+
+    enum class Verdict { OK, WARN, BLOCK }
+
+    data class Decision(
+        val verdict: Verdict = Verdict.OK,
+        /** 이 도구+인자를 이번 실행에서 몇 번째로 부르는지 */
+        val seen: Int = 0,
+        val message: String = "",
+        /** 이 결정으로 루프를 즉시 멈춰야 하는가 */
+        val stop: Boolean = false,
+        val stopMessage: String = "",
+    )
+
+    /** 도구 이름 + 정규화한 인자로 만든 반복 판정 서명 (인자 순서·공백·대소문자 차이 무시) */
+    fun signature(action: AgentAction): String = signature(action.name, action.args)
+
+    fun signature(name: String, args: JSONObject?): String {
+        val tool = name.trim().lowercase()
+        if (args == null) return tool
+        val keys = args.keys().asSequence().toList().sorted()
+        if (keys.isEmpty()) return tool
+        val parts = keys.joinToString("&") { k -> k.trim().lowercase() + "=" + normalize(args.opt(k)) }
+        return "$tool|$parts"
+    }
+
+    private fun normalize(v: Any?): String = when (v) {
+        null, JSONObject.NULL -> ""
+        is String -> v.trim().lowercase().replace(Regex("\\s+"), " ")
+        is JSONObject, is JSONArray -> v.toString().trim().lowercase().replace(Regex("\\s+"), " ")
+        else -> v.toString().trim().lowercase()
+    }
+
+    fun toolName(sig: String): String = sig.substringBefore('|')
+
+    /** 다시 시도해도 풀리지 않는 권한 부족 실패인가 (`모든 파일 접근` 권한 없음) */
+    fun isUnrecoverableFailure(observation: String): Boolean {
+        val t = observation
+        if (t.isBlank()) return false
+        return t.contains("모든 파일 접근") || t.contains("MANAGE_EXTERNAL_STORAGE")
+    }
+
+    /** 반복 차단 배너 */
+    fun blockedBanner(sig: String, seen: Int): String =
+        "반복 차단: 같은 도구(${toolName(sig)})를 같은 인자로 ${seen}번째 부르려 해서 실행하지 않았다. " +
+            "이미 같은 도구를 실행했습니다 — 반복 금지, 다음 단계로 진행하거나 done 으로 마무리하라."
+
+    fun stopSummary(sig: String, seen: Int): String =
+        "같은 도구(${toolName(sig)})를 같은 인자로 ${seen}번 반복해 자동으로 멈췄어요. 반복을 끊고 지금까지 한 일만 정리해요."
+
+    fun failureStopSummary(sig: String, fails: Int, observation: String): String =
+        "같은 도구(${toolName(sig)})가 ${fails}번 연속 실패해 자동으로 멈췄어요. 마지막 오류: ${observation.replace(Regex("\\s+"), " ").trim().take(140)}"
+
+    /**
+     * 한 작업(run) 동안의 도구 호출 기록.
+     *  - [beforeCall] 로 실행 전 판정을 받고(횟수 증가 · 2회 경고 · 3회 차단)
+     *  - 실제로 실행한 경우 [afterCall] 로 성공/실패를 기록한다(연속 차단 초기화 · 같은 실패 3회 중단 · 권한 부족 즉시 중단).
+     */
+    class History {
+        private val counts = HashMap<String, Int>()
+        private val failCounts = HashMap<String, Int>()
+        private var consecutiveBlocks = 0
+        private var totalBlocks = 0
+
+        fun countOf(sig: String): Int = counts[sig] ?: 0
+        fun consecutiveBlocks(): Int = consecutiveBlocks
+        fun totalBlocks(): Int = totalBlocks
+
+        fun beforeCall(sig: String): Decision {
+            val n = (counts[sig] ?: 0) + 1
+            counts[sig] = n
+            if (n < BLOCK_AT) {
+                return if (n >= WARN_AT) Decision(Verdict.WARN, n, REPEAT_WARNING) else Decision(Verdict.OK, n)
+            }
+            consecutiveBlocks++
+            totalBlocks++
+            val stop = consecutiveBlocks >= MAX_CONSECUTIVE_BLOCKS
+            return Decision(
+                verdict = Verdict.BLOCK,
+                seen = n,
+                message = blockedBanner(sig, n),
+                stop = stop,
+                stopMessage = if (stop) stopSummary(sig, n) else "",
+            )
+        }
+
+        /** 실행 직후 기록. 결과가 stop=true 면 루프를 즉시 멈추고 stopMessage 를 최종 보고로 쓴다 */
+        fun afterCall(sig: String, ok: Boolean, observation: String): Decision {
+            val n = counts[sig] ?: 1
+            if (ok) {
+                consecutiveBlocks = 0
+                failCounts.remove(sig)
+                return Decision(Verdict.OK, n)
+            }
+            if (isUnrecoverableFailure(observation)) {
+                return Decision(Verdict.BLOCK, n, PERMISSION_STOP_MESSAGE, stop = true, stopMessage = PERMISSION_STOP_MESSAGE)
+            }
+            val fails = (failCounts[sig] ?: 0) + 1
+            failCounts[sig] = fails
+            if (fails >= MAX_SAME_FAILURES) {
+                return Decision(Verdict.BLOCK, n, "", stop = true, stopMessage = failureStopSummary(sig, fails, observation))
+            }
+            return Decision(Verdict.OK, n)
+        }
+
+        /** 다음 스텝 프롬프트에 넣는 반복 금지 블록 (2회 이상 부른 도구는 다시 부르지 않게) */
+        fun promptBlock(): String {
+            val repeated = counts.filter { it.value >= WARN_AT }.keys.map { toolName(it) }.distinct()
+            if (repeated.isEmpty()) return ""
+            return "\n\n# 반복 금지 (이미 실행한 도구)\n- " + repeated.joinToString(", ") +
+                " — 이미 같은 도구를 실행했습니다 — 반복 금지, 다음 단계로 진행하거나 done 으로 마무리하라."
+        }
+    }
+
+    /**
+     * 무진행 스텝 연속 추적 + 단계 한도 자동 연장.
+     *  - [record] 로 스텝마다 진전 여부를 기록한다. 무진행이 [MAX_NON_PROGRESS] 연속이면 [shouldStopNonProgress] 가 true.
+     *  - [extendIfNeeded] 는 스텝 번호가 현재 한도에 닿았을 때 마지막 스텝이 진전 중이었으면 한도를 [EXTEND_STEP] 늘린다.
+     */
+    class ProgressTracker {
+        private var stepLimit = 0
+        private var nonProgressStreak = 0
+        private var extensions = 0
+
+        fun begin(initialMaxSteps: Int) {
+            stepLimit = initialMaxSteps.coerceAtLeast(1)
+            nonProgressStreak = 0
+            extensions = 0
+        }
+
+        fun currentLimit(): Int = stepLimit
+        fun extensionsCount(): Int = extensions
+        fun nonProgressStreak(): Int = nonProgressStreak
+
+        /** 이번 스텝 결과 기록 (progressed = 화면 변화 · 새 파일 변경 · 새 성공 도구) — 연속 무진행 횟수를 돌려준다 */
+        fun record(progressed: Boolean): Int {
+            nonProgressStreak = if (progressed) 0 else nonProgressStreak + 1
+            return nonProgressStreak
+        }
+
+        /** 무진행이 8회 연속이면 300스텝까지 가지 않고 자동 중단 */
+        fun shouldStopNonProgress(): Boolean = nonProgressStreak >= MAX_NON_PROGRESS
+
+        /**
+         * 스텝 번호가 현재 한도에 닿았을 때: 마지막 스텝이 진전 중(nonProgressStreak == 0)이면 한도를 늘린다.
+         * 한도에 닿지 않았거나, 진전이 없거나, 안전 상한([HARD_MAX_STEPS])이면 그대로 둔다.
+         */
+        fun extendIfNeeded(stepNo: Int): Int {
+            if (stepNo < stepLimit) return stepLimit
+            if (nonProgressStreak > 0) return stepLimit
+            if (stepLimit >= HARD_MAX_STEPS) return stepLimit
+            stepLimit = minOf(stepLimit + EXTEND_STEP, HARD_MAX_STEPS)
+            extensions++
+            return stepLimit
+        }
+
+        fun nonProgressStopMessage(progress: String, lastSteps: String = ""): String {
+            val tail = progress.trim().ifBlank { lastSteps.trim() }.ifBlank { "실행 기록 없음" }
+            return "진전 없이 ${nonProgressStreak}스텝이 이어져 자동으로 멈췄어요. 지금까지: $tail"
+        }
+    }
+}

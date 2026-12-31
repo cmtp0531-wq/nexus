@@ -358,23 +358,23 @@ object DeviceTools {
         }
     }
 
-    fun listFiles(folder: String, ext: String?): Pair<Boolean, String> {
+    /**
+     * 1.0.99 — 한 번에 스캔 + 페이지네이션(기본 60 · 최대 100) + 총 개수/현재 범위/다음 offset 힌트/하위 폴더 목록.
+     * 이전에는 `.take(25)` 하드캡뿐이라 파일이 25개를 넘으면 모델이 같은 폴더를 끝없이 다시 스캔했다.
+     */
+    fun listFiles(
+        folder: String,
+        ext: String?,
+        offset: Int = 0,
+        limit: Int = FileLister.DEFAULT_LIMIT,
+    ): Pair<Boolean, String> {
         if (!hasAllFilesAccess()) {
             return false to "'모든 파일 접근' 권한이 없어 파일 목록을 볼 수 없습니다. 사용자가 NOX 설정 → 화면 제어 권한에서 권한을 켜야 합니다. (대신 내 파일 앱을 열어 화면으로 볼 수 있음)"
         }
         val dir = resolveFolder(folder)
         if (!dir.isDirectory) return false to "폴더가 없습니다: ${dir.absolutePath}"
-        val e = ext?.trim()?.trimStart('.')?.lowercase().orEmpty()
-        val files = (dir.listFiles()?.toList() ?: emptyList())
-            .flatMap { if (it.isDirectory) (it.listFiles()?.toList() ?: emptyList()) else listOf(it) }
-            .filter { it.isFile && (e.isEmpty() || it.extension.lowercase() == e) }
-            .sortedByDescending { it.lastModified() }
-            .take(25)
-        if (files.isEmpty()) return true to "${dir.absolutePath}: 해당 파일 없음"
-        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREAN)
-        return true to "${dir.absolutePath} (최근 수정 순)\n" + files.joinToString("\n") {
-            "- ${it.absolutePath} · ${fmt.format(Date(it.lastModified()))} · ${it.length() / 1024}KB"
-        }
+        val all = FileLister.collect(dir, ext)
+        return true to FileLister.render(dir, folder.ifBlank { "Download" }, all, offset, limit)
     }
 
     // ─────────── 1.0.98 — 파일 정리 도구 (mkdir · move_file · rename_file) ───────────

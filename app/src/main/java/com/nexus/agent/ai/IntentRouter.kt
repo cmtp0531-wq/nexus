@@ -76,6 +76,8 @@ object IntentRouter {
     fun needsAiRouting(text: String): Boolean {
         val t = text.trim()
         if (t.isEmpty()) return false
+        // 1.0.99 — 강제 조작 호출어는 AI 라우터를 거치지 않고 도구 실행으로 직결한다
+        if (ForceDeviceCommand.isForced(t)) return false
         if (isTrivialFastCommand(t)) return false
         if (t.length >= 8) return true
         if (contextMarkers.any { t.contains(it) }) return true
@@ -109,6 +111,7 @@ object IntentRouter {
             "- Complaints, corrections, questions and refusals such as \"왜 ~ 여는데\", \"~하라고 했잖아\", \"하지 마\", \"아니 ~\" describe a WRONG action the assistant just took. Route to what the user actually wanted (often REMOTE or DEVICE), never to the wrong pipeline.\n" +
             "- A noun like \"웹페이지\", \"앱\", \"사이트\", \"게임\" alone is NEVER CODING. Only choose CODING when the user clearly asks to create or fix code.\n" +
             "- Organizing/moving/renaming/scanning the tablet's files is a real action (DEVICE), NOT chat: never reply CHAT to a request to organize, sort, group, move, rename or scan files/folders on this device.\n" +
+            "- A message that starts with a force-device call prefix such as \"/조작\", \"!조작\", \"/제어\", \"/실행\", \"/기기\", \"조작:\", \"명령:\", \"녹스 조작\" (e.g. \"/조작 파일정리해줘\") is ALWAYS DEVICE — the user is forcing the device tool loop, never CHAT.\n" +
             "- Choose CHAT when the message is just a question, complaint, or conversation with no action to perform.\n" +
             "Reply with ONE word only."
 
@@ -171,7 +174,11 @@ object IntentRouter {
      * 1.0.98 — 기기 안 파일 정리·이동·이름 변경·폴더 생성·스캔 요청은 라우터가 CHAT·FILE 로 골라도 항상 DEVICE(파일 도구 루프)로 보낸다.
      */
     fun refineRoute(route: AiRoute, goal: String): AiRoute {
+        // 1.0.99 — 강제 조작 호출어가 붙은 요청은 라우터가 CHAT·FILE·SEARCH 를 골라도 항상 DEVICE(도구 실행)로 바로잡는다
+        if (ForceDeviceCommand.isForced(goal)) return AiRoute.DEVICE
         if (FileOrganizeIntent.isRequest(goal)) return AiRoute.DEVICE
+        // 1.0.99 — 짧은 구어체 기기·앱·화면 조작 명령("와이파이 꺼" · "밝기 올려" · "앱 닫아" · "눌러줘" …)은 라우터가 CHAT 을 골라도 DEVICE 로 바로잡는다
+        if (route == AiRoute.CHAT && IntentGate.decide(goal) == IntentGate.Gate.DEVICE) return AiRoute.DEVICE
         if (route != AiRoute.FILE) return route
         if (FileExportIntent.detect(goal) != null) return AiRoute.FILE
         return if (isExternalFileFetch(goal)) AiRoute.DEVICE else AiRoute.CHAT
@@ -184,8 +191,12 @@ object IntentRouter {
      */
     fun fallbackRoute(goal: String): AiRoute {
         val t = goal.lowercase().trim()
+        // 1.0.99 — 강제 조작 호출어가 붙은 요청은 라우터 응답이 없어도 대화로 새지 않고 도구 실행으로 직결한다
+        if (ForceDeviceCommand.isForced(goal)) return AiRoute.DEVICE
         // 1.0.98 — 기기 안 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 라우터 응답이 없어도 대화(CHAT)로 새지 않게 파일 도구 루프로 보낸다
         if (FileOrganizeIntent.isRequest(goal)) return AiRoute.DEVICE
+        // 1.0.99 — 짧은 구어체 기기·앱·화면·파일 조작 명령은 라우터 응답이 없어도 대화로 새지 않게 도구 루프로 보낸다
+        if (IntentGate.decide(goal) == IntentGate.Gate.DEVICE) return AiRoute.DEVICE
         // 1.0.81 — 파일 생성·변환 요청은 라우터가 답하지 못해도 웹 검색·글쓰기로 새지 않고 파일 생성 경로로 보낸다
         if (FileExportIntent.isFileExportRequest(goal)) return AiRoute.FILE
         // 1.0.81 — 현재 화면/문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐")은 기기 조작으로 보낸다

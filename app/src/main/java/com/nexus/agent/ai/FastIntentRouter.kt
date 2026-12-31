@@ -88,6 +88,8 @@ object FastIntentRouter {
         val g = text.trim()
         if (g.isEmpty()) return IntentKind.SMALL_TALK
         val low = g.lowercase()
+        // 1.0.99 — 강제 조작 호출어("/조작 …" 등)는 항상 화면 조작(DEVICE)이다 — 잡담·코딩·업무로 새지 않는다
+        if (ForceDeviceCommand.isForced(g)) return IntentKind.DEVICE
         // 1.0.98 — 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 짧게 써도 잡담(SMALL_TALK)·코딩(CODING)이 아니라 업무(도구 실행)다
         if (FileOrganizeIntent.isRequest(g)) return IntentKind.WORK
         // 1) 코딩 — 코드 펜스·태그·명확한 제작 키워드
@@ -105,6 +107,9 @@ object FastIntentRouter {
         // 3) 코딩 키워드 (강한 것 우선)
         val strongCode = listOf("코딩", "코드", "html", "javascript", "typescript", "react", "three.js", "threejs", "webgl", "canvas", "게임", "프로그램", "앱 만들어", "웹사이트", "사이트 만들어", "버그", "아티팩트", "python", "파이썬", "자바", "java", "kotlin", "코틀린", "마인크래프트", "3d")
         if (strongCode.any { low.contains(it) }) return IntentKind.CODING
+        // 1.0.99 — 짧은 구어체 기기·앱·화면·파일 조작 명령("와이파이 꺼" · "밝기 올려" · "앱 닫아" · "눌러줘" · "내려줘" · "이름 바꿔" …)은
+        //          12자 이하라는 이유로 잡담(SMALL_TALK)으로 떨어지지 않게 기기 조작(DEVICE)으로 분류한다
+        if (IntentGate.decide(g) == IntentGate.Gate.DEVICE) return IntentKind.DEVICE
         // 4) 일반 소통 (짧고 인사·감정 위주)
         if (g.length <= 30 && hasSmallTalk(low) && !workWords.any { low.contains(it) }) return IntentKind.SMALL_TALK
         if (g.length <= 12 && !workWords.any { low.contains(it) } && !writingWords.any { low.contains(it) }) return IntentKind.SMALL_TALK

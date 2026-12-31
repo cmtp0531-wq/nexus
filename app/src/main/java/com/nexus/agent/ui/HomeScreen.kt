@@ -141,6 +141,7 @@ import com.nexus.agent.agent.ThoughtPolicy
 import com.nexus.agent.agent.VideoEditor
 import com.nexus.agent.agent.WebAnswer
 import com.nexus.agent.agent.WebSource
+import com.nexus.agent.ai.ForceDeviceCommand
 import com.nexus.agent.ai.OfflineChatPolicy
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.agent.VideoChat
@@ -854,7 +855,9 @@ private fun ChatColumn(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("응답을 받지 못했어요", color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                // 1.0.99 — 실패 원인을 숨기지 않고 한 줄로 보여 준다 (오프라인 상태·요청 시간 초과·API 한도 초과(429) 등)
+                val failureLine = if (state.lastFailureCause.isBlank()) "응답을 받지 못했어요" else "응답을 받지 못했어요 · ${state.lastFailureCause}"
+                Text(failureLine, color = NexusColors.Dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 Row(
                     Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
                         .bouncyClick { app.agent.regenerate() }.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -1065,7 +1068,8 @@ private fun ChatColumn(
                 codingMode -> "무엇을 만들어 볼까요?"
                 writingMode -> "무엇을 써 볼까요?"
                 learningMode -> "무엇을 함께 공부해볼까요?"
-                else -> "무엇이든 물어보세요"
+                // 1.0.99 — 강제 조작 호출어 안내 (/조작 파일정리해줘) 포함
+                else -> ForceDeviceCommand.PLACEHOLDER_HINT
             },
             running = state.running,
             allowSendWhileRunning = state.chatting,

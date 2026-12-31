@@ -26,6 +26,32 @@ object TaskQuickAck {
     /** 랜덤 고정 문구를 절대 쓰지 않는다 — 반드시 LLM 이 성격·말투 지침대로 생성한다 */
     const val USES_RANDOM_TEMPLATE = false
 
+    /** 1.0.99 — 없는 삭제 기능을 약속한 착수 문구를 대신하는 안전 안내 (삭제·제거 낱말을 쓰지 않는다) */
+    const val DELETION_SAFE_NOTICE = "파일은 그대로 두고, 문서와 이미지처럼 종류별 폴더로 분류해서 옮길게."
+
+    /** 파일 삭제·제거를 약속하는 표현 (NOX 에는 삭제 도구가 없다) */
+    private val deletionRe = Regex("(?:삭제|제거|지워|지우|없애|없앨|버려|버릴|걸러내|폐기|정리해서 ?날려)")
+
+    /** 1.0.99 — 삭제·제거를 약속하는 문구인가 */
+    fun promisesDeletion(line: String): Boolean = deletionRe.containsMatchIn(line)
+
+    /**
+     * 1.0.99 — 삭제·제거를 약속한 착수 문구를 안전한 안내로 치환한다 (없는 기능을 예고하지 않는다).
+     * 삭제 표현이 없으면 원문을 그대로 돌려준다.
+     */
+    fun filterDeletionPromise(line: String): String {
+        if (!promisesDeletion(line)) return line
+        return DELETION_SAFE_NOTICE
+    }
+
+    /** 1.0.99 — 삭제 약속을 막아야 하는 요청인가 (파일 정리·정리·파일·폴더·다운로드·사진·문서·저장소 문맥) */
+    fun shouldGuardDeletion(goal: String): Boolean {
+        val g = goal.trim()
+        if (g.isEmpty()) return true
+        if (com.nexus.agent.ai.FileOrganizeIntent.isRequest(g)) return true
+        return listOf("정리", "파일", "폴더", "다운로드", "저장소", "사진", "문서").any { g.contains(it) }
+    }
+
     /** 성격·말투 지침이 비어 있으면 null (고정 문구로 대신하지 않고 말풍선을 띄우지 않는다) */
     fun buildSystemPrompt(agentName: String, personality: String): String? {
         val p = personality.trim()
@@ -36,7 +62,8 @@ object TaskQuickAck {
             "규칙: ① 아래 [말투·성격] 지침을 반드시 그대로 따라 그 사람의 말투로 말하라(반말/존댓말·말버릇·문장 길이). " +
             "② 사용자가 시킨 일을 구체적으로 짧게 언급하라(예: '알았어. 3D 씬 만들고 영상 녹화해 줄게.'). " +
             "③ 20~55자 안팎의 완결된 한 문장으로, 이모지·따옴표·머리말·설명 없이 문장을 끝까지 써라. " +
-            "④ 미리 정해 둔 문장을 반복하거나 무작위로 고르지 마라. ⑤ 출력은 그 한 줄만.\n\n" +
+            "④ 미리 정해 둔 문장을 반복하거나 무작위로 고르지 마라. ⑤ 출력은 그 한 줄만. " +
+            "⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 '삭제'·'제거'·'지우기'를 절대 약속하지 말고 분류·폴더 이동·이름 변경만 안내하라(예: '문서와 이미지 종류별 폴더로 분류해서 옮겨 줄게').\n\n" +
             "# 말투·성격 (반드시 반영)\n" + p
     }
 
@@ -60,7 +87,7 @@ object TaskQuickAck {
      *  - 첫 번째 비어 있지 않은 줄만, 머리말("NOX:", "첫 반응:" 등)·따옴표·불릿 제거
      *  - [MAX_CHARS] 초과 · URL · 코드 펜스 · 빈 문자열은 거부 (대체 고정 문구 없음)
      */
-    fun sanitize(raw: String?): String? {
+    fun sanitize(raw: String?, goal: String = ""): String? {
         val cleaned = InlineCommandParser.stripTags(raw?.trim().orEmpty())
         var line = cleaned.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
         line = line.removePrefix("- ").removePrefix("• ").trim()
@@ -69,7 +96,9 @@ object TaskQuickAck {
         if (line.contains("```") || line.contains("`")) return null
         line = line.trim('"', '\'', '“', '”', '‘', '’', '「', '」', '*', ' ')
         if (line.isEmpty()) return null
-        if (line.length > MAX_CHARS) return null
+        // 1.0.99 — 없는 삭제 기능을 약속하는 문구는 안전한 안내로 치환한다 (파일 정리·정리 요청에서)
+        if (shouldGuardDeletion(goal)) line = filterDeletionPromise(line).trim()
+        if (line.isEmpty() || line.length > MAX_CHARS) return null
         if (line.contains("http://") || line.contains("https://")) return null
         return line
     }

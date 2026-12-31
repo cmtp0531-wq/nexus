@@ -7,6 +7,35 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.99 — 🔁 300스텝 무한루프 수리(ToolLoopGuard·무진행 8스텝 중단·진전 중 단계 연장) · list_files 페이지네이션(offset=60·최대 100) · 삭제 약속 금지(TaskQuickAck) · 강제 조작 호출어(/조작) · 구어체 명령 라우팅 강화 · 실패 원인 표시(FailureNotice)
+
+- **제보 (2026-12-31 09:39 스크린샷 · NOX 1.0.98)**: `"파일정리해줘"` → `NOX 빠른 확인` 이 `"불필요한 파일은 삭제하고 문서와 이미지 종류별로 폴더를 분류할게."` 라고 **없는 삭제 기능을 약속**했고 → `최대 단계(300)에 도달해 멈췄습니다. 지금까지: 파일 정리 시작 → Download 폴더 스캔 중` → `생각 과정 · 실패: 내부 저장소 파일 목록을 확인하여 카테고리별 분류 및 이름 변경 정리 시작 / 응답을 받지 못했어요` 가 함께 떴다.
+- **모든 도구 반복 무한루프 차단 (`agent/ToolLoopGuard.kt` 신규 · `agent/AgentEngine.kt`)**:
+  - 기존 `LoopGuard` 는 click·long_click·tap 만 추적해 `list_files` · `read_file` · `mkdir` · `move_file` · `rename_file` 같은 일반 도구의 반복을 막지 못했다.
+  - `ToolLoopGuard.signature(action)` — 도구 이름 + 정규화한 인자(키 정렬·공백·대소문자 무시) 서명으로 모든 도구 호출을 추적한다. `History.beforeCall` 은 **2회째 `WARN`**(`REPEAT_WARNING` = ``이미 같은 도구를 실행했습니다 — 반복 금지, 다음 단계로 진행하거나 done 으로 마무리하라`` 를 관찰 결과·다음 프롬프트에 추가), **3회째 `BLOCK`**(도구를 실행하지 않고 반복 차단 배너). `afterCall` 은 성공 시 연속 차단을 초기화하고, **연속 차단 2회**(`MAX_CONSECUTIVE_BLOCKS`) 또는 **같은 도구 실패 3회**(`MAX_SAME_FAILURES`)에 닿으면 루프를 즉시 종료해 300스텝까지 돌지 않는다. `History.promptBlock()` 으로 반복 금지 목록을 프롬프트에 붙인다.
+  - **`모든 파일 접근` 권한 부족 즉시 종료**: `ToolLoopGuard.isUnrecoverableFailure` 가 `모든 파일 접근` · `MANAGE_EXTERNAL_STORAGE` 문구를 감지하면 **1회 실패 즉시** 루프를 멈추고 `NOX 설정 → 화면 제어 권한` 에서 권한을 켜라는 `PERMISSION_STOP_MESSAGE` 를 보여 준다.
+- **`DeviceTools.listFiles` 페이지네이션 (`agent/FileLister.kt` 신규 · `agent/DeviceTools.kt` · `agent/AgentEngine.kt` · `agent/Prompt.kt`)**:
+  - `listFiles(folder, ext, offset = 0, limit = 60)` (기본 `DEFAULT_LIMIT = 60` · 최대 `MAX_LIMIT = 100`) — `.take(25)` 하드캡을 없앴다. `AgentEngine` `list_files` 핸들러가 `offset` · `limit` 인자를 전달하고 `dedupeKey` 에도 offset·limit 을 넣었다.
+  - 응답에 **총 파일 개수** (`총 142개 파일`), **현재 범위** (`현재 범위: 1..60 / 총 142개`), **남은 파일이 있으면 다음 호출 힌트** (`남은 파일 82개 — 다음 호출 힌트: offset=60, limit=60 (list_files{"folder":"Download","offset":60,"limit":60})`), **하위 폴더 목록(상위 20개)** (`[하위 폴더 3개] …/`)을 명시한다. 마지막 페이지는 `(마지막 페이지 — 남은 파일 없음)`.
+  - `Prompt` 도구 설명을 `list_files{"folder","ext","offset","limit"}` 로 갱신하고 규칙 20 에 "응답의 총 개수·현재 범위를 보고 남은 파일은 다음 offset 으로 이어서 한 번에 스캔(같은 offset 재호출 금지)" 을 넣었다.
+- **없는 삭제 기능 약속 금지 (`agent/TaskQuickAck.kt` · `agent/AgentEngine.kt`)**:
+  - `TaskQuickAck.buildSystemPrompt` 에 "이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 삭제·제거·지우기를 절대 약속하지 말고 분류·폴더 이동·이름 변경만 안내하라" 규칙을 추가했다.
+  - 순수 헬퍼 `promisesDeletion(line)` · `filterDeletionPromise(line)` · `shouldGuardDeletion(goal)` · `DELETION_SAFE_NOTICE` — 착수 문구에 삭제·제거 표현이 나오면 `"파일은 그대로 두고, 문서와 이미지처럼 종류별 폴더로 분류해서 옮길게."` 로 치환한다. `TaskQuickAck.sanitize(raw, goal)` 가 `launchTaskQuickAck` 에서 goal 과 함께 호출된다.
+- **`maxSteps` 진전 중 자동 연장 + 무진행 8스텝 자동 중단 (`ToolLoopGuard.ProgressTracker` · `AgentEngine.run()`)**:
+  - 사용자 지시: "아니 제한을 왜 만든겨" — 폭주 방지 브레이크(동일 도구 반복 차단 · 무진행 중단 · 15분 타임아웃)는 유지하되, **진전(화면 변화 · 새 `mkdir`/`move_file`/`rename_file`/파일 변경 성공 · 처음 성공한 새 도구)이 있는 동안** `n` 이 `maxSteps` 에 닿으려 하면 `progressTracker.extendIfNeeded(n)` 가 한도를 **`EXTEND_STEP = 50` 씩 자동 연장**한다(절대 안전 상한 `HARD_MAX_STEPS = 600`).
+  - **무진행 스텝이 `MAX_NON_PROGRESS = 8` 회 연속**(화면 변화 · 새 파일 변경 · 새 성공 도구 없음)이면 300까지 가지 않고 `nonProgressStopMessage` 로 자동 중단하며, 지금까지의 진행 요약을 함께 보고한다. 루프 조건은 `while (n < progressTracker.currentLimit())`.
+- **강제 화면/도구 조작 호출어 `ForceDeviceCommand` (`ai/ForceDeviceCommand.kt` 신규 · `AgentEngine.startInternal` · `IntentGate` · `IntentRouter` · `FastIntentRouter`)**:
+  - 사용자 지시: "그럼 걍 호출어 만들어서 화면 조작 AI가 그대로 판단하게 해" — `/조작` · `!조작` · `/제어` · `/실행` · `/기기` · `/control` · `/device` · `/nox` · `조작:` · `명령:` · `조작해:` · `녹스 조작` 접두사(앞뒤 공백·대소문자 무시)를 `ForceDeviceCommand.parse(text)` 가 떼어 내고, 본문만 `AgentEngine.startInternal` 의 **가장 앞(IntentRouter/FastIntentRouter/runChat 판정보다 먼저)** 에서 무조건 `runDevice` 도구 실행 경로로 직결한다. 본문이 비면 `EMPTY_BODY_NOTICE` (`조작 호출어 뒤에 할 일을 적어 줘. 예: /조작 파일정리해줘`) 안내.
+  - `IntentGate.decide` · `IntentRouter.needsAiRouting/refineRoute/fallbackRoute` · `FastIntentRouter.classifyByRules` 도 같은 호출어를 `DEVICE` 로 고정해 어느 진입점에서도 대화로 새지 않는다. `IntentRouter.systemPrompt()` 에도 호출어 규칙을 넣었다. 입력창 placeholder(`HomeScreen`)에 `/조작 파일정리해줘` 예시, `Prompt.NO_FAKE_ACTION_GUIDE`·규칙 20 에도 예시를 남겼다.
+- **말로 시키는 구어체 명령 의도 인식 강화 (`ai/IntentGate.kt` · `ai/IntentRouter.kt` · `ai/FastIntentRouter.kt` · `AgentEngine`)**:
+  - 사용자 제보: "조작하는걸 인식하는게 잘안돼" → "1번 (말로 시키는 걸 잡담으로 오판)".
+  - `IntentGate` 기기 낱말에 `앱` · `방해금지` · `이름` · `전화` · `알림` 을 추가하고, 조작 동사에 `앱 닫아` · `홈으로` · `뒤로가기` · `전화 걸어` · `알림 읽어` · `방해금지 켜` · `닫아` · `걸어` · `추가` 를 넣었다. 또 `isShortScreenCommand(text)` — 명사 없이 동사만 있는 짧은 구어체 화면 조작 명령(`내려줘` · `올려줘` · `입력해` · `복사해` · `붙여넣기` · `검색해줘` · `캡처해` · `옮겨줘` …)도 `DEVICE` 로 보낸다(날씨·뉴스·웹 등 웹 검색 낱말이 있으면 제외).
+  - `FastIntentRouter.classifyByRules` 는 `IntentGate.decide == DEVICE` 인 짧은 명령을 `IntentKind.DEVICE` 로 분류해 12자 이하라는 이유로 `SMALL_TALK`(잡담)으로 떨어지지 않게 했고, `IntentRouter.refineRoute/fallbackRoute` 도 라우터가 `CHAT` 을 골라도 `DEVICE` 로 바로잡는다. 질문형(`~하는 방법 알려줘` · `~가 뭐야` · `어떻게 해`)은 `CHAT` 으로 남는다.
+- **`응답을 받지 못했어요` 마스킹 수리 (`agent/FailureNotice.kt` 신규 · `AgentEngine.finish/finishChat/finishCoding/finishDeepThink/launchProcessing` · `ui/HomeScreen.kt`)**:
+  - `FailureNotice.isLostConnection(status, text, stepsCount, localOnly, offline, NET_LOST_MESSAGE)` — **스텝이 있거나** 최대 단계(`최대 단계(`) · 무진행(`진전 없이`) · 반복 차단(`반복해 자동으로 멈췄`/`연속 실패해 자동으로 멈췄`) · 권한 부족으로 멈춘 보고는 연결 끊김(lost)으로 마스킹하지 않고 실제 진행 요약을 그대로 보여 준다. 오프라인이라도 429·키·타임아웃 같은 실제 오류 문구가 있으면 덮지 않는다.
+  - `FailureNotice.causeOf(text, offline)` 가 실패 원인 한 줄 — `오프라인 상태` · `요청 시간 초과` · `API 한도 초과(429)` · `오늘 AI 한도·크레딧 소진` · `API 키 오류(401/403)` · `모델 응답 오류(빈 응답)` · `모델 서버 오류(5xx)` · `네트워크 연결 끊김` · `모델 응답 오류` — 을 뽑아 `withCause` 로 실패 말풍선에 `(원인: …)` 을 붙이고, `AgentState.lastFailureCause` 에도 저장해 `HomeScreen` 재시도 줄이 `응답을 받지 못했어요 · API 한도 초과(429)` 처럼 원인을 함께 보여 준다.
+- **테스트**: `Version199Test.kt` — `ToolLoopGuard` 2회 경고/3회 차단/연속 차단 2회 종료/동일 실패 3회 종료/권한 부족 1회 즉시 종료 · `ProgressTracker` 무진행 8스텝 중단·진전 중 50스텝 연장·안전 상한 600 · `FileLister` 142개 파일 1..60/61..120/121..142 페이지·총 개수·`offset=60` 힌트·최대 100 클램프·확장자 필터·하위 폴더 상위 20개 · `TaskQuickAck` 삭제 약속 치환·시스템 프롬프트 규칙 · `FailureNotice` 원인 분류·lost 마스킹 방지 · `ForceDeviceCommand` 호출어 파싱/본문 분리/강제 DEVICE 라우팅/빈 본문 안내 · 구어체 명령 `DEVICE` 라우팅과 질문형 `CHAT` 제외 · `AgentEngine` 배선 · 버전 99/1.0.99/README.
+
 ## NOX 1.0.98 — 🗂️ 핸드폰 파일 정리 도구·직결 라우팅 · 코딩 라우팅 일반 gemma 제외 · 호출어 큰 소리 오작동 차단
 
 - **제보 (2026-12-31 08:23 스크린샷)**: `"핸드폰의 파일들 카테고리별로 묶고 이름도 파일 내용따라 바꿔서 예쁘게 정리해줘"` → `실행할 조작이 없는 대화로 판단 → 대화 경로로 답한다`(`AiRoute.CHAT`/`runChat`)로 오판되고, 도구 없는 `Gemini 3.1 Flash Lite Preview`가 `"아침부터 파일 정리하느라 고생이네"` · `"내부 저장소의 파일들을 카테고리별로 분류하고 … 이름까지 수정해줄게"` · `"먼저 저장소 스캔부터 할 테니까 잠시만 기다려"` 같은 빈 약속만 반복했다.

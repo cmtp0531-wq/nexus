@@ -14,6 +14,7 @@ import com.nexus.agent.ai.ExportFormat
 import com.nexus.agent.ai.FileExportIntent
 import com.nexus.agent.ai.FileExportPlan
 import com.nexus.agent.ai.FileOrganizeIntent
+import com.nexus.agent.ai.ForceDeviceCommand
 import com.nexus.agent.ai.PromptPurpose
 import com.nexus.agent.ai.LlmException
 import com.nexus.agent.ai.LlmRequest
@@ -191,6 +192,8 @@ data class AgentState(
     val research: Boolean = false,
     /** 1.0.53 — 화면 조작·도구 실행(에이전트 루프) 작업인지 — 복잡한 작업에만 사고과정 카드를 띄운다 */
     val screenControl: Boolean = false,
+    /** 1.0.99 — 마지막 실패의 실제 원인 한 줄 (예: 오프라인 상태 · 요청 시간 초과 · API 한도 초과(429)) — 실패 표시/재시도 줄에 그대로 보여 준다 */
+    val lastFailureCause: String = "",
 )
 
 /**
@@ -728,7 +731,7 @@ class AgentEngine(private val app: NexusApp) {
                     }.text
                 }.getOrNull()
             }
-            val ack = TaskQuickAck.sanitize(raw) ?: return@launch
+            val ack = TaskQuickAck.sanitize(raw, goal) ?: return@launch
             // 이미 본 작업의 답변이 올라왔으면 착수 말풍선은 띄우지 않는다
             val msgs = roomMessages()
             val lastUserIdx = msgs.indexOfLast { it.role == Role.USER }
@@ -994,14 +997,17 @@ class AgentEngine(private val app: NexusApp) {
                 if (!replied && !cancelled) {
                     // 1.0.49 — 무응답 안전망: AI 말풍선이 하나도 없으면 반드시 폴백 안내를 남긴다
                     val reason = turnError.trim()
-                    val msg = if (reason.isEmpty()) "응답을 받지 못했어. 다시 시도해 줘." else "응답을 받지 못했어. 다시 시도해 줘.\n(${reason.take(160)})"
+                    // 1.0.99 — 실제 원인 한 줄(오프라인 상태 · 요청 시간 초과 · API 한도 초과(429) · 모델 응답 오류)을 그대로 남긴다
+                    val cause = FailureNotice.causeOf(reason, offline = runCatching { app.router.isOffline() }.getOrDefault(false))
+                    val msg = if (reason.isEmpty()) "응답을 받지 못했어. 다시 시도해 줘.\n(원인: $cause)"
+                    else "응답을 받지 못했어. 다시 시도해 줘.\n(원인: $cause) (${reason.take(160)})"
                     if (sid == (_activeSessionId.value ?: -1L)) {
                         addChat(ChatItem(Role.SYSTEM, msg))
                         val now = System.currentTimeMillis()
                         set {
                             it.copy(
                                 running = false, chatting = false, typing = false, activeModel = "",
-                                status = "실패", lastStatus = "failed", finishedAt = now,
+                                status = "실패", lastStatus = "failed", finishedAt = now, lastFailureCause = cause,
                                 stageMood = null, responseMood = Mood.APOLOGETIC, responseMoodAt = now,
                             )
                         }
@@ -1065,10 +1071,15 @@ class AgentEngine(private val app: NexusApp) {
         if (turnAttachments.isNotEmpty()) failedAttachments[item.id] = turnAttachments
     }
 
-    /** 1.0.52 — 이번 실패가 연결 문제 때문인가 (로컬 AI 방은 인터넷과 무관하다) */
-    private fun lostConnection(status: String, text: String): Boolean =
-        status == "failed" && !(currentSession()?.isLocalOnly == true || currentLocalOnly) &&
-            (text.startsWith(com.nexus.agent.ai.ModelRouter.NET_LOST_MESSAGE) || app.router.isOffline())
+    /** 1.0.99 — 이번 실패가 연결 문제 때문인가 (로컬 AI 방은 인터넷과 무관하다).
+     *  진행한 스텝이 있거나 자동 중단(최대 단계·무진행·반복)·실제 원인이 있으면 마스킹하지 않는다 ([FailureNotice]). */
+    private fun lostConnection(status: String, text: String, stepsCount: Int = 0): Boolean =
+        FailureNotice.isLostConnection(
+            status = status, text = text, stepsCount = stepsCount,
+            localOnly = currentSession()?.isLocalOnly == true || currentLocalOnly,
+            offline = runCatching { app.router.isOffline() }.getOrDefault(false),
+            networkLostMessage = com.nexus.agent.ai.ModelRouter.NET_LOST_MESSAGE,
+        )
 
     /** 1.0.45 — 전송 실패한 사용자 말풍선 삭제 (인덱스 호환용). 1.0.61 — 작업 중이어도 실패 말풍선은 지울 수 있다. */
     fun deleteFailed(index: Int): Boolean {
@@ -1492,6 +1503,10 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     private fun startInternal(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "", voiceInput: Boolean = false) {
+        // 1.0.99 — 강제 화면/도구 조작 호출어("/조작 …" · "!조작 …" · "조작: …" 등):
+        //          접두사를 뗀 나머지 본문을 goal 로 바꾸고, 아래에서 라우터·대화·모드 판정을 전부 건너뛰고 만든 도구 루프(runDevice)로 직결한다.
+        val forcedCmd = ForceDeviceCommand.parse(goal)
+        val goal = if (forcedCmd.forced && forcedCmd.body.isNotBlank()) forcedCmd.body else goal
         // 1.0.81 — 음성인식(STT)으로 들어온 요청이면 맥락 교정 지침을 프롬프트에 함께 넣는다 (토글 voiceContextCorrection)
         voiceInputTurn = voiceInput
         // 1.0.75 — 자동화 대화방이 활성으로 남아 있으면 일반 채팅이 그 방을 덮지 않도록 새 일반 대화방으로 옮긴다
@@ -1503,6 +1518,8 @@ class AgentEngine(private val app: NexusApp) {
         //          CHAT 이면 가장 빠른 FAST 모델로 즉답, RESEARCH 면 웹 검색 + 조사 특화 모델 + 상세 보고서로 넘긴다.
         turnPurpose = FastIntentRouter.classifyPurpose(goal, currentAbilities(), fastIntent)
         if (turnPurpose == PromptPurpose.CHAT) fastIntent = IntentKind.SMALL_TALK
+        // 1.0.99 — 짧은 구어체 기기·앱·화면·파일 조작 명령은 목적이 CHAT 이어도 기기 조작(DEVICE) 의도를 유지한다 (잡담으로 새지 않게)
+        if (IntentGate.decide(goal) == IntentGate.Gate.DEVICE) fastIntent = IntentKind.DEVICE
         // 1.0.48 — 최근 8턴 원문 + 현재 질문 키워드로 찾은 옛날 대화 원문 복원 (LLM 요약 호출 없음 · 0ms)
         // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·학습·이미지·동영상·도구 루프)로 전환해도 이 맥락이 이어진다
         val imageModeOn = app.settings.imageMode
@@ -1581,6 +1598,37 @@ class AgentEngine(private val app: NexusApp) {
                     )
                 )
             )
+        }
+
+        // 1.0.99 — 강제 조작 호출어: 일반 채팅·검색·코딩·오프라인 판정보다 먼저, 무조건 기기 도구 루프로 직결한다
+        //          (사용자 지시: "호출어 만들어서 화면 조작 AI가 그대로 판단하게 해")
+        if (forcedCmd.forced) {
+            if (forcedCmd.body.isBlank()) {
+                addChat(ChatItem(Role.NEXUS, ForceDeviceCommand.EMPTY_BODY_NOTICE, model = "조작 호출어"))
+                val now = System.currentTimeMillis()
+                set {
+                    it.copy(
+                        running = false, chatting = false, status = "조작 호출어 안내", lastStatus = "done",
+                        startedAt = now, finishedAt = now, responseMood = Mood.INTERESTED, responseMoodAt = now, stageMood = null,
+                    )
+                }
+                if (app.settings.voiceFeedback != "off") app.speaker.say(ForceDeviceCommand.EMPTY_BODY_NOTICE, flush = true)
+                return
+            }
+            lastWasTask = true
+            lastWasDevice = true
+            val maxSteps = app.settings.maxSteps
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = goal, maxSteps = maxSteps, status = "강제 조작 명령 · 도구 실행 준비 중",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = false, screenControl = true, stageMood = Mood.WORKING,
+                thought = "강제 조작 호출어(${forcedCmd.prefix}) → 채팅 판정 없이 기기 도구로 바로 실행한다",
+            )
+            launchTaskQuickAck(goal)
+            think("강제 조작 호출어(${forcedCmd.prefix}) → 채팅 판정 없이 기기 도구로 바로 실행한다")
+            job = launchProcessing { runDevice(goal, conversation, maxSteps) }
+            return
         }
 
         // 1.0.41 — 오프라인 채팅 직행: 인터넷이 끊겨 있으면 웹 검색·클라우드·외부 API 때문에 막히거나 에러 내지 않고
@@ -3912,7 +3960,10 @@ class AgentEngine(private val app: NexusApp) {
         val clean = Prompt.stripMoodTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text)).first)
         // 1.0.29 — 화면 표시용 본문과 숨은 음성 대본([tts_script])을 분리한다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
-        val display = Prompt.stripMoodTags(parts.displayText).ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
+        val rawDisplay = Prompt.stripMoodTags(parts.displayText).ifBlank { if (status == "done") "완성했어요." else "코딩을 끝내지 못했어요." }
+        // 1.0.99 — 실패에는 실제 원인 한 줄을 그대로 붙인다
+        val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
+        val display = if (status == "failed") FailureNotice.withCause(rawDisplay, failureCause) else rawDisplay
         val speech = parts.ttsScript.ifBlank { display }
         val endMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC
         val now = System.currentTimeMillis()
@@ -3922,7 +3973,7 @@ class AgentEngine(private val app: NexusApp) {
             it.copy(
                 running = false, chatting = false, activeModel = "", typing = false,
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
-                lastStatus = status, finishedAt = now,
+                lastStatus = status, finishedAt = now, lastFailureCause = failureCause,
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
             )
         }
@@ -4056,7 +4107,10 @@ class AgentEngine(private val app: NexusApp) {
         val clean = Prompt.stripMoodTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first)
         // 1.0.29 — 채팅에는 화면용 본문(displayText)만, 음성은 숨은 대본(ttsScript)으로 읽는다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
-        val display = Prompt.stripMoodTags(parts.displayText).ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
+        val rawDisplay = Prompt.stripMoodTags(parts.displayText).ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
+        // 1.0.99 — 실패에는 실제 원인 한 줄을 붙인다
+        val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
+        val display = if (status == "failed") FailureNotice.withCause(rawDisplay, failureCause) else rawDisplay
         val speech = parts.ttsScript.ifBlank { display }
         val endMood = mood ?: if (status == "done") Mood.COMPLETE else Mood.APOLOGETIC
         val now = System.currentTimeMillis()
@@ -4069,7 +4123,7 @@ class AgentEngine(private val app: NexusApp) {
             it.copy(
                 running = false, chatting = false, activeModel = "", typing = false,
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
-                lastStatus = status, finishedAt = now,
+                lastStatus = status, finishedAt = now, lastFailureCause = failureCause,
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
             )
         }
@@ -4189,9 +4243,12 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.59 — [react:...] 와 함께 'ㅇㅇ.', '응.', '네.' 같은 무의미한 메아리가 붙으면 텍스트를 비우고 리액션만 남긴다
         val displayText = Prompt.dropRedundantReactEcho(Prompt.stripMoodTags(parts.displayText), reacts)
         val onlyReaction = status == "done" && reacts.isNotEmpty() && displayText.isBlank()
-        val display = displayText.ifBlank {
+        val rawDisplay = displayText.ifBlank {
             if (onlyReaction) "" else if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요."
         }
+        // 1.0.99 — 실패에는 실제 원인 한 줄을 그대로 붙인다 (오프라인 상태 · 요청 시간 초과 · API 한도 초과(429) · 모델 응답 오류 …)
+        val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
+        val display = if (status == "failed") FailureNotice.withCause(rawDisplay, failureCause) else rawDisplay
         val speech = if (onlyReaction) "" else parts.ttsScript.ifBlank { display }
         val endMood = mood ?: when (status) {
             "failed" -> Mood.APOLOGETIC
@@ -4248,7 +4305,7 @@ class AgentEngine(private val app: NexusApp) {
             it.copy(
                 streamText = "", running = false, chatting = false, activeModel = "", typing = false,
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
-                lastStatus = status, finishedAt = now,
+                lastStatus = status, finishedAt = now, lastFailureCause = failureCause,
                 stageMood = null, responseMood = endMood, responseMoodAt = now,
                 thought = if (complex) it.thought else "",
                 progress = if (complex) it.progress else "",
@@ -4753,7 +4810,7 @@ class AgentEngine(private val app: NexusApp) {
             "search_web" -> "search|" + f("query").ifBlank { f("q") }
             "fetch_page" -> "fetch|" + (g.optJSONArray("urls")?.toString() ?: f("url"))
             "read_file" -> "read|" + f("path") + "|" + f("pages")
-            "list_files" -> "list|" + f("folder") + "|" + f("ext")
+            "list_files" -> "list|" + f("folder") + "|" + f("ext") + "|" + f("offset") + "|" + f("limit")
             "read_calendar" -> "cal|" + f("start") + "|" + f("days")
             "add_event" -> "event|" + f("title") + "|" + f("start")
             "set_alarm" -> "alarm|" + f("hour") + ":" + f("minute")
@@ -4880,6 +4937,10 @@ class AgentEngine(private val app: NexusApp) {
         var unverifiedStreak = 0
         // 1.0.85 — 동일 요소·A→B→A 왕복 반복 클릭 차단 + 존재하지 않는 번호·루프 차단 뒤 Vision 스크린샷 강제
         val loopGuard = LoopGuard.History()
+        // 1.0.99 — 모든 도구 반복 호출 차단(도구+인자 2회 경고 · 3회 차단 · 2연속 차단/동일 실패 3회 종료)
+        //          + 무진행 8스텝 자동 중단 + 진전 중 maxSteps 자동 연장
+        val toolGuard = ToolLoopGuard.History()
+        val progressTracker = ToolLoopGuard.ProgressTracker().apply { begin(maxSteps) }
         var forceVisionNext = false
         /** 1.0.54 — 계획을 세운 화면의 signature ([번호]가 무효해졌는지 판단) */
         var planBaseSig: Int? = null
@@ -4939,8 +5000,9 @@ class AgentEngine(private val app: NexusApp) {
                 app.router.prewarm()
 
                 var n = 0
-                while (n < maxSteps) {
+                while (n < progressTracker.currentLimit()) {
                     n++
+                    var stepProgressed = false
                     set {
                         it.copy(
                             stepNo = n,
@@ -4991,7 +5053,7 @@ class AgentEngine(private val app: NexusApp) {
                         screenText, n, maxSteps, nowText(), warnings, hasImage = false, progress = progress,
                         recentActions = recentActions,
                         conversationContext = conversationContext,
-                    ) + loopGuard.promptBlock()
+                    ) + loopGuard.promptBlock() + toolGuard.promptBlock()
                     val shotLock = Mutex()
                     var shot: String? = null
                     var shotTried = false
@@ -5101,6 +5163,10 @@ class AgentEngine(private val app: NexusApp) {
                             warnings.clear()
                             set { it.copy(status = "$planTitle · 1스텝", stageMood = Mood.FOCUSED) }
                             // 다음 루프에서 이 1단계를 실행하고, 실행 직후 화면을 새로 읽어 다시 판단한다
+                            if (progressTracker.record(false) >= ToolLoopGuard.MAX_NON_PROGRESS) {
+                                finalText = progressTracker.nonProgressStopMessage(progress, steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" })
+                                status = "failed"; finalMood = Mood.TIRED; return@withTimeout
+                            }
                             continue
                         }
                         replanning = false
@@ -5137,6 +5203,10 @@ class AgentEngine(private val app: NexusApp) {
                             warnings.clear()
                             warnings += refusalWarning(backgroundHint)
                             if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@withTimeout }
+                            if (progressTracker.record(false) >= ToolLoopGuard.MAX_NON_PROGRESS) {
+                                finalText = progressTracker.nonProgressStopMessage(progress, steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" })
+                                status = "failed"; finalMood = Mood.TIRED; return@withTimeout
+                            }
                             continue
                         }
                         // 모델이 승인·대안을 묻는 질문으로 멈추려 하면, 단계를 태우지 않고 그대로 답으로 마무리한다.
@@ -5159,6 +5229,10 @@ class AgentEngine(private val app: NexusApp) {
                             finalText = "모델 응답을 해석하지 못해 작업을 멈췄습니다."
                             finalMood = Mood.APOLOGETIC
                             return@withTimeout
+                        }
+                        if (progressTracker.record(false) >= ToolLoopGuard.MAX_NON_PROGRESS) {
+                            finalText = progressTracker.nonProgressStopMessage(progress, steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" })
+                            status = "failed"; finalMood = Mood.TIRED; return@withTimeout
                         }
                         continue
                     }
@@ -5205,7 +5279,7 @@ class AgentEngine(private val app: NexusApp) {
                             break
                         }
                         val logN = n + i
-                        if (logN > maxSteps) break
+                        if (logN > progressTracker.currentLimit()) break
                         executed++
 
                         // 단계 표정 (1.0.19): AI 가 적은 mood 가 있으면 그것, 없으면 행동 종류에 맞게
@@ -5224,18 +5298,26 @@ class AgentEngine(private val app: NexusApp) {
                         val loopSig = LoopGuard.clickSignature(action)
                         val loopLabel = LoopGuard.displayLabel(action)
                         val loopBlocked = loopSig != null && loopGuard.isBlocked(loopSig)
+                        // 1.0.99 — 모든 도구 반복 호출 차단: 같은 도구+인자 2회째 경고 · 3회째 실행 차단 · 연속 2회 차단이면 루프 종료
+                        val trackTool = action.name !in setOf("done", "fail")
+                        val toolSig = if (trackTool) ToolLoopGuard.signature(action) else ""
+                        val toolDecision = if (trackTool) toolGuard.beforeCall(toolSig) else ToolLoopGuard.Decision()
+                        val toolBlocked = toolDecision.verdict == ToolLoopGuard.Verdict.BLOCK
                         val actId = LoopGuard.optId(action)
                         if (action.name in setOf("click", "long_click", "type", "scroll") && LoopGuard.isInvalidId(actId, curSnap?.elements?.size ?: 0)) {
                             // 없는 번호(예: 1000)를 찍었다 → 다음 스텝은 Vision 스크린샷을 첨부해 실제 버튼 위치를 보게 한다
                             forceVisionNext = true
                         }
                         // 1.0.96 — 피클 스타일 실시간 진행: 지금 실행하는 구체적 행동을 진행 카드에 바로 보여 준다 (예: '편집' 클릭 중…)
-                        if (!loopBlocked && prev == null) set { it.copy(status = TaskProgressUi.actionStatus(action.name, action.args)) }
+                        if (!loopBlocked && !toolBlocked && prev == null) set { it.copy(status = TaskProgressUi.actionStatus(action.name, action.args)) }
                         var result = if (loopBlocked) {
                             // 1.0.85 — A→B→A 왕복·동일 요소 반복은 실행하지 않고 재클릭 금지 목록에 남긴다
                             forceVisionNext = true
                             loopGuard.recordFailure(loopLabel)
                             ExecResult(false, loopGuard.blockedBanner(loopLabel), targetMissing = false)
+                        } else if (toolBlocked) {
+                            // 1.0.99 — 같은 도구를 같은 인자로 3번째 이상 반복: 실행하지 않고 반복 금지 배너를 돌려준다
+                            ExecResult(false, toolDecision.message, targetMissing = false)
                         } else if (prev != null) {
                             if (action.name in readOnlyTools) ExecResult(true, "(단계 ${prev.first} 에서 이미 같은 요청을 했다. 그 결과를 다시 보여 준다 — 반복하지 말고 다음 일로 넘어가라)\n" + prev.second)
                             else ExecResult(true, "단계 ${prev.first} 에서 이미 완료한 일이라 다시 실행하지 않았다. 남은 일을 하거나 done.")
@@ -5258,6 +5340,11 @@ class AgentEngine(private val app: NexusApp) {
                         if (loopSig != null) loopGuard.record(loopSig, loopLabel, logN)
                         result.file?.let { f -> if (outFiles.none { it.path == f.path }) outFiles += f }
                         var obs = result.observation
+                        // 1.0.99 — 같은 도구 반복 2회째는 관찰 결과·다음 프롬프트에 경고를 붙인다
+                        if (toolDecision.verdict == ToolLoopGuard.Verdict.WARN) {
+                            obs += "\n⚠️ " + ToolLoopGuard.REPEAT_WARNING
+                            warnings += ToolLoopGuard.REPEAT_WARNING
+                        }
 
                         // 5) 화면 변화 확인 (보고서 6.1 '화면 변화 감지')
                         var after: ScreenSnapshot? = null
@@ -5375,6 +5462,27 @@ class AgentEngine(private val app: NexusApp) {
                         steps += log
                         publishSteps(steps)
                         if (!result.ok && !result.terminal) set { it.copy(stageMood = Mood.CAUTIOUS) }
+
+                        // 1.0.99 — 도구 실행 결과 기록: 권한 부족 1회 즉시 종료 · 연속 차단 2회 · 같은 도구 실패 3회면 루프 종료
+                        if (trackTool) {
+                            // 반복 차단된 호출도 '실패'로 기록한다 — 같은 실패 3회면 즉시 종료 (성공하면 연속 차단 초기화)
+                            val follow = toolGuard.afterCall(toolSig, result.ok, obs)
+                            val stopMsg = when {
+                                toolDecision.stop -> toolDecision.stopMessage
+                                follow?.stop == true -> follow.stopMessage
+                                else -> ""
+                            }
+                            if (stopMsg.isNotBlank()) {
+                                finalText = stopMsg
+                                status = "failed"
+                                finalMood = if (ToolLoopGuard.isUnrecoverableFailure(stopMsg)) Mood.APOLOGETIC else Mood.TIRED
+                                return@withTimeout
+                            }
+                            // 진전 판정: 화면 변화 · 새 파일 변경 성공 · 처음 성공한 새 도구
+                            if (result.ok && !loopBlocked && !toolBlocked &&
+                                (changedAfterAction || action.name in ToolLoopGuard.PROGRESS_TOOLS || toolDecision.seen == 1)
+                            ) stepProgressed = true
+                        }
 
                         // 같은 행동 반복 감지
                         if (steps.size >= 3) {
@@ -5547,9 +5655,19 @@ class AgentEngine(private val app: NexusApp) {
                             )
                         }
                     }
+                    // 1.0.99 — 무진행 스텝 기록: 8회 연속 진전(화면 변화·새 파일 변경·새 성공 도구)이 없으면 자동 중단
+                    progressTracker.record(stepProgressed)
+                    if (progressTracker.shouldStopNonProgress()) {
+                        finalText = progressTracker.nonProgressStopMessage(progress, steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" })
+                        status = "failed"
+                        finalMood = Mood.TIRED
+                        return@withTimeout
+                    }
                     n += (executed - 1).coerceAtLeast(0)
+                    // 1.0.99 — 진전이 있는 동안에는 maxSteps 한도에 닿아도 자동으로 50씩 늘려 일하다 끊기지 않게 한다
+                    progressTracker.extendIfNeeded(n)
                 }
-                finalText = "최대 단계(${maxSteps})에 도달해 멈췄습니다. 지금까지: " +
+                finalText = "최대 단계(${progressTracker.currentLimit()})에 도달해 멈췄습니다. 지금까지: " +
                     (progress.ifBlank { steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" } })
                 finalMood = Mood.TIRED
             }
@@ -5578,12 +5696,16 @@ class AgentEngine(private val app: NexusApp) {
         leftApp: Boolean = false, mood: Mood? = null, files: List<GeneratedFileAttachment> = emptyList(),
     ) {
         // 화면을 이미 조작한 뒤라면 처음부터 되풀이하지 않도록 [재전송] 을 붙이지 않는다
-        val lost = steps.isEmpty() && lostConnection(status, text)
+        // 1.0.99 — 스텝이 있거나 최대 단계·무진행·반복 차단·권한 부족으로 멈춘 보고는 연결 끊김(lost)으로 마스킹하지 않는다 ([FailureNotice])
+        val lost = lostConnection(status, text, steps.size)
         if (lost) markLastUserFailed()
         val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text)).first
         val parts = VoiceTuning.splitDisplayAndScript(clean)
         // 1.0.37 — 답변에 금고 비밀번호 평문이 섞이면 •••• 로 정화
+        // 1.0.99 — 실패에는 실제 원인 한 줄을 그대로 붙인다 (예: 요청 시간 초과 · API 한도 초과(429) · 오프라인 상태)
+        val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
         val answer = app.vault.scrub(parts.displayText).let { Prompt.stripMoodTags(it) }.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+            .let { if (status == "failed") FailureNotice.withCause(it, failureCause) else it }
         val speech = parts.ttsScript.ifBlank { answer }
         val safeSpeech = app.vault.scrub(speech)
         // 1.0.78 — 도구 결과 직후 경로: 답이 정해지자마자 말부터 시작한다
@@ -5618,6 +5740,7 @@ class AgentEngine(private val app: NexusApp) {
                 running = false, pendingQuestion = null, activeModel = "",
                 status = when (status) { "done" -> "완료"; "stopped" -> "중지됨"; else -> "실패" },
                 lastStatus = status,
+                lastFailureCause = failureCause,
                 finishedAt = end,
                 stageMood = null, responseMood = endMood, responseMoodAt = end,
                 // 1.0.81 — 화면 위 "녹스 완료" 결과 배지/패널 제거 (화면 조작 후 불필요한 완료 배지가 남지 않게)
@@ -5757,7 +5880,11 @@ class AgentEngine(private val app: NexusApp) {
                     ExecResult(ok, msg)
                 }
                 "list_files" -> {
-                    val (ok, msg) = DeviceTools.listFiles(strArg("folder", "dir", "path").ifBlank { "Download" }, strArg("ext", "type").ifBlank { null })
+                    // 1.0.99 — 한 번에 스캔 + 페이지네이션: offset·limit 인자를 그대로 넘긴다 (기본 60 · 최대 100)
+                    val folderArg = strArg("folder", "dir", "path").ifBlank { "Download" }
+                    val off = intArg("offset", "start") ?: 0
+                    val lim = intArg("limit", "count") ?: FileLister.DEFAULT_LIMIT
+                    val (ok, msg) = DeviceTools.listFiles(folderArg, strArg("ext", "type").ifBlank { null }, off, lim)
                     ExecResult(ok, msg)
                 }
                 // 1.0.98 — 파일 정리 도구: 폴더 생성 · 파일 이동 · 이름 변경 (삭제 도구는 없다)
