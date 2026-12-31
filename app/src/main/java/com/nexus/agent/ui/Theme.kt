@@ -104,66 +104,70 @@ data class NexusPalette(
     val SidebarBg: Color,
 )
 
-/** 1.0.22 — Claude 모바일 앱처럼 중성적인 순수 다크(#131316) 바탕 + 옅은 남회색 포인트 (1.0.39 기본값 유지) */
+/**
+ * 1.0.103 — Apple Liquid Glass (iOS 26) 다크 팔레트.
+ * 깊은 옵시디언 인디고 캔버스(#07070B) · Elevated surface(#101018) · Glass tint(#1A1826, alpha .56) ·
+ * Apple Blue(#0A84FF) 포인트에 Soft Lilac / Ambient Violet / Cyan / Rose 를 빛에만 절제해 쓴다.
+ */
 val DarkNexusPalette = NexusPalette(
     dark = true,
-    Bg = Color(0xFF131316),
-    Panel = Color(0xFF1B1B1F),
-    Panel2 = Color(0xFF242429),
-    Panel3 = Color(0xFF2E2E34),
-    Text = Color(0xFFF5F5F7),
-    Sub = Color(0xFFC9C9D1),
-    Dim = Color(0xFFA0A0A8),
-    Faint = Color(0xFF6B6B74),
-    Line = Color(0xFF2A2A2F),
-    Hairline = Color(0xFF26262C),
-    Accent = Color(0xFF8C9EFF),
-    AccentDim = Color(0xFF5B6BB8),
-    Mist = Color(0xFFDCE3EE),
-    MistSoft = Color(0xFFE7ECF5),
-    MistDeep = Color(0xFFC6D0E1),
-    OnMist = Color(0xFF0B101A),
-    Navy = Color(0xFF1A2540),
-    Cyan = Color(0xFF64D2FF),
-    Violet = Color(0xFFBF5AF2),
+    Bg = LiquidGlassTokens.DARK_CANVAS,
+    Panel = LiquidGlassTokens.DARK_ELEVATED,
+    Panel2 = LiquidGlassTokens.DARK_GLASS_BASE,
+    Panel3 = Color(0xFF26243A),
+    Text = LiquidGlassTokens.TEXT_PRIMARY,
+    Sub = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
+    Dim = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_DIM_ALPHA),
+    Faint = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_FAINT_ALPHA),
+    Line = Color(0xFF2A2838),
+    Hairline = LiquidGlassTokens.HAIRLINE,
+    Accent = LiquidGlassTokens.APPLE_BLUE,
+    AccentDim = Color(0xFF0A5FC0),
+    Mist = LiquidGlassTokens.APPLE_BLUE,
+    MistSoft = LiquidGlassTokens.SOFT_LILAC,
+    MistDeep = LiquidGlassTokens.AMBIENT_VIOLET,
+    OnMist = Color(0xFFFFFFFF),
+    Navy = Color(0xFF121A33),
+    Cyan = LiquidGlassTokens.CYAN,
+    Violet = LiquidGlassTokens.AMBIENT_VIOLET,
     Green = Color(0xFF30D158),
     Amber = Color(0xFFFFD60A),
     Red = Color(0xFFFF453A),
-    UserBubble = Color(0xFF242429),
-    UserBubbleText = Color(0xFFF5F5F7),
-    CodeBg = Color(0xFF0F1014),
-    SidebarBg = Color(0xFF0F0F12),
+    UserBubble = LiquidGlassTokens.APPLE_BLUE.copy(alpha = 0.82f),
+    UserBubbleText = Color(0xFFFFFFFF),
+    CodeBg = Color(0xFF0A0A12),
+    SidebarBg = Color(0xCC0C0B14),
 )
 
-/** 1.0.39 — 클로드 앱 스타일 라이트 팔레트: 따뜻한 아이보리/화이트 · 차콜 텍스트 · 1px 헤어라인 */
+/** 1.0.103 — clean studio 라이트 팔레트: #F5F5F9 배경 · #1C1C1E 텍스트 · frosted white glass(alpha .72) */
 val LightNexusPalette = NexusPalette(
     dark = false,
-    Bg = Color(0xFFFAF9F6),
+    Bg = LiquidGlassTokens.LIGHT_CANVAS,
     Panel = Color(0xFFFFFFFF),
-    Panel2 = Color(0xFFF2F0EB),
-    Panel3 = Color(0xFFE8E5DE),
-    Text = Color(0xFF18181B),
-    Sub = Color(0xFF3F3F46),
-    Dim = Color(0xFF5F5F66),
-    Faint = Color(0xFF8A8A92),
-    Line = Color(0xFFD6D3CB),
-    Hairline = Color(0xFFE4E2DC),
-    Accent = Color(0xFF2563EB),
-    AccentDim = Color(0xFF93B4F5),
-    Mist = Color(0xFF2F5FE0),
-    MistSoft = Color(0xFFE8EEFC),
-    MistDeep = Color(0xFF4A5B7A),
+    Panel2 = Color(0xFFECEBF3),
+    Panel3 = Color(0xFFE2E1EC),
+    Text = LiquidGlassTokens.LIGHT_TEXT,
+    Sub = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
+    Dim = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_DIM_ALPHA),
+    Faint = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_FAINT_ALPHA),
+    Line = Color(0xFFD8D7E3),
+    Hairline = Color(0xFFE2E1EA),
+    Accent = LiquidGlassTokens.APPLE_BLUE,
+    AccentDim = Color(0xFF7FB5FF),
+    Mist = LiquidGlassTokens.APPLE_BLUE,
+    MistSoft = Color(0xFFEAF2FF),
+    MistDeep = LiquidGlassTokens.AMBIENT_VIOLET,
     OnMist = Color(0xFFFFFFFF),
-    Navy = Color(0xFFDCE6FF),
+    Navy = Color(0xFFDCE8FF),
     Cyan = Color(0xFF0891B2),
-    Violet = Color(0xFF7C3AED),
-    Green = Color(0xFF16A34A),
+    Violet = LiquidGlassTokens.AMBIENT_VIOLET,
+    Green = Color(0xFF34C759),
     Amber = Color(0xFFB45309),
-    Red = Color(0xFFDC2626),
-    UserBubble = Color(0xFFE9E6DF),
-    UserBubbleText = Color(0xFF18181B),
-    CodeBg = Color(0xFFF4F2ED),
-    SidebarBg = Color(0xFFF3F1EC),
+    Red = Color(0xFFFF3B30),
+    UserBubble = LiquidGlassTokens.APPLE_BLUE,
+    UserBubbleText = Color(0xFFFFFFFF),
+    CodeBg = Color(0xFFF2F1F8),
+    SidebarBg = Color(0xCCF7F6FB),
 )
 
 /** 두 팔레트를 [t] (0=다크, 1=라이트) 만큼 부드럽게 섞는다 — 테마 전환 애니메이션용 (순수 Kotlin) */
@@ -412,7 +416,7 @@ fun Modifier.bouncyClick(enabled: Boolean = true, onClick: () -> Unit): Modifier
         .scale(s)
 }
 
-/** 둥근 원형 아이콘 버튼 */
+/** 둥근 원형 아이콘 버튼 — 1.0.103: 색이 있는 버튼은 Liquid Glass 원형 서피스 + liquidPress 로 통일 */
 @Composable
 fun CircleButton(
     glyph: Glyph,
@@ -424,13 +428,21 @@ fun CircleButton(
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
 ) {
-    val glowAlpha = if (bg.alpha > 0.05f && enabled) 0.10f else 0f
+    val pressSrc = remember { MutableInteractionSource() }
+    val ghost = bg.alpha <= 0.05f
+    val glowAlpha = if (!ghost && enabled) 0.10f else 0f
+    val glassSurface = if (ghost) {
+        Modifier.clip(CircleShape).background(bg)
+    } else {
+        Modifier.liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, tint = bg)
+    }
     Box(
         modifier.size(size)
             // 1.0.42 — 작은 원형 버튼(30~36dp)도 손가락 터치 영역이 48dp 로 넓어지게
             .minimumInteractiveComponentSize()
             .softGlow(corner = size / 2, color = fg, alpha = glowAlpha, radius = 12.dp, elevation = if (glowAlpha > 0f) 3.dp else 0.dp)
-            .clip(CircleShape).background(bg).bouncyClick(enabled, onClick),
+            .then(glassSurface)
+            .liquidPress(pressSrc, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { GlyphIcon(glyph, fg, size = iconSize) }
 }
@@ -445,21 +457,20 @@ fun PillButton(
     fg: Color = NexusColors.Bg,
     enabled: Boolean = true,
 ) {
+    val pressSrc = remember { MutableInteractionSource() }
     Box(
-        modifier.heightIn(min = 50.dp).clip(RoundedCornerShape(50)).background(if (enabled) bg else bg.copy(alpha = 0.3f))
-            .bouncyClick(enabled, onClick).padding(horizontal = 22.dp, vertical = 14.dp),
+        modifier.heightIn(min = 50.dp).liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.FLOATING, tint = if (enabled) bg else bg.copy(alpha = 0.3f))
+            .liquidPress(pressSrc, enabled = enabled, onClick = onClick).padding(horizontal = 22.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
 }
 
-/** Claude 앱처럼 정돈된 공통 카드: 미세한 0.6dp 보더 · 14dp 라운드 · 넉넉한 16dp 여백 (1.0.23 슬림화) */
+/** 1.0.103 — Liquid Glass 공통 카드: 반투명 유리 서피스 · 스펙큘러 하이라이트 · 18dp 라운드 · 16dp 여백 */
 @Composable
 fun ClaudeCard(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier.fillMaxWidth()
-            .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.045f, radius = 14.dp, elevation = 3.dp)
-            .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+            .liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)
             .padding(padding),
         content = content,
     )
@@ -499,20 +510,20 @@ fun ClaudeButton(
     glyph: Glyph? = null,
     compact: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(if (compact) 9.dp else 11.dp)
+    val shape = RoundedCornerShape(if (compact) 11.dp else 14.dp)
     val alpha = if (enabled) 1f else 0.38f
     val bg = if (primary) NexusColors.Mist else NexusColors.Panel2
     val fg = if (primary) NexusColors.OnMist else NexusColors.Text
+    val pressSrc = remember { MutableInteractionSource() }
     Row(
         modifier
-            .glow(NexusColors.Mist, radius = 12.dp, corner = if (compact) 9.dp else 11.dp, alpha = if (primary && enabled) 0.22f else 0f)
-            .shadow(
-                elevation = if (primary && enabled) 4.dp else 0.dp, shape = shape,
-                ambientColor = NexusColors.Mist.copy(alpha = 0.24f), spotColor = Color.Black.copy(alpha = 0.3f),
+            .liquidGlass(
+                shape = shape,
+                variant = if (primary) LiquidGlassVariant.FLOATING else LiquidGlassVariant.SURFACE,
+                borderAlpha = alpha,
+                tint = if (primary) bg.copy(alpha = bg.alpha * alpha) else Color.Transparent,
             )
-            .clip(shape).background(bg.copy(alpha = bg.alpha * alpha))
-            .border(0.6.dp, if (primary) Color.Transparent else NexusColors.Hairline.copy(alpha = alpha), shape)
-            .bouncyClick(enabled, onClick)
+            .liquidPress(pressSrc, enabled = enabled, onClick = onClick)
             .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 5.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -543,9 +554,7 @@ fun claudeFieldColors() = OutlinedTextFieldDefaults.colors(
 fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
         modifier.fillMaxWidth().padding(vertical = 6.dp)
-            .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.045f, radius = 14.dp, elevation = 3.dp)
-            .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+            .liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)
             .padding(14.dp)
     ) {
         Text(title, fontWeight = FontWeight.Medium, fontSize = 14.5.sp, letterSpacing = (-0.25).sp, color = NexusColors.Text)
@@ -563,9 +572,7 @@ fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Mo
 fun GroupBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier.fillMaxWidth().padding(vertical = 5.dp)
-            .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.04f, radius = 14.dp, elevation = 3.dp)
-            .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline.copy(alpha = 0.75f), RoundedCornerShape(14.dp)),
+            .liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE),
         content = content,
     )
 }

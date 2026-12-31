@@ -309,21 +309,21 @@ class Version139Test {
     // ─────────── 8. 라이트 / 다크 / 시스템 테마 & 동적 팔레트 ───────────
 
     @Test fun palettesThemeModeAndBlendWork() {
-        // 다크 (기존 톤 유지)
+        // 다크 (1.0.103 Apple Liquid Glass: #07070B 캔버스 · #101018 · glass tint #1A1826 · Apple Blue #0A84FF)
         assertTrue(DarkNexusPalette.dark)
-        assertEquals(Color(0xFF131316), DarkNexusPalette.Bg)
-        assertEquals(Color(0xFF1B1B1F), DarkNexusPalette.Panel)
-        assertEquals(Color(0xFF242429), DarkNexusPalette.Panel2)
+        assertEquals(Color(0xFF07070B), DarkNexusPalette.Bg)
+        assertEquals(Color(0xFF101018), DarkNexusPalette.Panel)
+        assertEquals(Color(0xFF1A1826), DarkNexusPalette.Panel2)
         assertEquals(Color(0xFFF5F5F7), DarkNexusPalette.Text)
-        assertEquals(Color(0xFF8C9EFF), DarkNexusPalette.Accent)
+        assertEquals(Color(0xFF0A84FF), DarkNexusPalette.Accent)
 
-        // 라이트 (클로드 앱 스타일: 따뜻한 아이보리/화이트/헤어라인/차콜 텍스트)
+        // 라이트 (clean studio: #F5F5F9 배경 · 화이트 글래스 · #1C1C1E 텍스트)
         assertFalse(LightNexusPalette.dark)
-        assertEquals(Color(0xFFFAF9F6), LightNexusPalette.Bg)
+        assertEquals(Color(0xFFF5F5F9), LightNexusPalette.Bg)
         assertEquals(Color(0xFFFFFFFF), LightNexusPalette.Panel)
-        assertEquals(Color(0xFFF2F0EB), LightNexusPalette.Panel2)
-        assertEquals(Color(0xFF18181B), LightNexusPalette.Text)
-        assertEquals(Color(0xFFE4E2DC), LightNexusPalette.Hairline)
+        assertEquals(Color(0xFFECEBF3), LightNexusPalette.Panel2)
+        assertEquals(Color(0xFF1C1C1E), LightNexusPalette.Text)
+        assertEquals(Color(0xFFE2E1EA), LightNexusPalette.Hairline)
         assertNotEquals(DarkNexusPalette.Bg, LightNexusPalette.Bg)
         assertNotEquals(DarkNexusPalette.UserBubble, LightNexusPalette.UserBubble)
         // 라이트 배경은 밝고 글자는 어둡다

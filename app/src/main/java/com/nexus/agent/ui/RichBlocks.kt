@@ -545,14 +545,14 @@ object RichBlockParser {
 
 // ─────────────────────────── 렌더링 ───────────────────────────
 
-private val richShape = RoundedCornerShape(14.dp)
+private val richShape = RoundedCornerShape(18.dp)
 
+/** 1.0.103 — Apple Liquid Glass 카드 서피스 (다크/라이트 현재 팔레트를 그대로 따라서 가독성 유지) */
+@Composable
 private fun richCard(modifier: Modifier = Modifier): Modifier = modifier
     .fillMaxWidth()
     .padding(vertical = 2.dp)
-    .clip(richShape)
-    .background(NexusColors.Panel)
-    .border(0.6.dp, NexusColors.Hairline, richShape)
+    .liquidGlass(richShape, LiquidGlassVariant.SURFACE)
 
 @Composable
 fun RichBlockView(block: RichBlock, color: Color, baseSize: TextUnit = 14.sp, baseLine: TextUnit = 21.5.sp) {

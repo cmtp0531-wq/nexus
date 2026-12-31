@@ -81,6 +81,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -102,6 +103,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
@@ -475,7 +477,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     }
 
     // 1.0.38 — 사이드바는 [NexusRoot] 최상위 푸시 분할 레이아웃이 그린다. 홈은 자기 콘텐츠만 채운다.
+    // 1.0.103 — Apple Liquid Glass: 배경 뒤에 Violet/Blue/Cyan 앰비언트 오브 (생각·작업 중에만 은은하게 밝아짐)
     Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
+        AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             TopBar(
                 activity,
@@ -552,7 +556,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                 sheetState = sheetState,
                 containerColor = NexusColors.Panel,
                 contentColor = NexusColors.Text,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 dragHandle = { BottomSheetDefaults.DragHandle(color = NexusColors.Line) },
             ) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp)) {
@@ -605,7 +609,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     }
 }
 
-/** 상단 최소 헤더: ☰ · 모델명 ▾ · 🔊 음성 읽기 토글 · ＋ 새 대화 — 1.0.23 48dp 슬림 헤더 */
+/** 1.0.103 — Liquid Glass 플로팅 상단 캡슐 헤더: ☰ · 모델 pill · 🔊 음성 읽기 토글 · ＋ 새 대화 (48dp 슬림) */
 @Composable
 private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Unit, onNew: () -> Unit, loggedIn: Boolean = true, onLogin: () -> Unit = {}) {
     val app = activity.app
@@ -613,16 +617,18 @@ private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Un
     // 1.0.53 — 음성 읽기 ON/OFF 원터치 토글 (settings.voiceFeedback "off" ↔ "final", 끌 때는 읽던 음성 즉시 중단)
     val voiceOn = remember(voiceVer) { VoiceFeedbackToggle.isOn(app.settings.voiceFeedback) }
     Row(
-        Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).height(48.dp)
+            .liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircleButton(Glyph.MENU, onMenu, size = 36.dp, bg = Color.Transparent, fg = NexusColors.Text, iconSize = 18.dp)
+        GlassIconButton(Glyph.MENU, onMenu, size = 36.dp, iconSize = 18.dp, tint = NexusColors.Text)
         // 1.0.66 — 게스트(로그아웃) 상태에서는 모델 선택·음성 읽기 토글 없이 로그인 · 회원가입 칩만 보여 준다
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)
         }
         if (loggedIn) {
-            CircleButton(
+            GlassIconButton(
                 glyph = if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
                 onClick = {
                     val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
@@ -630,25 +636,46 @@ private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Un
                     app.settings.voiceFeedback = VoiceFeedbackToggle.next(app.settings.voiceFeedback)
                 },
                 size = 36.dp,
-                bg = if (voiceOn) NexusColors.Panel2 else Color.Transparent,
-                fg = if (voiceOn) NexusColors.Mist else NexusColors.Faint,
                 iconSize = 18.dp,
+                tint = if (voiceOn) NexusColors.Mist else NexusColors.Faint,
+                active = voiceOn,
             )
         }
-        CircleButton(
-            Glyph.PLUS, onNew, size = 36.dp, bg = Color.Transparent,
-            fg = if (newEnabled) NexusColors.Text else NexusColors.Faint, iconSize = 18.dp, enabled = newEnabled,
-        )
+        GlassIconButton(Glyph.PLUS, onNew, size = 36.dp, iconSize = 18.dp, tint = if (newEnabled) NexusColors.Text else NexusColors.Faint, enabled = newEnabled)
     }
 }
 
-/** 1.0.66 — 게스트(로그아웃) 상단 칩: 모델 선택 대신 로그인 · 회원가입으로 안내 */
+/** 1.0.103 — Liquid Glass 원형 아이콘 버튼: 유리 원판 + 누르면 0.97 스케일 스프링 복귀(liquidPress) */
+@Composable
+private fun GlassIconButton(
+    glyph: Glyph,
+    onClick: () -> Unit,
+    size: Dp = 36.dp,
+    iconSize: Dp = 18.dp,
+    tint: Color = NexusColors.Text,
+    active: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val src = remember { MutableInteractionSource() }
+    Box(
+        Modifier.size(size).minimumInteractiveComponentSize()
+            .liquidGlass(
+                shape = CircleShape,
+                variant = LiquidGlassVariant.FLOATING,
+                tint = if (active) NexusColors.Mist.copy(alpha = 0.26f) else Color.Transparent,
+            )
+            .liquidPress(src, enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { GlyphIcon(glyph, if (enabled) tint else NexusColors.Faint, size = iconSize) }
+}
+
+/** 1.0.66 — 게스트(로그아웃) 상단 칩: 모델 선택 대신 로그인 · 회원가입으로 안내 (1.0.103 글래스 필) */
 @Composable
 private fun GuestLoginChip(onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Panel2)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(50))
-            .bouncyClick(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+        Modifier.liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
+            .liquidPress(src, enabled = true, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlyphIcon(Glyph.CLOUD, NexusColors.Mist, size = 13.dp)
@@ -779,7 +806,13 @@ private fun ChatColumn(
                     //          삭제·재전송으로 순서가 바뀌거나 time 이 갱신될 때 Compose 가 새 항목으로 오인해
                     //          animateItem 배치가 꼬이고 말풍선이 플로팅 아이콘처럼 남던 문제를 없앤다.
                     itemsIndexed(chat, key = { _, it -> "${sessionId}_${it.id}" }) { idx, item ->
-                        Box(Modifier.animateItem(fadeInSpec = tween(260, easing = NexusMotion.EaseOut), placementSpec = NexusMotion.easeOut(260))) {
+                        // 1.0.103 — 방금 도착한 말풍선만 페이드 + 12dp 상승 + 0.98→1 스프링으로 부드럽게 등장
+                        val freshEntry = remember(item.id) { System.currentTimeMillis() - item.time < 2500 }
+                        Box(
+                            Modifier
+                                .then(if (freshEntry) Modifier.messageEnterMotion(item.id) else Modifier)
+                                .animateItem(fadeInSpec = tween(260, easing = NexusMotion.EaseOut), placementSpec = NexusMotion.easeOut(260))
+                        ) {
                             Bubble(
                                 item = item,
                                 agentName = agentName,
@@ -801,7 +834,11 @@ private fun ChatColumn(
                     }
                     // 1.0.47 — 실시간 SSE 스트리밍 말풍선: 첫 토큰 도착 즉시 타이핑(1500타 수준), 음성 동기화 시 말한 만큼만 흘러나온다
                     if (state.streamText.isNotBlank()) {
-                        item(key = "stream-bubble-$sessionId") { StreamingBubble(agentName = agentName, state = state) }
+                        item(key = "stream-bubble-$sessionId") {
+                            Box(Modifier.fillMaxWidth().messageEnterMotion("stream-$sessionId")) {
+                                StreamingBubble(agentName = agentName, state = state)
+                            }
+                        }
                     }
                     // 1.0.36 — 응답을 생성·전송하는 동안 점 3개가 통통 튀는 '입력 중…' 말풍선
                     val showTyping = (state.typing || (state.running && state.chatting && !state.coding && !state.deepThink)) && state.streamText.isBlank()
@@ -1335,9 +1372,9 @@ private fun StreamingBubble(agentName: String, state: AgentState) {
             Text(
                 (if (shown.isEmpty()) "…" else shown) + "▍",
                 color = NexusColors.Text.copy(alpha = 0.95f),
-                fontSize = 14.sp,
-                lineHeight = 21.5.sp,
-                letterSpacing = (-0.15).sp,
+                fontSize = 14.5.sp,
+                lineHeight = 23.sp,
+                letterSpacing = (-0.1).sp,
             )
         }
     }
@@ -1408,15 +1445,25 @@ fun Bubble(
                             }
                             Text(formatChatTime(item.time), color = NexusColors.Faint, fontSize = 10.5.sp, lineHeight = 13.sp)
                         }
+                        val userBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 8.dp)
                         Column(
-                            Modifier.widthIn(max = 540.dp).clip(RoundedCornerShape(18.dp))
+                            // 1.0.103 — Apple Liquid Glass 필 버블: 둥근 모서리 + 한쪽만 살짝 각진 코너 + 미세 상단 하이라이트
+                            Modifier.widthIn(max = 540.dp)
+                                .liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)
                                 .background(NexusColors.UserBubble)
+                                .border(
+                                    0.8.dp,
+                                    Brush.verticalGradient(
+                                        listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.04f)),
+                                    ),
+                                    userBubbleShape,
+                                )
                                 .combinedClickable(
                                     interactionSource = noRipple, indication = null,
                                     onClick = {},
                                     onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
                                 )
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                                .padding(horizontal = 15.dp, vertical = 10.dp),
                         ) {
                             // 1.0.43 — 인용 답장 박스
                             if (item.replyToText.isNotBlank()) {
@@ -1633,9 +1680,9 @@ fun Bubble(
                             Text(
                                 shownText + "▍",
                                 color = NexusColors.Text.copy(alpha = 0.95f),
-                                fontSize = 14.sp,
-                                lineHeight = 21.5.sp,
-                                letterSpacing = (-0.15).sp,
+                                fontSize = 14.5.sp,
+                                lineHeight = 23.sp,
+                                letterSpacing = (-0.1).sp,
                             )
                         }
                     } else {
@@ -1724,9 +1771,7 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
     }
     Column(
         Modifier.fillMaxWidth().padding(top = 10.dp)
-            .softGlow(corner = 14.dp, color = NexusColors.Mist, alpha = 0.05f, radius = 14.dp, elevation = 3.dp)
-            .clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(14.dp)).padding(12.dp)
+            .liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -1835,7 +1880,7 @@ fun SourceCard(sources: List<WebSource>) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 sources.forEach { s ->
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(NexusColors.Panel)
+                        Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(14.dp), LiquidGlassVariant.SURFACE)
                             .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.url))) } }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.Top,
@@ -1877,7 +1922,7 @@ private fun DeepOpinionCard(opinions: List<DeepOpinion>) {
                 opinions.forEach { o ->
                     var full by remember(o) { mutableStateOf(false) }
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(NexusColors.Panel)
+                        Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(14.dp), LiquidGlassVariant.SURFACE)
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1927,9 +1972,9 @@ private fun Spinner(color: Color, size: Dp) {
 private fun ChatThinkingCard(log: String, running: Boolean, failed: Boolean = false, modifier: Modifier = Modifier) {
     var expanded by remember(log.hashCode()) { mutableStateOf(false) }
     val lines = remember(log) { log.lines().map { it.trim() }.filter { it.isNotEmpty() } }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier.fillMaxWidth().clip(shape).background(NexusColors.Panel).clickable { expanded = !expanded }
+        modifier.fillMaxWidth().liquidGlass(shape, LiquidGlassVariant.SURFACE).clickable { expanded = !expanded }
             .animateContentSize(NexusMotion.springBouncy())
     ) {
         Row(
@@ -1939,7 +1984,17 @@ private fun ChatThinkingCard(log: String, running: Boolean, failed: Boolean = fa
             if (running) Spinner(NexusColors.Mist, 13.dp) else GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 13.dp)
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text("생각 과정" + when { running -> " · 사고 중"; failed -> " · 실패"; else -> " · 완료" }, color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1)
+                if (running) {
+                    ThinkingShimmerText(
+                        "생각 과정" + when { running -> " · 사고 중"; failed -> " · 실패"; else -> " · 완료" },
+                        style = TextStyle(color = NexusColors.Dim, fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.Normal),
+                    )
+                } else {
+                    Text(
+                        "생각 과정" + when { running -> " · 사고 중"; failed -> " · 실패"; else -> " · 완료" },
+                        color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1,
+                    )
+                }
                 Text(
                     lines.lastOrNull().orEmpty().take(80), color = NexusColors.Text.copy(alpha = 0.86f),
                     fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1969,7 +2024,7 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
     }
     val deep = state.deepThink && state.deepSteps.isNotEmpty()
     val coding = state.coding && state.codingSteps.isNotEmpty()
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(22.dp)
     val summary = state.requestSummary.ifBlank { state.goal }.trim()
     val model = activeModel.ifBlank { state.activeModel }
     val ok = state.lastStatus == "done"
@@ -1988,7 +2043,7 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
     val titleText = state.taskTitle.ifBlank { TaskProgressUi.taskTitle(state.goal, state.requestSummary) }
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-            .clip(shape).background(NexusColors.Panel)
+            .liquidGlass(shape, LiquidGlassVariant.FLOATING)
             .clickable { expanded = !expanded }
             .animateContentSize(NexusMotion.springBouncy())
     ) {
@@ -2046,9 +2101,10 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                     state.deepSteps.forEach { ds -> DeepStepRow(ds) }
                     if (state.running) {
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Spinner(NexusColors.Mist, 12.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(TaskProgressUi.currentAction(state.status, true), color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                            ThinkingShimmerText(
+                                TaskProgressUi.currentAction(state.status, true),
+                                style = TextStyle(color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+                            )
                         }
                     } else if (model.isNotBlank()) {
                         Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
@@ -2058,9 +2114,10 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                     // 1.0.96 — 지금 실행 중인 구체적 행동 한 줄 ("아키텍처 설계 중…" · "코드 작성 중…" · "'편집' 클릭 중…")
                     if (state.running) {
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Spinner(NexusColors.Mist, 12.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(TaskProgressUi.currentAction(state.status, true), color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                            ThinkingShimmerText(
+                                TaskProgressUi.currentAction(state.status, true),
+                                style = TextStyle(color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+                            )
                         }
                     } else if (model.isNotBlank()) {
                         Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
@@ -2095,9 +2152,10 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                     }
                     if (state.running) {
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Spinner(NexusColors.Mist, 12.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(TaskProgressUi.currentAction(state.status, state.running), color = NexusColors.Dim, fontSize = 12.sp, maxLines = 1)
+                            ThinkingShimmerText(
+                                TaskProgressUi.currentAction(state.status, state.running),
+                                style = TextStyle(color = NexusColors.Dim, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+                            )
                         }
                     } else if (model.isNotBlank()) {
                         Text(model, color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
@@ -2219,16 +2277,40 @@ fun InputBar(
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { com.nexus.agent.voice.AlwaysOnVoiceService.setChatTypingPaused(false) }
     }
-    val shape = RoundedCornerShape(24.dp)
+    // 1.0.103 — Apple Liquid Glass 풀 필 컴포저(28dp) + 작업 중 360° 회전 빔 + 전송↔중지 모핑
+    val shape = RoundedCornerShape(28.dp)
+    val actionGlyph = when {
+        running && allowSendWhileRunning && input.isNotBlank() -> Glyph.SEND
+        running -> Glyph.STOP
+        input.isNotBlank() -> Glyph.SEND
+        listening -> Glyph.STOP
+        showCallButton -> Glyph.PHONE
+        else -> Glyph.SEND
+    }
+    val actionIsStop = actionGlyph == Glyph.STOP
+    val actionBg by animateColorAsState(
+        targetValue = when {
+            actionIsStop -> LiquidGlassTokens.ROSE
+            input.isNotBlank() || showCallButton || running -> NexusColors.Mist
+            else -> NexusColors.Panel2
+        },
+        animationSpec = tween(320, easing = NexusMotion.EaseOut), label = "composerActionBg",
+    )
+    val actionFg by animateColorAsState(
+        targetValue = when {
+            actionIsStop -> Color.White
+            input.isNotBlank() || showCallButton || running -> NexusColors.OnMist
+            else -> NexusColors.Faint
+        },
+        animationSpec = tween(320, easing = NexusMotion.EaseOut), label = "composerActionFg",
+    )
     Row(
-        Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 46.dp)
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp).fillMaxWidth().heightIn(min = 52.dp)
             // 1.0.38 — 입력창 높이 변화(여러 줄)도 탄성 스프링으로 부드럽게 늘어난다
             .animateContentSize(NexusMotion.springBouncy())
-            // 1.0.25 — 캡슐 입력창에 은은한 글로우 + 포커스 시 부드럽게 밝아지는 빛
-            .glow(NexusColors.Mist, radius = 18.dp, corner = 24.dp, alpha = 0.06f + borderAlpha * 0.4f)
-            .shadow(if (focused) 6.dp else 3.dp, shape, ambientColor = NexusColors.Mist.copy(alpha = 0.16f + borderAlpha), spotColor = Color.Black.copy(alpha = 0.3f))
-            .clip(shape).background(NexusColors.Panel)
-            .border(0.8.dp, NexusColors.Mist.copy(alpha = borderAlpha), shape)
+            // 1.0.103 — 반투명 Liquid Glass 필 + 포커스 시 은은한 Apple Blue 틴트 + 작업 중 회전 Conic 빔
+            .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent)
+            .composerBeam(active = running, shape = shape, strokeWidth = 1.5.dp)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2288,14 +2370,24 @@ fun InputBar(
             Spacer(Modifier.width(2.dp))
         }
         // 상황별 단일 버튼: 대화형 응답 중 추가 전송 허용 · 생성 중 중지 · 글자 있음 전송 · 비어 있음 음성 통화
-        when {
-            running && allowSendWhileRunning && input.isNotBlank() ->
-                CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 16.dp)
-            running -> CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 13.dp)
-            input.isNotBlank() -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 16.dp)
-            listening -> CircleButton(Glyph.STOP, onStopListening, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 13.dp)
-            showCallButton -> CircleButton(Glyph.PHONE, onCall, size = 34.dp, bg = NexusColors.Mist, fg = NexusColors.OnMist, iconSize = 15.dp)
-            else -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = NexusColors.Panel2, fg = NexusColors.Faint, iconSize = 16.dp)
+        // 1.0.103 — 전송(Apple Blue) ↔ 중지(Soft Rose) 색·아이콘을 AnimatedContent 로 부드럽게 모핑
+        AnimatedContent(
+            targetState = actionGlyph,
+            transitionSpec = {
+                (fadeIn(tween(180, easing = NexusMotion.EaseOut)) + scaleIn(tween(180, easing = NexusMotion.EaseOut), initialScale = 0.86f)) togetherWith
+                    (fadeOut(tween(120, easing = NexusMotion.EaseOut)) + scaleOut(tween(120, easing = NexusMotion.EaseOut), targetScale = 0.86f))
+            },
+            label = "composerActionMorph",
+        ) { g ->
+            when (g) {
+                Glyph.STOP -> if (running && !(allowSendWhileRunning && input.isNotBlank())) {
+                    CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 13.dp)
+                } else {
+                    CircleButton(Glyph.STOP, onStopListening, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 13.dp)
+                }
+                Glyph.PHONE -> CircleButton(Glyph.PHONE, onCall, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 15.dp)
+                else -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 16.dp)
+            }
         }
     }
 }
@@ -2313,7 +2405,7 @@ fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit, sessionId: 
     val name = remember(block, index) { artifactFileName(block, index) }
     val lines = remember(block.code) { block.code.count { it == '\n' } + 1 }
     val snippet = remember(block.code) { block.code.lineSequence().take(3).joinToString("\n").take(180) }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
     fun save() {
         // 1.0.23 — 코딩 결과물은 아티팩트 보관함으로, 문서 같은 비코딩 결과물은 라이브러리로
         saveArtifactAuto(context, name, block.code)
@@ -2328,9 +2420,7 @@ fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit, sessionId: 
     }
     Column(
         Modifier.fillMaxWidth()
-            .softGlow(corner = 16.dp, color = NexusColors.Mist, alpha = 0.05f, radius = 14.dp, elevation = 3.dp)
-            .clip(shape).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, shape)
+            .liquidGlass(shape, LiquidGlassVariant.SURFACE)
     ) {
         // 카드 본체 — 누르면 전체화면 아티팩트 뷰어
         Column(Modifier.fillMaxWidth().bouncyClick { openViewer() }) {
@@ -2415,43 +2505,27 @@ private fun CardAction(text: String, glyph: Glyph? = null, primary: Boolean = fa
 @Composable
 fun TypingIndicatorBubble() { TypingIndicatorBubble(label = "") }
 
-/** 1.0.43 — 자동화 단톡방용: '입력 중…' 옆에 현재 말하는 중인 AI 역할명·상태를 한 줄로 보여 준다 */
+/** 1.0.103 — 자동화 단톡방용: '입력 중…' 옆에 현재 말하는 중인 AI 역할명·상태를 한 줄로 보여 준다
+ *  (3개 점 바운스 대쳴 ThinkingShimmerText + Liquid Glass 필) */
 @Composable
 fun TypingIndicatorBubble(label: String) {
-    val transition = rememberInfiniteTransition(label = "typing")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
-        label = "typingPhase",
-    )
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
-            Modifier.size(22.dp).clip(CircleShape).background(NexusColors.Panel2),
+            Modifier.size(22.dp).clip(CircleShape).liquidGlass(CircleShape, LiquidGlassVariant.FLOATING),
             contentAlignment = Alignment.Center,
         ) { GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 12.dp) }
         Row(
-            Modifier.clip(RoundedCornerShape(18.dp)).background(NexusColors.Panel)
-                .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(18.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            repeat(3) { i ->
-                var d = phase - i
-                if (d < 0f) d += 3f
-                val bounce = if (d < 1f) kotlin.math.sin(d * Math.PI).toFloat().coerceAtLeast(0f) else 0f
-                Box(
-                    Modifier.size(6.dp).offset(y = (-3f * bounce).dp).clip(CircleShape)
-                        .background(NexusColors.Mist.copy(alpha = 0.4f + 0.6f * bounce))
-                )
-            }
+            ThinkingShimmerText("입력 중…", style = TextStyle(color = NexusColors.Dim, fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium))
         }
-        Text("입력 중…", color = NexusColors.Faint, fontSize = 11.sp)
         if (label.isNotBlank()) {
             Text(
                 "· ${label}", color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
@@ -2609,7 +2683,7 @@ fun ChatSidebar(
     loggedIn: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.background(NexusColors.SidebarBg)) {
+    Box(modifier.background(NexusColors.SidebarBg).border(0.5.dp, NexusColors.Hairline)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -2737,9 +2811,12 @@ private fun SidebarThemeToggle() {
 
 @Composable
 private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, active: Boolean = false, onClick: () -> Unit) {
+    val rowMod = if (active) {
+        // 1.0.103 — 선택된 항목은 Liquid Glass 필 서피스
+        Modifier.liquidGlass(RoundedCornerShape(12.dp), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.18f))
+    } else Modifier
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
-            .background(if (active) NexusColors.Panel2 else Color.Transparent)
+        Modifier.fillMaxWidth().then(rowMod).clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,

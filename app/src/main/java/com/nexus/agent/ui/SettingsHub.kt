@@ -207,7 +207,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
         }
     }
 
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(18.dp)
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 28.dp)) {
             ClaudePageHeader(
@@ -262,7 +262,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             // ── 1.0.37 알림 감시 (NotificationListenerService) ──
             Spacer(Modifier.height(6.dp))
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                     .border(0.6.dp, NexusColors.Hairline, cardShape).padding(14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -310,7 +310,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
             // ── 1.0.37 암호화 로그인 금고 (VaultStore) — 1.0.65: 로그인한 계정에서만 사용 ──
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                     .border(0.6.dp, NexusColors.Hairline, cardShape).padding(14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -411,7 +411,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             // ── 1.0.37 API 키 · 고급 설정 아코디언 (첫 화면 스크롤 압박 제거) ──
             Spacer(Modifier.height(6.dp))
             Row(
-                Modifier.fillMaxWidth().clip(cardShape).background(NexusColors.Panel)
+                Modifier.fillMaxWidth().liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                     .border(0.6.dp, if (apiOpen) NexusColors.Mist.copy(alpha = 0.5f) else NexusColors.Hairline, cardShape)
                     .bouncyClick { apiOpen = !apiOpen }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -432,7 +432,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── Agnes AI API 키 (동영상·이미지 탭에서 바로 연결하러 오는 곳) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                         .border(if (agnesHighlight) 1.dp else 0.6.dp, if (agnesHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
                         .padding(14.dp)
                 ) {
@@ -488,7 +488,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── 1.0.33 Zhipu CogVideoX-Flash (무료 폴백) 동영상 API 키 · 동영상 엔진 선택 ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                         .border(0.6.dp, NexusColors.Hairline, cardShape)
                         .padding(14.dp)
                 ) {
@@ -557,7 +557,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── Google Gemini API 키 (나노바나나 이미지 생성) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                         .border(if (geminiHighlight) 1.dp else 0.6.dp, if (geminiHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
                         .padding(14.dp)
                 ) {
@@ -613,7 +613,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── Cloudflare Workers AI (무료 FLUX 이미지 · 1.0.26) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                         .border(if (cfHighlight) 1.dp else 0.6.dp, if (cfHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
                         .padding(14.dp)
                 ) {
@@ -694,7 +694,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── 이미지 생성 엔진 선택 (1.0.26) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                         .border(0.6.dp, NexusColors.Hairline, cardShape)
                         .padding(14.dp)
                 ) {
@@ -735,7 +735,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── 1.0.37 원격 헤드리스 브라우저 서버 URL (선택 · 고급) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(cardShape).background(NexusColors.Panel)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
                         .border(0.6.dp, NexusColors.Hairline, cardShape).padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -836,9 +836,9 @@ private fun SaveFlashBadge(show: Boolean) {
 @Composable
 private fun ThemeModeCard(settings: com.nexus.agent.data.Settings, ver: Int) {
     val mode = remember(ver) { settings.themeMode }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(shape).background(NexusColors.Panel)
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(shape, LiquidGlassVariant.SURFACE)
             .border(0.6.dp, NexusColors.Hairline, shape).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -897,9 +897,9 @@ private fun StatusSummaryCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier.clip(shape).background(NexusColors.Panel)
+        modifier.liquidGlass(shape, LiquidGlassVariant.SURFACE)
             .border(0.6.dp, NexusColors.Hairline, shape)
             .bouncyClick(onClick = onClick).padding(12.dp)
     ) {

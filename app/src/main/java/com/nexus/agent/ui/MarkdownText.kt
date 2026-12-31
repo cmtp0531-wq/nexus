@@ -367,7 +367,7 @@ fun MarkdownMessage(
     color: Color = NexusColors.Text,
     modifier: Modifier = Modifier,
     fontSize: TextUnit = 14.sp,
-    lineHeight: TextUnit = 21.5.sp,
+    lineHeight: TextUnit = 22.5.sp,
 ) {
     val blocks = remember(text) { RichBlockParser.parse(text) }
     if (blocks.size == 1 && blocks[0] is RichBlock.Text) {
@@ -394,7 +394,7 @@ internal fun MarkdownPlain(
     color: Color = NexusColors.Text,
     modifier: Modifier = Modifier,
     fontSize: TextUnit = 14.sp,
-    lineHeight: TextUnit = 21.5.sp,
+    lineHeight: TextUnit = 22.5.sp,
 ) {
     val blocks = remember(text) { parseMarkdownBlocks(text) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -7,6 +7,35 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.103 — ✨ Apple Liquid Glass (iOS 26) 디자인·모션 전면 개편 (LiquidGlass.kt · AmbientBackdrop · composerBeam · ThinkingShimmerText · MessageEnterMotion)
+
+- **디자인 언어**: Apple Liquid Glass (iOS 26) + 2026 AI Chat UI — 깊은 옵시디언 인디고 캔버스(`#07070B`) · Elevated surface(`#101018`) · Glass tint(`#1A1826`, alpha `0.56f`) · Text primary `#F5F5F7` / secondary alpha `0.62f` / dim `0.40f` · hairline `White` alpha `0.11f`. Accent 는 Apple Blue `#0A84FF` · Soft Lilac `#C9B8FF` · Ambient Violet `#7B5CFF` · Cyan `#32ADE6` · Rose `#FF6482` 를 포인트·빛에만 절제해서 사용. Light mode 는 clean studio `#F5F5F9` · `#1C1C1E` · frosted white glass alpha `0.72f`. `NexusColors` 프로퍼티명·시그니처는 그대로 호환 유지.
+- **① 신규 `ui/LiquidGlass.kt` 디자인 시스템 (순수 Compose/Android API · 외부 라이브러리 추가 없음)**:
+  - `LiquidGlassTokens` · `LiquidGlassPalette` · `LiquidGlassDark/Light` · `LiquidGlassVariant(SURFACE/FLOATING/SHEET/BUBBLE)` · `glassSurfaceColor` · `composerBeamColors`.
+  - `AmbientBackdrop(busy, modifier)` — 배경 뒤에 Violet→Blue · Cyan→Violet 대형 방사형 그라데이션 오브 2개가 `rememberInfiniteTransition` 으로 천천히 드리프트. `busy`(생각/상태 작업 중)일 때만 `animateFloatAsState(900ms)` 로 밝기가 살아나고, 시스템 애니메이터 배율 0(Reduce Motion)이면 정적(`rememberReduceMotion` · `isReduceMotion` · `ambientBrightness` · `ambientDriftPhase`).
+  - `Modifier.liquidGlass(shape, variant, borderAlpha, tint)` — 상단 스펙큘러 하이라이트(`White 0.24f → 0.04f → Transparent`) + 하단 다크 림(`0.22f`) + 반투명 서피스 + 은은한 파란 그림자. `circle/clip/background` 로 배경 레이어만 유리 처리하고 **글자·아이콘은 블러 없이 선명하게** 유지.
+  - `Modifier.backdropBlur(radius, enabled)` — API 31+(Android 12+)에서만 `graphicsLayer { renderEffect = BlurEffect(...) }`(Compose RenderEffect) 블러를 **배경 전용 빈 레이어**에 적용, 미만은 `GlassBackdropScrim` 반투명 스크림 폴백. 글자 레이어와 분리.
+  - `Modifier.liquidPress(interactionSource, enabled, onClick)` — 누르면 `0.97f` 스케일 + `Spring.DampingRatioMediumBouncy` / `StiffnessMediumLow` 스프링 복귀. clickable 을 scale 바깥(먼저)에 둬 탭이 취소되지 않게 함.
+  - `Modifier.composerBeam(active, shape, strokeWidth = 1.5.dp)` — 작업 중일 때만 테두리를 따라 360° 회전하는 Conic 빔(`#0A84FF → #C9B8FF → #FF6482 → #32ADE6 → transparent`). 평상시엔 `animateFloatAsState` 로 부드럽게 사라지고 얇은 헤어라인만 남음. Reduce Motion 이면 회전 정지.
+  - `ThinkingShimmerText(text, style)` — 좌→우 선형 그라데이션 쉬머 + 맥동하는 작은 원형 인디케이터(3개 점 바운스 대체).
+  - `Modifier.messageEnterMotion(key)` — 새 말풍선 진입 시 페이드 + 상승(`12dp → 0dp`) + 미세 스케일(`0.98f → 1f`) 스프링 전환.
+- **② 홈 채팅 화면 (`ui/HomeScreen.kt`)**:
+  - 전체 배경에 `AmbientBackdrop(busy = state.running || state.chatting)`.
+  - **플로팅 상단 캡슐바** — 무거운 단색 바 대신 Liquid Glass 캡슐(48dp 유지) + 원형 glass 버튼(`GlassIconButton` · `liquidGlass(CircleShape)` + `liquidPress`) : ☰ · 모델/에이전트 pill · 🔊 음성 토글 · ＋ 새 대화. 게스트 `GuestLoginChip` 도 glass 필 + `liquidPress`.
+  - **사용자 말풍선** — 우측 정렬 Liquid Glass 필 버블(22dp 둥근 모서리 + 한쪽 8dp 코너 + `White 0.28→0.04` 상단 하이라이트) · Apple Blue 유리 톤.
+  - **AI 답변** — 사각 박스 없이 여유로운 타이포그래피(본문 `14.5sp / lineHeight 23sp` · `MarkdownMessage` 기본 줄간격 `22.5sp`) + 코드·출처·의견·다운로드·생각/진행 카드만 정제된 Liquid Glass 서피스(`liquidGlass(SURFACE/FLOATING)`).
+  - **생각 과정/진행 카드** — `ChatThinkingCard` · `TaskProgressCard` 유리 카드 통일 + 실행 중 라벨·현재 행동에 `ThinkingShimmerText` · `animateContentSize(NexusMotion.springBouncy())` 펼침/접힘 유지.
+  - **하단 플로팅 컴포저** — `RoundedCornerShape(28.dp)` Liquid Glass 풀 필 + `composerBeam(active = running)` + 전송(Apple Blue)↔중지(Soft Rose) 색·아이콘 `AnimatedContent` 모핑 + `+`·자동수정·통화 원형 버튼 `liquidPress`(`CircleButton` 글래스화).
+  - 말풍선·스트리밍 말풍선에 `messageEnterMotion` 진입 모션, `TypingIndicatorBubble` 은 3개 점 바운스 대신 `ThinkingShimmerText("입력 중…")` + 유리 필.
+  - **사이드바** — 유리 톤 `SidebarBg` + 헤어라인 테두리, 선택 항목 `SidebarRow` 는 Liquid Glass 필. `+` 도구 시트 라운드 28dp.
+- **③ 공용 컴포넌트·설정·리치 블록 (`ui/Theme.kt` · `ui/SettingsHub.kt` · `ui/RichBlocks.kt` · `ui/MainActivity.kt` · `ui/MarkdownText.kt`)**:
+  - `Theme.kt` Dark/Light 팔레트를 새 Liquid Glass 토큰으로 리파인(프로퍼티·시그니처 호환). `CircleButton` · `PillButton` · `ClaudeButton` 은 Liquid Glass + `liquidPress`, `ClaudeCard` · `SectionCard` · `GroupBox` 는 `liquidGlass(SURFACE)` 18dp 라운드로 통일.
+  - `SettingsHub` 상태 요약 카드 · 테마 카드 · 알림/금고/API 키 카드 전부 `liquidGlass(cardShape)` 로 전환.
+  - `RichBlocks.kt` `richCard()` 도 Liquid Glass 서피스로 전환(다크/라이트 토큰을 따라가 가독성 유지), 위젯 HTML 테마 변수는 기존 그대로.
+  - `MainActivity` `NexusRoot` — 홈 외 화면도 `AmbientBackdrop` 위에 그려 앱 전체가 한 브랜드로 보이게.
+- **호환 유지**: `ForceDeviceCommand.PLACEHOLDER_HINT` · `"응답을 받지 못했어요"` · `lastFailureCause` · `GeneratedFileCard` `[공유]` · `RichBlockParser` · 기존 테스트가 검사하는 모든 문구/심볼/라우팅/도구/음성/얼굴인식/손제스처/파일정리/위임(`DeviceHandoff`)/가드(`ToolLoopGuard`) 로직은 변경 없음.
+- **테스트**: `Version1103Test.kt` — `LiquidGlass` 토큰·팔레트·`glassSurfaceColor`·`composerBeamColors`·Reduce Motion 폴백(`isReduceMotion`/`ambientBrightness`/`ambientDriftPhase`) · `AmbientBackdrop`/`liquidGlass`/`liquidPress`/`composerBeam`/`ThinkingShimmerText`/`messageEnterMotion` 소스 배선 · `HomeScreen.kt` 적용 확인 · `PLACEHOLDER_HINT`/`lastFailureCause`/`GeneratedFileCard`/`RichBlockParser` 호환 · 버전 103 / `1.0.103` / README.
+
 ## NOX 1.0.102 — 🛠️ ToolLoopGuard click 차단 수리(UI 조작 도구 예외 · 인자 포함 반복 금지) · "아까 그 구글독스 지워" 오판(웹 검색) → DEVICE
 
 - **제보 ① (2026-12-31 12:0x 스크린샷 · NOX 1.0.101)**: `"구글 독스 열어서 네가 할 수 있는 능력을 정리해서 보고서 작성해줘"` 실행 중 즉시 중단 — `같은 도구(click)가 3번 연속 실패해 자동으로 멈췄어요. 마지막 오류: 재클릭 금지: "click" 은(는) 방금 눌러봤으나 목적과 달랐거나 같은 요소를 반복 중이라 다시 누르지 않았다.`

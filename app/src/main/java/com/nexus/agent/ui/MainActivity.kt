@@ -661,6 +661,8 @@ fun NexusRoot(activity: MainActivity) {
     // 1.0.38 — 새 창·뒤로가기 스택 없이 콘텐츠만 즉시 바꾼다
     val go: (Screen) -> Unit = { target -> if (target != screen) screen = target }
     BoxWithConstraints(Modifier.fillMaxSize().background(NexusColors.Bg)) {
+        // 1.0.103 — 홈 외 화면도 같은 Liquid Glass 앰비언트 백드롭 위에 그린다 (홈은 HomeScreen 이 직접 그림)
+        if (screen != Screen.HOME) AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())
         val wide = maxWidth >= PUSH_SIDEBAR_MIN_WIDTH_DP.dp
         val sidebarWidth = minOf(312.dp, maxWidth * 0.84f)
         // 화면 폭이 바뀌면(회전·분할) 넓은 화면은 열림, 좁은 화면은 닫힘으로 맞춘다
