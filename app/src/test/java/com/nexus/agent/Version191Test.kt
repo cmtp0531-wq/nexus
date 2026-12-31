@@ -731,9 +731,9 @@ class Version191Test {
     @Test
     fun versionBumpedTo191() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=104"))
-        assertTrue(props.contains("versionName=1.0.104"))
-        assertEquals(104, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=105"))
+        assertTrue(props.contains("versionName=1.0.105"))
+        assertEquals(105, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.91"))
         assertTrue("1.0.91 이 1.0.90 보다 위에 있다", readme.indexOf("## NOX 1.0.91") < readme.indexOf("## NOX 1.0.90"))

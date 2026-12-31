@@ -1,6 +1,8 @@
 package com.nexus.agent.ui
 
+import android.graphics.RuntimeShader
 import android.os.Build
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -14,6 +16,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -27,6 +31,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +51,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -55,6 +62,8 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -149,6 +158,16 @@ object LiquidGlassTokens {
     const val ORB_RIBBON_COUNT = 4
     /** 1.0.104 — 실시간 백드롭 블러 반경 */
     val GLASS_BLUR_RADIUS = 28.dp
+    /** 1.0.105 — AGSL 광학 액체 굴절: 테두리 렌즈 밴드 두께 (18~26dp) */
+    val REFRACTION_BAND = 22.dp
+    /** 1.0.105 — 굴절 강도 (0..1) */
+    const val REFRACTION_STRENGTH = 0.9f
+    /** 1.0.105 — 미세 색수차 최대 채널 오프셋 (R +1.5px / G 0 / B -1.5px) */
+    const val CHROMATIC_STRENGTH_PX = 1.5f
+    /** 1.0.105 — 스펙큘러 프레넬 림 강도 */
+    const val SPECULAR_RIM_STRENGTH = 0.55f
+    /** 1.0.105 — 터치 물결 리플 1회 지속 시간(ms, EaseOut) */
+    const val RIPPLE_MS = 520
 }
 
 /** Liquid Glass 팔레트 — 다크/라이트 한 벌씩 */
@@ -532,21 +551,249 @@ fun Modifier.backdropSource(state: BackdropBlurState): Modifier =
             drawLayer(state.layer)
         }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 1.0.105 — 🫧 AGSL RuntimeShader 광학 액체 굴절 (Optical Liquid Glass Refraction, Android 13+ / API 33+)
+//
+//  * [LIQUID_GLASS_AGSL] — 순수 AGSL 문자열. BlurEffect 로 흐려진 배경(content)을 받아
+//      SDF 라운드 박스 테두리에서 ① 바깥쪽 법선 방향 렌즈 굴절 ② 미세 색수차(R/G/B ±px)
+//      ③ 좌상단 스펙큘러 프레넬 림 ④ 터치 지점 동심원 물결 리플 을 계산한다.
+//  * [LiquidGlassShaderCache] — RenderEffect.createChainEffect(createRuntimeShaderEffect(shader, "content"), BlurEffect)
+//      = 블러(안쪽) → 액체 굴절 셰이더(바깥쪽). 컴파일·적용 실패는 runCatching 으로 흡수해 null → BlurEffect 폴백.
+//  * API 31~32(Android 12) 는 기존 BlurEffect(28dp), API 30(Android 11) 은 블러 없는 유리 틴트 폴백.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 1.0.105 — AGSL 광학 액체 굴절 셰이더 소스 (Syntax·uniform·clamp 를 단위 테스트에서 검증) */
+const val LIQUID_GLASS_AGSL: String = """
+uniform shader content;
+uniform float2 resolution;
+uniform float2 touchPos;
+uniform float rippleProgress;
+uniform float cornerRadius;
+uniform float refractionBand;
+uniform float refractionStrength;
+uniform float chromaticStrength;
+uniform float specularStrength;
+
+const float2 LIGHT_DIR = float2(-0.5, -0.85);
+
+// SDF — 둥근 박스까지의 부호 거리 (안쪽 음수, 테두리 0)
+float sdRoundedBox(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + float2(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0))) - r;
+}
+
+half4 main(float2 fragCoord) {
+    float2 res = max(resolution, float2(1.0));
+    float2 halfBox = res * 0.5;
+    float2 p = fragCoord - halfBox;
+    float radius = clamp(cornerRadius, 0.0, min(halfBox.x, halfBox.y));
+    float2 box = max(halfBox - float2(1.0), float2(0.0));
+    float d = sdRoundedBox(p, box, radius);
+
+    // SDF 기울기 → 바깥쪽 법선 (수치 미분)
+    float e = 1.0;
+    float nx = sdRoundedBox(p + float2(e, 0.0), box, radius) - sdRoundedBox(p - float2(e, 0.0), box, radius);
+    float ny = sdRoundedBox(p + float2(0.0, e), box, radius) - sdRoundedBox(p - float2(0.0, e), box, radius);
+    float2 normal = normalize(float2(nx, ny) + float2(0.00001, 0.00001));
+
+    // 테두리에서 안쪽으로 0..refractionBand px 구간의 렌즈 밴드 가중치 (테두리 1 → 안쪽 0)
+    float edgeDist = max(-d, 0.0);
+    float band = max(refractionBand, 1.0);
+    float edgeT = 1.0 - smoothstep(0.0, band, edgeDist);
+    float edgeLens = edgeT * edgeT * refractionStrength;
+
+    // 1) 광학 굴절 — 테두리 렌즈가 바깥쪽 법선 방향으로 배경 픽셀을 휘어 샘플링
+    float2 offset = normal * edgeLens * band * 0.46;
+
+    // 2) 터치 물결 리플 — 터치 지점에서 동심원 굴절 파동이 퍼졌다 가라앉는다 (progress 0..1)
+    float ripple = 0.0;
+    if (rippleProgress > 0.0 && rippleProgress < 1.0) {
+        float2 rp = fragCoord - touchPos;
+        float dist = length(rp);
+        float waveRadius = rippleProgress * max(res.x, res.y) * 0.95;
+        float waveWidth = 46.0 + 44.0 * rippleProgress;
+        float ring = 1.0 - smoothstep(0.0, waveWidth, abs(dist - waveRadius));
+        float fade = 1.0 - rippleProgress;
+        ripple = ring * fade * fade;
+        float2 rippleDir = rp / max(dist, 0.001);
+        offset += rippleDir * ripple * 18.0 * cos((dist - waveRadius) * 0.05);
+    }
+
+    // 3) 미세 색수차 — R/G/B 를 법선 방향으로 ±chromaticStrength px 어긋나게 샘플링 (프리즘 절제)
+    float2 uv = fragCoord + offset;
+    float2 dir = normalize(offset + float2(0.00001, 0.00001));
+    float chroma = chromaticStrength * max(edgeT, ripple * 0.6);
+    float2 uvR = clamp(uv + dir * chroma, float2(0.0), res);
+    float2 uvG = clamp(uv, float2(0.0), res);
+    float2 uvB = clamp(uv - dir * chroma, float2(0.0), res);
+    half4 sR = content.eval(uvR);
+    half4 sG = content.eval(uvG);
+    half4 sB = content.eval(uvB);
+    float r = float(sR.r);
+    float g = float(sG.g);
+    float b = float(sB.b);
+    float a = float(sG.a);
+
+    // 4) 스펙큘러 프레넬 림 — 좌상단 광원(-0.5, -0.85) 쪽 테두리에 빛이 맺힌다
+    float rimLit = clamp(dot(normal, normalize(LIGHT_DIR)), 0.0, 1.0);
+    float spec = pow(rimLit, 3.0) * edgeT;
+    float sheen = edgeT * edgeT * 0.06;
+    float addLight = (spec * specularStrength + sheen) * a;
+
+    return half4(
+        clamp(r + addLight, 0.0, a),
+        clamp(g + addLight * 0.99, 0.0, a),
+        clamp(b + addLight * 0.97, 0.0, a),
+        a
+    );
+}
+"""
+
+/**
+ * 1.0.105 — 터치 물결 리플 상태 (상단 유리 바·하단 컴포저 공용).
+ * [touch] 는 노드 로컬 px, [progress] 는 0..1 (0 또는 1 이면 비활성).
+ */
+class LiquidRippleState internal constructor() {
+    var touch by mutableStateOf(Offset.Zero)
+        internal set
+    var progress by mutableFloatStateOf(0f)
+        internal set
+    internal var trigger by mutableIntStateOf(0)
+
+    /** 터치 지점에서 물결을 시작한다. */
+    fun start(position: Offset) {
+        touch = position
+        progress = 0.001f
+        trigger++
+    }
+}
+
+@Composable
+fun rememberLiquidRippleState(): LiquidRippleState = remember { LiquidRippleState() }
+
+/**
+ * 1.0.105 — 터치 물결 진행도(0→1, [LiquidGlassTokens.RIPPLE_MS] 520ms EaseOut)를 [state] 에 기록한다.
+ * Reduce Motion 이면 물결을 켜지 않는다(정적 렌즈 굴절만 유지).
+ */
+@Composable
+fun LiquidRippleAnimator(state: LiquidRippleState) {
+    val reduce = rememberReduceMotion()
+    val anim = remember { Animatable(0f) }
+    LaunchedEffect(state.trigger, reduce) {
+        if (state.trigger <= 0 || reduce) {
+            state.progress = 0f
+            return@LaunchedEffect
+        }
+        anim.snapTo(0.001f)
+        state.progress = 0.001f
+        anim.animateTo(1f, tween(LiquidGlassTokens.RIPPLE_MS, easing = NexusMotion.EaseOut)) {
+            state.progress = value
+        }
+        state.progress = 1f
+    }
+}
+
+/**
+ * 1.0.105 — 유리 바·컴포저 터치 좌표를 [state] 로 흘려 물결 리플을 시작한다.
+ * PointerEventPass.Initial 에서 **관찰만** 하고 이벤트를 소비하지 않으므로 버튼 클릭·입력 포커스가 그대로 동작한다.
+ */
+fun Modifier.liquidTouchRipple(state: LiquidRippleState, enabled: Boolean = true): Modifier =
+    if (!enabled) this else this.pointerInput(state) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            state.start(down.position)
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+            } while (event.changes.any { it.pressed })
+        }
+    }
+
+/**
+ * 1.0.105 — API 33+(Android 13) AGSL RuntimeShader 광학 액체 굴절 효과 캐시.
+ *   BlurEffect(28dp) 로 흐린 배경을 content 셰이더로 받아 → SDF 렌즈 굴절 · 미세 색수차 · 스펙큘러 프레넬 림 · 터치 물결 리플.
+ *   RenderEffect.createChainEffect(shaderEffect, blurEffect) = 블러(안쪽) → 셰이더(바깥쪽).
+ *   RuntimeShader 생성·컴파일·적용 실패는 runCatching 으로 흡수해 null → 호출부가 기존 BlurEffect 로 안전 폴백(크래시 금지).
+ */
+class LiquidGlassShaderCache internal constructor() {
+    private var shader: RuntimeShader? = null
+    private var chain: androidx.compose.ui.graphics.RenderEffect? = null
+    private var failed = false
+
+    private fun ensure(blurRadiusPx: Float): Boolean {
+        if (chain != null) return true
+        if (failed || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        runCatching {
+            val s = RuntimeShader(LIQUID_GLASS_AGSL)
+            val blur = android.graphics.RenderEffect.createBlurEffect(
+                blurRadiusPx, blurRadiusPx, android.graphics.Shader.TileMode.CLAMP,
+            )
+            val shaderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(s, "content")
+            val chained = android.graphics.RenderEffect.createChainEffect(shaderEffect, blur)
+            shader = s
+            chain = chained.asComposeRenderEffect()
+        }.onFailure { failed = true }
+        return chain != null
+    }
+
+    fun effect(
+        blurRadiusPx: Float,
+        widthPx: Float,
+        heightPx: Float,
+        cornerRadiusPx: Float,
+        touchX: Float,
+        touchY: Float,
+        rippleProgress: Float,
+        refractionBandPx: Float,
+        chromaticPx: Float,
+    ): androidx.compose.ui.graphics.RenderEffect? {
+        if (!ensure(blurRadiusPx)) return null
+        return runCatching {
+            val s = shader!!
+            s.setFloatUniform("resolution", widthPx.coerceAtLeast(1f), heightPx.coerceAtLeast(1f))
+            s.setFloatUniform("touchPos", touchX, touchY)
+            s.setFloatUniform("rippleProgress", rippleProgress.coerceIn(0f, 1f))
+            s.setFloatUniform("cornerRadius", cornerRadiusPx.coerceAtLeast(0f))
+            s.setFloatUniform("refractionBand", refractionBandPx)
+            s.setFloatUniform("refractionStrength", LiquidGlassTokens.REFRACTION_STRENGTH)
+            s.setFloatUniform("chromaticStrength", chromaticPx)
+            s.setFloatUniform("specularStrength", LiquidGlassTokens.SPECULAR_RIM_STRENGTH)
+            chain
+        }.getOrElse {
+            failed = true
+            null
+        }
+    }
+}
+
 /**
  * 1.0.104 — 플로팅 유리 바 뒤에 까는 **실시간 블러 레이어**. [liquidGlass] 보다 먼저 체인에 붙인다.
  * ( drawBehind → 블러 레이어 → liquidGlass 의 반투명 틴트 → 글자·아이콘 → 스펙큘러·림 순서 )
  * 배경 소스와 자기 자신의 루트 좌표 차이만큼 옮겨 그려 스크롤 위치와 정확히 일치한다.
+ * 1.0.105 — API 33+ 에서는 블러 뒤에 AGSL RuntimeShader 액체 굴절(렌즈 왜곡 · 색수차 · 스펙큘러 림 · 터치 리플)을 체인한다.
+ *           API 31~32 는 BlurEffect(28dp) 폴백, API 30 은 블러/굴절 없는 유리 틴트 폴백.
  */
 @Composable
 fun Modifier.glassBackdropBlur(
     state: BackdropBlurState,
     shape: Shape,
     blurRadius: Dp = LiquidGlassTokens.GLASS_BLUR_RADIUS,
+    /** 1.0.105 — API 33+ AGSL 광학 액체 굴절 사용 (기본 true) */
+    liquidRefraction: Boolean = true,
+    /** 1.0.105 — 유리 모서리 반경(px 계산용). null 이면 높이의 절반(필) */
+    cornerRadius: Dp? = null,
+    /** 1.0.105 — 터치 물결 리플 상태 */
+    ripple: LiquidRippleState? = null,
 ): Modifier {
     val effectLayer = rememberGraphicsLayer()
     var effectOrigin by remember { mutableStateOf(Offset.Zero) }
-    val radiusPx = with(LocalDensity.current) { blurRadius.toPx() }
+    val density = LocalDensity.current
+    val radiusPx = with(density) { blurRadius.toPx() }
+    val cornerPx = with(density) { (cornerRadius ?: 0.dp).toPx() }
+    val bandPx = with(density) { LiquidGlassTokens.REFRACTION_BAND.toPx() }
     val blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val reduce = rememberReduceMotion()
+    // 1.0.105 — API 33+ AGSL RuntimeShader 캐시 (생성·컴파일 실패 시 null → BlurEffect 폴백)
+    val shaderCache = remember { LiquidGlassShaderCache() }
     return this
         .onGloballyPositioned { effectOrigin = it.positionInRoot() }
         .drawBehind {
@@ -559,8 +806,27 @@ fun Modifier.glassBackdropBlur(
                 translate(left = dx, top = dy) { drawLayer(state.layer) }
             }
             if (blurEnabled) {
-                // 2) Android 12+ RenderEffect 블러 — 레이어 전체에 건 뒤 모양대로 잘라 그린다
-                effectLayer.renderEffect = BlurEffect(radiusPx, radiusPx, TileMode.Clamp)
+                // 2) Android 13+(API 33+) — 블러 + AGSL 액체 굴절 체인 (실패하면 null → 아래 BlurEffect 폴백)
+                val liquidEffect = if (liquidRefraction) {
+                    shaderCache.effect(
+                        blurRadiusPx = radiusPx,
+                        widthPx = size.width,
+                        heightPx = size.height,
+                        cornerRadiusPx = if (cornerRadius != null) cornerPx else size.minDimension * 0.5f,
+                        touchX = ripple?.touch?.x ?: 0f,
+                        touchY = ripple?.touch?.y ?: 0f,
+                        rippleProgress = if (reduce) 0f else (ripple?.progress ?: 0f),
+                        refractionBandPx = bandPx,
+                        chromaticPx = LiquidGlassTokens.CHROMATIC_STRENGTH_PX,
+                    )
+                } else null
+                if (liquidEffect != null) {
+                    // 2a) Android 13+ — createRuntimeShaderEffect("content") ← createChainEffect ← BlurEffect
+                    effectLayer.renderEffect = liquidEffect
+                } else {
+                    // 2b) API 31~32(Android 12) · Reduce Motion · 셰이더 실패 — 기존 28dp BlurEffect 폴백
+                    effectLayer.renderEffect = BlurEffect(radiusPx, radiusPx, TileMode.Clamp)
+                }
                 clipPath(clip) { drawLayer(effectLayer) }
             }
         }

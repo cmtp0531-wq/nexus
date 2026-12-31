@@ -250,8 +250,8 @@ class Version1104Test {
         val h = mainSrc("ui/HomeScreen.kt")
         // 백드롭 소스 상태 + 전체 화면 Box + 상단 유리 바를 소스 바깥에 플로팅
         assertTrue(h.contains("val backdrop = rememberBackdropBlurState()"))
-        assertTrue(h.contains("Modifier.glassBackdropBlur(backdrop, barShape)"))
-        assertTrue(h.contains("Modifier.glassBackdropBlur(backdrop, shape)"))
+        assertTrue(h.contains(".glassBackdropBlur(backdrop, barShape, liquidRefraction = true, ripple = ripple)")) // 1.0.105: 액체 굴절 + 터치 리플 연결
+        assertTrue(h.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)"))
         // 스크롤 컨텐츠만 소스로 기록 — 컴포저/상단바는 소스 바깥(피드백 없음)
         assertTrue(h.contains("Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)"))
         assertTrue(h.contains("Modifier.fillMaxSize().padding(top = topInset)"))
@@ -353,8 +353,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(104, code)
-        assertTrue(props.contains("versionName=1.0.104"))
+        assertEquals(105, code)
+        assertTrue(props.contains("versionName=1.0.105"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -367,7 +367,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(104, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.104", BuildConfig.VERSION_NAME)
+        assertEquals(105, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.105", BuildConfig.VERSION_NAME)
     }
 }

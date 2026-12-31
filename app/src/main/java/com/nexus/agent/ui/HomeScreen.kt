@@ -642,9 +642,18 @@ private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Un
     val voiceOn = remember(voiceVer) { VoiceFeedbackToggle.isOn(app.settings.voiceFeedback) }
     val barShape = RoundedCornerShape(50)
     val blurOn = backdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    // 1.0.105 — 상단 유리 바 터치 지점에서 AGSL 액체 물결 리플 (Reduce Motion 이면 끔)
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
+    val reduceMotion = rememberReduceMotion()
     Row(
         modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).height(48.dp)
-            .then(if (backdrop != null) Modifier.glassBackdropBlur(backdrop, barShape) else Modifier)
+            .then(
+                if (backdrop != null) {
+                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
+                        .glassBackdropBlur(backdrop, barShape, liquidRefraction = true, ripple = ripple)
+                } else Modifier
+            )
             .liquidGlass(barShape, variant = LiquidGlassVariant.FLOATING, surfaceAlpha = if (blurOn) 0.68f else 1f)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2386,6 +2395,10 @@ fun InputBar(
     // 1.0.104 — 진짜 백드롭 블러: 컴포저 뒤로 채팅이 흐르며 흐려지고, 2.2dp 네온-글래스 빔 + 바깥 글로우가 돈다
     val shape = RoundedCornerShape(28.dp)
     val blurOn = backdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    // 1.0.105 — 컴포저 터치 지점에서 AGSL 액체 물결 리플 (터치를 소비하지 않아 입력·버튼 클릭은 그대로)
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
+    val reduceMotion = rememberReduceMotion()
     val actionGlyph = when {
         running && allowSendWhileRunning && input.isNotBlank() -> Glyph.SEND
         running -> Glyph.STOP
@@ -2416,7 +2429,13 @@ fun InputBar(
             // 1.0.38 — 입력창 높이 변화(여러 줄)도 탄성 스프링으로 부드럽게 늘어난다
             .animateContentSize(NexusMotion.springBouncy())
             // 1.0.104 — 실제 백드롭 블러 레이어를 먼저 깔고 → Liquid Glass 필(반투명 틴트) → 2.2dp 회전 빔 + 글로우
-            .then(if (backdrop != null) Modifier.glassBackdropBlur(backdrop, shape) else Modifier)
+            // 1.0.105 — 터치 물결 리플 + AGSL 액체 굴절(API 33+) 연결
+            .then(
+                if (backdrop != null) {
+                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
+                        .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)
+                } else Modifier
+            )
             .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, surfaceAlpha = if (blurOn) 0.66f else 1f)
             .composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),

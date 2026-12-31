@@ -7,6 +7,35 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.105 — 🫧 AGSL 진짜 액체 굴절 · 색수차 · 터치 리플 (Optical Liquid Glass Refraction)
+
+> Android 13+(API 33+) **AGSL `RuntimeShader`** 로 유리 바·컴포저의 배경을 광학적으로 휘게 했다. 1.0.104 의 실시간 백드롭 블러(GraphicsLayer + `BlurEffect` 28dp) 위에 **렌즈 굴절 · 미세 색수차 · 스펙큘러 프레넬 림 · 터치 물결 리플**을 RenderEffect 체인으로 얹는다.
+
+- **① AGSL 광학 액체 굴절 셰이더 (`ui/LiquidGlass.kt` — 순수 Kotlin 문자열 `LIQUID_GLASS_AGSL`)**
+  - `uniform shader content;` · `resolution` · `touchPos` · `rippleProgress` · `cornerRadius` · `refractionBand` · `refractionStrength` · `chromaticStrength` · `specularStrength` uniform.
+  - **SDF 라운드 박스** `sdRoundedBox(p, b, r)` 로 테두리까지의 부호 거리와 수치 미분 법선(`normal`)을 계산한다.
+  - **테두리 렌즈 왜곡(Optical Refraction / Lensing)** — 유리 안쪽 `refractionBand`(≈22dp, 18~26dp) 구간에서 `edgeT = 1 - smoothstep(0, band, edgeDist)` 가중치로 바깥쪽 법선 방향 배경 픽셀을 휘어 샘플링(`offset = normal * edgeLens * band * 0.46`).
+  - **미세 색수차(Chromatic Dispersion)** — R/G/B 채널을 법선 방향으로 `±chromaticStrength`(기본 ±1.5px: R +dir·chroma · G 0 · B −dir·chroma) 어긋나게 `content.eval(...)` 로 샘플링해 유리 프리즘 느낌을 절제해서 준다.
+  - **상단/좌상단 스펙큘러 프레넬 림** — 광원 `float2(-0.5, -0.85)` 기준 `dot(normal, LIGHT_DIR)` → `pow(rimLit, 3.0) * edgeT` 하이라이트를 유리 테두리에 더한다.
+  - **터치 물결 리플(Interactive Liquid Ripple)** — `touchPos` + `rippleProgress`(0..1) 가 활성일 때 터치 지점에서 동심원 굴절 파동(`waveRadius = progress * max(res) * 0.95`)이 퍼졌다 가라앉는다.
+  - **샘플링 좌표 클램프** — `clamp(uv, float2(0.0), res)` · `clamp(uv ± dir * chroma, float2(0.0), res)` 로 화면 밖 검은 테두리 번짐을 막고, 프리미티드 알파(`float a = float(sG.a)`)를 보존해 배경이 비어 있는 곳은 투명하게 둔다.
+- **② RenderEffect 체이닝 (`LiquidGlassShaderCache`, API 33+ / `Build.VERSION_CODES.TIRAMISU`)**
+  - `RuntimeShader(LIQUID_GLASS_AGSL)` → `RenderEffect.createRuntimeShaderEffect(shader, "content")` → `RenderEffect.createChainEffect(shaderEffect, blurEffect)` = **블러(안쪽) → 액체 굴절(바깥쪽)**, `asComposeRenderEffect()` 로 Compose `effectLayer.renderEffect` 에 연결. `setFloatUniform(...)` 으로 매 프레임 uniform 만 갱신한다.
+  - **안전 폴백** — RuntimeShader 생성·컴파일·적용 전체를 `runCatching` 으로 감싸 실패 시 `failed = true` → null → 기존 `BlurEffect(radiusPx, radiusPx, TileMode.Clamp)`(28dp)로 자동 폴백(크래시 금지).
+  - **API 31~32 (Android 12)** — 기존 1.0.104 `BlurEffect(28dp)` 폴백. **API 30 (Android 11)** — 블러/굴절 없는 기존 유리 틴트 폴백(`blurEnabled = SDK_INT >= S`).
+  - **Reduce Motion** (`rememberReduceMotion`) — 터치 물결 리플 비활성(`rippleProgress = if (reduce) 0f else ...`), 정적 렌즈 굴절만 유지.
+- **③ 터치 물결 리플 배선 (`ui/LiquidGlass.kt` + `ui/HomeScreen.kt`)**
+  - `LiquidRippleState` · `rememberLiquidRippleState()` — 터치 좌표(`touch`)와 진행도(`progress`) 상태.
+  - `LiquidRippleAnimator(state)` — 터치마다 `Animatable` 로 0→1, `RIPPLE_MS = 520ms` EaseOut(`NexusMotion.EaseOut`). Reduce Motion 이면 0 고정.
+  - `Modifier.liquidTouchRipple(state, enabled)` — `PointerEventPass.Initial` 에서 `awaitFirstDown(requireUnconsumed = false)` 로 **관찰만** 하고 이벤트를 소비하지 않는다(`consume()` 없음) → 버튼 클릭·입력 포커스 그대로 동작.
+  - `Modifier.glassBackdropBlur(state, shape, blurRadius, liquidRefraction = true, cornerRadius = null, ripple = null)` — `LiquidGlassTokens.REFRACTION_BAND = 22.dp` · `REFRACTION_STRENGTH = 0.9f` · `CHROMATIC_STRENGTH_PX = 1.5f` · `SPECULAR_RIM_STRENGTH = 0.55f`.
+- **④ 적용 범위 (`ui/HomeScreen.kt`)**
+  - 상단 플로팅 유리 바(`TopBar`) — `Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion).glassBackdropBlur(backdrop, barShape, liquidRefraction = true, ripple = ripple)` (필 모서리는 높이 절반으로 자동 계산).
+  - 하단 플로팅 컴포저(`InputBar`) — `Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion).glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)`.
+  - `LiquidResonanceOrb` 는 기존 Canvas 그대로 유지(중복 셰이더 금지). AI 라우팅·도구·음성·얼굴인식·손제스처·파일정리·위임(`DeviceHandoff`)·설정 저장 로직 무변경.
+- **호환 유지**: 1.0.104 계약(`LiquidResonanceOrb`, `BackdropBlurState`, `backdropSource`, `glassBackdropBlur`, `AnimatedContent` 전환 블러, `ToolLoopGuard` `shortSign`, `surfaceAlpha`) 그대로.
+- **테스트**: `Version1105Test.kt` — 토큰(`REFRACTION_BAND`·`CHROMATIC_STRENGTH_PX`·`RIPPLE_MS`) · `LIQUID_GLASS_AGSL` 핵심 요소(`uniform shader content`, `sdRoundedBox`, `resolution`, `refraction`, `chromatic`, `ripple`, `clamp`) · `TIRAMISU` 가드 + `createRuntimeShaderEffect` + `createChainEffect` + `runCatching` 폴백 · API 31~32 `BlurEffect` 폴백 / API 30 틴트 폴백 · `LiquidRippleState`·`LiquidRippleAnimator`·`liquidTouchRipple` 비소비 · HomeScreen 상단바·컴포저 연결 · 1.0.104 계약 보존 · 버전 105 / `1.0.105` / README.
+
 ## NOX 1.0.104 — 🎨 진짜 블러 · Apple Intelligence Liquid Orb · 플로팅 전면 리디자인 (Real Backdrop Blur + LiquidResonanceOrb)
 
 > 1.0.103 피드백: **"지금 디자인 걍 색깔 파란색으로 바꾼거 말곤 다른게 없어보임"** → 원인은 ① 블러 헬퍼만 있고 실제 스크롤 컨텐츠가 유리 바 뒤로 흐르는 실시간 블러 레이어가 배선되지 않음 ② 홈 첫 화면·상단바 구조·입력창·앰비언트 강도가 그대로였음. 이번 판은 첫 화면부터 스크롤·입력할 때까지 눈으로 확 달라지게 전면 교체했다.
