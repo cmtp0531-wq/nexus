@@ -73,11 +73,13 @@ object IntentRouter {
      *  - 0초 정형 명령이면 false
      *  - 8자 이상이거나, 문맥 표현("왜"·"아니"·"그거"·"다시"·"말고"…)이 있거나, 질문형이면 true
      */
-    fun needsAiRouting(text: String, pendingDeviceWork: Boolean = false): Boolean {
+    fun needsAiRouting(text: String, pendingDeviceWork: Boolean = false, recentFileWork: Boolean = false): Boolean {
         val t = text.trim()
         if (t.isEmpty()) return false
         // 1.0.100 — 직전 미완료 기기·파일 작업 뒤의 짧은 계속·확인 발화("계속" · "어" · "진행해" …)는 AI 라우터를 거칠 필요 없이 바로 기기 조작으로 이어 간다
         if (pendingDeviceWork && com.nexus.agent.agent.DeviceHandoff.isContinuation(t)) return false
+        // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어" 등)은 AI 라우터 없이 바로 파일 도구로 간다
+        if (FileOrganizeIntent.isFollowUpMove(t, recentFileWork)) return false
         // 1.0.99 — 강제 조작 호출어는 AI 라우터를 거치지 않고 도구 실행으로 직결한다
         if (ForceDeviceCommand.isForced(t)) return false
         if (isTrivialFastCommand(t)) return false
@@ -113,6 +115,8 @@ object IntentRouter {
             "- Complaints, corrections, questions and refusals such as \"왜 ~ 여는데\", \"~하라고 했잖아\", \"하지 마\", \"아니 ~\" describe a WRONG action the assistant just took. Route to what the user actually wanted (often REMOTE or DEVICE), never to the wrong pipeline.\n" +
             "- A noun like \"웹페이지\", \"앱\", \"사이트\", \"게임\" alone is NEVER CODING. Only choose CODING when the user clearly asks to create or fix code.\n" +
             "- Organizing/moving/renaming/scanning the tablet's files is a real action (DEVICE), NOT chat: never reply CHAT to a request to organize, sort, group, move, rename or scan files/folders on this device.\n" +
+            // 1.0.101 — 파일 정리 직후의 후속 재분류·이동은 "코딩"이 들어가도 CODING·CHAT 이 아니라 파일 이동(DEVICE)
+            "- RIGHT AFTER organizing or moving files on this device (previous turns mention folders/files moved, classified or kept), a follow-up re-sorting command such as \"코딩이면 무조건 넣어\", \"개발한 거잖아 넣어\", \"개발 파일은 다 넣어\", \"게임이면 넣어\", \"~이면 넣어\", \"~는 다 ~에 넣어\", \"~폴더로 옮겨\", \"~로 묶어\", \"~빼\", \"~따로 둬\", \"~유지해\" is DEVICE (move files with file tools) — NEVER CODING and NEVER CHAT, even when the words 코딩 / 개발 / 앱 / 코드 / 게임 appear. Do not write code or an example app for it.\n" +
             "- A message that starts with a force-device call prefix such as \"/조작\", \"!조작\", \"/제어\", \"/실행\", \"/기기\", \"조작:\", \"명령:\", \"녹스 조작\" (e.g. \"/조작 파일정리해줘\") is ALWAYS DEVICE — the user is forcing the device tool loop, never CHAT.\n" +
             "- Choose CHAT when the message is just a question, complaint, or conversation with no action to perform.\n" +
             // 1.0.100 — 직전 미완료 기기·파일 작업 뒤의 짧은 계속/확인 발화는 이어서 DEVICE
@@ -177,12 +181,15 @@ object IntentRouter {
      *  - 계획이 없는데 FILE 이면: 외부 파일 조회·다운로드·웹/GitHub 요청은 도구 루프(DEVICE)로, 나머지는 대화(CHAT)로 보낸다.
      * 1.0.98 — 기기 안 파일 정리·이동·이름 변경·폴더 생성·스캔 요청은 라우터가 CHAT·FILE 로 골라도 항상 DEVICE(파일 도구 루프)로 보낸다.
      */
-    fun refineRoute(route: AiRoute, goal: String, pendingDeviceWork: Boolean = false): AiRoute {
+    fun refineRoute(route: AiRoute, goal: String, pendingDeviceWork: Boolean = false, recentFileWork: Boolean = false): AiRoute {
         // 1.0.100 — 직전 미완료 기기·파일 작업 뒤의 짧은 계속·확인 발화("계속" · "어" · "응" · "진행해")는 라우터가 CHAT 을 골라도 이어서 DEVICE 로 실행한다
         if (pendingDeviceWork && com.nexus.agent.agent.DeviceHandoff.isContinuation(goal)) return AiRoute.DEVICE
         // 1.0.99 — 강제 조작 호출어가 붙은 요청은 라우터가 CHAT·FILE·SEARCH 를 골라도 항상 DEVICE(도구 실행)로 바로잡는다
         if (ForceDeviceCommand.isForced(goal)) return AiRoute.DEVICE
         if (FileOrganizeIntent.isRequest(goal)) return AiRoute.DEVICE
+        // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어" · "개발한 거잖아 넣어")은
+        //           라우터가 CHAT·CODING·FILE 을 골라도 "코딩" 낱말 때문에 코드 생성으로 새지 않고 파일 도구(DEVICE)로 바로잡는다
+        if (FileOrganizeIntent.isFollowUpMove(goal, recentFileWork)) return AiRoute.DEVICE
         // 1.0.99 — 짧은 구어체 기기·앱·화면 조작 명령("와이파이 꺼" · "밝기 올려" · "앱 닫아" · "눌러줘" …)은 라우터가 CHAT 을 골라도 DEVICE 로 바로잡는다
         if (route == AiRoute.CHAT && IntentGate.decide(goal) == IntentGate.Gate.DEVICE) return AiRoute.DEVICE
         if (route != AiRoute.FILE) return route
@@ -195,7 +202,7 @@ object IntentRouter {
      *  - 문맥·항의 문장에는 키워드 규칙을 되도록 쓰지 않고, 잠금해제·원격 기기 조작만 원격/기기로 보낸다.
      *  - 그 밖에는 일반 대화(CHAT)로 둔다 (코딩·검색으로 함부로 새지 않게).
      */
-    fun fallbackRoute(goal: String, pendingDeviceWork: Boolean = false): AiRoute {
+    fun fallbackRoute(goal: String, pendingDeviceWork: Boolean = false, recentFileWork: Boolean = false): AiRoute {
         val t = goal.lowercase().trim()
         // 1.0.100 — 직전 미완료 기기·파일 작업 뒤의 짧은 계속·확인 발화는 라우터 응답이 없어도 대화로 새지 않고 DEVICE 로 이어 간다
         if (pendingDeviceWork && com.nexus.agent.agent.DeviceHandoff.isContinuation(goal)) return AiRoute.DEVICE
@@ -203,6 +210,8 @@ object IntentRouter {
         if (ForceDeviceCommand.isForced(goal)) return AiRoute.DEVICE
         // 1.0.98 — 기기 안 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 라우터 응답이 없어도 대화(CHAT)로 새지 않게 파일 도구 루프로 보낸다
         if (FileOrganizeIntent.isRequest(goal)) return AiRoute.DEVICE
+        // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령은 라우터 응답이 없어도 CODING·CHAT 이 아니라 파일 도구(DEVICE)
+        if (FileOrganizeIntent.isFollowUpMove(goal, recentFileWork)) return AiRoute.DEVICE
         // 1.0.99 — 짧은 구어체 기기·앱·화면·파일 조작 명령은 라우터 응답이 없어도 대화로 새지 않게 도구 루프로 보낸다
         if (IntentGate.decide(goal) == IntentGate.Gate.DEVICE) return AiRoute.DEVICE
         // 1.0.81 — 파일 생성·변환 요청은 라우터가 답하지 못해도 웹 검색·글쓰기로 새지 않고 파일 생성 경로로 보낸다

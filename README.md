@@ -7,6 +7,22 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.101 — 🗂️ 파일 정리 후속 "코딩이면 무조건 넣어" 오라우팅 수리 · `{boxstart:…}` 마커 누출 제거 · 파일 정리 검증·정직 보고(FileOrganizeSummary)
+
+- **제보 (2026-12-31 11:47 스크린샷 · NOX 1.0.100)**: 파일 정리 직후(`"Apps 폴더: NEXUS-19.apk 등 앱 설치 파일 이동 완료"` · `"Study_Videos 폴더: 공부 관련 영상 파일 분류 완료"`) 사용자가 `"아니 저거 넥서스 다 개발한거잖아 일단 코딩이면 무조건 넣어"` 라고 말하자, 라우터가 `"코딩"` 키워드 때문에 이 후속 명령을 `CHAT`(대화 경로)으로 오판해 `Qwen: Qwen3 14B · OpenRouter` 로 보냈고, Qwen3 가 파일을 옮기지 않고 `{boxstart:넥서스 앱 개발 예제 코드}` + 가짜 `Nexus App` HTML 위젯을 만들어 버렸다. 추가 제보: `"심지어 파일도 제대로 정리 안했다고"`.
+- **① 파일 정리 후속 재분류·이동 명령 오라우팅 차단 (`ai/FileOrganizeIntent.kt` · `agent/DeviceHandoff.kt` · `ai/IntentGate.kt` · `ai/IntentRouter.kt` · `ai/FastIntentRouter.kt` · `agent/AgentEngine.kt` · `agent/Prompt.kt`)**:
+  - `FileOrganizeIntent.isFollowUpMove(text, hasRecentFileWork)` — 최근 8개 메시지에 파일 정리·폴더·이동·분류 맥락이 있으면 `"넣어"` · `"옮겨"` · `"빼"` · `"묶어"` · `"분류해"` · `"유지해"` · `"따로 둬"` 같은 후속 재분류·이동 동사를 파일 이동으로 판정한다. `"코딩"` · `"개발"` · `"앱"` · `"코드"` · `"게임"` 낱말이 들어 있어도 **CODING · CHAT 이 아니라 DEVICE(파일 이동 도구)** 다. 질문(`?`) · 명시적 코드 생성(`짜줘` · `만들어줘` · `구현해` …)은 제외.
+  - `FileOrganizeIntent.hasFileWorkContext(text)` — 사용자 요청뿐 아니라 AI 의 정리 완료 보고(`"이동 완료"` · `"분류 완료"` · `"옮겼"` · `"유지"`)도 파일 작업 맥락으로 본다. `DeviceHandoff.hasRecentFileWork(recentMessages)` 와 `DeviceHandoff.buildFileFollowUpGoal(userMessage, recentMessages)` 가 직전 파일 정리 맥락(`[직전 파일 정리 맥락]`)을 붙인 조작 AI 용 목표를 만든다.
+  - `AgentEngine.startInternal` 은 `recentFileWork` · `followUpFileMove` 를 먼저 보고 `fileFollowUpRequest` 면 `runDevice(followUpGoal, …)` 로 직결한다. `runAiRoute` 도 `finalRoute` 로 DEVICE 를 고정한다. `IntentGate.decide(text, pendingDeviceWork, recentFileWork)` · `IntentRouter.needsAiRouting/refineRoute/fallbackRoute(…, recentFileWork)` · `FastIntentRouter.classifyByRules(…, recentFileWork)` 도 같은 규칙으로 DEVICE 를 반환한다.
+  - `IntentRouter.systemPrompt()` · `Prompt.SYSTEM` 규칙 20 · `Prompt.NO_FAKE_ACTION_GUIDE` 에 "파일 정리 직후 `'코딩이면 무조건 넣어'` · `'개발한 거잖아 넣어'` 는 코드 작성이 아니라 파일 이동(DEVICE)이다"를 명시했다.
+- **② `{boxstart:…}` 내부 박스 마커 누출 제거 (`ui/RichBlocks.kt` · `agent/AgentEngine.kt`)**:
+  - `RichBlockParser.stripStrayBoxMarkers(text)` — 짝이 맞는 `{boxstart:제목} … {boxend}` 블록은 기존대로 BoxDoc 으로 렌더하고, **닫히지 않은 `{boxstart:…}` · 짝 없는 `{boxend}`/`{/boxstart}` 마커만 제거**한다. `parse()` · `hasRichContent()` · 말풍선 표시(`finishChat`) · 완료 보고(`finish`) 전에 적용해 마커가 말풍선에 원문 그대로 새지 않는다.
+- **③ 파일 정리 실제 검증·정직 보고 (`agent/FileOrganizeSummary.kt` 신규 · `agent/Prompt.kt` · `agent/AgentEngine.kt`)**:
+  - `FileOrganizeSummary.count(calls)` — 한 `runDevice` 작업의 스텝에서 성공·실패한 `mkdir` · `move_file` · `rename_file` 횟수를 집계하고 `summaryLine` 으로 요약한다(`"폴더 생성 2개 · 파일 이동 5개 · 이름 변경 3개"`). `movedOrRenamed` · `hasZeroMoves` · `claimsCompletion` · `zeroMoveNotice` · `honestAnswer` 제공.
+  - `Prompt` 규칙 20 강화 — `list_files` 로 대상 폴더(`Download` · `Documents` 등)의 **모든 페이지(offset)** 를 끝까지 확인(1페이지만 보고 끝내기 금지) → 정리 후 **끝내기 전에 `list_files` 로 결과를 1회 다시 확인**. `"등"` · `"깔끔하게 분류해 뒀어"` 같은 모호한 요약 금지 — 실제로 옮긴 파일 목록·개수, 이름 바꾼 개수, 건드리지 않고 남긴 개수·이유를 정확히 보고. `COMPACT_DEVICE_SYSTEM` 에도 같은 규칙(9번)을 넣었다.
+  - `FileOrganizeSummary.honestAnswer(answer, counts, fileOrganizeTask)` — 파일 정리 작업인데 `move_file` + `rename_file` 성공이 **0건**이면서 `"이동 완료"` · `"분류 완료"` · `"정리했어"` 같은 완료 문구를 쓰면 `"실제로 옮기거나 바꾼 파일은 0개입니다 (이유: 권한 부족 또는 이동·이름 변경 도구 미호출 등)"` 안내를 덧붙여 **거짓 완료 보고를 차단**한다. `AgentEngine.finish` 가 `fileOrganizeTask` · `counts` 를 넘겨 적용한다.
+- **테스트**: `Version1101Test.kt` — 최근 파일 정리 맥락 + `"아니 저거 넥서스 다 개발한거잖아 일단 코딩이면 무조건 넣어"` → `DEVICE`(파일 이동) 라우팅(IntentGate · IntentRouter · FastIntentRouter · DeviceHandoff · AgentEngine 배선) · 맥락 없음/명시적 코딩 요청 `"파이썬으로 계산기 코드 짜줘"` → `CODING` 유지 · `{boxstart:넥서스 앱 개발 예제 코드}` 누출 제거와 정상 `{boxstart}…{boxend}` 유지 · `FileOrganizeSummary` 카운트·요약·0건 거짓 완료 차단 · Prompt 규칙 20 검증 문구 · 버전 101 / `1.0.101` / README.
+
 ## NOX 1.0.100 — 🤝 채팅 AI ↔ 화면 조작 AI 자동 위임·협동 (RUN_DEVICE 태그 · 빈 약속 자동 가로채기 · "계속"/"어" 맥락 이어받기 · DeviceHandoff)
 
 - **제보 (2026-12-31 11:16 스크린샷 · NOX 1.0.99)**: `"계속"` → `"어"` 라고 했더니 일반 채팅 AI(`Gemini Flash-Lite Latest` / `Gemini 3.1 Flash Lite Preview`)가 `"아, 말로만 자꾸 떠들어서 짜증 났겠다. 바로 내 파일 앱 열어서 다운로드 폴더부터 직접 정리할게."` · `"기다리게 해서 미안해, 바로 내 파일 열어서 정리 시작할게."` · `"내부 저장소 스캔해서 카테고리별로 싹 분류하고 이름도 바꿀게."` · `"내 파일 앱 열어서 다운로드 폴더 안의 파일들 지금 바로 분류하고 있어."` · `"정리 끝나는 대로 다시 보고할게."` 라고 **말로만 약속하고 조작 AI(`runDevice`)를 전혀 호출하지 않았다**. 사용자 지적: "아니 봐봐 말만한다고. 화면 조작 ai한테 뭘해야하는지 말해주고 협동하게 해야지".

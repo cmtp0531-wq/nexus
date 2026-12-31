@@ -109,7 +109,7 @@ object IntentGate {
         return screenContextWords.any { t.contains(it) }
     }
 
-    fun decide(text: String, pendingDeviceWork: Boolean = false): Gate {
+    fun decide(text: String, pendingDeviceWork: Boolean = false, recentFileWork: Boolean = false): Gate {
         val t = text.trim().lowercase()
         if (t.isEmpty()) return Gate.CHAT
         // 1.0.100 — 직전에 실행되지 않고 남은 기기·파일 작업이 있을 때의 짧은 계속·확인 발화("계속" · "어" · "응" · "ㅇㅇ" · "진행해" · "해줘")는
@@ -119,6 +119,9 @@ object IntentGate {
         if (ForceDeviceCommand.isForced(text)) return Gate.DEVICE
         // 1.0.98 — 기기 안 파일 정리·분류·묶기·이동·이름 변경·폴더 생성·스캔 요청은 질문 형태여도 대화(CHAT)가 아니라 기기 파일 도구(DEVICE)로 보낸다
         if (FileOrganizeIntent.isRequest(text)) return Gate.DEVICE
+        // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어" · "개발한 거잖아 넣어")은
+        //           "코딩"·"개발"·"앱"·"코드"·"게임" 낱말이 있어도 대화·코드 작성이 아니라 파일 이동(DEVICE)이다
+        if (FileOrganizeIntent.isFollowUpMove(text, recentFileWork)) return Gate.DEVICE
         // 1.0.81 — "11장 pdf 만들어" 같은 실제 파일 생성·변환 요청은 기기 조작이 아니라 파일 생성 경로로 보낸다
         if (FileExportIntent.isFileExportRequest(text)) return Gate.CHAT
         // 1.0.81 — "67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐" 는 현재 화면/문서 조작(DEVICE)이다

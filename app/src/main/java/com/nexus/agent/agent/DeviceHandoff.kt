@@ -355,6 +355,34 @@ object DeviceHandoff {
     /** 최근 대화에 미완료 기기/파일 작업(요청 또는 AI 실행 약속)이 남아 있는가 */
     fun hasPendingDeviceWork(recentMessages: List<Pair<String, String>>): Boolean = pendingWork(recentMessages) != null
 
+    /**
+     * 1.0.101 — 최근 8개 메시지에 파일 정리·분류·이동 맥락이 남아 있는가 (완료 보고 뒤라도 true).
+     *  - 사용자 요청("파일 정리해줘" · "카테고리별로 묶어서 정리해줘")뿐 아니라 AI 의 정리 완료 보고
+     *    ("Apps 폴더: NEXUS-19.apk 등 앱 설치 파일 이동 완료", "Study_Videos 폴더: 공부 관련 영상 파일 분류 완료")도 포함한다.
+     *  - 파일 정리 직후의 "코딩이면 무조건 넣어" · "개발한 거잖아 넣어" 같은 후속 재분류 명령을 파일 이동(runDevice)으로 잇는 데 쓴다.
+     */
+    fun hasRecentFileWork(recentMessages: List<Pair<String, String>>): Boolean {
+        val recent = recentMessages.takeLast(CONTEXT_WINDOW)
+        return recent.any { (_, text) ->
+            text.isNotBlank() && (FileOrganizeIntent.isRequest(text) || FileOrganizeIntent.hasFileWorkContext(text))
+        }
+    }
+
+    /**
+     * 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령을 조작 AI(runDevice)에게 넘길 구체적 목표 문장으로 만든다.
+     *  - 사용자 발화("아니 저거 넥서스 다 개발한거잖아 일단 코딩이면 무조건 넣어")를 그대로 두고,
+     *    직전 파일 정리 맥락(요청 또는 완료 보고)을 `[직전 파일 정리 맥락]` 으로 붙여 어느 파일을 어디로 옮길지 알 수 있게 한다.
+     */
+    fun buildFileFollowUpGoal(userMessage: String, recentMessages: List<Pair<String, String>>): String {
+        val recent = recentMessages.takeLast(CONTEXT_WINDOW)
+        val ctx = recent.asReversed()
+            .firstOrNull { (_, text) -> text.isNotBlank() && (FileOrganizeIntent.isRequest(text) || FileOrganizeIntent.hasFileWorkContext(text)) }
+            ?.second.orEmpty()
+        val sb = StringBuilder(cleanOneLine(userMessage).take(300))
+        if (ctx.isNotBlank()) sb.append("\n[직전 파일 정리 맥락] ").append(cleanOneLine(ctx).take(MAX_PROMISE_CHARS))
+        return sb.append("\n→ ").append(GOAL_SUFFIX).toString()
+    }
+
     private fun composeGoal(request: String, promise: String): String {
         val req = cleanOneLine(request).take(300)
         val pro = cleanOneLine(promise).take(MAX_PROMISE_CHARS)

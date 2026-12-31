@@ -292,11 +292,62 @@ object RichBlockParser {
     }
 
     /** 텍스트에 리치 블록 명령어가 하나라도 있는지 (타이핑 모션을 끄고 바로 리치 렌더링할지 판단) */
-    fun hasRichContent(text: String): Boolean = OPEN.containsMatchIn(text)
+    fun hasRichContent(text: String): Boolean = OPEN.containsMatchIn(stripStrayBoxMarkers(text))
+
+    /** 1.0.101 — `{boxstart:…}` · `{boxend}` · `{/boxstart}` 박스 마커 스캔용 (제목은 줄바꿈 전까지) */
+    private val BOX_MARKER_SCAN = Regex(
+        "\\{\\s*(boxstart|boxend|/\\s*boxstart)\\s*(?::\\s*([^}\\n]*))?\\}",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * 1.0.101 — 짝이 맞지 않거나 닫히지 않은 `{boxstart:제목}` · `{boxend}` 마커가 말풍선에 원문 그대로 새지 않게 정리한다.
+     *  - 정상적으로 여닫힌 `{boxstart:제목} ... {boxend}` (또는 `{/boxstart}`) 쌍은 그대로 둔다 → 기존 BoxDoc 렌더 유지.
+     *  - 닫히지 않은 `{boxstart:제목}` 은 마커만 지우고 안의 글은 남긴다.
+     *  - 짝 없는 `{boxend}` · `{/boxstart}` 는 지운다.
+     */
+    fun stripStrayBoxMarkers(raw: String): String {
+        if (raw.isEmpty()) return raw
+        if (!raw.contains("boxstart", true) && !raw.contains("boxend", true)) return raw
+        val text = raw.replace("\r\n", "\n").replace('\r', '\n')
+        val matches = BOX_MARKER_SCAN.findAll(text).toList()
+        if (matches.isEmpty()) return raw
+        // 정상 쌍 판별: boxstart 는 뒤에 오는 가장 가까운 boxend 와, boxend 는 앞의 boxstart 와 연결한다
+        val paired = BooleanArray(matches.size)
+        var i = 0
+        while (i < matches.size) {
+            val kind = matches[i].groupValues[1].lowercase()
+            if (kind == "boxstart") {
+                var j = i + 1
+                while (j < matches.size && matches[j].groupValues[1].lowercase() == "boxstart") j++
+                if (j < matches.size) {
+                    paired[i] = true
+                    paired[j] = true
+                    i = j + 1
+                    continue
+                }
+            }
+            i++
+        }
+        if (paired.all { it }) return raw
+        val sb = StringBuilder()
+        var last = 0
+        for ((idx, m) in matches.withIndex()) {
+            if (paired[idx]) continue
+            sb.append(text, last, m.range.first)
+            last = m.range.last + 1
+        }
+        sb.append(text, last, text.length)
+        // 마커가 있던 자리에 남은 빈 줄·앞뒤 줄바꿈만 정리한다 (본문 글은 그대로)
+        return sb.toString()
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim('\n')
+    }
 
     /** 일반 마크다운과 리치 블록을 순서대로 분리한다. 깨진/미완성 태그는 일반 텍스트로 폴백. */
     fun parse(raw: String): List<RichBlock> {
-        val text = raw.replace("\r\n", "\n").replace('\r', '\n')
+        // 1.0.101 — 닫히지 않은 `{boxstart:…}` · 짝 없는 `{boxend}` 마커는 렌더 전에 지운다 (원문 누출 방지)
+        val text = stripStrayBoxMarkers(raw).replace("\r\n", "\n").replace('\r', '\n')
         val out = mutableListOf<RichBlock>()
         var cursor = 0
         while (cursor < text.length) {

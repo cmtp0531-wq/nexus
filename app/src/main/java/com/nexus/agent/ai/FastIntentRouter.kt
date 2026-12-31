@@ -84,7 +84,7 @@ object FastIntentRouter {
     fun isFileOrganizeRequest(text: String): Boolean = FileOrganizeIntent.isRequest(text)
 
     /** 규칙만으로 빠르게 분류한다 (0ms · 네트워크 없음). 애매하면 UNKNOWN. */
-    fun classifyByRules(text: String, pendingDeviceWork: Boolean = false): IntentKind {
+    fun classifyByRules(text: String, pendingDeviceWork: Boolean = false, recentFileWork: Boolean = false): IntentKind {
         val g = text.trim()
         if (g.isEmpty()) return IntentKind.SMALL_TALK
         val low = g.lowercase()
@@ -94,6 +94,9 @@ object FastIntentRouter {
         if (ForceDeviceCommand.isForced(g)) return IntentKind.DEVICE
         // 1.0.98 — 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 짧게 써도 잡담(SMALL_TALK)·코딩(CODING)이 아니라 업무(도구 실행)다
         if (FileOrganizeIntent.isRequest(g)) return IntentKind.WORK
+        // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어" · "개발한 거잖아 넣어")은
+        //           "코딩" 키워드로 CODING 이 되지 않고 파일 도구(DEVICE)로 간다
+        if (FileOrganizeIntent.isFollowUpMove(g, recentFileWork)) return IntentKind.DEVICE
         // 1) 코딩 — 코드 펜스·태그·명확한 제작 키워드
         if (g.contains("```")) return IntentKind.CODING
         if (Regex("(?i)<(html|!doctype|div|canvas|script)\\b").containsMatchIn(g)) return IntentKind.CODING

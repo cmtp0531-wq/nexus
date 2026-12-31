@@ -23,6 +23,7 @@ import com.nexus.agent.ai.OfflineChat
 import com.nexus.agent.ai.OfflineChatPolicy
 import com.nexus.agent.ai.ModelRoutePlanner
 import com.nexus.agent.ai.TaskDomain
+import com.nexus.agent.ui.RichBlockParser
 import com.nexus.agent.data.AgentGem
 import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.ChatTitle
@@ -1515,7 +1516,12 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.100 — 직전 대화에 미완료 기기·파일 작업(요청 또는 AI 의 실행 약속)이 남아 있는지 먼저 본다 — 짧은 "계속"·"어"·"진행해" 를 조작 AI 로 잇는다
         val handoffRecent = priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW)
         val pendingDeviceWork = attachments.isEmpty() && DeviceHandoff.hasPendingDeviceWork(handoffRecent)
+        // 1.0.101 — 파일 정리 직후(미완료 작업이거나 최근 8개 메시지에 폴더·파일 이동·분류 맥락이 남아 있음)에는
+        //           "코딩이면 무조건 넣어" 같은 후속 재분류·이동 명령을 "코딩" 낱말 때문에 CODING·CHAT 으로 보내지 않는다
+        val recentFileWork = attachments.isEmpty() && (pendingDeviceWork || DeviceHandoff.hasRecentFileWork(handoffRecent))
+        val followUpFileMove = FileOrganizeIntent.isFollowUpMove(goal, recentFileWork)
         fastIntent = FastIntentRouter.classifyByRules(goal, pendingDeviceWork)
+        if (followUpFileMove) fastIntent = IntentKind.DEVICE
         turnAttachments = attachments
         // 1.0.49 — 2단계 협업 라우팅: 목적(CHAT/RESEARCH/CODING/WRITING/LEARNING)을 0ms 로 판별한다.
         //          CHAT 이면 가장 빠른 FAST 모델로 즉답, RESEARCH 면 웹 검색 + 조사 특화 모델 + 상세 보고서로 넘긴다.
@@ -1523,6 +1529,8 @@ class AgentEngine(private val app: NexusApp) {
         if (turnPurpose == PromptPurpose.CHAT) fastIntent = IntentKind.SMALL_TALK
         // 1.0.99 — 짧은 구어체 기기·앱·화면·파일 조작 명령은 목적이 CHAT 이어도 기기 조작(DEVICE) 의도를 유지한다 (잡담으로 새지 않게)
         if (IntentGate.decide(goal, pendingDeviceWork) == IntentGate.Gate.DEVICE) fastIntent = IntentKind.DEVICE
+        // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령은 목적 분류가 CHAT 으로 덮어도 기기 조작(DEVICE) 의도를 유지한다
+        if (followUpFileMove) fastIntent = IntentKind.DEVICE
         // 1.0.48 — 최근 8턴 원문 + 현재 질문 키워드로 찾은 옛날 대화 원문 복원 (LLM 요약 호출 없음 · 0ms)
         // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·학습·이미지·동영상·도구 루프)로 전환해도 이 맥락이 이어진다
         val imageModeOn = app.settings.imageMode
@@ -1715,6 +1723,27 @@ class AgentEngine(private val app: NexusApp) {
             launchTaskQuickAck(goal)
             think("파일 정리·이동·이름 변경 요청으로 판단 → 파일 도구로 직접 실행한다")
             job = launchProcessing { runDevice(goal, conversation, app.settings.maxSteps) }
+            return
+        }
+
+        // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("아니 저거 넥서스 다 개발한거잖아 일단 코딩이면 무조건 넣어")은
+        //           "코딩"·"개발"·"앱"·"코드"·"게임" 낱말이 들어 있어도 코드 작성(CODING)·대화(CHAT)가 아니라 파일 이동(DEVICE)이다.
+        //           직전 파일 정리 맥락을 붙인 목표로 파일 도구(list_files·mkdir·move_file·rename_file) 루프를 바로 실행한다.
+        val fileFollowUpRequest = attachments.isEmpty() && !schedulePre && !openPre && fileExportPlan == null && followUpFileMove
+        if (fileFollowUpRequest) {
+            lastWasTask = true
+            lastWasDevice = true
+            val followUpGoal = DeviceHandoff.buildFileFollowUpGoal(goal, handoffRecent)
+            val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = followUpGoal, maxSteps = app.settings.maxSteps, status = "파일 다시 분류하는 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = false, screenControl = true, stageMood = Mood.WORKING,
+                thought = "파일 정리 후속 재분류·이동 명령 → 코드 작성이 아니라 파일 도구로 직접 실행한다",
+            )
+            launchTaskQuickAck(followUpGoal)
+            think("파일 정리 후속 재분류·이동 명령 → 코드 작성이 아니라 파일 도구로 실행한다: $summary")
+            job = launchProcessing { runDevice(followUpGoal, conversation, app.settings.maxSteps) }
             return
         }
 
@@ -2042,10 +2071,14 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.96 — 외부 파일 조회·다운로드·깃허브/백그라운드 요청("앱뒤에서 크롬에서 깃허브 열어서 apk파일 불러와줘")은
         //          파일 생성(FILE)이나 빈 약속(CHAT)으로 새지 않고 실제 GitHub/백그라운드 웹 도구를 호출하는 루프로 보낸다
         val bgTools = GitHubPolicy.isGitHubWork(goal) || BackgroundWebPolicy.isBackgroundRequest(goal)
-        val route = when {
+        var route = when {
             bgTools && (route0 == AiRoute.FILE || route0 == AiRoute.CHAT) -> AiRoute.DEVICE
             else -> IntentRouter.refineRoute(route0, goal, pendingWork)
         }
+        // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어")은 라우터가 CHAT·CODING 을 골라도
+        //           코드 작성이 아니라 파일 도구(DEVICE)로 바로잡는다
+        val recentFileWorkAi = pendingWork || DeviceHandoff.hasRecentFileWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))
+        if (FileOrganizeIntent.isFollowUpMove(goal, recentFileWorkAi)) route = AiRoute.DEVICE
         think(IntentRouter.thoughtFor(route, goal))
         // 1.0.96 — 작업형 경로로 정해졌으면 성격 맞춤 착수 말풍선을 먼저 띄운다 (일반 대화 CHAT 에서는 띄우지 않는다)
         if (route != AiRoute.CHAT) launchTaskQuickAck(goal)
@@ -4309,6 +4342,8 @@ class AgentEngine(private val app: NexusApp) {
         val parts = VoiceTuning.splitDisplayAndScript(cleanRaw)
         // 1.0.59 — [react:...] 와 함께 'ㅇㅇ.', '응.', '네.' 같은 무의미한 메아리가 붙으면 텍스트를 비우고 리액션만 남긴다
         val displayText = Prompt.dropRedundantReactEcho(Prompt.stripMoodTags(parts.displayText), reacts)
+            // 1.0.101 — 닫히지 않은 `{boxstart:…}` · 짝 없는 `{boxend}` 마커가 말풍선·음성에 원문으로 새지 않게 지운다
+            .let { RichBlockParser.stripStrayBoxMarkers(it) }
         val onlyReaction = status == "done" && reacts.isNotEmpty() && displayText.isBlank()
         val rawDisplay = displayText.ifBlank {
             if (onlyReaction) "" else if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요."
@@ -4972,6 +5007,10 @@ class AgentEngine(private val app: NexusApp) {
 
     private suspend fun run(goal: String, conversationContext: String, maxSteps: Int, backgroundHint: Boolean = false) {
         val steps = mutableListOf<StepLog>()
+        // 1.0.101 — 이 작업이 파일 정리(후속 재분류·이동 포함)인지 — 완료 보고의 실제 move_file·rename_file 성공 횟수를 검증한다
+        val fileOrganizeTask = FileOrganizeIntent.isRequest(goal) ||
+            FileOrganizeIntent.isFollowUpMove(goal, DeviceHandoff.hasRecentFileWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))) ||
+            goal.contains("[직전 파일 정리 맥락]")
         val warnings = mutableListOf<String>()
         // 1.0.37 — 백그라운드 웹 작업 힌트 (화면에 띄우지 말고 background_web 도구로)
         if (backgroundHint) warnings += BackgroundWebPolicy.PROMPT_HINT
@@ -5752,7 +5791,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류로 멈췄습니다: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             finalMood = Mood.APOLOGETIC
         } finally {
-            finish(goal, finalText, status, steps, startedAt, leftApp, finalMood, outFiles)
+            finish(goal, finalText, status, steps, startedAt, leftApp, finalMood, outFiles, fileOrganizeTask)
         }
     }
 
@@ -5761,6 +5800,7 @@ class AgentEngine(private val app: NexusApp) {
     private fun finish(
         goal: String, text: String, status: String, steps: List<StepLog>, startedAt: Long,
         leftApp: Boolean = false, mood: Mood? = null, files: List<GeneratedFileAttachment> = emptyList(),
+        fileOrganizeTask: Boolean = false,
     ) {
         // 화면을 이미 조작한 뒤라면 처음부터 되풀이하지 않도록 [재전송] 을 붙이지 않는다
         // 1.0.99 — 스텝이 있거나 최대 단계·무진행·반복 차단·권한 부족으로 멈춘 보고는 연결 끊김(lost)으로 마스킹하지 않는다 ([FailureNotice])
@@ -5772,6 +5812,10 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.99 — 실패에는 실제 원인 한 줄을 그대로 붙인다 (예: 요청 시간 초과 · API 한도 초과(429) · 오프라인 상태)
         val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
         val answer = app.vault.scrub(parts.displayText).let { Prompt.stripMoodTags(it) }.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
+            .let { RichBlockParser.stripStrayBoxMarkers(it) }
+            // 1.0.101 — 파일 정리 작업인데 실제 성공한 move_file·rename_file 이 0건인데도 "이동 완료"·"분류 완료"·"정리했어" 라고
+            //           보고하면 정직한 0건 안내를 덧붙여 거짓 완료 보고를 막는다 (FileOrganizeSummary)
+            .let { if (status == "done") FileOrganizeSummary.honestAnswer(it, FileOrganizeSummary.count(steps.map { s -> s.action to s.ok }), fileOrganizeTask) else it }
             .let { if (status == "failed") FailureNotice.withCause(it, failureCause) else it }
         val speech = parts.ttsScript.ifBlank { answer }
         val safeSpeech = app.vault.scrub(speech)

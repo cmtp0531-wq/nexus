@@ -169,11 +169,13 @@ class Version139Test {
         assertEquals("정답은 5이다.", spoiler.body)
 
         // 닫는 태그가 없거나 깨진 경우: 예외 없이 일반 텍스트로 안전 폴백
+        // 1.0.101 — 닫히지 않은 {boxstart:…} 마커는 말풍선에 원문 그대로 새지 않게 마커만 지우고 본문 글은 남긴다
         val unclosed = "앞 {boxstart:제목}본문만 있고 닫는 태그가 아직 안 옴"
         val fb = RichBlockParser.parse(unclosed)
         assertEquals(1, fb.size)
         assertTrue(fb[0] is RichBlock.Text)
-        assertEquals(unclosed, (fb[0] as RichBlock.Text).text)
+        assertEquals("앞 본문만 있고 닫는 태그가 아직 안 옴", (fb[0] as RichBlock.Text).text)
+        assertFalse((fb[0] as RichBlock.Text).text.contains("boxstart"))
         assertTrue(RichBlockParser.parse("{quiz_mc}질문 | 보기 | 1 | 해설").single() is RichBlock.Text)
         assertTrue(RichBlockParser.parse("{chart:bar:제목}A:1").single() is RichBlock.Text)
         // 짝 없는 닫는 태그도 그냥 텍스트
