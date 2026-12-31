@@ -7,6 +7,23 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.100 — 🤝 채팅 AI ↔ 화면 조작 AI 자동 위임·협동 (RUN_DEVICE 태그 · 빈 약속 자동 가로채기 · "계속"/"어" 맥락 이어받기 · DeviceHandoff)
+
+- **제보 (2026-12-31 11:16 스크린샷 · NOX 1.0.99)**: `"계속"` → `"어"` 라고 했더니 일반 채팅 AI(`Gemini Flash-Lite Latest` / `Gemini 3.1 Flash Lite Preview`)가 `"아, 말로만 자꾸 떠들어서 짜증 났겠다. 바로 내 파일 앱 열어서 다운로드 폴더부터 직접 정리할게."` · `"기다리게 해서 미안해, 바로 내 파일 열어서 정리 시작할게."` · `"내부 저장소 스캔해서 카테고리별로 싹 분류하고 이름도 바꿀게."` · `"내 파일 앱 열어서 다운로드 폴더 안의 파일들 지금 바로 분류하고 있어."` · `"정리 끝나는 대로 다시 보고할게."` 라고 **말로만 약속하고 조작 AI(`runDevice`)를 전혀 호출하지 않았다**. 사용자 지적: "아니 봐봐 말만한다고. 화면 조작 ai한테 뭘해야하는지 말해주고 협동하게 해야지".
+- **① 채팅 AI → 조작 AI 명시적 위임 프로토콜 (`agent/DeviceHandoff.kt` 신규 · `agent/AgentEngine.kt` · `agent/Prompt.kt`)**:
+  - 채팅 AI 는 기기 조작·앱 실행·파일 정리·설정 변경·화면 확인이 필요한 요청(또는 직전 미완료 작업의 계속·승인)이면 "~할게"·"보고할게" 같은 빈 약속으로 끝내지 않고, 답 끝에 `[[RUN_DEVICE: 구체적인 목표]]` 태그를 붙여 화면 조작 AI 에게 넘긴다. 이 지침(`DeviceHandoff.systemGuide()`)을 `chatSystem` · `quickChatSystem` · `voiceQuickChatSystem` 과 `Prompt.NO_FAKE_ACTION_GUIDE` 에 넣었다.
+  - `DeviceHandoff.extract(replyText)` — `[[RUN_DEVICE: …]]` 태그(대소문자·공백·줄바꿈·콜론·대괄호 한 겹 변형 허용)를 본문에서 깔끔하게 떼어 낸 `displayText` 와 위임할 `goal` 을 분리 반환한다. 태그만 있고 본문이 없으면 `FALLBACK_DISPLAY`, 닫히기 전에 끊긴 태그도 본문에서 지운다. `stripStreaming(text)` 는 스트리밍 중 `[[RUN_DEVICE: …` 조각이 말풍선에 비치지 않게 한다.
+  - `AgentEngine.runChat` 은 답변을 `finishChat` 으로 보여 준 **직후** `DeviceHandoff.extract()` 의 `goal` 이 있으면 곧바로 `runDevice(handoffGoal, conversation, maxSteps)` 를 실제로 실행한다(대화 말풍선은 `displayText`).
+- **② 빈 약속 자동 가로채기 — 태그 누락 시 2차 협동 안전망 (`DeviceHandoff.detectUnfulfilledPromise` · `buildGoalFromContext` · `AgentEngine.runChat`)**:
+  - 모델이 태그를 빼먹어도 `"바로 ~ 열어서 ~할게"` · `"지금 바로 ~ 분류하고 있어"` · `"스캔해서 ~ 정리할게"` · `"정리 시작할게"` · `"끝나는 대로 ~ 보고할게"` · `"이름도 바꿀게"` 같은 **실제 기기/파일 작업 착수·진행 약속**(미래 `(으)ㄹ게` 어미 · `할게` · `하고 있어` · `하는 중`)을 감지한다. 질문(`?`) · 설명 · 인용 · 과거 완료 보고(`isDoneReport`)는 제외한다.
+  - `buildGoalFromContext(userMessage, replyText, recentMessages)` — 최근 대화에서 실제 사용자의 원래 요청(예: `"파일정리해줘"`, `"내부 저장소 파일들 카테고리별로 묶고…"`)과 AI 가 약속한 내용을 합쳐 `→ 지금 이 기기에서 도구(화면 조작·파일 도구 등)로 바로 실행하고, 실제로 한 일만 보고해.` 가 붙은 **조작 AI 가 바로 실행할 구체적 목표**를 만든다.
+  - `runChat` 끝에서 `detectUnfulfilledPromise`(또는 `FileChatGuard.isFileWorkEmptyPromise`)가 true 면 기존처럼 "안 됩니다"(`CHAT_PATH_MESSAGE`)로 막지 않고 실제로 `runDevice(goal, …)` 로 넘겨 협동 실행한다. 한 턴에 한 번만 위임하는 `autoDelegated` 가드 적용(실패 직후 무한 위임 · 중복 실행 금지).
+- **③ 짧은 계속/확인 발화 맥락 이어받기 (`DeviceHandoff.isContinuation` · `resolveContinuationGoal` · `AgentEngine.startInternal` · `IntentGate` · `IntentRouter` · `FastIntentRouter`)**:
+  - `isContinuation(text)` — 앞뒤 공백·문장부호를 무시하고 `"계속"` · `"계속해줘"` · `"어"` · `"응"` · `"ㅇㅇ"` · `"그래"` · `"진행해"` · `"해줘"` · `"어 계속해"` 같은 짧은 긍정/재개 표현을 감지한다(`"어떻게"` · `"어디"` · 질문은 false).
+  - `resolveContinuationGoal(userMessage, recentMessages)` — 최근 8개 메시지에 미완료 기기/파일 작업 요청이나 AI 의 실행 약속이 남아 있으면(완료 보고가 뒤따르면 제외) 조작 AI 용 구체적 목표를 복원한다. 단순 잡담 뒤의 `"어"` 는 null.
+  - `startInternal` 이 `pendingDeviceWork = DeviceHandoff.hasPendingDeviceWork(handoffRecent)` 를 먼저 보고, 계속 발화면 곧바로 `runDevice(continuationGoal, …)` 로 직결한다. `IntentGate.decide(text, pendingDeviceWork)` · `IntentRouter.needsAiRouting/refineRoute/fallbackRoute` · `FastIntentRouter.classifyByRules(text, pendingDeviceWork)` 도 같은 계속 발화를 `DEVICE` 로 고정해 어느 진입점에서도 잡담(runChat)으로 새지 않게 했다.
+- **테스트**: `Version1100Test.kt` — `[[RUN_DEVICE: …]]` 추출·본문 태그 제거·여러 태그·태그만 있는 경우·끊긴 태그·스트리밍 조각 제거 · 캡처 문장 5개 모두 빈 약속 감지 true, 질문·완료 보고·일반 잡담 false · `buildGoalFromContext` 원래 요청+약속 결합 · `isContinuation`/`resolveContinuationGoal` (`"계속"`·`"어"`·`"응"`·`"ㅇㅇ"`·`"진행해"` + 직전 파일 정리 문맥 → 구체 목표, 잡담 뒤 `"어"` → null, 완료 보고 뒤 → null) · `IntentGate`/`IntentRouter`/`FastIntentRouter`/`AgentEngine` 배선과 `autoDelegated` 1회 위임 가드 · 버전 100/1.0.100/README.
+
 ## NOX 1.0.99 — 🔁 300스텝 무한루프 수리(ToolLoopGuard·무진행 8스텝 중단·진전 중 단계 연장) · list_files 페이지네이션(offset=60·최대 100) · 삭제 약속 금지(TaskQuickAck) · 강제 조작 호출어(/조작) · 구어체 명령 라우팅 강화 · 실패 원인 표시(FailureNotice)
 
 - **제보 (2026-12-31 09:39 스크린샷 · NOX 1.0.98)**: `"파일정리해줘"` → `NOX 빠른 확인` 이 `"불필요한 파일은 삭제하고 문서와 이미지 종류별로 폴더를 분류할게."` 라고 **없는 삭제 기능을 약속**했고 → `최대 단계(300)에 도달해 멈췄습니다. 지금까지: 파일 정리 시작 → Download 폴더 스캔 중` → `생각 과정 · 실패: 내부 저장소 파일 목록을 확인하여 카테고리별 분류 및 이름 변경 정리 시작 / 응답을 받지 못했어요` 가 함께 떴다.

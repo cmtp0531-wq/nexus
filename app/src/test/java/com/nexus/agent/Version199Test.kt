@@ -542,7 +542,7 @@ class Version199Test {
         assertEquals(IntentKind.SMALL_TALK, FastIntentRouter.classifyByRules("ㅋㅋㅋ 고마워"))
         assertEquals(AiRoute.CHAT, IntentRouter.refineRoute(AiRoute.CHAT, "안녕"))
         // AgentEngine — DEVICE 의도를 목적(CHAT) 덮어쓰기에서 지킨다
-        assertTrue(engineSrc().contains("if (IntentGate.decide(goal) == IntentGate.Gate.DEVICE) fastIntent = IntentKind.DEVICE"))
+        assertTrue(engineSrc().contains("if (IntentGate.decide(goal, pendingDeviceWork) == IntentGate.Gate.DEVICE) fastIntent = IntentKind.DEVICE"))
     }
 
     // ─────────── ⑧ 버전 99 · README ───────────
@@ -551,8 +551,8 @@ class Version199Test {
     fun versionBumpedTo199AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(99, code)
-        assertTrue(props.contains("versionName=1.0.99"))
+        assertEquals(100, code)
+        assertTrue(props.contains("versionName=1.0.100"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.99"))
         assertTrue(readme.contains("Version199Test.kt"))
@@ -565,7 +565,7 @@ class Version199Test {
         }
         assertTrue("1.0.99 이 1.0.98 위에 있다", readme.indexOf("## NOX 1.0.99") in 0 until readme.indexOf("## NOX 1.0.98"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version199Test.kt").isFile)
-        assertEquals(99, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.99", BuildConfig.VERSION_NAME)
+        assertEquals(100, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.100", BuildConfig.VERSION_NAME)
     }
 }

@@ -1512,14 +1512,17 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.75 — 자동화 대화방이 활성으로 남아 있으면 일반 채팅이 그 방을 덮지 않도록 새 일반 대화방으로 옮긴다
         if (currentSession()?.mode == ChatSession.MODE_TEAM) newSession()
         // 1.0.47 — 초고속 의도 분류(규칙 0ms): ① 일반 소통 → 가장 빠른 AI ② 업무·검색·학습 → Gemini ③ 코딩 → Claude·GPT ④ 글쓰기 → GPT·Claude
-        fastIntent = FastIntentRouter.classifyByRules(goal)
+        // 1.0.100 — 직전 대화에 미완료 기기·파일 작업(요청 또는 AI 의 실행 약속)이 남아 있는지 먼저 본다 — 짧은 "계속"·"어"·"진행해" 를 조작 AI 로 잇는다
+        val handoffRecent = priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW)
+        val pendingDeviceWork = attachments.isEmpty() && DeviceHandoff.hasPendingDeviceWork(handoffRecent)
+        fastIntent = FastIntentRouter.classifyByRules(goal, pendingDeviceWork)
         turnAttachments = attachments
         // 1.0.49 — 2단계 협업 라우팅: 목적(CHAT/RESEARCH/CODING/WRITING/LEARNING)을 0ms 로 판별한다.
         //          CHAT 이면 가장 빠른 FAST 모델로 즉답, RESEARCH 면 웹 검색 + 조사 특화 모델 + 상세 보고서로 넘긴다.
         turnPurpose = FastIntentRouter.classifyPurpose(goal, currentAbilities(), fastIntent)
         if (turnPurpose == PromptPurpose.CHAT) fastIntent = IntentKind.SMALL_TALK
         // 1.0.99 — 짧은 구어체 기기·앱·화면·파일 조작 명령은 목적이 CHAT 이어도 기기 조작(DEVICE) 의도를 유지한다 (잡담으로 새지 않게)
-        if (IntentGate.decide(goal) == IntentGate.Gate.DEVICE) fastIntent = IntentKind.DEVICE
+        if (IntentGate.decide(goal, pendingDeviceWork) == IntentGate.Gate.DEVICE) fastIntent = IntentKind.DEVICE
         // 1.0.48 — 최근 8턴 원문 + 현재 질문 키워드로 찾은 옛날 대화 원문 복원 (LLM 요약 호출 없음 · 0ms)
         // 어떤 모델·모드(채팅·글쓰기·검색·심층리서치·코딩·깊게 생각하기·학습·이미지·동영상·도구 루프)로 전환해도 이 맥락이 이어진다
         val imageModeOn = app.settings.imageMode
@@ -1542,7 +1545,7 @@ class AgentEngine(private val app: NexusApp) {
         val plan = CapabilityPlan.from(app.settings)
         val schedulePre = attachments.isEmpty() && ScheduleTools.isScheduleRequest(goal)
         // 1.0.52 — 대화인지 태블릿 조작인지 먼저 가른다 (0ms). 애매한 말만 가장 빠른 AI 에게 물어본다
-        val gate = IntentGate.decide(goal)
+        val gate = IntentGate.decide(goal, pendingDeviceWork)
         // 1.0.81 — 실제 파일(.pdf/.docx/.txt/.html) 생성·변환 요청("11장 pdf 만들어" · "이거 pdf로 만들어" · "워드 파일로 뽑아줘")은
         //          글쓰기·심층리서치(웹 검색)보다 먼저 전용 파일 생성 파이프라인으로 보낸다 — "PDF 만드는 법" 웹 검색으로 새지 않는다
         val fileExportPlan: FileExportPlan? = if (attachments.isEmpty()) FileExportIntent.detect(goal) else null
@@ -1629,6 +1632,27 @@ class AgentEngine(private val app: NexusApp) {
             think("강제 조작 호출어(${forcedCmd.prefix}) → 채팅 판정 없이 기기 도구로 바로 실행한다")
             job = launchProcessing { runDevice(goal, conversation, maxSteps) }
             return
+        }
+
+        // 1.0.100 — 짧은 계속/확인 발화("계속" · "어" · "응" · "ㅇㅇ" · "그래" · "진행해" · "해줘")는 직전 미완료 기기·파일 작업이나
+        //           AI 의 실행 약속을 이어받아 곧바로 조작 AI(runDevice)에게 전달한다 — 잡담(runChat)으로 새지 않는다.
+        //           (단순 잡담 뒤의 "어" 는 pendingDeviceWork=false → 여기를 타지 않고 그대로 대화로 간다)
+        if (pendingDeviceWork) {
+            val continuationGoal = DeviceHandoff.resolveContinuationGoal(goal, handoffRecent)
+            if (continuationGoal != null) {
+                lastWasTask = true
+                lastWasDevice = true
+                val summary = continuationGoal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+                _state.value = AgentState(
+                    running = true, goal = continuationGoal, maxSteps = app.settings.maxSteps, status = "이어서 작업하는 중…",
+                    startedAt = System.currentTimeMillis(), requestSummary = summary,
+                    chatting = false, screenControl = true, stageMood = Mood.WORKING,
+                    thought = "짧은 계속·확인 발화(\"${goal.trim().take(20)}\") → 직전 작업을 조작 AI에게 그대로 넘긴다",
+                )
+                think("짧은 계속·확인 발화 → 직전 미완료 작업을 조작 AI에게 전달: $summary")
+                job = launchProcessing { runDevice(continuationGoal, conversation, app.settings.maxSteps) }
+                return
+            }
         }
 
         // 1.0.41 — 오프라인 채팅 직행: 인터넷이 끊겨 있으면 웹 검색·클라우드·외부 API 때문에 막히거나 에러 내지 않고
@@ -2011,14 +2035,16 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.81 — 현재 화면·문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐")은 라우터 응답과 무관하게 기기 조작(DEVICE)
         // 1.0.98 — 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 라우터가 무슨 글자를 답했든 절대 CHAT 으로 보내지 않고 DEVICE(파일 도구)로 직결한다
         val fileOrg = FileOrganizeIntent.isRequest(goal)
+        // 1.0.100 — 직전 미완료 기기·파일 작업이 남아 있으면 짧은 계속·확인 발화("계속"·"어"·"진행해")를 라우터가 CHAT 을 골라도 DEVICE 로 이어 간다
+        val pendingWork = DeviceHandoff.hasPendingDeviceWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))
         val route0 = if (fileOrg || IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
-        else letter?.let { IntentRouter.parseRoute(it) } ?: IntentRouter.fallbackRoute(goal)
+        else letter?.let { IntentRouter.parseRoute(it) } ?: IntentRouter.fallbackRoute(goal, pendingWork)
         // 1.0.96 — 외부 파일 조회·다운로드·깃허브/백그라운드 요청("앱뒤에서 크롬에서 깃허브 열어서 apk파일 불러와줘")은
         //          파일 생성(FILE)이나 빈 약속(CHAT)으로 새지 않고 실제 GitHub/백그라운드 웹 도구를 호출하는 루프로 보낸다
         val bgTools = GitHubPolicy.isGitHubWork(goal) || BackgroundWebPolicy.isBackgroundRequest(goal)
         val route = when {
             bgTools && (route0 == AiRoute.FILE || route0 == AiRoute.CHAT) -> AiRoute.DEVICE
-            else -> IntentRouter.refineRoute(route0, goal)
+            else -> IntentRouter.refineRoute(route0, goal, pendingWork)
         }
         think(IntentRouter.thoughtFor(route, goal))
         // 1.0.96 — 작업형 경로로 정해졌으면 성격 맞춤 착수 말풍선을 먼저 띄운다 (일반 대화 CHAT 에서는 띄우지 않는다)
@@ -2265,7 +2291,7 @@ class AgentEngine(private val app: NexusApp) {
                     timing = com.nexus.agent.ai.StreamRaceTiming(hedgeMs = 8_000L, nextHedgeMs = 6_000L, maxParallel = 2, firstTokenTimeoutMs = attemptTimeoutMs, totalMs = 300_000L),
                     maxParts = 3, onPick = onPick, onSwitch = onSwitch,
                     onText = { t ->
-                        set { it.copy(streamText = InlineCommandParser.stripTags(t), streamModel = it.streamModel.ifBlank { it.activeModel }) }
+                        set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) }
                         onRawDelta?.invoke(t)
                     },
                     build = build,
@@ -2281,8 +2307,8 @@ class AgentEngine(private val app: NexusApp) {
                 },
                 onDelta = { delta ->
                     raw.append(delta)
-                    // 1.0.80 — 인라인 명령 태그는 화면 스트리밍에서도 지운다
-                    set { it.copy(streamText = InlineCommandParser.stripTags(raw.toString()), streamModel = it.streamModel.ifBlank { it.activeModel }) }
+                    // 1.0.80 — 인라인 명령 태그는 화면 스트리밍에서도 지운다 (1.0.100 — [[RUN_DEVICE: …]] 위임 태그도 스트리밍 중에는 지운다)
+                    set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(raw.toString())), streamModel = it.streamModel.ifBlank { it.activeModel }) }
                     // 1.0.73 — 통화 중에는 첫 문장이 완성되는 즉시 백그라운드 TTS 프리패치를 시작한다 (말에서 TTS 호출 없음)
                     onDeltaVoice?.invoke(raw.toString())
                     // 1.0.80 — 완성된 인라인 명령 태그가 나타나는 즉시 기기 조작을 실행한다
@@ -2317,6 +2343,7 @@ class AgentEngine(private val app: NexusApp) {
             Prompt.currentTimeBlock() + "\n\n" +
             Prompt.chatMoodInstruction() + voice + "\n\n" + ttsScript() + "\n\n" + Prompt.chatArtifactInstruction() + "\n\n" + Prompt.deepResearchInstruction() + "\n\n" + Prompt.multiBubbleInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.RICH_FORMAT_GUIDE +
             "\n\n" + Prompt.purposeGuide(turnPurpose) + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction() +
+            "\n\n" + DeviceHandoff.systemGuide() +
             (if (voiceCall) "\n\n" + Prompt.voiceTracksInstruction() else "")
         val plugins = PluginRouter.promptSection(GemPolicy.filterPlugins(gem, enabledPlugins()))
         val withPlugins = if (plugins.isBlank()) base else base + "\n\n" + plugins
@@ -2375,7 +2402,8 @@ class AgentEngine(private val app: NexusApp) {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
             Prompt.currentTimeBlock() + "\n\n" +
-            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction()
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + ttsScript() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction() +
+            "\n\n" + DeviceHandoff.systemGuide()
         val personality = app.settings.personalityInstruction().trim()
         // 1.0.75 — 빠른 대화 경로라도 에이전트 지침·참고자료는 반드시 최우선으로 붙인다 + 피클식 말풍선 지침
         val gemBlockNow = gemBlock()
@@ -2417,7 +2445,7 @@ class AgentEngine(private val app: NexusApp) {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 지금은 실시간 음성 통화 중이라 짧고 빠르게 한국어 구어체로 답한다.\n\n" +
             Prompt.currentTimeBlock() + "\n\n" +
-            Prompt.chatMoodInstruction() + "\n\n" + Prompt.voiceCallInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction() + "\n\n" + Prompt.voiceTracksInstruction()
+            Prompt.chatMoodInstruction() + "\n\n" + Prompt.voiceCallInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction() + "\n\n" + Prompt.voiceTracksInstruction() + "\n\n" + DeviceHandoff.systemGuide()
         val personality = app.settings.personalityInstruction().trim()
         return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
     }
@@ -2533,6 +2561,9 @@ class AgentEngine(private val app: NexusApp) {
         var mood: Mood? = null
         // 1.0.53 — 이번 답이 streamText 스트리밍으로 이미 화면에 나왔는지 (말풍선 재타이핑 방지)
         var replyStreamed = false
+        // 1.0.100 — 채팅 AI → 조작 AI 위임 목표([[RUN_DEVICE: …]] 태그 또는 빈 약속 자동 가로채기) · 1턴 1회 위임 가드
+        var delegateGoal: String? = null
+        var autoDelegated = false
         val voice = app.voiceCallActive
         // 1.0.80 — 인라인 명령 태그({({({...})})}) 는 스트리밍 중 완성되는 즉시 한 번만 실행한다
         val executedInline = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -2594,7 +2625,7 @@ class AgentEngine(private val app: NexusApp) {
                         system = (if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote) + voiceContextNote(),
                         user = buildChatUser(if (isLocal) goal else aiUserGoal, if (isLocal) localContext else if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
-                        onPartial = if (offline) ({ t -> set { it.copy(streamText = InlineCommandParser.stripTags(t), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
+                        onPartial = if (offline) ({ t -> set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = params.temperature,
                         maxTokens = if (voice) (if (images.isNotEmpty()) VOICE_VISION_MAX_TOKENS else VOICE_FAST_MAX_TOKENS) else if (quick) QUICK_MAX_TOKENS else params.maxTokens,
@@ -2649,7 +2680,7 @@ class AgentEngine(private val app: NexusApp) {
                                 system = localChatSystem() + "\n\n" + LocalReplyGuard.RETRY_SYSTEM_NOTE,
                                 user = retryUser,
                                 historyTurns = emptyList(),
-                                onPartial = if (offline) ({ t -> set { it.copy(streamText = InlineCommandParser.stripTags(t), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
+                                onPartial = if (offline) ({ t -> set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                                 imagesJpegB64 = if (item.vision) images else emptyList(),
                                 temperature = minOf(params.temperature, 0.5),
                                 maxTokens = params.maxTokens,
@@ -2681,11 +2712,30 @@ class AgentEngine(private val app: NexusApp) {
                 mood = SpeakingMood.resolve(tagMood, clean)
                 // 1.0.98 — 파일 정리 요청이 대화 경로(runChat)로 새었을 때, 도구 없이 "스캔부터 할 테니까 기다려" 같은 빈 약속만 늘어놓으면
                 //          거짓 약속을 그대로 보여 주지 않고 정직한 안내로 바꾼다 (라우팅으로 먼저 막고, 이 가드는 2차 안전망이다)
-                if (FileChatGuard.isFileWorkEmptyPromise(goal, finalText)) {
-                    finalText = FileChatGuard.CHAT_PATH_MESSAGE
-                    mood = Mood.APOLOGETIC
+                // 1.0.100 — 이제는 "안 됩니다"로 막지 않고 **실제로 조작 AI(runDevice)에게 넘겨 협동 실행**한다.
+                //   ① 명시적 위임 태그: 채팅 AI 가 [[RUN_DEVICE: 구체적 목표]]를 붙이면 태그를 떼고 본문만 보여 준 뒤 그 목표를 조작 AI 에게 넘긴다.
+                //   ② 빈 약속 자동 가로채기(2차 안전망): 태그를 빼먹어도 "바로 ~ 열어서 ~할게" · "지금 바로 ~ 분류하고 있어" · "정리 시작할게" ·
+                //      "끝나는 대로 ~ 보고할게" 같은 기기/파일 작업 착수·진행 약속을 감지해, 직전 사용자 요청 + 약속 내용을 합친 구체적 목표를 만든다.
+                val handoff = DeviceHandoff.extract(finalText)
+                if (handoff.hasGoal) {
+                    // 태그는 사용자에게 보이지 않는다 — 본문만 말풍선에 남긴다
+                    finalText = handoff.displayText
                     replyStreamed = false
                     set { it.copy(streamText = "") }
+                    if (!offline) delegateGoal = handoff.goal
+                }
+                if (delegateGoal == null && (DeviceHandoff.detectUnfulfilledPromise(finalText) || FileChatGuard.isFileWorkEmptyPromise(goal, finalText))) {
+                    val built = if (offline) "" else DeviceHandoff.buildGoalFromContext(
+                        goal, finalText, priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW),
+                    )
+                    if (built.isNotBlank()) {
+                        delegateGoal = built
+                    } else {
+                        finalText = FileChatGuard.CHAT_PATH_MESSAGE
+                        mood = Mood.APOLOGETIC
+                        replyStreamed = false
+                        set { it.copy(streamText = "") }
+                    }
                 }
                 status = "done"
             }
@@ -2704,6 +2754,23 @@ class AgentEngine(private val app: NexusApp) {
             mood = Mood.APOLOGETIC
         } finally {
             finishChat(finalText, status, model, startedAt, mood, streamed = replyStreamed, voiceStream = voiceTts)
+        }
+        // 1.0.100 — 채팅 AI 가 넘긴 목표(명시적 [[RUN_DEVICE: …]] 위임 태그 또는 빈 약속 자동 가로채기)를 조작 AI(runDevice)에게 실제로 넘겨 협동 실행한다.
+        //          한 턴에 한 번만 위임한다(autoDelegated) — 이미 실행했거나 실패한 뒤 같은 목표로 무한 위임하지 않는다.
+        val handoffGoal = delegateGoal
+        if (handoffGoal != null && !autoDelegated && status == "done") {
+            autoDelegated = true
+            lastWasTask = true
+            lastWasDevice = true
+            val summary = handoffGoal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = handoffGoal, maxSteps = app.settings.maxSteps,
+                status = "화면 조작 AI에게 넘겨 실행하는 중…", startedAt = System.currentTimeMillis(),
+                requestSummary = summary, chatting = false, screenControl = true, stageMood = Mood.WORKING,
+                thought = "채팅 AI → 조작 AI 위임: $summary",
+            )
+            think("채팅 AI → 조작 AI 위임 → 실제 도구로 실행한다: $summary")
+            runDevice(handoffGoal, conversation, app.settings.maxSteps)
         }
     }
 

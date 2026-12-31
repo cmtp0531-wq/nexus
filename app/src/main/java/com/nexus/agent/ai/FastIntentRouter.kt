@@ -84,10 +84,12 @@ object FastIntentRouter {
     fun isFileOrganizeRequest(text: String): Boolean = FileOrganizeIntent.isRequest(text)
 
     /** 규칙만으로 빠르게 분류한다 (0ms · 네트워크 없음). 애매하면 UNKNOWN. */
-    fun classifyByRules(text: String): IntentKind {
+    fun classifyByRules(text: String, pendingDeviceWork: Boolean = false): IntentKind {
         val g = text.trim()
         if (g.isEmpty()) return IntentKind.SMALL_TALK
         val low = g.lowercase()
+        // 1.0.100 — 직전 미완료 기기·파일 작업 뒤의 짧은 계속·확인 발화("계속"·"어"·"응"·"진행해")는 잡담(SMALL_TALK)이 아니라 기기 조작(DEVICE)이다
+        if (pendingDeviceWork && com.nexus.agent.agent.DeviceHandoff.isContinuation(g)) return IntentKind.DEVICE
         // 1.0.99 — 강제 조작 호출어("/조작 …" 등)는 항상 화면 조작(DEVICE)이다 — 잡담·코딩·업무로 새지 않는다
         if (ForceDeviceCommand.isForced(g)) return IntentKind.DEVICE
         // 1.0.98 — 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 짧게 써도 잡담(SMALL_TALK)·코딩(CODING)이 아니라 업무(도구 실행)다

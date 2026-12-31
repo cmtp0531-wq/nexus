@@ -109,9 +109,12 @@ object IntentGate {
         return screenContextWords.any { t.contains(it) }
     }
 
-    fun decide(text: String): Gate {
+    fun decide(text: String, pendingDeviceWork: Boolean = false): Gate {
         val t = text.trim().lowercase()
         if (t.isEmpty()) return Gate.CHAT
+        // 1.0.100 — 직전에 실행되지 않고 남은 기기·파일 작업이 있을 때의 짧은 계속·확인 발화("계속" · "어" · "응" · "ㅇㅇ" · "진행해" · "해줘")는
+        //           잡담(CHAT)이 아니라 그 작업을 이어 가는 기기 조작(DEVICE)이다
+        if (pendingDeviceWork && com.nexus.agent.agent.DeviceHandoff.isContinuation(text)) return Gate.DEVICE
         // 1.0.99 — 강제 화면/도구 조작 호출어("/조작 …" · "!조작 …" · "조작: …" 등)는 항상 DEVICE(도구 실행)로 직결한다
         if (ForceDeviceCommand.isForced(text)) return Gate.DEVICE
         // 1.0.98 — 기기 안 파일 정리·분류·묶기·이동·이름 변경·폴더 생성·스캔 요청은 질문 형태여도 대화(CHAT)가 아니라 기기 파일 도구(DEVICE)로 보낸다

@@ -117,7 +117,7 @@ class Version147Test {
         assertTrue(r.contains("FastIntentRouter.order(ordered, intent)"))
         assertTrue(r.contains("intent: IntentKind? = null,"))
         val e = engineSrc()
-        assertTrue(e.contains("fastIntent = FastIntentRouter.classifyByRules(goal)"))
+        assertTrue(e.contains("fastIntent = FastIntentRouter.classifyByRules(goal, pendingDeviceWork)"))
         assertTrue(e.contains("intent = fastIntent"))
     }
 
@@ -429,7 +429,7 @@ $filler
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         assertTrue("versionCode 는 47 이상이어야 한다 (실제 $code)", code >= 47)
-        assertTrue(props.contains("versionName=1.0.47") || Regex("versionName=1\\.0\\.(4[8-9]|[5-9]\\d)").containsMatchIn(props))
+        assertTrue(props.contains("versionName=1.0.47") || Regex("versionName=1\\.0\\.(4[8-9]|[5-9]\\d|\\d{3,})").containsMatchIn(props))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.47"))
         assertTrue(readme.contains("FastIntentRouter"))

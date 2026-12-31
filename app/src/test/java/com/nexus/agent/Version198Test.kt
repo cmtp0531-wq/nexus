@@ -146,7 +146,7 @@ class Version198Test {
 
         // runChat 2차 안전망 배선 + NO_FAKE_ACTION_GUIDE 지침
         val e = engineSrc()
-        assertTrue(e.contains("if (FileChatGuard.isFileWorkEmptyPromise(goal, finalText)) {"))
+        assertTrue(e.contains("DeviceHandoff.detectUnfulfilledPromise(finalText) || FileChatGuard.isFileWorkEmptyPromise(goal, finalText)"))
         assertTrue(e.contains("finalText = FileChatGuard.CHAT_PATH_MESSAGE"))
         val guide = Prompt.NO_FAKE_ACTION_GUIDE
         assertTrue(guide.contains("파일 정리"))
@@ -497,8 +497,8 @@ class Version198Test {
     fun versionBumpedTo198AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(99, code)
-        assertTrue(props.contains("versionName=1.0.99"))
+        assertEquals(100, code)
+        assertTrue(props.contains("versionName=1.0.100"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.98"))
         assertTrue(readme.contains("Version198Test.kt"))
@@ -507,7 +507,7 @@ class Version198Test {
         }
         assertTrue("1.0.98 이 1.0.97 위에 있다", readme.indexOf("## NOX 1.0.98") in 0 until readme.indexOf("## NOX 1.0.97"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version198Test.kt").isFile)
-        assertEquals(99, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.99", BuildConfig.VERSION_NAME)
+        assertEquals(100, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.100", BuildConfig.VERSION_NAME)
     }
 }
