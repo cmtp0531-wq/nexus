@@ -121,6 +121,8 @@ object IntentRouter {
             "- Choose CHAT when the message is just a question, complaint, or conversation with no action to perform.\n" +
             // 1.0.100 — 직전 미완료 기기·파일 작업 뒤의 짧은 계속/확인 발화는 이어서 DEVICE
             "- A short continuation or confirmation such as \"계속\", \"어\", \"응\", \"ㅇㅇ\", \"그래\", \"진행해\", \"해줘\" right after an unfinished device/file task or an assistant promise to do it (e.g. \"파일 정리할게\", \"분류할게\") is DEVICE — continue that device task, never CHAT.\n" +
+            // 1.0.102 — 지시어 + 앱 이름 + 명령형 동사는 DEVICE (절대 SEARCH 아님)
+            "- A command with a deictic reference (\"아까 그\", \"방금 그\", \"저거\", \"그거\", \"이거\") or an app name (구글독스/독스/드라이브/카톡/유튜브/크롬/인스타/메모/노션/갤러리/사진/문자/전화/설정) plus an imperative verb (지워, 삭제해, 없애, 제거해, 닫아, 꺼줘, 켜줘, 열어, 수정해, 고쳐, 비워, 되돌려, 취소해, 멈춰, 중단해, 나가, 저장해, 보내) is DEVICE — e.g. \"아까 그 구글독스 지워\" → DEVICE (NOT WEB_SEARCH, NOT CHAT): the user wants the assistant to actually delete/open/close it on THIS tablet. Only questions about HOW (\"구글 독스 문서 삭제 방법 알려줘\", \"왜 안 돼?\", \"뭐야?\") are CHAT or SEARCH.\n" +
             "Reply with ONE word only."
 
     /** 직전 2~4턴을 맥락으로 붙인 라우터 입력 */
@@ -190,6 +192,9 @@ object IntentRouter {
         // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어" · "개발한 거잖아 넣어")은
         //           라우터가 CHAT·CODING·FILE 을 골라도 "코딩" 낱말 때문에 코드 생성으로 새지 않고 파일 도구(DEVICE)로 바로잡는다
         if (FileOrganizeIntent.isFollowUpMove(goal, recentFileWork)) return AiRoute.DEVICE
+        // 1.0.102 — "아까 그 구글독스 지워" 같은 앱 이름·지시어 + 명령형 동사 요청은
+        //           라우터가 SEARCH·CHAT·OPEN 을 골라도 웹 검색·대화가 아니라 기기 조작(DEVICE)으로 바로잡는다
+        if (IntentGate.isAppCommand(goal)) return AiRoute.DEVICE
         // 1.0.99 — 짧은 구어체 기기·앱·화면 조작 명령("와이파이 꺼" · "밝기 올려" · "앱 닫아" · "눌러줘" …)은 라우터가 CHAT 을 골라도 DEVICE 로 바로잡는다
         if (route == AiRoute.CHAT && IntentGate.decide(goal) == IntentGate.Gate.DEVICE) return AiRoute.DEVICE
         if (route != AiRoute.FILE) return route
@@ -212,6 +217,8 @@ object IntentRouter {
         if (FileOrganizeIntent.isRequest(goal)) return AiRoute.DEVICE
         // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령은 라우터 응답이 없어도 CODING·CHAT 이 아니라 파일 도구(DEVICE)
         if (FileOrganizeIntent.isFollowUpMove(goal, recentFileWork)) return AiRoute.DEVICE
+        // 1.0.102 — "아까 그 구글독스 지워" 같은 앱 이름·지시어 + 명령형 동사 요청은 라우터 응답이 없어도 DEVICE
+        if (IntentGate.isAppCommand(goal)) return AiRoute.DEVICE
         // 1.0.99 — 짧은 구어체 기기·앱·화면·파일 조작 명령은 라우터 응답이 없어도 대화로 새지 않게 도구 루프로 보낸다
         if (IntentGate.decide(goal) == IntentGate.Gate.DEVICE) return AiRoute.DEVICE
         // 1.0.81 — 파일 생성·변환 요청은 라우터가 답하지 못해도 웹 검색·글쓰기로 새지 않고 파일 생성 경로로 보낸다

@@ -15,6 +15,13 @@ import org.json.JSONObject
  *   - `모든 파일 접근` 권한 부족처럼 다시 시도해도 소용없는 실패는 **1회 실패 즉시** 멈추고 설정 경로를 안내한다.
  *   - 진전(화면 변화 · 새 파일 변경 · 새 성공 도구)이 없는 스텝이 8회 연속이면 자동 중단한다.
  *   - 진전이 있는 동안에는 maxSteps 한도에 닿아도 자동으로 연장해 일하다 말고 끊기지 않게 한다.
+ *
+ * 1.0.102 — 화면 조작 도구 예외 · 인자 포함 반복 금지 표시 (사용자 제보 캡처):
+ *  "구글 독스 열어서 … 보고서 작성해줘" 실행 중 `같은 도구(click)가 3번 연속 실패해 자동으로 멈췄어요. 마지막 오류: 재클릭 금지: "click" …`
+ *   - [UI_ACTION_TOOLS] (click · long_click · tap · scroll · swipe · type · press_key · back · home …) 는 화면의 다른 요소에
+ *     수십 번 연속 불리는 것이 정상이라 ToolLoopGuard 반복 추적에서 제외한다. 같은 버튼 재클릭 차단은 기존 [LoopGuard] 가 맡는다.
+ *   - `promptBlock()` 은 도구 이름만이 아니라 인자까지 포함한 짧은 서명(예: `list_files(folder=download)`)을 보여 주고,
+ *     절대 `# 반복 금지: click` 처럼 도구 하나를 통째로 금지하는 문구를 만들지 않는다.
  */
 object ToolLoopGuard {
 
@@ -48,6 +55,37 @@ object ToolLoopGuard {
     val PROGRESS_TOOLS: Set<String> = setOf(
         "mkdir", "move_file", "rename_file", "save_file", "save_docx", "save_pdf", "download_file", "attach_file",
     )
+
+    /**
+     * 1.0.102 — 화면 조작(UI 조작) 도구. 원래 화면의 다른 요소에 수십 번 연속 호출하는 도구라 ToolLoopGuard 반복 추적에서 제외한다.
+     *  (같은 버튼을 반복해서 누르는 것은 [LoopGuard] 가 요소별로 차단하고 Vision 스크린샷을 붙인다)
+     */
+    val UI_ACTION_TOOLS: Set<String> = setOf(
+        "click", "long_click", "tap", "double_tap", "scroll", "swipe", "type", "input_text",
+        "paste_text", "set_text", "press_key", "key", "back", "home", "recents", "notifications", "wait",
+    )
+
+    /** 이 도구가 화면 조작 도구인가 (대소문자·공백 무시) */
+    fun isUiAction(name: String): Boolean = name.trim().lowercase() in UI_ACTION_TOOLS
+
+    fun isUiAction(action: AgentAction): Boolean = isUiAction(action.name)
+
+    /**
+     * 1.0.102 — 도구+인자 서명을 프롬프트·안내용 짧은 요약으로 바꾼다. 예: `list_files(folder=download)`
+     * 도구 이름만으로 금지하지 않도록 인자를 함께 보여 준다.
+     */
+    fun shortSign(sig: String): String {
+        val tool = toolName(sig)
+        val rest = sig.substringAfter('|', "")
+        if (rest.isBlank()) return tool
+        val args = rest.split('&').joinToString(", ") { part ->
+            val k = part.substringBefore('=')
+            val v = part.substringAfter('=', "")
+            if (v.length > 24) "$k=${v.take(24)}…" else "$k=$v"
+        }
+        val out = "$tool($args)"
+        return if (out.length > 90) out.take(90) + "…" else out
+    }
 
     enum class Verdict { OK, WARN, BLOCK }
 
@@ -116,6 +154,8 @@ object ToolLoopGuard {
         fun totalBlocks(): Int = totalBlocks
 
         fun beforeCall(sig: String): Decision {
+            // 1.0.102 — 화면 조작 도구는 직접 호출해도 반복 횟수를 세지 않는다 (LoopGuard 몫)
+            if (isUiAction(toolName(sig))) return Decision(Verdict.OK, 0)
             val n = (counts[sig] ?: 0) + 1
             counts[sig] = n
             if (n < BLOCK_AT) {
@@ -135,6 +175,8 @@ object ToolLoopGuard {
 
         /** 실행 직후 기록. 결과가 stop=true 면 루프를 즉시 멈추고 stopMessage 를 최종 보고로 쓴다 */
         fun afterCall(sig: String, ok: Boolean, observation: String): Decision {
+            // 1.0.102 — 화면 조작 도구의 실패(재클릭 금지 · 화면 변화 없음 등)는 ToolLoopGuard 실패로 집계하지 않는다
+            if (isUiAction(toolName(sig))) return Decision(Verdict.OK, 0)
             val n = counts[sig] ?: 1
             if (ok) {
                 consecutiveBlocks = 0
@@ -152,12 +194,17 @@ object ToolLoopGuard {
             return Decision(Verdict.OK, n)
         }
 
-        /** 다음 스텝 프롬프트에 넣는 반복 금지 블록 (2회 이상 부른 도구는 다시 부르지 않게) */
+        /**
+         * 다음 스텝 프롬프트에 넣는 반복 금지 블록 (2회 이상 부른 도구+인자 조합은 다시 부르지 않게).
+         * 1.0.102 — 화면 조작 도구는 제외하고, 도구 이름만이 아니라 인자까지 포함한 짧은 서명으로 보여 준다.
+         *          (`# 반복 금지: click` 처럼 도구 하나를 통째로 금지하는 문구는 절대 만들지 않는다)
+         */
         fun promptBlock(): String {
-            val repeated = counts.filter { it.value >= WARN_AT }.keys.map { toolName(it) }.distinct()
+            val repeated = counts.filter { it.value >= WARN_AT && !isUiAction(toolName(it.key)) }
+                .keys.map { shortSign(it) }.distinct()
             if (repeated.isEmpty()) return ""
-            return "\n\n# 반복 금지 (이미 실행한 도구)\n- " + repeated.joinToString(", ") +
-                " — 이미 같은 도구를 실행했습니다 — 반복 금지, 다음 단계로 진행하거나 done 으로 마무리하라."
+            return "\n\n# 반복 금지 (이미 실행한 도구·인자)\n- " + repeated.joinToString(", ") +
+                " — 이미 같은 도구를 같은 인자로 실행했습니다 — 반복 금지, 다음 단계로 진행하거나 done 으로 마무리하라."
         }
     }
 

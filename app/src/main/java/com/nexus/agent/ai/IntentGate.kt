@@ -68,6 +68,46 @@ object IntentGate {
         "해\\s*줘|해\\s*놔|해놔|해\\s*봐|시켜|처리|실행|열어|켜|꺼|틀어|눌러|누르|클릭|보내|전송|찾아|검색|확인|정리|수정|편집|입력|다운|올려|넣어|예약|주문|재생|띄워|띄우|돌려|작성|읽어|지워|삭제|설치|저장|공유|결제"
     )
 
+    /** 1.0.102 — 명령형 조작 동사 (앱 이름·지시어와 함께 오면 웹 검색·대화가 아니라 기기 조작) */
+    private val appCommandVerbs = Regex(
+        "지워|지우|삭제|없애|제거해|제거|닫아|닫어|꺼줘|꺼 줘|켜줘|켜 줘|켜|꺼|열어|수정해|고쳐|비워|되돌려|취소해|멈춰|중단해|나가|저장해|보내|틀어|재생해|옮겨|바꿔|설치해|읽어|확인해|눌러|추가해|등록해|예약해"
+    )
+
+    /** 1.0.102 — 앱 이름·대상 낱말 (앱 문서·드라이브·메모·갤러리·사진·문자·설정 …) */
+    private val appCommandTargets = listOf(
+        "구글독스", "구글 독스", "독스", "구글드라이브", "구글 드라이브", "드라이브", "지메일", "gmail",
+        "카톡", "카카오톡", "유튜브", "크롬", "인스타", "인스타그램", "메모", "노션", "갤러리", "사진첩", "사진",
+        "문자", "메시지", "전화", "설정", "캘린더", "일정", "알람", "타이머", "넷플릭스", "스포티파이", "멜론", "지도",
+        "네이버", "슬랙", "디스코드", "파일", "폴더", "다운로드", "문서", "시트", "슬라이드", "캔바", "음악", "영상", "동영상",
+    )
+
+    /** 1.0.102 — 직전 작업을 가리키는 지시어 ("아까 그 구글독스 지워" · "그거 삭제해" · "방금 그 메모 지워") */
+    private val appCommandDeictics = listOf(
+        "아까 그", "아까그", "방금 그", "방금그", "아까", "방금", "저거", "그거", "이거", "요거", "그 문서", "그 파일", "그 앱",
+    )
+
+    /** 1.0.102 — 질문형("구글 독스 문서 삭제 방법 알려줘" · "왜 안 돼?" · "뭐야?")은 조작 명령이 아니다 */
+    private val appCommandQuestion = Regex("방법|알려|가르쳐|왜|뭐야|뭐지|뭔가요|뭐예요|어떻게|어떤|이유|팁|할 ?수 ?있|되나|돼\\s*\\?|나요|까요|\\?")
+
+    /** 1.0.102 — 외부에서 파일·정보를 가져오는 요청(다운로드·검색·깃허브·웹 조회)은 앱 조작 명령으로 보지 않는다 */
+    private val appCommandExternal = listOf(
+        "깃허브", "깃헙", "github", "apk", "불러와", "불러오", "다운로드", "다운받", "웹에서", "인터넷", "사이트", "링크", "url", "검색", "조사", "알아봐",
+    )
+
+    /**
+     * 1.0.102 — 앱 이름·지시어("아까 그" · "방금 그" · "저거" · "그거" · "이거") + 명령형 동사("지워" · "삭제해" · "없애" · "꺼줘" …) 요청인가.
+     *  사용자 제보: "아까 그 구글독스 지워" → 라우터가 SEARCH 로 오판해 "구글 독스에서 삭제가 안 되는 문서는…" 웹 검색 결과를 답했다.
+     *  이런 요청은 질문형이 아닌 한 절대 웹 검색(SEARCH)·대화(CHAT)로 보내지 않고 무조건 DEVICE(기기 조작)다.
+     */
+    fun isAppCommand(text: String): Boolean {
+        val t = text.trim().lowercase()
+        if (t.isEmpty()) return false
+        if (appCommandQuestion.containsMatchIn(t)) return false
+        if (appCommandExternal.any { t.contains(it) }) return false
+        if (!appCommandVerbs.containsMatchIn(t)) return false
+        return appCommandTargets.any { t.contains(it) } || appCommandDeictics.any { t.contains(it) }
+    }
+
     /** "해 놔 / 찾아 놔" 같은 백그라운드 성격 어미 */
     private val backgroundEnding = Regex("(?:해|찾아|확인해|처리해|수정해|정리해|넣어|올려|돌려|해\\s*둬|해\\s*놔)\\s*놔")
 
@@ -128,6 +168,8 @@ object IntentGate {
         if (isScreenContextRequest(text)) return Gate.DEVICE
         if (urlOrPath.containsMatchIn(t)) return Gate.DEVICE
         if (isBackgroundCommand(t)) return Gate.DEVICE
+        // 1.0.102 — "아까 그 구글독스 지워" · "방금 그 메모 삭제해" 같은 앱 이름·지시어 + 명령형 동사 요청은 웹 검색·대화가 아니라 기기 조작(DEVICE)이다
+        if (isAppCommand(text)) return Gate.DEVICE
         val asks = answerEnd.containsMatchIn(t)
         val noun = deviceNouns.any { t.contains(it) }
         val command = commandEnd.containsMatchIn(t)
@@ -148,6 +190,7 @@ object IntentGate {
     /** 분류 AI 가 제때 답하지 못했을 때의 결정 */
     fun fallback(text: String): Gate {
         val t = text.trim().lowercase()
+        if (isAppCommand(text)) return Gate.DEVICE
         return if (commandEnd.containsMatchIn(t) || deviceNouns.any { t.contains(it) } && !answerEnd.containsMatchIn(t)) Gate.DEVICE else Gate.CHAT
     }
 

@@ -41,6 +41,8 @@ object WebAnswer {
         if (com.nexus.agent.ai.FileExportIntent.isFileExportRequest(goal)) return false
         // 1.0.81 — "67페이지로 이동" · "30쪽으로 가" · "지금 파일 열려있는데" · "이 화면 봐봐" 는 현재 화면/문서 맥락 조작이다 (웹 검색 금지)
         if (com.nexus.agent.ai.IntentGate.isScreenContextRequest(goal)) return false
+        // 1.0.102 — "아까 그 구글독스 지워" 같은 앱 이름·지시어 + 명령형 동사 요청은 웹 검색할 말이 아니라 기기 조작이다
+        if (com.nexus.agent.ai.IntentGate.isAppCommand(goal)) return false
         // 1.0.80 — 잠금해제·원격 기기 조작(예: "휴대폰 잠금해제 해줘")은 절대 웹 검색으로 새지 않는다
         if (LockUnlockCommand.isUnlockCommand(t)) return false
         if (com.nexus.agent.data.RemoteRouter.isDeviceControlRequest(t)) return false

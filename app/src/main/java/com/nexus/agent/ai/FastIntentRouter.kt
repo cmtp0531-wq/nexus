@@ -97,6 +97,8 @@ object FastIntentRouter {
         // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어" · "개발한 거잖아 넣어")은
         //           "코딩" 키워드로 CODING 이 되지 않고 파일 도구(DEVICE)로 간다
         if (FileOrganizeIntent.isFollowUpMove(g, recentFileWork)) return IntentKind.DEVICE
+        // 1.0.102 — "아까 그 구글독스 지워" 같은 앱 이름·지시어 + 명령형 동사 요청은 웹 검색·대화·코딩이 아니라 기기 조작(DEVICE)
+        if (IntentGate.isAppCommand(g)) return IntentKind.DEVICE
         // 1) 코딩 — 코드 펜스·태그·명확한 제작 키워드
         if (g.contains("```")) return IntentKind.CODING
         if (Regex("(?i)<(html|!doctype|div|canvas|script)\\b").containsMatchIn(g)) return IntentKind.CODING

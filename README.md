@@ -7,6 +7,21 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.102 — 🛠️ ToolLoopGuard click 차단 수리(UI 조작 도구 예외 · 인자 포함 반복 금지) · "아까 그 구글독스 지워" 오판(웹 검색) → DEVICE
+
+- **제보 ① (2026-12-31 12:0x 스크린샷 · NOX 1.0.101)**: `"구글 독스 열어서 네가 할 수 있는 능력을 정리해서 보고서 작성해줘"` 실행 중 즉시 중단 — `같은 도구(click)가 3번 연속 실패해 자동으로 멈췄어요. 마지막 오류: 재클릭 금지: "click" 은(는) 방금 눌러봤으나 목적과 달랐거나 같은 요소를 반복 중이라 다시 누르지 않았다.`
+- **제보 ② (2026-12-31 12:18 스크린샷 · NOX 1.0.101)**: `"아까 그 구글독스 지워"` → 라우터가 `최신 정보를 웹에서 찾아야 하는 말로 판단 → 웹 검색으로 근거를 모은다` 로 오판해 `"구글 독스에서 삭제가 안 되는 문서는 본인이 소유자가 아닌 공유 문서일 가능성이 큽니다…"` 같은 웹 검색 답변을 했다.
+- **① ToolLoopGuard 화면 조작 도구 예외 (`agent/ToolLoopGuard.kt` · `agent/AgentEngine.kt`)**:
+  - `ToolLoopGuard.UI_ACTION_TOOLS` — `click` · `long_click` · `tap` · `double_tap` · `scroll` · `swipe` · `type` · `input_text` · `paste_text` · `set_text` · `press_key` · `key` · `back` · `home` · `recents` · `notifications` · `wait`. `isUiAction(name)` 로 판정한다.
+  - 화면 조작 도구는 원래 다른 요소에 수십 번 연속 호출하는 것이 정상이라 `ToolLoopGuard` 반복 추적에서 제외했다. `History.beforeCall` · `afterCall` 내부에서도 `isUiAction` 이면 `Verdict.OK` 를 반환하고(횟수 미집계) 절대 `stop=true` 로 작업을 죽이지 않는다. 같은 버튼 재클릭 차단은 기존 `LoopGuard`(요소별 차단 + Vision 스크린샷)가 담당한다.
+  - `AgentEngine.run()` 의 `trackTool` 은 `action.name !in setOf("done", "fail") && !ToolLoopGuard.isUiAction(action.name)` 로 계산해 `beforeCall`/`afterCall` 을 건너뛴다 — `LoopGuard` 의 `재클릭 금지` 실패가 `ToolLoopGuard` 실패로 이중 집계되지 않는다. 화면이 실제로 바뀐 UI 조작은 `stepProgressed`(무진행 8스텝 카운터 리셋)로 계속 센다.
+  - `promptBlock()` 은 도구 이름만이 아니라 인자까지 포함한 `shortSign(sig)` (예: `list_files(folder=download)`)로 보여 주고, `# 반복 금지: click` 처럼 도구 하나를 통째로 금지하는 문구를 만들지 않는다. 일반 도구(`list_files` · `read_file` …)는 지금처럼 2회 경고 · 3회 차단 · 연속 차단 2회/같은 실패 3회 즉시 종료를 유지한다.
+- **② 앱 이름·지시어 + 명령형 동사 → DEVICE (`ai/IntentGate.kt` · `ai/IntentRouter.kt` · `ai/FastIntentRouter.kt` · `agent/WebAnswer.kt`)**:
+  - `IntentGate.isAppCommand(text)` — 명령형 동사(`지워` · `삭제해` · `없애` · `제거해` · `닫아` · `꺼줘` · `켜줘` · `열어` · `수정해` · `고쳐` · `비워` · `되돌려` · `취소해` · `멈춰` · `중단해` · `나가` · `저장해` · `보내` …)와 앱 이름(`구글독스` · `독스` · `드라이브` · `카톡` · `유튜브` · `크롬` · `인스타` · `메모` · `노션` · `갤러리` · `사진` · `문자` · `전화` · `설정` …) 또는 지시어(`아까 그` · `방금 그` · `저거` · `그거` · `이거`)가 함께 오면 질문형(`방법 알려줘` · `왜 안 돼?` · `뭐야?`)이 아닌 한 `DEVICE`다.
+  - `IntentGate.decide` · `fallback` 은 이 패턴을 `Gate.DEVICE` 로 반환하고, `IntentRouter.refineRoute` 는 라우터가 `SEARCH`·`CHAT`·`OPEN` 을 골라도 `AiRoute.DEVICE` 로 바로잡는다(`fallbackRoute` 도 동일). `FastIntentRouter.classifyByRules` 도 `IntentKind.DEVICE` 로 분류한다. `WebAnswer.needsSearch` 도 이 요청은 웹 검색이 아니라고 본다.
+  - `IntentRouter.systemPrompt()` 에 `"아까 그 구글독스 지워" → DEVICE (NOT WEB_SEARCH)` 예시를 명시했다.
+- **테스트**: `Version1102Test.kt` — `click` 같은 UI 액션이 3번 이상 반복·실패해도 `ToolLoopGuard` 가 `stop=true` 로 작업을 죽이지 않음 · `list_files` 등 일반 도구의 2회 경고/3회 차단/연속 차단 2회 종료 유지 · `promptBlock()` 에 `click` 전체 금지가 뜨지 않고 일반 도구는 인자 포함(`list_files(folder=download)`)으로 표시 · `AgentEngine.kt` 배선 · `"아까 그 구글독스 지워"` → `DEVICE` · `"구글 독스 문서 삭제 방법 알려줘"` → `DEVICE` 아님(`WEB_SEARCH`/`CHAT` 유지) · 버전 102 / `1.0.102` / README.
+
 ## NOX 1.0.101 — 🗂️ 파일 정리 후속 "코딩이면 무조건 넣어" 오라우팅 수리 · `{boxstart:…}` 마커 누출 제거 · 파일 정리 검증·정직 보고(FileOrganizeSummary)
 
 - **제보 (2026-12-31 11:47 스크린샷 · NOX 1.0.100)**: 파일 정리 직후(`"Apps 폴더: NEXUS-19.apk 등 앱 설치 파일 이동 완료"` · `"Study_Videos 폴더: 공부 관련 영상 파일 분류 완료"`) 사용자가 `"아니 저거 넥서스 다 개발한거잖아 일단 코딩이면 무조건 넣어"` 라고 말하자, 라우터가 `"코딩"` 키워드 때문에 이 후속 명령을 `CHAT`(대화 경로)으로 오판해 `Qwen: Qwen3 14B · OpenRouter` 로 보냈고, Qwen3 가 파일을 옮기지 않고 `{boxstart:넥서스 앱 개발 예제 코드}` + 가짜 `Nexus App` HTML 위젯을 만들어 버렸다. 추가 제보: `"심지어 파일도 제대로 정리 안했다고"`.

@@ -5405,7 +5405,9 @@ class AgentEngine(private val app: NexusApp) {
                         val loopLabel = LoopGuard.displayLabel(action)
                         val loopBlocked = loopSig != null && loopGuard.isBlocked(loopSig)
                         // 1.0.99 — 모든 도구 반복 호출 차단: 같은 도구+인자 2회째 경고 · 3회째 실행 차단 · 연속 2회 차단이면 루프 종료
-                        val trackTool = action.name !in setOf("done", "fail")
+                        // 1.0.102 — 화면 조작(UI) 도구(click·long_click·tap·scroll·swipe·type·press_key·key·back·home …)는
+                        //           ToolLoopGuard 반복 추적에서 제외한다. 재클릭 차단은 기존 LoopGuard 가 요소별로 담당한다
+                        val trackTool = action.name !in setOf("done", "fail") && !ToolLoopGuard.isUiAction(action.name)
                         val toolSig = if (trackTool) ToolLoopGuard.signature(action) else ""
                         val toolDecision = if (trackTool) toolGuard.beforeCall(toolSig) else ToolLoopGuard.Decision()
                         val toolBlocked = toolDecision.verdict == ToolLoopGuard.Verdict.BLOCK
@@ -5588,6 +5590,9 @@ class AgentEngine(private val app: NexusApp) {
                             if (result.ok && !loopBlocked && !toolBlocked &&
                                 (changedAfterAction || action.name in ToolLoopGuard.PROGRESS_TOOLS || toolDecision.seen == 1)
                             ) stepProgressed = true
+                        } else if (action.name !in setOf("done", "fail") && result.ok && !loopBlocked && changedAfterAction) {
+                            // 1.0.102 — 화면 조작 도구는 ToolLoopGuard 반복 집계에서 빠지지만, 화면이 실제로 바뀐 UI 조작은 진전으로 센다
+                            stepProgressed = true
                         }
 
                         // 같은 행동 반복 감지
