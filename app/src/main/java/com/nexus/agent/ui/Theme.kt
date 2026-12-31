@@ -105,69 +105,68 @@ data class NexusPalette(
 )
 
 /**
- * 1.0.103 — Apple Liquid Glass (iOS 26) 다크 팔레트.
- * 깊은 옵시디언 인디고 캔버스(#07070B) · Elevated surface(#101018) · Glass tint(#1A1826, alpha .56) ·
- * Apple Blue(#0A84FF) 포인트에 Soft Lilac / Ambient Violet / Cyan / Rose 를 빛에만 절제해 쓴다.
+ * 1.0.106 — 💧 무채색(Achromatic) Clear Water Glass 다크 팔레트.
+ * 깊은 블랙 캔버스(#050505) · Elevated(#0F0F10) · 실버/화이트/그라파이트 액센트(#E5E5E7) — 파랑·보라·로즈 전면 제거.
  */
 val DarkNexusPalette = NexusPalette(
     dark = true,
     Bg = LiquidGlassTokens.DARK_CANVAS,
     Panel = LiquidGlassTokens.DARK_ELEVATED,
-    Panel2 = LiquidGlassTokens.DARK_GLASS_BASE,
-    Panel3 = Color(0xFF26243A),
+    Panel2 = Color(0xFF141416),
+    Panel3 = Color(0xFF1F1F22),
     Text = LiquidGlassTokens.TEXT_PRIMARY,
     Sub = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
     Dim = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_DIM_ALPHA),
     Faint = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_FAINT_ALPHA),
-    Line = Color(0xFF2A2838),
+    Line = Color(0xFF2A2A2D),
     Hairline = LiquidGlassTokens.HAIRLINE,
     Accent = LiquidGlassTokens.APPLE_BLUE,
-    AccentDim = Color(0xFF0A5FC0),
+    AccentDim = Color(0xFF9A9AA0),
     Mist = LiquidGlassTokens.APPLE_BLUE,
     MistSoft = LiquidGlassTokens.SOFT_LILAC,
     MistDeep = LiquidGlassTokens.AMBIENT_VIOLET,
-    OnMist = Color(0xFFFFFFFF),
-    Navy = Color(0xFF121A33),
+    OnMist = Color(0xFF0A0A0B),
+    Navy = Color(0xFF1C1C1F),
     Cyan = LiquidGlassTokens.CYAN,
     Violet = LiquidGlassTokens.AMBIENT_VIOLET,
     Green = Color(0xFF30D158),
     Amber = Color(0xFFFFD60A),
     Red = Color(0xFFFF453A),
-    UserBubble = LiquidGlassTokens.APPLE_BLUE.copy(alpha = 0.82f),
+    UserBubble = Color.White.copy(alpha = 0.12f),
     UserBubbleText = Color(0xFFFFFFFF),
-    CodeBg = Color(0xFF0A0A12),
-    SidebarBg = Color(0xB80C0B14), // 1.0.104 — 깊은 반투명 글래스 시트(72%)
+    CodeBg = Color(0xFF0A0A0B),
+    SidebarBg = Color(0x5208080A), // 1.0.106 — 더 투명한 무채색 유리 시트(32%)
 )
 
-/** 1.0.103 — clean studio 라이트 팔레트: #F5F5F9 배경 · #1C1C1E 텍스트 · frosted white glass(alpha .72) */
+/** 1.0.106 — clean studio 라이트 팔레트: #F6F6F6 배경 · #1C1C1E 텍스트 · 그라파이트 액센트(무채색) */
 val LightNexusPalette = NexusPalette(
     dark = false,
     Bg = LiquidGlassTokens.LIGHT_CANVAS,
     Panel = Color(0xFFFFFFFF),
-    Panel2 = Color(0xFFECEBF3),
-    Panel3 = Color(0xFFE2E1EC),
+    Panel2 = Color(0xFFEDEDEF),
+    Panel3 = Color(0xFFE3E3E6),
     Text = LiquidGlassTokens.LIGHT_TEXT,
     Sub = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
     Dim = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_DIM_ALPHA),
     Faint = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_FAINT_ALPHA),
-    Line = Color(0xFFD8D7E3),
-    Hairline = Color(0xFFE2E1EA),
-    Accent = LiquidGlassTokens.APPLE_BLUE,
-    AccentDim = Color(0xFF7FB5FF),
-    Mist = LiquidGlassTokens.APPLE_BLUE,
-    MistSoft = Color(0xFFEAF2FF),
-    MistDeep = LiquidGlassTokens.AMBIENT_VIOLET,
+    Line = Color(0xFFD8D8DC),
+    Hairline = Color(0xFFE2E2E5),
+    Accent = Color(0xFF1C1C1E),
+    AccentDim = Color(0xFF6E6E73),
+    Mist = Color(0xFF1C1C1E),
+    MistSoft = Color(0xFFE5E5EA),
+    MistDeep = Color(0xFF48484A),
     OnMist = Color(0xFFFFFFFF),
-    Navy = Color(0xFFDCE8FF),
-    Cyan = Color(0xFF0891B2),
-    Violet = LiquidGlassTokens.AMBIENT_VIOLET,
+    Navy = Color(0xFFE5E5EA),
+    Cyan = Color(0xFF6E6E73),
+    Violet = Color(0xFF48484A),
     Green = Color(0xFF34C759),
     Amber = Color(0xFFB45309),
     Red = Color(0xFFFF3B30),
-    UserBubble = LiquidGlassTokens.APPLE_BLUE,
+    UserBubble = Color(0xFF1C1C1E),
     UserBubbleText = Color(0xFFFFFFFF),
-    CodeBg = Color(0xFFF2F1F8),
-    SidebarBg = Color(0xD1F7F6FB), // 1.0.104 — 라이트 글래스 시트
+    CodeBg = Color(0xFFF0F0F2),
+    SidebarBg = Color(0x78F7F7F7), // 1.0.106 — 더 투명한 라이트 무채색 유리 시트
 )
 
 /** 두 팔레트를 [t] (0=다크, 1=라이트) 만큼 부드럽게 섞는다 — 테마 전환 애니메이션용 (순수 Kotlin) */
@@ -272,9 +271,9 @@ object NexusMotion {
 /** 1.0.39 — 현재 팔레트(dark/light)로 Material3 색 구성표를 만든다 (1.0.42 — 팔레트를 인자로 받아 remember 로 캐시) */
 private fun nexusScheme(p: NexusPalette): ColorScheme {
     val dark = p.dark
-    val onPrimary = if (dark) Color(0xFF0A0B14) else Color(0xFFFFFFFF)
-    val outline = if (dark) Color(0xFF46506A) else Color(0xFFB9B5AC)
-    val primaryContainer = if (dark) Color(0xFF1C2540) else Color(0xFFE8EEFC)
+    val onPrimary = if (dark) Color(0xFF0A0A0B) else Color(0xFFFFFFFF)
+    val outline = if (dark) Color(0xFF48484A) else Color(0xFFB8B8BC)
+    val primaryContainer = if (dark) Color(0xFF2A2A2D) else Color(0xFFE5E5E8)
     val base = if (dark) {
         darkColorScheme(
             primary = p.Accent, onPrimary = onPrimary, primaryContainer = primaryContainer, onPrimaryContainer = p.Text,

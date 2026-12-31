@@ -35,7 +35,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,27 +83,34 @@ import kotlin.math.sin
 
 /**
  * 1.0.103 — Apple Liquid Glass (iOS 26) 디자인 시스템.
+ * 1.0.106 — 💧 완전 무채색(흑·백·실버) Clear Water Glass + 체감형 액체 스프링 모션.
+ *   컬러(파랑·보라·시안·로즈·라일락) 전면 제거 — 투명 물 유리·물 표면 장력 림·무채색 수면 광원만 남긴다.
  *
  * 순수 Compose/Android API 만으로 만든 토큰·모디파이어·컴포넌트 모음.
- *  - [LiquidGlassTokens] · [LiquidGlassPalette] : 옵시디언 인디고 캔버스 · 프로스트 글래스 · Apple Blue/Soft Lilac/Cyan/Rose 액센트
- *  - [AmbientBackdrop] : 배경 뒤 천천히 드리프트하는 Violet/Blue/Cyan 방사형 오브 (busy 일 때만 밝아짐 · Reduce Motion 정적)
- *  - [liquidGlass] : 상단 스펙큘러 하이라이트 + 하단 다크 림 + 반투명 서피스 + 은은한 그림자
- *  - [liquidPress] : 누르면 0.97f 스케일 + MediumBouncy/MediumLow 스프링 복귀
- *  - [composerBeam] : 작업 중일 때만 테두리를 따라 360° 회전하는 Conic 빔 (평상시 얇은 헤어라인)
+ *  - [LiquidGlassTokens] · [LiquidGlassPalette] : 무채색 캔버스 · 초투명 유리 틴트 · 실버/화이트/그라파이트 액센트
+ *  - [AmbientBackdrop] : 무채색 수면 광원(white/silver caustic mist) 3개가 천천히 드리프트 (busy 일 때만 밝아짐 · Reduce Motion 정적)
+ *  - [liquidGlass] : 물 표면 장력 림(meniscus 0.48 → 0.10 → 0.28) + 안쪽 유리 광택 + 초투명 서피스
+ *  - [liquidPress] : 누르면 물방울 스쿼시(scaleX 1.03 / scaleY 0.91) → LowBouncy 스프링 오버슈트 복원
+ *  - [composerBeam] : 작업 중일 때만 테두리를 따라 360° 회전하는 화이트-실버 광택 빔 (평상시 얇은 헤어라인)
  *  - [ThinkingShimmerText] : 좌→우 쉬머 + 맥동하는 원형 인디케이터
- *  - [messageEnterMotion] : 새 말풍선 페이드 + 12dp→0 상승 + 0.98→1 스프링 등장
+ *  - [messageEnterMotion] : 새 말풍선 페이드 + 22dp→0 상승 + 0.94→1 LowBouncy 스프링 등장
  *
  * 주의: RenderEffect 블러([backdropBlur])는 **배경 전용 빈 레이어**에만 건다.
  *      글자가 들어가는 컨테이너에 직접 걸면 글자까지 블러되므로 절대 금지 —
  *      글자 레이어는 [liquidGlass] 의 반투명 스크림으로 분리한다.
  */
 object LiquidGlassTokens {
-    // ── Dark canvas (깊은 옵시디언 인디고) ──
-    val DARK_CANVAS = Color(0xFF07070B)
-    val DARK_ELEVATED = Color(0xFF101018)
-    val DARK_GLASS_BASE = Color(0xFF1A1826)
-    const val DARK_GLASS_TINT_ALPHA = 0.56f
+    // ── 1.0.106 — 무채색(Achromatic) 캔버스: 오직 흑·백·그레이·실버 ──
+    val DARK_CANVAS = Color(0xFF050505)
+    val DARK_ELEVATED = Color(0xFF0F0F10)
+    /** 1.0.106 — 초투명 유리 틴트의 베이스는 순수 화이트(알파로만 농도를 낸다) */
+    val DARK_GLASS_BASE = Color(0xFFFFFFFF)
+    const val DARK_GLASS_TINT_ALPHA = 0.10f
     val DARK_GLASS_TINT = DARK_GLASS_BASE.copy(alpha = DARK_GLASS_TINT_ALPHA)
+    /** 1.0.106 — 떠 있는 유리(상단바·컴포저·원형 버튼) 다크 틴트 알파 (0.14~0.22) */
+    const val DARK_GLASS_FLOATING_ALPHA = 0.20f
+    /** 1.0.106 — 사용자 말풍선 다크 유리 베이스 알파 */
+    const val DARK_GLASS_BUBBLE_ALPHA = 0.06f
 
     // ── Text ──
     val TEXT_PRIMARY = Color(0xFFF5F5F7)
@@ -109,65 +120,96 @@ object LiquidGlassTokens {
     const val HAIRLINE_ALPHA = 0.11f
     val HAIRLINE = Color.White.copy(alpha = HAIRLINE_ALPHA)
 
-    // ── Accents (포인트·빛에만 절제해서 사용) ──
-    val APPLE_BLUE = Color(0xFF0A84FF)
-    val SOFT_LILAC = Color(0xFFC9B8FF)
-    val AMBIENT_VIOLET = Color(0xFF7B5CFF)
-    val CYAN = Color(0xFF32ADE6)
-    val ROSE = Color(0xFFFF6482)
+    // ── Accents — 1.0.106 무채색(실버·화이트·그라파이트)으로 통일. 프로퍼티 이름은 하위호환 유지 ──
+    val APPLE_BLUE = Color(0xFFE5E5E7)
+    val SOFT_LILAC = Color(0xFFC7C7CC)
+    val AMBIENT_VIOLET = Color(0xFF8E8E93)
+    val CYAN = Color(0xFFAEAEB2)
+    val ROSE = Color(0xFFD1D1D6)
 
     // ── Light mode (clean studio) ──
-    val LIGHT_CANVAS = Color(0xFFF5F5F9)
+    val LIGHT_CANVAS = Color(0xFFF6F6F6)
     val LIGHT_TEXT = Color(0xFF1C1C1E)
     val LIGHT_GLASS_WHITE = Color.White
-    const val LIGHT_GLASS_ALPHA = 0.72f
+    const val LIGHT_GLASS_ALPHA = 0.30f
     val LIGHT_GLASS_TINT = LIGHT_GLASS_WHITE.copy(alpha = LIGHT_GLASS_ALPHA)
+    /** 1.0.106 — 라이트 떠 있는 유리 틴트 알파 (0.32~0.44) */
+    const val LIGHT_GLASS_FLOATING_ALPHA = 0.42f
+    const val LIGHT_GLASS_BUBBLE_ALPHA = 0.30f
 
-    /** 상단 스펙큘러 하이라이트 (White 0.24 → 0.04 → Transparent) */
-    const val SPECULAR_TOP_ALPHA = 0.24f
-    const val SPECULAR_MID_ALPHA = 0.04f
-    /** 하단 다크 림 */
-    const val BOTTOM_RIM_ALPHA = 0.22f
-    /** 1.0.104 — 컴포저 Conic 빔 굵기 (1.5dp → 2.2dp 선명한 네온-글래스 빔) */
+    /** 1.0.106 — 물 표면 장력 림(meniscus): 상단 White 0.48 → 중간 0.10 → 하단 0.28 */
+    const val SPECULAR_TOP_ALPHA = 0.48f
+    const val SPECULAR_MID_ALPHA = 0.10f
+    /** 하단 물 표면 장력 림 */
+    const val BOTTOM_RIM_ALPHA = 0.28f
+    /** 1.0.106 — 안쪽 아주 얇은 유리 광택 하이라이트 */
+    const val INNER_GLOSS_ALPHA = 0.14f
+    /** 1.0.106 — 컴포저 Conic 빔 굵기 (2.2dp 화이트-실버 광택 빔) */
     val BEAM_STROKE = 2.2.dp
-    /** 1.0.104 — 빔 바깥 글로우 알파 */
+    /** 빔 바깥 글로우 알파 */
     const val BEAM_GLOW_ALPHA = 0.35f
     /** 컴포저 모서리 (풀 필) */
     val COMPOSER_RADIUS = 28.dp
-    /** 말풍선 진입 상승 거리 */
-    val ENTER_LIFT = 12.dp
-    /** 말풍선 진입 시작 스케일 */
-    const val ENTER_SCALE_FROM = 0.98f
-    /** 누름 스케일 */
+    /** 1.0.106 — 말풍선 진입 상승 거리 22dp · 시작 스케일 0.94 + LowBouncy 스프링 */
+    val ENTER_LIFT = 22.dp
+    const val ENTER_LIFT_DP = 22f
+    const val ENTER_SCALE_FROM = 0.94f
+    /** 1.0.106 — 물방울 스쿼시(누름) 비대칭 스케일: 가로로 퍼지고 세로로 눌린다 */
+    const val PRESS_SCALE_X = 1.03f
+    const val PRESS_SCALE_Y = 0.91f
+    /** 레거시 호환 토큰 */
     const val PRESS_SCALE = 0.97f
     /** busy 밝기 전환 시간(ms) */
     const val BUSY_ANIM_MS = 900
     /** 앰비언트 오브 1회 드리프트 주기(ms) — 휴식 */
     const val AMBIENT_DRIFT_MS = 26_000
-    /** 1.0.104 — busy(생각·작업 중)일 때 드리프트 주기(ms) — 살짝 빨라진다 */
+    /** busy(생각·작업 중)일 때 드리프트 주기(ms) — 살짝 빨라진다 */
     const val AMBIENT_DRIFT_FAST_MS = 13_000
-    /** 1.0.104 — 앰비언트 오브 개수 (Violet · Apple Blue · Rose/Cyan) */
+    /** 앰비언트 수면 광원 개수 (white/silver caustic mist 3개) */
     const val AMBIENT_ORB_COUNT = 3
-    /** 1.0.104 — 사용자 말풍선 그라데이션 끝 색 (Apple Blue → #5E5CE6) */
-    val USER_BUBBLE_END = Color(0xFF5E5CE6)
-    /** 1.0.104 — 사용자 말풍선 라운드 (우하단 꼬리 코너) */
+    /** 1.0.106 — 사용자 말풍선 그라데이션 끝 색 (무채색 실버) */
+    val USER_BUBBLE_END = Color(0xFFB8B8BE)
+    /** 사용자 말풍선 라운드 (우하단 꼬리 코너) */
     val USER_BUBBLE_RADIUS = 22.dp
     val USER_BUBBLE_TAIL = 6.dp
-    /** 1.0.104 — Liquid Resonance Orb 기본 크기 · 리본 색 4종 */
+    /** Liquid Resonance Orb 기본 크기 */
     val ORB_SIZE = 152.dp
+    /** 레거시 호환(1.0.104 리본 4색 → 1.0.106 물방울에서는 미사용) */
     const val ORB_RIBBON_COUNT = 4
-    /** 1.0.104 — 실시간 백드롭 블러 반경 */
+    /** 1.0.106 — 물방울 오브 동심원 수면 파동 링 개수 */
+    const val ORB_RIPPLE_RINGS = 2
+    /** 1.0.106 — 물방울 오브 호흡 스케일 (1.0 ↔ 1.05) */
+    const val ORB_PULSE_AMOUNT = 0.05f
+    /** 실시간 백드롭 블러 반경 */
     val GLASS_BLUR_RADIUS = 28.dp
-    /** 1.0.105 — AGSL 광학 액체 굴절: 테두리 렌즈 밴드 두께 (18~26dp) */
-    val REFRACTION_BAND = 22.dp
-    /** 1.0.105 — 굴절 강도 (0..1) */
-    const val REFRACTION_STRENGTH = 0.9f
-    /** 1.0.105 — 미세 색수차 최대 채널 오프셋 (R +1.5px / G 0 / B -1.5px) */
-    const val CHROMATIC_STRENGTH_PX = 1.5f
-    /** 1.0.105 — 스펙큘러 프레넬 림 강도 */
+    /** 1.0.106 — AGSL 광학 액체 굴절: 테두리 렌즈 밴드 두께 (24dp) */
+    val REFRACTION_BAND = 24.dp
+    /** 1.0.106 — 굴절 강도 (물방울처럼 맑게 휘어 보이게 1.05) */
+    const val REFRACTION_STRENGTH = 1.05f
+    /** 1.0.106 — 색수차 0px (완전 무채색 순수 물 굴절 — 무지개 번짐 제로) */
+    const val CHROMATIC_STRENGTH_PX = 0.0f
+    /** 스펙큘러 프레넬 림 강도 */
     const val SPECULAR_RIM_STRENGTH = 0.55f
-    /** 1.0.105 — 터치 물결 리플 1회 지속 시간(ms, EaseOut) */
+    /** 터치 물결 리플 1회 지속 시간(ms, EaseOut) */
     const val RIPPLE_MS = 520
+    /** 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 강도 */
+    const val CAUSTIC_RING_STRENGTH = 0.85f
+    /** 1.0.106 — 스크롤 속도 반응 유리 바: 최대 반응 속도(px/ms) · 최대 이동(±3dp) · 최소 스케일 */
+    const val SCROLL_BOOST_MAX_VELOCITY = 4f
+    const val SCROLL_BAR_MAX_SHIFT_DP = 3f
+    const val SCROLL_BAR_MIN_SCALE = 0.985f
+    /** 1.0.106 — 홈 순차 물결 진입 타이밍 */
+    const val HOME_ORB_DROP_DP = 16f
+    const val HOME_TITLE_LIFT_DP = 20f
+    const val HOME_TITLE_DELAY_MS = 70L
+    const val HOME_CAPSULE_LIFT_DP = 18f
+    const val HOME_CAPSULE_STAGGER_MS = 60L
+    const val HOME_CAPSULE_BASE_DELAY_MS = 140L
+    /** 1.0.106 — 사이드바 깊이감 모션: 메인 화면 축소 0.94 · 블러 8dp */
+    const val SIDEBAR_DEPTH_SCALE = 0.94f
+    const val SIDEBAR_DEPTH_BLUR_DP = 8f
+    /** 1.0.106 — 화면에 맺힌 이슬 물방울 개수 (7~9개) */
+    const val DEW_DROP_COUNT = 8
 }
 
 /** Liquid Glass 팔레트 — 다크/라이트 한 벌씩 */
@@ -196,7 +238,7 @@ val LiquidGlassDark = LiquidGlassPalette(
     canvas = LiquidGlassTokens.DARK_CANVAS,
     elevated = LiquidGlassTokens.DARK_ELEVATED,
     glassTint = LiquidGlassTokens.DARK_GLASS_TINT,
-    glassFloating = LiquidGlassTokens.DARK_GLASS_BASE.copy(alpha = 0.70f),
+    glassFloating = LiquidGlassTokens.DARK_GLASS_BASE.copy(alpha = LiquidGlassTokens.DARK_GLASS_FLOATING_ALPHA),
     glassSheet = LiquidGlassTokens.DARK_ELEVATED.copy(alpha = 0.92f),
     textPrimary = LiquidGlassTokens.TEXT_PRIMARY,
     textSecondary = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
@@ -216,8 +258,8 @@ val LiquidGlassLight = LiquidGlassPalette(
     canvas = LiquidGlassTokens.LIGHT_CANVAS,
     elevated = Color.White,
     glassTint = LiquidGlassTokens.LIGHT_GLASS_TINT,
-    glassFloating = Color.White.copy(alpha = 0.82f),
-    glassSheet = Color.White.copy(alpha = 0.95f),
+    glassFloating = LiquidGlassTokens.LIGHT_GLASS_WHITE.copy(alpha = LiquidGlassTokens.LIGHT_GLASS_FLOATING_ALPHA),
+    glassSheet = Color.White.copy(alpha = 0.96f),
     textPrimary = LiquidGlassTokens.LIGHT_TEXT,
     textSecondary = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
     textDim = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_DIM_ALPHA),
@@ -236,7 +278,7 @@ fun liquidGlassPalette(dark: Boolean): LiquidGlassPalette = if (dark) LiquidGlas
 /** 글래스 변형 — 표면(카드) · 떠 있는 컨테이너(상단바·컴포저·원형 버튼) · 시트(바텀시트) */
 enum class LiquidGlassVariant { SURFACE, FLOATING, SHEET, BUBBLE }
 
-/** 변형별 반투명 서피스 색. tint 가 있으면(Apple Blue 등) 86% 섞어 포인트 버튼·활성 칩에 쓴다. */
+/** 변형별 반투명 서피스 색. tint 가 있으면 86% 섞어 포인트 버튼·활성 칩에 쓴다. */
 fun glassSurfaceColor(
     palette: LiquidGlassPalette,
     variant: LiquidGlassVariant,
@@ -246,19 +288,23 @@ fun glassSurfaceColor(
         LiquidGlassVariant.SURFACE -> palette.glassTint
         LiquidGlassVariant.FLOATING -> palette.glassFloating
         LiquidGlassVariant.SHEET -> palette.glassSheet
-        LiquidGlassVariant.BUBBLE -> if (palette.dark) palette.glassFloating else palette.glassTint
+        LiquidGlassVariant.BUBBLE -> if (palette.dark) {
+            LiquidGlassTokens.DARK_GLASS_BASE.copy(alpha = LiquidGlassTokens.DARK_GLASS_BUBBLE_ALPHA)
+        } else {
+            LiquidGlassTokens.LIGHT_GLASS_WHITE.copy(alpha = LiquidGlassTokens.LIGHT_GLASS_BUBBLE_ALPHA)
+        }
     }
     return if (tint.alpha > 0.05f) lerp(base, tint, 0.86f) else base
 }
 
-/** 컴포저 Conic 빔 색 순서 — Apple Blue → Soft Lilac → Rose → Cyan → transparent */
+/** 1.0.106 — 컴포저 빔 색 순서: 맑은 화이트-실버 광택(White 0.85 → White 0.25 → Transparent) — 무지개 회전 제거 */
 fun composerBeamColors(palette: LiquidGlassPalette): List<Color> = listOf(
-    palette.appleBlue,
-    palette.softLilac,
-    palette.rose,
-    palette.cyan,
+    Color.White.copy(alpha = 0.85f),
+    Color.White.copy(alpha = 0.25f),
     Color.Transparent,
-    palette.appleBlue,
+    Color.White.copy(alpha = 0.85f),
+    Color.White.copy(alpha = 0.25f),
+    Color.Transparent,
 )
 
 /** 시스템 애니메이터 배율(0 = 애니메이션 꺼짐/Reduce Motion) 판정 (순수 Kotlin) */
@@ -283,9 +329,90 @@ fun orbPhase(reduceMotion: Boolean, phase: Float): Float = if (reduceMotion) 0.3
 fun orbPulseScale(reduceMotion: Boolean, breath: Float): Float =
     if (reduceMotion) 1f else 1f + 0.05f * breath.coerceIn(0f, 1f)
 
-/** 1.0.104 — 사용자 말풍선 그라데이션 색(#0A84FF → #5E5CE6) */
+/** 1.0.106 — 사용자 말풍선 그라데이션(무채색): 다크 White 0.14 → 0.08 투명 유리 · 라이트 Black 0.86 → 0.92 */
 fun userBubbleGradientColors(palette: LiquidGlassPalette): List<Color> =
-    listOf(palette.appleBlue, LiquidGlassTokens.USER_BUBBLE_END)
+    if (palette.dark) {
+        listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.08f))
+    } else {
+        listOf(Color.Black.copy(alpha = 0.86f), Color.Black.copy(alpha = 0.92f))
+    }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1.0.106 — 체감형 액체·물방울 모션 순수 함수 (단위 테스트 대상)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 1.0.106 — 물방울 오브 외곽선 반지름 배율: 여러 하모닉 sin 합으로 외곽선 자체가 천천히 출렁인다. Reduce Motion 이면 1.0 고정 */
+fun waterDropRadiusScale(angle: Float, phase: Float, amplitude: Float = 1f, reduceMotion: Boolean = false): Float {
+    if (reduceMotion) return 1f
+    val p = phase * 2f * PI.toFloat()
+    return 1f + amplitude * (
+        0.040f * sin(angle * 3f + p) +
+        0.026f * sin(angle * 5f - p * 1.3f + 1.2f) +
+        0.015f * cos(angle * 2f + p * 0.7f + 0.4f)
+    )
+}
+
+/** 1.0.106 — 물방울 터치 스퀴시: squeeze(1=눌림 → 0=스프링 복원) 에 따른 비대칭 스케일 (가로 확장 · 세로 눌림) */
+fun orbSquashScaleX(squeeze: Float): Float = 1f + 0.08f * squeeze.coerceIn(-0.6f, 1.2f)
+fun orbSquashScaleY(squeeze: Float): Float = 1f - 0.12f * squeeze.coerceIn(-0.6f, 1.2f)
+
+/** 1.0.106 — 동심원 수면 파동 반지름 배율 (progress 0→1 : 물방울 반지름 0.74r → 1.14r 로 퍼진다) */
+fun orbRippleRingScale(progress: Float): Float = 0.74f + 0.40f * progress.coerceIn(0f, 1f)
+
+/** 1.0.106 — 동심원 수면 파동 투명도 (progress 0→1 : (1-p)^2 로 부드럽게 사라짐) */
+fun orbRippleRingAlpha(progress: Float): Float {
+    val f = (1f - progress.coerceIn(0f, 1f))
+    return f * f * 0.32f
+}
+
+/** 1.0.106 — 스크롤 속도(px/ms) → 0..1 반응 강도 */
+fun scrollReactiveBoost(velocityPxPerMs: Float): Float =
+    (kotlin.math.abs(velocityPxPerMs) / LiquidGlassTokens.SCROLL_BOOST_MAX_VELOCITY).coerceIn(0f, 1f)
+
+/** 1.0.106 — 스크롤 반응 유리 바 압축 스케일 (1.0 → 0.985) */
+fun scrollBarScale(boost: Float): Float =
+    1f - (1f - LiquidGlassTokens.SCROLL_BAR_MIN_SCALE) * boost.coerceIn(0f, 1f)
+
+/** 1.0.106 — 스크롤 반응 유리 바 수직 패럴랙스 이동(dp, ±3dp): 스크롤 방향에 따라 살짝 따라 흐른다 */
+fun scrollBarParallaxDp(velocityPxPerMs: Float): Float {
+    val boost = scrollReactiveBoost(velocityPxPerMs)
+    val dir = if (velocityPxPerMs >= 0f) 1f else -1f
+    return LiquidGlassTokens.SCROLL_BAR_MAX_SHIFT_DP * boost * dir
+}
+
+/** 1.0.106 — 사이드바 깊이감 모션: 메인 화면 스케일 (open 0→1 : 1.0 → 0.94) */
+fun sidebarDepthScale(open: Float): Float =
+    1f - (1f - LiquidGlassTokens.SIDEBAR_DEPTH_SCALE) * open.coerceIn(0f, 1f)
+
+/** 1.0.106 — 사이드바 깊이감 모션: 메인 화면 블러(dp) (open 0→1 : 0 → 8dp) */
+fun sidebarDepthBlurDp(open: Float): Float =
+    LiquidGlassTokens.SIDEBAR_DEPTH_BLUR_DP * open.coerceIn(0f, 1f)
+
+/** 1.0.106 — 화면 이슬 물방울 하나의 배치·모양 명세 */
+data class DewDropSpec(
+    val xFraction: Float,
+    val yFraction: Float,
+    val sizeDp: Float,
+    val stretch: Float,
+    val tiltDeg: Float,
+    val phase: Float,
+)
+
+/** 1.0.106 — 화면에 맺힌 이슬 물방울 8개 (4dp~20dp · 비대칭 가장자리/여백 위주 · 중앙 텍스트 방해 금지) */
+val SCREEN_DEW_DROPS: List<DewDropSpec> = listOf(
+    DewDropSpec(0.07f, 0.16f, 16f, 1.18f, 18f, 0.0f),
+    DewDropSpec(0.91f, 0.11f, 9f, 0.94f, -12f, 0.37f),
+    DewDropSpec(0.16f, 0.62f, 6f, 1.06f, 26f, 0.71f),
+    DewDropSpec(0.88f, 0.44f, 20f, 1.22f, -8f, 0.52f),
+    DewDropSpec(0.94f, 0.74f, 7f, 0.92f, 14f, 0.19f),
+    DewDropSpec(0.06f, 0.86f, 11f, 1.12f, -20f, 0.83f),
+    DewDropSpec(0.74f, 0.06f, 5f, 1.0f, 8f, 0.44f),
+    DewDropSpec(0.30f, 0.93f, 8f, 0.96f, -16f, 0.64f),
+)
+
+/** 1.0.106 — 이슬 물방울 호흡 위상(스크롤 boost 로 미세하게 흔들림 · Reduce Motion 이면 0) */
+fun dewDropPhase(reduceMotion: Boolean, basePhase: Float, scrollBoost: Float, time: Float): Float =
+    if (reduceMotion) 0f else basePhase + time + scrollBoost * 0.35f * sin((basePhase + time) * 2f * PI.toFloat())
 
 @Composable
 fun rememberReduceMotion(): Boolean {
@@ -480,6 +607,17 @@ fun Modifier.liquidGlass(
                 end = Offset(size.width * 0.5f, size.height),
             )
             drawOutline(outline, rim, style = Stroke(stroke))
+            // 1.0.106 — 물 표면 장력 림(meniscus): 상단 White 0.48 → 중간 0.10 → 하단 0.28 (1dp) — 유리 테두리에 물이 맺힌 표면처럼 빛이 걸린다
+            val meniscus = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0f to Color.White.copy(alpha = LiquidGlassTokens.SPECULAR_TOP_ALPHA * borderAlpha),
+                    0.5f to Color.White.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
+                    1f to Color.White.copy(alpha = LiquidGlassTokens.BOTTOM_RIM_ALPHA * borderAlpha),
+                ),
+                startY = 0f,
+                endY = size.height,
+            )
+            drawOutline(outline, meniscus, style = Stroke(stroke))
         }
 }
 
@@ -573,6 +711,7 @@ uniform float refractionBand;
 uniform float refractionStrength;
 uniform float chromaticStrength;
 uniform float specularStrength;
+uniform float causticStrength;
 
 const float2 LIGHT_DIR = float2(-0.5, -0.85);
 
@@ -619,7 +758,7 @@ half4 main(float2 fragCoord) {
         offset += rippleDir * ripple * 18.0 * cos((dist - waveRadius) * 0.05);
     }
 
-    // 3) 미세 색수차 — R/G/B 를 법선 방향으로 ±chromaticStrength px 어긋나게 샘플링 (프리즘 절제)
+    // 3) 미세 색수차 — 1.0.106: chromaticStrength = 0.0 이라 완전 무채색 순수 물 굴절(무지개 번짐 제로)
     float2 uv = fragCoord + offset;
     float2 dir = normalize(offset + float2(0.00001, 0.00001));
     float chroma = chromaticStrength * max(edgeT, ripple * 0.6);
@@ -634,17 +773,32 @@ half4 main(float2 fragCoord) {
     float b = float(sB.b);
     float a = float(sG.a);
 
-    // 4) 스펙큘러 프레넬 림 — 좌상단 광원(-0.5, -0.85) 쪽 테두리에 빛이 맺힌다
+    // 4) 스펙큘러 프레넬 림 — 좌상단 광원(-0.5, -0.85) 쪽 테두리에 빛이 맺힌다 (무채색 화이트)
     float rimLit = clamp(dot(normal, normalize(LIGHT_DIR)), 0.0, 1.0);
     float spec = pow(rimLit, 3.0) * edgeT;
     float sheen = edgeT * edgeT * 0.06;
-    float addLight = (spec * specularStrength + sheen) * a;
 
+    // 5) 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 (white caustic ring):
+    //    물결이 퍼지는 좁은 띠에 하얀 빛이 뚝게 번쩍이며 물방울이 일렁이는 느낌을 준다.
+    float caustic = 0.0;
+    if (rippleProgress > 0.0 && rippleProgress < 1.0) {
+        float2 cp = fragCoord - touchPos;
+        float cd = length(cp);
+        float cRadius = rippleProgress * max(res.x, res.y) * 0.95;
+        float cBand = 18.0 + 22.0 * rippleProgress;
+        float cRing = 1.0 - smoothstep(0.0, cBand, abs(cd - cRadius));
+        float cFade = 1.0 - rippleProgress;
+        caustic = cRing * cFade * cFade * causticStrength;
+    }
+
+    // 6) 무채색 가산광 — 림·코스틱 모두 흰빛만 더한다 (R=G=B)
+    float addLight = (spec * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;
+    float outA = clamp(a + caustic * 0.45 + spec * specularStrength * 0.22, 0.0, 1.0);
     return half4(
-        clamp(r + addLight, 0.0, a),
-        clamp(g + addLight * 0.99, 0.0, a),
-        clamp(b + addLight * 0.97, 0.0, a),
-        a
+        clamp(r + addLight, 0.0, outA),
+        clamp(g + addLight, 0.0, outA),
+        clamp(b + addLight, 0.0, outA),
+        outA
     );
 }
 """
@@ -757,6 +911,7 @@ class LiquidGlassShaderCache internal constructor() {
             s.setFloatUniform("refractionStrength", LiquidGlassTokens.REFRACTION_STRENGTH)
             s.setFloatUniform("chromaticStrength", chromaticPx)
             s.setFloatUniform("specularStrength", LiquidGlassTokens.SPECULAR_RIM_STRENGTH)
+            s.setFloatUniform("causticStrength", LiquidGlassTokens.CAUSTIC_RING_STRENGTH)
             chain
         }.getOrElse {
             failed = true
@@ -833,12 +988,13 @@ fun Modifier.glassBackdropBlur(
 }
 
 /**
- * 1.0.104 — Apple Intelligence **Liquid Resonance Orb**.
- *  화면 중앙에 살아 움직이는 유리 구체:
- *   - 4색 회전 오비탈 리본 (Cyan #32ADE6 · Apple Blue #0A84FF · Soft Lilac #C9B8FF · Soft Rose #FF6482)
- *   - 바깥 부드러운 블룸 글로우
- *   - 유리 구체 본체 + 좌상단 convex lens 스펙큘러 하이라이트 + 하단 로즈 림
- *   - 호흡 스케일 애니메이션(1.0 ↔ 1.05) — Reduce Motion 이면 정지 구도
+ * 1.0.106 — 💧**Clear Water Drop** 오브 (1.0.104 4색 회전 리본 전면 제거).
+ *  화면 중앙에 맺힌 무치색 투명 물방울:
+ *   - 여러 하모닉 sin/cos 으로 외곽선 자체가 천천히 출렁이는 유기적 물방울 Path([waterDropRadiusScale])
+ *   - 투명한 실버-화이트 내부 굴절 그라데이션 + 상단 좌상단 날카로운 물 광택(스펙큘러 점 · 초승달 아크) + 하단 반사광(caustic arc)
+ *   - 주기적으로 바깥으로 퍼지며 사라지는 동심원 수면 파동(ripple ring) 2겹
+ *   - 터치하면 출렁 — 누르면 젤리처럼 찌그러졌다 LowBouncy 스프링으로 탄력 복원 (터치를 소비하지 않아 클릭을 막지 않는다)
+ *   - 호흡 스케일(1.0 ↔ 1.05) — Reduce Motion 이면 정지 구도
  */
 @Composable
 fun LiquidResonanceOrb(
@@ -861,87 +1017,216 @@ fun LiquidResonanceOrb(
         animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "orbBreath",
     )
+    val ripplePhase by drift.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(3600, easing = LinearEasing)),
+        label = "orbRipplePhase",
+    )
     val t = orbPhase(reduce, phase)
     val pulse = orbPulseScale(reduce, breath)
-    val colors = orbRibbonColors(palette)
-    Canvas(modifier.size(size).graphicsLayer { scaleX = pulse; scaleY = pulse }) {
+    // 1.0.106 — 터치하면 출렁: squeeze 1(눌림) → 0(LowBouncy 스프링 오버슈트 복원)
+    val squeeze = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val dark = palette.dark
+    Canvas(
+        modifier.size(size)
+            .pointerInput(reduce) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (!reduce) {
+                        scope.launch {
+                            squeeze.snapTo(1f)
+                            squeeze.animateTo(0f, spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow))
+                        }
+                    }
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+            .graphicsLayer {
+                scaleX = pulse * orbSquashScaleX(squeeze.value)
+                scaleY = pulse * orbSquashScaleY(squeeze.value)
+            }
+    ) {
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
         val r = this.size.minDimension / 2f
-        // 1) 바깥 블룸 글로우
+        val dropR = r * 0.74f
+        // 1) 바깥 은은한 무치색 수면 블룸
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0f to colors[1].copy(alpha = 0.34f),
-                    0.42f to colors[0].copy(alpha = 0.22f),
-                    0.72f to colors[3].copy(alpha = 0.12f),
+                    0f to Color.White.copy(alpha = if (dark) 0.10f else 0.30f),
+                    0.55f to Color.White.copy(alpha = if (dark) 0.05f else 0.16f),
                     1f to Color.Transparent,
                 ),
                 center = c,
-                radius = r * 1.45f,
+                radius = r * 1.5f,
             ),
-            radius = r * 1.45f,
+            radius = r * 1.5f,
             center = c,
         )
-        // 2) 4색 회전 오비탈 리본 — 서로 다른 기울기로 도는 타원 궤도 4개
-        val baseAngle = t * 360f
-        colors.forEachIndexed { i, col ->
-            val tilt = baseAngle * (if (i % 2 == 0) 1f else -0.72f) + i * 45f
-            rotate(degrees = tilt, pivot = c) {
-                drawOval(
-                    brush = Brush.sweepGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            col.copy(alpha = 0.95f),
-                            colors[(i + 1) % colors.size].copy(alpha = 0.85f),
-                            Color.Transparent,
-                        ),
-                        center = c,
-                    ),
-                    topLeft = Offset(c.x - r * 0.88f, c.y - r * (0.30f + 0.07f * i)),
-                    size = Size(r * 1.76f, r * (0.60f + 0.14f * i)),
-                    alpha = 0.88f,
-                    style = Stroke(width = r * 0.085f),
+        // 2) 동심원 수면 파동 2겹 — 물방울 바깥으로 퍼지며 사라진다
+        if (!reduce) {
+            repeat(LiquidGlassTokens.ORB_RIPPLE_RINGS) { i ->
+                val p = (ripplePhase + i * 0.5f) % 1f
+                drawCircle(
+                    color = Color.White.copy(alpha = orbRippleRingAlpha(p)),
+                    radius = r * orbRippleRingScale(p),
+                    center = c,
+                    style = Stroke(width = r * 0.022f),
                 )
             }
         }
-        // 3) 유리 구체 본체 — 반투명 렌즈(뒤 리본이 살짝 비친다)
-        drawCircle(
+        // 3) 유기적 물방울 외곽선 — 여러 하모닉 sin/cos 으로 외곽선 자체가 천천히 출렁인다
+        val dropPath = Path()
+        val steps = 72
+        for (i in 0..steps) {
+            val ang = i / steps.toFloat() * 2f * PI.toFloat()
+            val rr = dropR * waterDropRadiusScale(ang, t, 1f, reduce)
+            val x = c.x + cos(ang) * rr
+            val y = c.y + sin(ang) * rr
+            if (i == 0) dropPath.moveTo(x, y) else dropPath.lineTo(x, y)
+        }
+        dropPath.close()
+        // 4) 투명한 실버-화이트 내부 굴절 그라데이션
+        drawPath(
+            path = dropPath,
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0f to Color.White.copy(alpha = 0.26f),
-                    0.28f to colors[0].copy(alpha = 0.34f),
-                    0.60f to colors[1].copy(alpha = 0.44f),
-                    0.84f to colors[2].copy(alpha = 0.34f),
-                    1f to Color(0xFF0C0C14).copy(alpha = 0.78f),
+                    0f to Color.White.copy(alpha = if (dark) 0.16f else 0.62f),
+                    0.42f to palette.cyan.copy(alpha = if (dark) 0.10f else 0.26f),
+                    0.78f to palette.appleBlue.copy(alpha = if (dark) 0.18f else 0.34f),
+                    1f to Color.White.copy(alpha = if (dark) 0.34f else 0.80f),
                 ),
-                center = Offset(c.x - r * 0.18f, c.y - r * 0.20f),
-                radius = r * 1.08f,
+                center = Offset(c.x - dropR * 0.24f, c.y - dropR * 0.28f),
+                radius = dropR * 1.55f,
             ),
-            radius = r * 0.84f,
-            center = c,
         )
-        // 4) convex lens 하이라이트 (좌상단 스펙큘러 타원 + 점)
-        drawOval(
-            color = Color.White.copy(alpha = 0.55f),
-            topLeft = Offset(c.x - r * 0.52f, c.y - r * 0.60f),
-            size = Size(r * 0.62f, r * 0.32f),
+        // 5) 물 표면 장력 림(외곽선)
+        drawPath(
+            path = dropPath,
+            color = Color.White.copy(alpha = if (dark) 0.62f else 0.92f),
+            style = Stroke(width = r * 0.028f),
+        )
+        // 6) 상단 좌측 날카로운 물 광택 — 초승달 아크 + 스펙큘러 점
+        drawArc(
+            color = Color.White.copy(alpha = if (dark) 0.55f else 0.92f),
+            startAngle = 198f,
+            sweepAngle = 74f,
+            useCenter = false,
+            topLeft = Offset(c.x - dropR * 0.72f, c.y - dropR * 0.72f),
+            size = Size(dropR * 1.44f, dropR * 1.44f),
+            style = Stroke(width = r * 0.05f),
         )
         drawCircle(
-            color = Color.White.copy(alpha = 0.78f),
+            color = Color.White.copy(alpha = if (dark) 0.88f else 0.96f),
             radius = r * 0.055f,
-            center = Offset(c.x - r * 0.20f, c.y - r * 0.46f),
+            center = Offset(c.x - dropR * 0.34f, c.y - dropR * 0.42f),
         )
-        // 5) 하단 림
-        drawCircle(
-            color = colors[3].copy(alpha = 0.32f),
-            radius = r * 0.84f,
-            center = c,
-            style = Stroke(width = r * 0.04f),
+        // 7) 하단 반사광(caustic arc)
+        drawArc(
+            color = Color.White.copy(alpha = if (dark) 0.30f else 0.55f),
+            startAngle = 32f,
+            sweepAngle = 116f,
+            useCenter = false,
+            topLeft = Offset(c.x - dropR * 0.78f, c.y - dropR * 0.78f),
+            size = Size(dropR * 1.56f, dropR * 1.56f),
+            style = Stroke(width = r * 0.045f),
         )
     }
 }
 
-/** 1.0.104 — 사용자 말풍선 유리 그라데이션 틴트(Apple Blue → #5E5CE6). */
+/**
+ * 1.0.106 — 화면에 맺힌(묻은) 듯한 실제 이슬 물방울 디테일.
+ * AmbientBackdrop 위·콘텐츠 뒤 가장자리에 크기 다른 투명 물방울 8개([SCREEN_DEW_DROPS])를 비대칭으로 흩뿌린다.
+ *  ① 부드러운 하단 접촉 그림자 ② 거의 완전 투명한 내부 + 하단 내측 반사광(caustic crescent)
+ *  ③ 좌상단 날카로운 흰색 반사점(specular dot) ④ 살짝 눌리거나 중력 방향으로 늘어진 비대칭 물방울 윤곽
+ * 스크롤 속도(boost)에 미세하게 흔들리고 하이라이트가 반짝인다 — Reduce Motion 이면 정적.
+ */
+@Composable
+fun ScreenDewDrops(
+    modifier: Modifier = Modifier,
+    scrollVelocity: Float = 0f,
+) {
+    val dark = NexusColors.isDark
+    val reduce = rememberReduceMotion()
+    val shift by animateFloatAsState(
+        targetValue = if (reduce) 0f else scrollBarParallaxDp(scrollVelocity) * 1.2f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "dewShift",
+    )
+    val glow = rememberInfiniteTransition(label = "dewGlow")
+    val time by glow.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing)),
+        label = "dewTime",
+    )
+    Canvas(modifier.fillMaxSize()) {
+        val boost = scrollReactiveBoost(scrollVelocity)
+        SCREEN_DEW_DROPS.forEachIndexed { i, d ->
+            val baseSize = with(density) { d.sizeDp.dp.toPx() }
+            val cx = size.width * d.xFraction
+            val cy = size.height * d.yFraction + shift.dp.toPx() * (0.5f + 0.12f * i)
+            val phase = dewDropPhase(reduce, d.phase, boost, time)
+            val shimmer = if (reduce) 0.5f else 0.5f + 0.5f * sin(phase * 2f * PI.toFloat())
+            val rr = baseSize * 0.5f
+            // ① 부드러운 하단 접촉 그림자 — 물방울이 유리 위에 볼록하게 얹혀 있는 입체감
+            drawOval(
+                color = Color.Black.copy(alpha = if (dark) 0.34f else 0.12f),
+                topLeft = Offset(cx - rr * 0.94f, cy - rr * 0.82f + rr * 0.30f),
+                size = Size(rr * 1.88f, rr * 1.72f * d.stretch),
+            )
+            // ④ 비대칭 물방울 윤곽 — 살짝 눌리거나 중력 방향으로 늘어진 자연스러운 방울 형태
+            rotate(degrees = d.tiltDeg, pivot = Offset(cx, cy)) {
+                val dropW = rr * 1.72f * (2f - d.stretch.coerceAtMost(1.2f))
+                val dropH = rr * 1.72f * d.stretch
+                // ② 내부 — 거의 완전 투명, 가장자리로 갈수록 아주 옅은 유리 굴절
+                drawOval(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0f to Color.White.copy(alpha = if (dark) 0.03f else 0.20f),
+                            0.62f to Color.White.copy(alpha = if (dark) 0.06f else 0.28f),
+                            0.90f to Color.White.copy(alpha = if (dark) 0.22f else 0.55f),
+                            1f to Color.White.copy(alpha = if (dark) 0.38f else 0.72f),
+                        ),
+                        center = Offset(cx - dropW * 0.10f, cy - dropH * 0.10f),
+                        radius = maxOf(dropW, dropH) * 0.72f,
+                    ),
+                    topLeft = Offset(cx - dropW * 0.5f, cy - dropH * 0.5f),
+                    size = Size(dropW, dropH),
+                )
+                // ② 하단 내측 반사광(caustic crescent) — 물방울 아래 안쪽에 빚이 고인다
+                drawArc(
+                    color = Color.White.copy(alpha = if (dark) 0.42f else 0.85f),
+                    startAngle = 28f,
+                    sweepAngle = 124f,
+                    useCenter = false,
+                    topLeft = Offset(cx - dropW * 0.38f, cy - dropH * 0.38f),
+                    size = Size(dropW * 0.76f, dropH * 0.76f),
+                    style = Stroke(width = rr * 0.22f),
+                )
+                // ③ 좌상단 날카로운 흰색 반사점(specular dot) — 숨 쉬듯 미세하게 반짝인다
+                drawCircle(
+                    color = Color.White.copy(alpha = if (dark) 0.55f + 0.35f * shimmer else 0.70f + 0.25f * shimmer),
+                    radius = rr * (0.20f + 0.04f * shimmer),
+                    center = Offset(cx - dropW * 0.22f, cy - dropH * 0.26f),
+                )
+                // 미세한 표면 장력 림
+                drawOval(
+                    color = Color.White.copy(alpha = if (dark) 0.28f else 0.55f),
+                    topLeft = Offset(cx - dropW * 0.5f, cy - dropH * 0.5f),
+                    size = Size(dropW, dropH),
+                    style = Stroke(width = rr * 0.09f),
+                )
+            }
+        }
+    }
+}
+
+/** 1.0.106 — 사용자 말풍선 유리 그라데이션 틴트(무치색: 다크 White 0.14→0.08 · 라이트 Black 0.86→0.92). */
 @Composable
 fun userBubbleGradientBrush(palette: LiquidGlassPalette = liquidGlassPalette(NexusColors.isDark)): Brush =
     Brush.linearGradient(
@@ -951,7 +1236,8 @@ fun userBubbleGradientBrush(palette: LiquidGlassPalette = liquidGlassPalette(Nex
     )
 
 /**
- * 누르면 0.97f 로 살짝 작아졌다가 MediumBouncy / MediumLow 스프링으로 복귀한다.
+ * 1.0.106 — 누르면 물방울 스쿼시(scaleX 1.03 / scaleY 0.91)로 쫀득하게 찌그러졌다가
+ * LowBouncy / MediumLow 스프링 오버슈트로 탄력 복원한다.
  * [onClick] 을 넘기면 표준 clickable(리플 없음)을 함께 붙여 준다. clickable 을 scale 바깥(먼저)에 둬 누를 때 탭이 취소되지 않는다.
  */
 @Composable
@@ -962,11 +1248,16 @@ fun Modifier.liquidPress(
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val reduce = rememberReduceMotion()
-    val target = if (pressed && enabled && !reduce) LiquidGlassTokens.PRESS_SCALE else 1f
-    val s by animateFloatAsState(
-        targetValue = target,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "liquidPress",
+    val active = pressed && enabled && !reduce
+    val sx by animateFloatAsState(
+        targetValue = if (active) LiquidGlassTokens.PRESS_SCALE_X else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "liquidPressSx",
+    )
+    val sy by animateFloatAsState(
+        targetValue = if (active) LiquidGlassTokens.PRESS_SCALE_Y else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "liquidPressSy",
     )
     val clickableMod = if (onClick != null) {
         Modifier.clickable(
@@ -977,8 +1268,53 @@ fun Modifier.liquidPress(
         )
     } else Modifier
     return this.then(clickableMod).graphicsLayer {
-        scaleX = s
-        scaleY = s
+        scaleX = sx
+        scaleY = sy
+    }
+}
+
+/** 1.0.106 — 스크롤 속도 상태(px/ms) — 상단바·컴포저·이슬 물방울의 반을 상태가 된다. */
+class ScrollVelocityState internal constructor() {
+    var velocity by mutableFloatStateOf(0f)
+        internal set
+    fun push(pxPerMs: Float) { velocity = pxPerMs }
+    fun reset() { velocity = 0f }
+}
+
+@Composable
+fun rememberScrollVelocityState(): ScrollVelocityState = remember { ScrollVelocityState() }
+
+/**
+ * 1.0.106 — LazyColumn 스크롤 속도를 [state] 에 흘려보낸다(스크롤 중에만 매 프레임 측정 · 멈추면 0).
+ * 유리 바 수직 패럴랙스/압축과 화면 이슬 물방울의 미세한 흔들림을 살아 있게 만든다.
+ */
+@Composable
+fun ScrollVelocityTracker(listState: androidx.compose.foundation.lazy.LazyListState, state: ScrollVelocityState) {
+    LaunchedEffect(listState, state) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) {
+                state.reset()
+                return@collect
+            }
+            var prevIndex = listState.firstVisibleItemIndex
+            var prevOffset = listState.firstVisibleItemScrollOffset
+            var prevTime = 0L
+            while (listState.isScrollInProgress) {
+                val now = withFrameNanos { it }
+                val idx = listState.firstVisibleItemIndex
+                val off = listState.firstVisibleItemScrollOffset
+                if (prevTime > 0L) {
+                    val dtMs = ((now - prevTime) / 1_000_000f).coerceAtLeast(0.5f)
+                    val deltaPx = (idx - prevIndex) * 1000f + (off - prevOffset)
+                    val v = (deltaPx / dtMs).coerceIn(-40f, 40f)
+                    state.push(v)
+                }
+                prevIndex = idx
+                prevOffset = off
+                prevTime = now
+            }
+            state.reset()
+        }
     }
 }
 
@@ -1095,7 +1431,7 @@ private fun PulsingDot(color: Color, size: Dp = 8.dp) {
 }
 
 /**
- * 새 말풍선 진입 모션 — 부드러운 페이드 + 상승(12dp → 0dp) + 미세 스케일(0.98f → 1f) 스프링.
+ * 새 말풍선 액체 등장 모션 — 페이드 + 상승(22dp → 0dp) + 스케일(0.94f → 1f) LowBouncy 스프링 바운스.
  * [key] 가 바뀌면 다시 시작한다. Reduce Motion 이면 즉시 최종 상태.
  */
 @Composable
@@ -1110,12 +1446,12 @@ fun Modifier.messageEnterMotion(key: Any? = null): Modifier {
     )
     val lift by animateFloatAsState(
         targetValue = if (shown) 0f else LiquidGlassTokens.ENTER_LIFT.value,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "msgEnterLift",
     )
     val sc by animateFloatAsState(
         targetValue = if (shown) 1f else LiquidGlassTokens.ENTER_SCALE_FROM,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "msgEnterScale",
     )
     return graphicsLayer {

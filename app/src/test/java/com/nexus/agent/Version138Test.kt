@@ -92,16 +92,14 @@ class Version138Test {
         assertFalse(home.contains("ChatSuggestion"))
         assertFalse(home.contains("onPick(s.text)"))
         assertFalse(home.contains("chatSuggestions.forEach"))
-        // 빈 화면: NOX 로고 + 시간대별 무작위 인사말 + 타자 모션
-        assertTrue(home.contains("Greetings.pickRandom(hour)"))
+        // 빈 화면: 1.0.106 글 최소화 — 짧고 친화적인 한 마디("안녕"/"듣고 있어") · 긴 시간대 인사말/타자 모션 제거
         assertTrue(home.contains("fun NoxLogoMark("))
         assertTrue(home.contains("painterResource(R.drawable.ic_launcher_foreground)"))
         // 1.0.104 — 빈 화면 로고는 LiquidResonanceOrb + 스프링 진입 스케일로 교체
         assertTrue(home.contains("scaleX = orbScale"))
         assertTrue(home.contains("LiquidResonanceOrb("))
         assertTrue(home.contains("Spring.DampingRatioMediumBouncy"))
-        assertTrue(home.contains("greeting.take(typed)"))
-        assertTrue(home.contains("Greetings.TYPEWRITER_INTERVAL_MS"))
+        assertTrue(home.contains("if (listening) \"듣고 있어\" else \"안녕\""))
         // AI 답변 2000타 타이핑 + 회전 로고 (최신 응답에만)
         assertTrue(home.contains("allowTyping: Boolean = true"))
         assertTrue(home.contains("Greetings.REPLY_TYPING_INTERVAL_MS"))

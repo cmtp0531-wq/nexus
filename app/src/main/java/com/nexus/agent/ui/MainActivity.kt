@@ -786,12 +786,27 @@ fun NexusRoot(activity: MainActivity) {
             }
         } else {
             // 1.0.52 — 좁은 화면도 덮지 않는다: 사이드바가 들어온 만큼 콘텐츠를 오른쪽으로 민다
+            // 1.0.106 — 사이드바가 열리면 메인 채팅 화면이 부드럽게 scale 0.94f 축소 + 우측 이동 + 8dp 블러(API 31+) 로 물러나
+            //          iOS 공간 깊이감이 바로 체감된다 (Reduce Motion 이면 이동만 · 블러/축소 생략)
             val open by animateFloatAsState(
                 if (sidebarOpen) 1f else 0f,
                 spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow), label = "push",
             )
+            val depthOpen = open.coerceIn(0f, 1f)
+            val depthScale = if (reduceMotionForNavigation) 1f else sidebarDepthScale(depthOpen)
+            val depthBlurDp = if (reduceMotionForNavigation) 0f else sidebarDepthBlurDp(depthOpen)
             Box(Modifier.fillMaxSize().clipToBounds()) {
-                Box(Modifier.fillMaxSize().graphicsLayer { translationX = sidebarWidth.toPx() * open.coerceIn(0f, 1f) }) {
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    translationX = sidebarWidth.toPx() * depthOpen + 26.dp.toPx() * depthOpen
+                    scaleX = depthScale
+                    scaleY = depthScale
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && depthBlurDp > 0.05f) {
+                        val radius = depthBlurDp.dp.toPx()
+                        renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+                    } else {
+                        renderEffect = null
+                    }
+                }) {
                     content()
                     // 밀려난 콘텐츠를 누르면 사이드바만 닫힌다
                     if (sidebarOpen) {
@@ -803,7 +818,7 @@ fun NexusRoot(activity: MainActivity) {
                     }
                 }
                 if (sidebarOpen || open > 0.01f) {
-                    Box(Modifier.fillMaxHeight().graphicsLayer { translationX = -sidebarWidth.toPx() * (1f - open.coerceIn(0f, 1f)) }) { sidebar() }
+                    Box(Modifier.fillMaxHeight().graphicsLayer { translationX = -sidebarWidth.toPx() * (1f - depthOpen) }) { sidebar() }
                 }
             }
         }

@@ -114,6 +114,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -319,12 +321,31 @@ internal fun openSessionFromList(app: NexusApp, s: ChatSession, go: (Screen) -> 
 internal val FLOATING_TOP_BAR_SPACE = 56.dp
 
 /** 1.0.104 — 빈 채팅 화면 추천 캡슐 카드 4개(누르면 입력창에 바로 들어간다) */
-internal val HOME_SUGGESTIONS: List<Pair<Glyph, String>> = listOf(
-    Glyph.PENCIL to "오늘 할 일 정리해줘",
-    Glyph.SEARCH to "수학 문제 풀이 알려줘",
-    Glyph.CODE to "파이썬 코드 써 줘",
-    Glyph.BOOK to "영어 문장 번역해줘",
+/** 1.0.106 — 홈 물방울 액션 버튼 하나의 명세: 큰 벡터 아이콘 중심 + 아주 짧은 보조 라벨(2자) + 접근성 설명 */
+internal data class HomeDewAction(
+    val glyph: Glyph,
+    val label: String,
+    val prompt: String,
+    val description: String,
 )
+
+/** 1.0.106 — 2×2 긴 문장 제안 카드 제거 → 오브 주변에 자연스럽게 떠 있는 원형 물방울 아이콘 버튼 5개 (마이크 · 그림 · 검색 · 코드 · 파일) */
+internal val HOME_DEW_ACTIONS: List<HomeDewAction> = listOf(
+    HomeDewAction(Glyph.MIC, "음성", "", "음성으로 말하기"),
+    HomeDewAction(Glyph.PHOTO, "그림", "그림 그려줘: ", "이미지 만들기"),
+    HomeDewAction(Glyph.SEARCH, "검색", "검색해줘: ", "웹 검색하기"),
+    HomeDewAction(Glyph.CODE, "코드", "코드 짜줘: ", "코드 작성하기"),
+    HomeDewAction(Glyph.ATTACH, "파일", "", "파일 첨부하기"),
+)
+
+/** 1.0.106 — 홈 물방울 액션 버튼 배치(오브 주변 5곳: 좌상·우상·좌·우·하) — (horizontalBias, verticalBias) -1..1 */
+internal fun homeDewActionBias(index: Int): Pair<Float, Float> = when (index % 5) {
+    0 -> -1f to -1f
+    1 -> 1f to -1f
+    2 -> -1f to 0f
+    3 -> 1f to 0f
+    else -> 0f to 1f
+}
 
 /** 1.0.22 — Claude 모바일 앱처럼 초미니멀한 Composer-first 홈 채팅. 1.0.38부터 사이드바는 [NexusRoot] 가 그린다. */
 @Composable
@@ -496,7 +517,10 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     //           상단 유리 바와 하단 유리 컴포저가 그 레이어를 블러해 자기 모양대로 잘라 그린다(메시지가 바 뒤로 흐르며 흐려진다).
     Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
         AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())
+        val scrollVelocity = rememberScrollVelocityState()
         val backdrop = rememberBackdropBlurState()
+        // 1.0.106 — 화면 가장자리·여백 위에 맺힌 이슬 물방울 (스크롤 속도에 미세하게 흔들림 · 중앙 텍스트 가독성 방해 금지)
+        ScreenDewDrops(Modifier.fillMaxSize(), scrollVelocity = scrollVelocity.velocity)
         Box(Modifier.fillMaxSize()) {
             // ① 채팅 컬럼 — 그 안에서 스크롤 컨텐츠만 백드롭 소스로 기록되고, 유리 바·컴포저는 그 바깥에서 블러로 비춘다
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -511,6 +535,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         input = input,
                         onInput = { input = it },
                         backdrop = backdrop,
+                        scrollVelocity = scrollVelocity,
                         topInset = FLOATING_TOP_BAR_SPACE,
                         attachments = attachments,
                         onRemoveAttachment = { a -> attachments = attachments - a },
@@ -558,7 +583,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                     )
                 }
             }
-            // ② 상단 플로팅 유리 캡슐 바 — 뒤로 지나가는 메시지를 실제 블러로 비춘다
+            // ② 상단 — 1.0.106: 고정 바 해체, 양쪽 모서리에 독립된 투명 물방울 버튼만 (가운데는 뻥 뚫림)
             TopBar(
                 activity,
                 newEnabled = true,
@@ -567,6 +592,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                 loggedIn = loggedIn,
                 onLogin = { go(Screen.CLOUD) },
                 backdrop = backdrop,
+                scroll = scrollVelocity,
                 modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
             )
         }
@@ -632,56 +658,88 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     }
 }
 
-/** 1.0.103 — Liquid Glass 플로팅 상단 캡슐 헤더: ☰ · 모델 pill · 🔊 음성 읽기 토글 · ＋ 새 대화 (48dp 슬림)
- *  1.0.104 — [backdrop] 을 받으면 뒤로 지나가는 메시지가 실제로 블러되어 비친다(진짜 유리). */
+/**
+ * 1.0.106 — 고정 상단 바 해체: 화면을 가로지르던 한 줄 유리 바를 없앴다.
+ *  화면 양쪽 모서리에 각각 독립된 투명 물방울 원형 버튼만 띄운다 — 가운데는 뻥 뚫려 화면이 끝까지 탁 트인다.
+ *   · 왼쪽 모서리: ☰ 메뉴
+ *   · 오른쪽 모서리: 모델(아이콘만 · 탭하면 모델 선택 메뉴) · 음성 읽기 토글 · ＋ 새 대화
+ *  스크롤 속도에 반응하는 유리 바: ±3dp 수직 패럴랙스 · 0.985~1.0 압축 스케일 · 상단 유리 광택 강도가 살아난다.
+ */
 @Composable
-private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Unit, onNew: () -> Unit, loggedIn: Boolean = true, onLogin: () -> Unit = {}, backdrop: BackdropBlurState? = null, modifier: Modifier = Modifier) {
+private fun TopBar(
+    activity: MainActivity,
+    newEnabled: Boolean,
+    onMenu: () -> Unit,
+    onNew: () -> Unit,
+    loggedIn: Boolean = true,
+    onLogin: () -> Unit = {},
+    backdrop: BackdropBlurState? = null,
+    scroll: ScrollVelocityState? = null,
+    modifier: Modifier = Modifier,
+) {
     val app = activity.app
     val voiceVer by app.settings.version.collectAsState()
     // 1.0.53 — 음성 읽기 ON/OFF 원터치 토글 (settings.voiceFeedback "off" ↔ "final", 끌 때는 읽던 음성 즉시 중단)
     val voiceOn = remember(voiceVer) { VoiceFeedbackToggle.isOn(app.settings.voiceFeedback) }
-    val barShape = RoundedCornerShape(50)
-    val blurOn = backdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-    // 1.0.105 — 상단 유리 바 터치 지점에서 AGSL 액체 물결 리플 (Reduce Motion 이면 끔)
-    val ripple = rememberLiquidRippleState()
-    LiquidRippleAnimator(ripple)
     val reduceMotion = rememberReduceMotion()
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).height(48.dp)
-            .then(
-                if (backdrop != null) {
-                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
-                        .glassBackdropBlur(backdrop, barShape, liquidRefraction = true, ripple = ripple)
-                } else Modifier
-            )
-            .liquidGlass(barShape, variant = LiquidGlassVariant.FLOATING, surfaceAlpha = if (blurOn) 0.68f else 1f)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    // 1.0.106 — 스크롤 속도 반응: 수직 패럴랙스(±3dp) · 압축 스케일(0.985~1.0) · 유리 광택 강도
+    val boost = scrollReactiveBoost(scroll?.velocity ?: 0f)
+    val shiftDp by animateFloatAsState(
+        targetValue = if (reduceMotion) 0f else scrollBarParallaxDp(scroll?.velocity ?: 0f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "topBarScrollShift",
+    )
+    val barScale by animateFloatAsState(
+        targetValue = scrollBarScale(boost),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "topBarScrollScale",
+    )
+    val gloss = 1f + 0.45f * boost
+    Box(
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(48.dp)
+            .graphicsLayer {
+                translationY = shiftDp.dp.toPx()
+                scaleX = barScale
+                scaleY = barScale
+            }
     ) {
-        GlassIconButton(Glyph.MENU, onMenu, size = 36.dp, iconSize = 18.dp, tint = NexusColors.Text)
-        // 1.0.66 — 게스트(로그아웃) 상태에서는 모델 선택·음성 읽기 토글 없이 로그인 · 회원가입 칩만 보여 준다
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+        // ── 왼쪽 모서리 — ☰ 독립 투명 물방울 버튼 ──
+        GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp, tint = NexusColors.Text, backdrop = backdrop, borderBoost = gloss, desc = "메뉴", modifier = Modifier.align(Alignment.CenterStart))
+        // ── 오른쪽 모서리 — 모델 · 음성 · 새 대화 각각 독립된 물방울 버튼 (가운데는 텅 빔) ──
+        Row(
+            Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // 1.0.66 — 게스트(로그아웃) 상태에서는 모델 선택·음성 읽기 토글 없이 로그인 버튼만 보여 준다
             if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)
+            if (loggedIn) {
+                GlassIconButton(
+                    glyph = if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
+                    onClick = {
+                        val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
+                        if (nowOn) app.speaker.stop()
+                        app.settings.voiceFeedback = VoiceFeedbackToggle.next(app.settings.voiceFeedback)
+                    },
+                    size = 44.dp,
+                    iconSize = 19.dp,
+                    tint = if (voiceOn) NexusColors.Mist else NexusColors.Faint,
+                    active = voiceOn,
+                    backdrop = backdrop,
+                    borderBoost = gloss,
+                    desc = "음성 읽기",
+                )
+            }
+            GlassIconButton(Glyph.PLUS, onNew, size = 44.dp, iconSize = 19.dp, tint = if (newEnabled) NexusColors.Text else NexusColors.Faint, enabled = newEnabled, backdrop = backdrop, borderBoost = gloss, desc = "새 대화")
         }
-        if (loggedIn) {
-            GlassIconButton(
-                glyph = if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
-                onClick = {
-                    val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
-                    if (nowOn) app.speaker.stop()
-                    app.settings.voiceFeedback = VoiceFeedbackToggle.next(app.settings.voiceFeedback)
-                },
-                size = 36.dp,
-                iconSize = 18.dp,
-                tint = if (voiceOn) NexusColors.Mist else NexusColors.Faint,
-                active = voiceOn,
-            )
-        }
-        GlassIconButton(Glyph.PLUS, onNew, size = 36.dp, iconSize = 18.dp, tint = if (newEnabled) NexusColors.Text else NexusColors.Faint, enabled = newEnabled)
     }
 }
 
-/** 1.0.103 — Liquid Glass 원형 아이콘 버튼: 유리 원판 + 누르면 0.97 스케일 스프링 복귀(liquidPress) */
+/**
+ * 1.0.106 — 독립 투명 물방울 원형 아이콘 버튼.
+ * 뒤로 지나가는 메시지는 이 원형 물방울 모양대로 실제 블러(AGSL 액체 굴절 + 터치 물결 리플)되어 비치고,
+ * 누르면 liquidPress 물방울 스쿼시(1.03/0.91 LowBouncy)로 쫀득하게 반응한다.
+ */
 @Composable
 private fun GlassIconButton(
     glyph: Glyph,
@@ -691,33 +749,48 @@ private fun GlassIconButton(
     tint: Color = NexusColors.Text,
     active: Boolean = false,
     enabled: Boolean = true,
+    backdrop: BackdropBlurState? = null,
+    borderBoost: Float = 1f,
+    desc: String = "",
+    modifier: Modifier = Modifier,
 ) {
     val src = remember { MutableInteractionSource() }
+    val reduceMotion = rememberReduceMotion()
+    // 1.0.105 — 물방울 버튼 터치 지점에서 AGSL 액체 물결 리플 (Reduce Motion 이면 끔)
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
+    val shape = CircleShape
     Box(
-        Modifier.size(size).minimumInteractiveComponentSize()
+        modifier.size(size).minimumInteractiveComponentSize()
+            .then(
+                if (backdrop != null) {
+                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
+                        .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)
+                } else Modifier
+            )
             .liquidGlass(
-                shape = CircleShape,
+                shape = shape,
                 variant = LiquidGlassVariant.FLOATING,
+                borderAlpha = borderBoost,
                 tint = if (active) NexusColors.Mist.copy(alpha = 0.26f) else Color.Transparent,
             )
+            .then(if (desc.isNotBlank()) Modifier.semantics { contentDescription = desc } else Modifier)
             .liquidPress(src, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { GlyphIcon(glyph, if (enabled) tint else NexusColors.Faint, size = iconSize) }
 }
 
-/** 1.0.66 — 게스트(로그아웃) 상단 칩: 모델 선택 대신 로그인 · 회원가입으로 안내 (1.0.103 글래스 필) */
+/** 1.0.106 — 게스트(로그아웃) 상단 버튼: 글자 없는 투명 물방울 원형 아이콘 (탭하면 로그인 화면으로) */
 @Composable
 private fun GuestLoginChip(onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
-    Row(
-        Modifier.liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
-            .liquidPress(src, enabled = true, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        GlyphIcon(Glyph.CLOUD, NexusColors.Mist, size = 13.dp)
-        Spacer(Modifier.width(6.dp))
-        Text("로그인 · 회원가입", color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-    }
+    Box(
+        Modifier.size(44.dp).minimumInteractiveComponentSize()
+            .liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
+            .semantics { contentDescription = "로그인 · 회원가입" }
+            .liquidPress(src, enabled = true, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { GlyphIcon(Glyph.CLOUD, NexusColors.Mist, size = 19.dp) }
 }
 
 @Composable
@@ -771,6 +844,7 @@ private fun ChatColumn(
     onContinueLocal: () -> Unit = {},
     onSwitchLocal: () -> Unit = {},
     backdrop: BackdropBlurState? = null,
+    scrollVelocity: ScrollVelocityState? = null,
     topInset: Dp = FLOATING_TOP_BAR_SPACE,
 ) {
     val app = activity.app
@@ -778,6 +852,8 @@ private fun ChatColumn(
     val listState = androidx.compose.runtime.key(sessionId) {
         rememberLazyListState(initialFirstVisibleItemIndex = chat.lastIndex.coerceAtLeast(0))
     }
+    // 1.0.106 — 스크롤 속도 추적 → 상단 바·컴포저의 수직 패럴랙스/압축과 이슬 물방울 흔들림에 전달
+    if (scrollVelocity != null) ScrollVelocityTracker(listState, scrollVelocity)
     // 1.0.57 — 입력창 ✨ 자동수정 버튼: 누르면 다듬는 동안 스피너를 보여 주고, 결과를 입력창에 바로 채운다
     var rewriting by remember { mutableStateOf(false) }
     val rewriteScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -819,7 +895,18 @@ private fun ChatColumn(
         // ① 스크롤 컨텐츠 — 이 부분만 백드롭 레이어로 기록된다. 상단 유리 바·하단 유리 컴포저 뒤로 지나가며 실제로 블러된다
         if (!started) {
             Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {
-                WelcomeView(Modifier.fillMaxSize().padding(top = topInset), onSuggestion = { text -> onInput(text) })
+                // 1.0.106 — 홈 첫 화면: 긴 문장 제안 카드 제거 → 물방울 오브 주변 물방울 아이콘 버튼 5개
+                WelcomeView(
+                    Modifier.fillMaxSize().padding(top = topInset),
+                    listening = listening,
+                    onAction = { action ->
+                        when {
+                            action.glyph == Glyph.MIC -> if (listening) activity.stopListening() else activity.startListening()
+                            action.glyph == Glyph.ATTACH -> onPickAttachment()
+                            else -> onInput(action.prompt)
+                        }
+                    },
+                )
             }
         } else {
             // 1.0.41 — LazyColumn 전체를 세션 ID 로 key 처리해 이전 채팅방의 animateItem·타이핑(typedChars)·스크롤이 절대 겹치지 않게 한다
@@ -1165,21 +1252,12 @@ private fun ChatColumn(
             input = input,
             onInput = onInput,
             placeholder = when {
-                // 1.0.65 — 듣는 중에는 "내 목소리만 듣기" 필터 상태를 함께 보여 준다
-                listening -> {
-                    val voiceProfile by app.voiceProfile.profile.collectAsState()
-                    val filterLabel = VoiceSpeakerGate.statusLabel(app.settings.voiceOnlyFilterEnabled, voiceProfile != null)
-                    if (filterLabel.isNotBlank()) "듣고 있어요 · $filterLabel" else "듣고 있어요…"
-                }
-                state.running -> if (state.chatting) "답하는 중… 계속 입력하면 이어서 답해요" else "작업 중이에요…"
-                localOnly -> "로컬 AI에게 물어보세요 (오프라인)"
-                imageMode -> "무엇이든 그려보세요"
-                videoMode -> "무엇을 영상으로 만들어볼까요?"
-                codingMode -> "무엇을 만들어 볼까요?"
-                writingMode -> "무엇을 써 볼까요?"
-                learningMode -> "무엇을 함께 공부해볼까요?"
-                // 1.0.99 — 강제 조작 호출어 안내 (/조작 파일정리해줘) 포함
-                else -> ForceDeviceCommand.PLACEHOLDER_HINT
+                // 1.0.106 — 글 최소화: 아주 짧은 한마디 (“‘말 걸기” 수준)
+                listening -> "듣고 있어"
+                state.running -> "…"
+                localOnly -> "말 걸기"
+                else -> "말 걸기"
+                // 기존 안내 상수는 호환용으로 유지 — ForceDeviceCommand.PLACEHOLDER_HINT
             },
             running = state.running,
             allowSendWhileRunning = state.chatting,
@@ -1192,6 +1270,7 @@ private fun ChatColumn(
             onRewrite = { rewriteInput() },
             rewriting = rewriting,
             backdrop = backdrop,
+            scroll = scrollVelocity,
         )
         }
     }
@@ -1276,98 +1355,137 @@ private fun GemHeaderRow(
 }
 
 /**
- * 1.0.104 — Apple Intelligence 스타일 빈 채팅 화면 전면 교체.
- *  화면 중앙에 살아 움직이는 유리 구체 [LiquidResonanceOrb] → 큰 타이포 인사말("무엇을 도와드릴까요", -0.03em · SemiBold · #F5F5F7)
- *  → 타자로 나타나는 시간대별 서브라인 → 둥둥 뜨는 Liquid Glass 제안 캡슐 카드 2×2.
+ * 1.0.106 — 💧 글 최소화 · 아이콘 중심 친화적 빈 채팅 화면 (유기적 고정 틀 해체).
+ *  - 중앙: 살아 움직이는 투명 물방울 오브 [LiquidResonanceOrb] (터치하면 출렁)
+ *  - 주변: 자연스럽게 떠 있는 원형 물방울 아이콘 버튼 5개 ([HOME_DEW_ACTIONS] — 음성 · 그림 · 검색 · 코드 · 파일)
+ *  - 2×2 긴 문장 제안 카드 / 긴 타이포 인사말 제거 → 짧고 친화적인 한 마디("안녕" / "듣고 있어")
+ *  - 순차 물결 진입: 오브(0.85→1 + -16dp→0) → 제목(70ms 딜레이 · 20dp→0) → 물방울 버튼(60ms 간격 · 18dp→0)
  */
 @Composable
-private fun WelcomeView(modifier: Modifier = Modifier, onSuggestion: (String) -> Unit = {}) {
+private fun WelcomeView(
+    modifier: Modifier = Modifier,
+    listening: Boolean = false,
+    onAction: (HomeDewAction) -> Unit = {},
+) {
     val palette = liquidGlassPalette(NexusColors.isDark)
-    val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
-    val greeting = remember(hour) { Greetings.pickRandom(hour) }
+    val reduce = rememberReduceMotion()
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
-    // 1.0.104 — Orb 진입: 아래에서 살짝 떠오르며 0.86→1 스프링 스케일 + 페이드
+    // 1.0.106 — 오브 스프링 드롭인: 0.85→1.0 + -16dp→0 + 페이드
     val orbScale by animateFloatAsState(
-        if (entered) 1f else 0.86f,
+        if (entered) 1f else 0.85f,
         NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow),
         label = "orbEnterScale",
     )
+    val orbDrop by animateFloatAsState(
+        if (entered) 0f else -LiquidGlassTokens.HOME_ORB_DROP_DP,
+        spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "orbEnterDrop",
+    )
     val orbAlpha by animateFloatAsState(if (entered) 1f else 0f, tween(420, easing = NexusMotion.EaseOut), label = "orbEnterAlpha")
-    // 인사말 타자 모션
-    var typed by remember(greeting) { mutableIntStateOf(0) }
-    LaunchedEffect(greeting) {
-        typed = 0
-        delay(240)
-        while (typed < greeting.length) {
-            typed++
-            delay(Greetings.TYPEWRITER_INTERVAL_MS)
-        }
+    // 1.0.106 — 제목: 아주 짧고 친화적인 한 마디만 (70ms 딜레이 · 페이드 + 20dp→0)
+    var titleShown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (reduce) titleShown = true else { delay(LiquidGlassTokens.HOME_TITLE_DELAY_MS); titleShown = true }
     }
+    val titleAlpha by animateFloatAsState(if (titleShown) 1f else 0f, tween(300, easing = NexusMotion.EaseOut), label = "titleEnterAlpha")
+    val titleLift by animateFloatAsState(
+        if (titleShown) 0f else LiquidGlassTokens.HOME_TITLE_LIFT_DP,
+        spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "titleEnterLift",
+    )
     Column(
         modifier.padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        // 1) Liquid Resonance Orb — 유리 구체 + 4색 회전 오비탈 리본 + 블룸 글로우
-        LiquidResonanceOrb(
-            size = LiquidGlassTokens.ORB_SIZE,
-            modifier = Modifier.graphicsLayer {
-                scaleX = orbScale
-                scaleY = orbScale
-                alpha = orbAlpha
-            },
-        )
-        Spacer(Modifier.height(26.dp))
-        // 2) 큰 타이포그래피 인사말 — tight letter-spacing(-0.03em) · SemiBold · 고대비 #F5F5F7
-        Text(
-            "무엇을 도와드릴까요",
-            color = palette.textPrimary,
-            fontSize = 27.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            letterSpacing = (-0.81).sp,
-            lineHeight = 34.sp,
-        )
-        Spacer(Modifier.height(8.dp))
-        // 3) 시간대별 서브라인(타자 모션)
-        Text(
-            greeting.take(typed) + if (typed < greeting.length) "▍" else "",
-            color = palette.textSecondary,
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Normal,
-            textAlign = TextAlign.Center,
-            letterSpacing = (-0.2).sp,
-            lineHeight = 21.sp,
-            modifier = Modifier.widthIn(max = 470.dp),
-        )
-        Spacer(Modifier.height(26.dp))
-        // 4) 둥둥 뜨는 Liquid Glass 제안 캡슐 카드 2×2 — 누르면 바로 입력창에 들어간다
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
-            maxItemsInEachRow = 2,
-        ) {
-            HOME_SUGGESTIONS.forEach { (glyph, text) ->
-                SuggestionCapsule(glyph, text) { onSuggestion(text) }
+        Box(Modifier.size(300.dp), contentAlignment = Alignment.Center) {
+            // 1) 투명 물방울 오브
+            LiquidResonanceOrb(
+                size = LiquidGlassTokens.ORB_SIZE,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = orbScale
+                    scaleY = orbScale
+                    translationY = orbDrop.dp.toPx()
+                    alpha = orbAlpha
+                },
+            )
+            // 2) 오브 주변을 자연스럽게 떠 있는 물방울 아이콘 버튼 5개 (순차 등장)
+            HOME_DEW_ACTIONS.forEachIndexed { index, action ->
+                DewActionButton(
+                    action = action,
+                    index = index,
+                    onAction = onAction,
+                    modifier = Modifier.align(
+                        when (index % 5) {
+                            0 -> Alignment.TopStart
+                            1 -> Alignment.TopEnd
+                            2 -> Alignment.CenterStart
+                            3 -> Alignment.CenterEnd
+                            else -> Alignment.BottomCenter
+                        }
+                    ).offset(
+                        x = when (index % 5) { 0 -> 8.dp; 1 -> (-4).dp; 2 -> 2.dp; 3 -> (-2).dp; else -> 0.dp },
+                        y = when (index % 5) { 0 -> 22.dp; 1 -> 6.dp; 2 -> 0.dp; 3 -> 26.dp; else -> (-2).dp },
+                    ),
+                )
             }
         }
+        Spacer(Modifier.height(16.dp))
+        // 3) 짧고 친화적인 한 마디 — 무거운 긴 문장/타자 모션 제거
+        Text(
+            if (listening) "듣고 있어" else "안녕",
+            color = palette.textSecondary,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            letterSpacing = (-0.3).sp,
+            modifier = Modifier.graphicsLayer {
+                alpha = titleAlpha
+                translationY = titleLift.dp.toPx()
+            },
+        )
     }
 }
 
-/** 1.0.104 — 빈 화면 제안 캡슐 카드: 유리 필 + 누르면 0.97 스케일(liquidPress) */
+/** 1.0.106 — 홈 물방울 아이콘 버튼: 큰 벡터 아이콘 중심 + 아주 짧은 보조 라벨(2자) + 순차 등장 (140ms + 60ms×index, 18dp→0) */
 @Composable
-private fun SuggestionCapsule(glyph: Glyph, text: String, onClick: () -> Unit) {
+private fun DewActionButton(
+    action: HomeDewAction,
+    index: Int,
+    onAction: (HomeDewAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val reduce = rememberReduceMotion()
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (reduce) shown = true else {
+            delay(LiquidGlassTokens.HOME_CAPSULE_BASE_DELAY_MS + index * LiquidGlassTokens.HOME_CAPSULE_STAGGER_MS)
+            shown = true
+        }
+    }
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(240, easing = NexusMotion.EaseOut), label = "dewActionAlpha")
+    val lift by animateFloatAsState(
+        if (shown) 0f else LiquidGlassTokens.HOME_CAPSULE_LIFT_DP,
+        spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "dewActionLift",
+    )
     val src = remember { MutableInteractionSource() }
-    Row(
-        Modifier.liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING, surfaceAlpha = 0.80f)
-            .liquidPress(src, enabled = true, onClick = onClick)
-            .padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier.graphicsLayer {
+            this.alpha = alpha
+            translationY = lift.dp.toPx()
+        }.semantics { contentDescription = action.description },
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        GlyphIcon(glyph, NexusColors.Mist, size = 13.dp)
-        Spacer(Modifier.width(7.dp))
-        Text(text, color = NexusColors.Text.copy(alpha = 0.92f), fontSize = 13.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.1).sp, maxLines = 1)
+        Box(
+            Modifier.size(52.dp)
+                .liquidGlass(CircleShape, variant = LiquidGlassVariant.FLOATING)
+                .liquidPress(src, enabled = true, onClick = { onAction(action) }),
+            contentAlignment = Alignment.Center,
+        ) { GlyphIcon(action.glyph, NexusColors.Text, size = 22.dp) }
+        Spacer(Modifier.height(4.dp))
+        Text(action.label, color = NexusColors.Faint, fontSize = 10.sp, letterSpacing = 0.1.sp, maxLines = 1)
     }
 }
 
@@ -2384,6 +2502,8 @@ fun InputBar(
     rewriting: Boolean = false,
     /** 1.0.104 — 배경 소스 상태 — 주어지면 유리 컴포저 뒤에 스크롤 메시지가 실제로 블러되어 비친다 */
     backdrop: BackdropBlurState? = null,
+    /** 1.0.106 — 스크롤 속도 상태 — 스크롤에 반응해 캡슐이 미세하게 압축·이동한다 (±3dp · 0.985~1.0) */
+    scroll: ScrollVelocityState? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val borderAlpha by animateFloatAsState(if (focused) 0.30f else 0.0f, NexusMotion.easeOut(260), label = "border")
@@ -2392,13 +2512,26 @@ fun InputBar(
         onDispose { com.nexus.agent.voice.AlwaysOnVoiceService.setChatTypingPaused(false) }
     }
     // 1.0.103 — Apple Liquid Glass 풀 필 컴포저(28dp) + 작업 중 360° 회전 빔 + 전송↔중지 모핑
-    // 1.0.104 — 진짜 백드롭 블러: 컴포저 뒤로 채팅이 흐르며 흐려지고, 2.2dp 네온-글래스 빔 + 바깥 글로우가 돈다
+    // 1.0.106 — 무거운 하단 바 없이 화면 아래에 가볍게 맺혀 떠 있는 길쭉한 투명 물방울 캡슐 하나
     val shape = RoundedCornerShape(28.dp)
     val blurOn = backdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
     // 1.0.105 — 컴포저 터치 지점에서 AGSL 액체 물결 리플 (터치를 소비하지 않아 입력·버튼 클릭은 그대로)
     val ripple = rememberLiquidRippleState()
     LiquidRippleAnimator(ripple)
     val reduceMotion = rememberReduceMotion()
+    // 1.0.106 — 스크롤 속도 반응: 수직 패럴랙스(±3dp) · 압축 스케일(0.985~1.0) · 상단 유리 광택 강도
+    val scrollBoost = scrollReactiveBoost(scroll?.velocity ?: 0f)
+    val scrollShiftDp by animateFloatAsState(
+        targetValue = if (reduceMotion) 0f else scrollBarParallaxDp(scroll?.velocity ?: 0f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "inputBarScrollShift",
+    )
+    val scrollScale by animateFloatAsState(
+        targetValue = scrollBarScale(scrollBoost),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "inputBarScrollScale",
+    )
+    val gloss = 1f + 0.45f * scrollBoost
     val actionGlyph = when {
         running && allowSendWhileRunning && input.isNotBlank() -> Glyph.SEND
         running -> Glyph.STOP
@@ -2426,9 +2559,15 @@ fun InputBar(
     )
     Row(
         Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 52.dp)
+            // 1.0.106 — 스크롤 속도 반응: 미세 압축(0.985~1.0) + 수직 패럴랙스(±3dp)
+            .graphicsLayer {
+                translationY = scrollShiftDp.dp.toPx()
+                scaleX = scrollScale
+                scaleY = scrollScale
+            }
             // 1.0.38 — 입력창 높이 변화(여러 줄)도 탄성 스프링으로 부드럽게 늘어난다
             .animateContentSize(NexusMotion.springBouncy())
-            // 1.0.104 — 실제 백드롭 블러 레이어를 먼저 깔고 → Liquid Glass 필(반투명 틴트) → 2.2dp 회전 빔 + 글로우
+            // 1.0.104 — 실제 백드롭 블러 레이어를 먼저 깔고 → Liquid Glass 필(초투명 틴트) → 2.2dp 화이트-실버 빔
             // 1.0.105 — 터치 물결 리플 + AGSL 액체 굴절(API 33+) 연결
             .then(
                 if (backdrop != null) {
@@ -2436,7 +2575,7 @@ fun InputBar(
                         .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)
                 } else Modifier
             )
-            .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, surfaceAlpha = if (blurOn) 0.66f else 1f)
+            .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss, surfaceAlpha = if (blurOn) 0.95f else 1f)
             .composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -3001,19 +3140,21 @@ fun ModelChip(activity: MainActivity) {
     val current = if (routingMode == "single") {
         chain.firstOrNull { it.key == singleKey }?.let { app.catalog.labelFor(it) } ?: "모델 선택"
     } else "자동"
+    // 1.0.106 — 글 최소화: 모델명 텍스트 제거 → 투명 물방울 원형 아이콘 (탭하면 모델 선택 메뉴가 열린다)
+    val chipSrc = remember { MutableInteractionSource() }
     Box {
-        Row(
-            Modifier.clip(RoundedCornerShape(50)).bouncyClick { open = true }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            Modifier.size(44.dp).minimumInteractiveComponentSize()
+                .liquidGlass(CircleShape, variant = LiquidGlassVariant.FLOATING)
+                .semantics { contentDescription = if (routingMode == "single") "모델 선택 · $current" else "모델 선택 · 자동" }
+                .liquidPress(chipSrc, enabled = true) { open = true },
+            contentAlignment = Alignment.Center,
         ) {
+            GlyphIcon(Glyph.SPARKLE, if (routingMode == "single") NexusColors.Text else NexusColors.Mist, size = 19.dp)
             if (chain.isEmpty()) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(NexusColors.Red))
-                Spacer(Modifier.width(6.dp))
+                // API 키를 넣은 모델이 없으면 작은 빨간 점만 — 글자 없이도 상태를 알린다
+                Box(Modifier.size(7.dp).align(Alignment.TopEnd).offset(x = (-8).dp, y = 8.dp).clip(CircleShape).background(NexusColors.Red))
             }
-            Text(current.take(22), color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.width(2.dp))
-            GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 13.dp)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(18.dp), containerColor = NexusColors.Panel) {
             DropdownMenuItem(

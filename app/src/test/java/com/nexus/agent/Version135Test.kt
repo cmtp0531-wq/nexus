@@ -356,7 +356,8 @@ class Version135Test {
         assertTrue(home.contains("CompactRatioChip(r, imageRatio == r)"))
         assertTrue(home.contains("onImageModeOff = { app.settings.imageMode = false }"))
         assertTrue(home.contains("onImageRatioChange = { app.settings.imageRatio = it }"))
-        assertTrue(home.contains("imageMode -> \"무엇이든 그려보세요"))
+        // 1.0.106 — 플레이스홀더 글 최소화(“말 걸기”) — 모드별 긴 안내 문구 제거
+        assertTrue(home.contains("else -> \"말 걸기\""))
         // 말풍선: 첨부 사진 미리보기 + 생성 이미지 카드 미리보기 (Bubble 은 이미지 화면과 공유)
         assertTrue(home.contains("fun Bubble("))
         assertFalse("Bubble 은 ImageScreen 에서도 쓸 수 있게 private 을 뗐다", home.contains("private fun Bubble("))

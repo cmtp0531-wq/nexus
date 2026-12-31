@@ -181,7 +181,9 @@ class Version166Test {
         // 상단: 모델 선택 대신 로그인 · 회원가입 칩, 음성 토글 숨김
         assertTrue(home.contains("if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)"))
         assertTrue(home.contains("private fun GuestLoginChip(onClick: () -> Unit)"))
-        assertTrue(home.contains("Text(\"로그인 · 회원가입\""))
+        // 1.0.106 — 게스트 로그인 버튼은 글자 대신 아이콘(접근성 설명) — 로그인 문구는 사이드바/도구 시트에 유지
+        assertTrue(home.contains("contentDescription = \"로그인 · 회원가입\""))
+        assertTrue(home.contains("SidebarRow(Glyph.CLOUD, \"로그인 · 회원가입\""))
         assertTrue(home.contains("loggedIn = loggedIn,"))
         assertTrue(home.contains("onLogin = { go(Screen.CLOUD) }"))
         // 에이전트(Gem) 헤더 · 계정 능력 토글 · 예약은 게스트에서 숨김
@@ -340,8 +342,8 @@ class Version166Test {
 
     @Test fun versionBumpedTo166() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=105"))
-        assertTrue(props.contains("versionName=1.0.105"))
+        assertTrue(props.contains("versionCode=106"))
+        assertTrue(props.contains("versionName=1.0.106"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.66"))
         assertTrue(readme.contains("## NOX 1.0.65"))

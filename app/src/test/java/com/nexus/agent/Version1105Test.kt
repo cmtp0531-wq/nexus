@@ -39,12 +39,12 @@ class Version1105Test {
 
     @Test
     fun liquidGlassRefractionTokensFor1105() {
-        // 테두리 렌즈 밴드 18~26dp
-        assertEquals(22.dp, LiquidGlassTokens.REFRACTION_BAND)
+        // 1.0.106 — 테두리 렌즈 밴드 24dp · 굴절 1.05 · 색수차 0px(무채색) · 스펙큘러 림 · 터치 리플 520ms
+        assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
         assertTrue(LiquidGlassTokens.REFRACTION_BAND.value in 18f..26f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.9f)
-        // 미세 색수차 ±1.5px · 스펙큘러 림 · 터치 리플 520ms
-        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 1.5f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.05f)
+        // 미세 색수차 0 — 완전 무채색 순수 물 굴절
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.0f)
         close(LiquidGlassTokens.SPECULAR_RIM_STRENGTH, 0.55f)
         assertEquals(520, LiquidGlassTokens.RIPPLE_MS)
         // 기존 1.0.104 토큰 유지
@@ -179,12 +179,16 @@ class Version1105Test {
     @Test
     fun homeScreenWiresRefractionAndRippleToTopBarAndComposer() {
         val h = mainSrc("ui/HomeScreen.kt")
+        // 1.0.106 — 고정 상단 바를 해체해 모서리 독립 물방울 버튼(GlassIconButton)으로 옮겼다
         val top = h.substring(h.indexOf("private fun TopBar("), h.indexOf("private fun GlassIconButton("))
-        assertTrue(top.contains("val ripple = rememberLiquidRippleState()"))
-        assertTrue(top.contains("LiquidRippleAnimator(ripple)"))
         assertTrue(top.contains("val reduceMotion = rememberReduceMotion()"))
-        assertTrue(top.contains("Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)"))
-        assertTrue(top.contains(".glassBackdropBlur(backdrop, barShape, liquidRefraction = true, ripple = ripple)"))
+        assertTrue(top.contains("GlassIconButton(Glyph.MENU, onMenu, size = 44.dp"))
+        val glassBtn = h.substring(h.indexOf("private fun GlassIconButton("), h.indexOf("private fun GuestLoginChip("))
+        assertTrue(glassBtn.contains("val ripple = rememberLiquidRippleState()"))
+        assertTrue(glassBtn.contains("LiquidRippleAnimator(ripple)"))
+        assertTrue(glassBtn.contains("val reduceMotion = rememberReduceMotion()"))
+        assertTrue(glassBtn.contains("Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)"))
+        assertTrue(glassBtn.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
 
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertTrue(inputBar.contains("val ripple = rememberLiquidRippleState()"))
@@ -239,8 +243,8 @@ class Version1105Test {
     fun versionBumpedTo1105AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(105, code)
-        assertTrue(props.contains("versionName=1.0.105"))
+        assertEquals(106, code)
+        assertTrue(props.contains("versionName=1.0.106"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.105"))
         assertTrue(readme.contains("Version1105Test.kt"))
@@ -253,7 +257,7 @@ class Version1105Test {
         }
         assertTrue("1.0.105 가 1.0.104 위에 있다", readme.indexOf("## NOX 1.0.105") in 0 until readme.indexOf("## NOX 1.0.104"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1105Test.kt").isFile)
-        assertEquals(105, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.105", BuildConfig.VERSION_NAME)
+        assertEquals(106, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.106", BuildConfig.VERSION_NAME)
     }
 }

@@ -201,9 +201,9 @@ class Version165Test {
         assertTrue(o.contains("전화·음성메시지에 내 목소리만 듣기"))
         assertTrue(o.contains("s.voiceOnlyFilterEnabled = it"))
         assertTrue(o.contains("VoiceSpeakerGate.statusLabel(s.voiceOnlyFilterEnabled, voiceProfile != null)"))
-        // 통화 화면 · 채팅 입력창 상태 표시
+        // 통화 화면 · 채팅 입력창 상태 표시 (1.0.106 채팅 입력창은 듣는 중 문구를 "듣고 있어"로 최소화)
         assertTrue(uiSrc("LiveCallScreen.kt").contains("VoiceSpeakerGate.statusLabel(app.settings.voiceOnlyFilterEnabled, voiceProfile != null)"))
-        assertTrue(uiSrc("HomeScreen.kt").contains("듣고 있어요 · \$filterLabel"))
+        assertTrue(uiSrc("HomeScreen.kt").contains("listening -> \"듣고 있어\""))
     }
 
     // ─────────── ③ 구글 계정 전환 버그 수정 ───────────
@@ -509,8 +509,8 @@ class Version165Test {
 
     @Test fun versionBumpedTo165() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=105"))
-        assertTrue(props.contains("versionName=1.0.105"))
+        assertTrue(props.contains("versionCode=106"))
+        assertTrue(props.contains("versionName=1.0.106"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.65"))
         assertTrue(readme.contains("## NOX 1.0.64"))

@@ -7,6 +7,41 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.106 — 💧 무채색 투명 물방울(Clear Water Glass) · 체감형 액체 모션 · 고정 틀 해체
+
+> 사용자 피드백: **"내가 원하는 디자인은 거의 투명에 물만 있고 무채색 느낌으로 만드는건데"** · **"모션도 더 어떻게 해봐 달라진게 없잖아"** · **"완전 자연스럽고 친화적이게 하고 글은 최소화 아이콘으로 대체하고 걍 원래있던 고정 틀을 깨. 걍 화면에 묻은것같은 정도의 물방울까지"**
+> → 파랑·보라·시안·로즈·라일락 컬러를 전면 제거하고 흑·백·실버만 남긴 **무채색 초투명 물 유리**로 갈아엎었다. 고정된 상단 바·하단 바·2×2 문장 카드를 해체하고, 글자는 아이콘으로 대체했으며, 화면에는 맺힌 듯한 이슬 물방울(`ScreenDewDrops`)을 흩뿌렸다. 모든 누름·이동·등장은 눈으로 느껴지는 액체 스프링으로 강화했다.
+
+- **① 완전 무채색(Achromatic) 팔레트 (`ui/LiquidGlass.kt` · `ui/Theme.kt`)**
+  - `DARK_CANVAS = #050505` · `DARK_ELEVATED = #0F0F10` · `DARK_GLASS_BASE = White` 기반 **초투명 유리 틴트** (`DARK_GLASS_TINT_ALPHA = 0.10`, `DARK_GLASS_FLOATING_ALPHA = 0.20`, `DARK_GLASS_BUBBLE_ALPHA = 0.06` — 기존 0.56~0.70 불투명 제거).
+  - `LIGHT_CANVAS = #F6F6F6` · `LIGHT_GLASS_WHITE = White` (`LIGHT_GLASS_ALPHA = 0.30`, `LIGHT_GLASS_FLOATING_ALPHA = 0.42`, `LIGHT_GLASS_BUBBLE_ALPHA = 0.30` — 기존 0.72~0.82 제거).
+  - `APPLE_BLUE #E5E5E7` · `SOFT_LILAC #C7C7CC` · `AMBIENT_VIOLET #8E8E93` · `CYAN #AEAEB2` · `ROSE #D1D1D6` · `USER_BUBBLE_END #B8B8BE` — 프로퍼티 이름은 하위호환 유지, **값은 전부 무채색**. `DarkNexusPalette`/`LightNexusPalette` 의 Accent·Mist·MistSoft·MistDeep·Cyan·Violet·UserBubble 도 실버/화이트/그라파이트로 통일(오류·경고 시맨틱 Red·Amber·Green 만 절제 유지).
+  - `SidebarBg` 다크 `0x5208080A` / 라이트 `0x78F7F7F7` — 더 투명한 무채색 유리 시트.
+- **② 투명 물 유리 (`liquidGlass` · `glassBackdropBlur` · AGSL)**
+  - **물 표면 장력 림(meniscus border)**: 상단 `White 0.48` → 중간 `0.10` → 하단 `0.28` (`SPECULAR_TOP_ALPHA` · `SPECULAR_MID_ALPHA` · `BOTTOM_RIM_ALPHA`, 1dp) + 안쪽 얇은 유리 광택(`INNER_GLOSS_ALPHA`).
+  - **AGSL 셰이더** `LIQUID_GLASS_AGSL` — `CHROMATIC_STRENGTH_PX = 0.0f` (색수차 0 = 무지개 번짐 제로, 완전 무채색 순수 물 굴절) · `REFRACTION_STRENGTH = 1.05f` · `REFRACTION_BAND = 24.dp` · `CAUSTIC_RING_STRENGTH = 0.85f` **white caustic ring** (터치 물결 자리에 맑은 흰색 스펙큘러 링이 뚝게 번쩍이며 퍼진다) · 가산광 R=G=B.
+  - **AmbientBackdrop** — 보라/파랑/로즈 오로라 제거, 3개 토큰이 모두 무채색이라 은은한 **white/silver caustic mist** 로만 흐른다.
+  - **사용자 말풍선** — 파랑→보라 그라데이션 제거: 다크 `White 0.14 → 0.08` 투명 유리, 라이트 `Black 0.86 → 0.92` (`userBubbleGradientColors`).
+  - **`composerBeam`** — 무지개 회전 제거, 맑은 화이트-실버 광택 빔(`White 0.85 → White 0.25 → Transparent`). AI 뱃지도 컬러 없는 실버 유리 원형.
+- **③ 고정 틀 해체 + 아이콘 중심 미니멀 UI (`ui/HomeScreen.kt`)**
+  - **TopBar 해체** — 화면을 가로지르던 한 줄 유리 바 제거. 양쪽 모서리에 각각 독립된 투명 물방울 원형 버튼(`GlassIconButton`, 44dp · 자기 모양대로 `glassBackdropBlur` + `liquidTouchRipple` + `liquidPress`)만 띄운다. 왼쪽 ☰ 메뉴, 오른쪽 모델(아이콘만, 탭하면 모델 선택 메뉴) · 음성 토글 · ＋ 새 대화 — **가운데는 뻥 뚫림**. 모델명·상태 글자 제거, 게스트 버튼도 글자 없는 물방울 아이콘(`contentDescription`).
+  - **InputBar 단순화** — 무거운 하단 바·중첩 테두리 없이 화면 아래에 가볍게 맺힌 길쭉한 투명 물방울 캡슐 하나. 플레이스홀더 최소화(`"말 걸기"` / `"듣고 있어"` / `"…"`).
+  - **WelcomeView** — 2×2 긴 문장 제안 카드(`HOME_SUGGESTIONS`) 제거. 중앙 물방울 오브 주변에 떠 있는 **원형 물방울 아이콘 버튼 5개**(`HOME_DEW_ACTIONS` · `DewActionButton` — 음성·그림·검색·코드·파일, 아이콘 22dp + 2자 보조 라벨 + `contentDescription`). 큰 제목·타자 인사말 대신 **짧고 친화적인 한 마디**(`"안녕"` / `"듣고 있어"`). 누르면 기존 동작 그대로(음성 듣기 시작 · 첨부 파일 선택 · 입력창에 프롬프트 삽입).
+- **④ 화면에 맺힌 이슬 물방울 `ScreenDewDrops` (`ui/LiquidGlass.kt`)**
+  - `SCREEN_DEW_DROPS` 8개(5dp~20dp, `DEW_DROP_COUNT = 8`)를 화면 가장자리·여백에 비대칭으로 흩뿌린다(중앙 텍스트 가독성 방해 금지).
+  - 각 물방울: ① 부드러운 하단 접촉 그림자 ② 거의 완전 투명한 내부 + 하단 내측 반사광(caustic crescent) ③ 좌상단 날카로운 흰색 반사점(specular dot) ④ 살짝 눌리거나 중력 방향으로 늘어진 비대칭 물방울 윤곽(기울기 `tiltDeg`·`stretch`).
+  - 스크롤 속도(`scrollVelocity`)에 미세하게 흔들리고 하이라이트가 숨 쉬듯 반짝인다(`dewDropPhase` · `ScrollVelocityState` · `ScrollVelocityTracker`) — Reduce Motion 이면 정적.
+- **⑤ 눈으로 확 체감되는 액체·물방울 모션**
+  - **`LiquidResonanceOrb` 전면 리디자인** — 4색 회전 리본 제거. 여러 하모닉 sin/cos(`waterDropRadiusScale`)으로 **외곽선 자체가 천천히 출렁이는 유기적 물방울 Path** + 실버-화이트 내부 굴절 + 좌상단 초승달/스펙큘러 점 + 하단 반사광 아크 + **동심원 수면 파동 2겹**(`ORB_RIPPLE_RINGS` · `orbRippleRingScale` · `orbRippleRingAlpha`) + **터치하면 출렁**(`orbSquashScaleX/Y` · `Animatable` squeeze → `Spring.DampingRatioLowBouncy` 복원, `PointerEventPass.Initial` 관찰만 — 클릭 소비 없음).
+  - **`liquidPress`** — 0.97 균일 축소 → **물방울 스쿼시**(`PRESS_SCALE_X = 1.03f` / `PRESS_SCALE_Y = 0.91f` → `DampingRatioLowBouncy` + `StiffnessMediumLow` 오버슈트 복원).
+  - **스크롤 속도 반응 유리 바** — `scrollReactiveBoost` · `scrollBarScale`(0.985~1.0) · `scrollBarParallaxDp`(±3dp) 로 TopBar·InputBar 가 스크롤에 미세하게 압축·이동하고 유리 광택이 살아난다.
+  - **홈 순차 물결 진입** — 오브(0.85→1 + -16dp→0) → 제목(70ms 딜레이 · 20dp→0) → 물방울 버튼 5개(140ms + 60ms×index · 18dp→0 스프링).
+  - **`messageEnterMotion`** — 12dp·0.98 → **22dp 상승 + 0.94→1.0 LowBouncy 스프링 바운스**.
+  - **사이드바 깊이감 모션 (`ui/MainActivity.kt`)** — 사이드바가 열리면 메인 채팅 화면이 `sidebarDepthScale`(`SIDEBAR_DEPTH_SCALE` → 0.94f)로 축소 + 우측 이동 + `sidebarDepthBlurDp`(`SIDEBAR_DEPTH_BLUR_DP` → 8dp, API 31+ `BlurEffect`) 로 물러난다. Reduce Motion 이면 이동만.
+  - **Reduce Motion 존중** — 출렁임·파동·흔들림·블러는 정적/짧은 페이드로 자동 축소.
+- **호환·불변**: AI 라우팅·도구·음성·얼굴인식·손제스처·파일정리·위임(`DeviceHandoff`)·설정 저장 로직 무변경. 입력/전송/첨부/음성/메뉴/설정/제안 클릭 동작 전부 유지. `NexusPalette` 프로퍼티명·`LiquidGlassTokens` 이름 유지(값만 무채색·초투명).
+- **테스트**: `Version1106Test.kt` — 무채색 토큰(R=G=B·블루/보라/로즈 제거) · 초투명 `surfaceAlpha`(다크 0.14~0.22 / 라이트 0.32~0.44 & 플로팅/서피스) · `CHROMATIC_STRENGTH_PX == 0f` · AGSL `causticStrength`/white caustic ring · meniscus 림 토큰 · `LiquidResonanceOrb` 물방울 외곽선(`Path`·`waterDropRadiusScale`)·동심원 파동·터치 스쿼시 · `ScreenDewDrops`(`SCREEN_DEW_DROPS` 8개 · 접촉 그림자 · caustic crescent · specular dot · 비대칭 · 스크롤 반응) · `liquidPress` 비대칭 스쿼시 스프링 · `messageEnterMotion` 22dp/0.94 · 홈 순차 진입 · 스크롤 반응 유리 바 · 사이드바 깊이감(0.94/8dp 블러) · 고정 TopBar 해체·독립 물방울 버튼·홈 아이콘 버튼 5개·`"안녕"`·`"말 걸기"` · 버전 106 / `1.0.106` / README.
+
 ## NOX 1.0.105 — 🫧 AGSL 진짜 액체 굴절 · 색수차 · 터치 리플 (Optical Liquid Glass Refraction)
 
 > Android 13+(API 33+) **AGSL `RuntimeShader`** 로 유리 바·컴포저의 배경을 광학적으로 휘게 했다. 1.0.104 의 실시간 백드롭 블러(GraphicsLayer + `BlurEffect` 28dp) 위에 **렌즈 굴절 · 미세 색수차 · 스펙큘러 프레넬 림 · 터치 물결 리플**을 RenderEffect 체인으로 얹는다.

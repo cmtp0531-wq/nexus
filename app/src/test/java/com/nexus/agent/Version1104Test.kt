@@ -48,8 +48,8 @@ class Version1104Test {
         // 빔 2.2dp + 글로우 0.35
         assertEquals(2.2.dp, LiquidGlassTokens.BEAM_STROKE)
         close(LiquidGlassTokens.BEAM_GLOW_ALPHA, 0.35f)
-        // 말풍선 그라데이션 Blue → #5E5CE6 · 22dp/6dp
-        assertEquals(Color(0xFF5E5CE6), LiquidGlassTokens.USER_BUBBLE_END)
+        // 말풍선 그라데이션 1.0.106 무채색(실버) 토큰 · 22dp/6dp
+        assertEquals(Color(0xFFB8B8BE), LiquidGlassTokens.USER_BUBBLE_END)
         assertEquals(22.dp, LiquidGlassTokens.USER_BUBBLE_RADIUS)
         assertEquals(6.dp, LiquidGlassTokens.USER_BUBBLE_TAIL)
         // Orb 크기·리본 4색
@@ -76,9 +76,15 @@ class Version1104Test {
         close(orbPulseScale(false, 1f), 1.05f)
         close(orbPulseScale(false, 9f), 1.05f) // 클램핑
 
-        // 사용자 말풍선 그라데이션 #0A84FF → #5E5CE6
-        assertEquals(listOf(LiquidGlassTokens.APPLE_BLUE, LiquidGlassTokens.USER_BUBBLE_END), userBubbleGradientColors(LiquidGlassDark))
-        assertEquals(listOf(LiquidGlassTokens.APPLE_BLUE, LiquidGlassTokens.USER_BUBBLE_END), userBubbleGradientColors(LiquidGlassLight))
+        // 사용자 말풍선 그라데이션 — 1.0.106 무채색: 다크 White 0.14→0.08 · 라이트 Black 0.86→0.92
+        assertEquals(
+            listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.08f)),
+            userBubbleGradientColors(LiquidGlassDark),
+        )
+        assertEquals(
+            listOf(Color.Black.copy(alpha = 0.86f), Color.Black.copy(alpha = 0.92f)),
+            userBubbleGradientColors(LiquidGlassLight),
+        )
 
         // 앰비언트 밝기 — 1.0.104: 휴식 0.58 · busy 1.0 · Reduce Motion 0.74
         close(ambientBrightness(false, 0f), 0.58f)
@@ -131,26 +137,33 @@ class Version1104Test {
     @Test
     fun liquidResonanceOrbAndThreeOrbAmbientBackdrop() {
         val g = mainSrc("ui/LiquidGlass.kt")
-        val orb = g.substring(g.indexOf("fun LiquidResonanceOrb("), g.indexOf("fun Modifier.liquidPress("))
+        // 1.0.106 — 4색 회전 리본 전면 제거 → 무채색 투명 물방울 (유기적 외곽선 · 동심원 파동 · 터치 스쿼시)
+        val orb = g.substring(g.indexOf("fun LiquidResonanceOrb("), g.indexOf("fun ScreenDewDrops("))
         assertTrue(orb.contains("Canvas("))
         assertTrue(orb.contains("rememberInfiniteTransition(label = \"orbDrift\")"))
-        assertTrue(orb.contains("orbRibbonColors(palette)"))
-        assertTrue(orb.contains("colors.forEachIndexed { i, col ->"))
-        assertTrue(orb.contains("Brush.sweepGradient("))
-        assertTrue(orb.contains("drawOval("))
-        assertTrue(orb.contains("Stroke(width = r * 0.085f)"))
-        // 바깥 블룸 글로우 + 유리 구체 + convex lens 하이라이트 + 하단 림
+        assertFalse("4색 회전 리본 제거", orb.contains("forEachIndexed { i, col ->") || orb.contains("orbRibbonColors(palette)"))
+        assertTrue(orb.contains("val dropPath = Path()"))
+        assertTrue(orb.contains("waterDropRadiusScale(ang, t, 1f, reduce)"))
+        assertTrue(orb.contains("drawPath("))
+        assertTrue(orb.contains("orbRippleRingScale(p)"))
+        assertTrue(orb.contains("orbRippleRingAlpha(p)"))
+        assertTrue(orb.contains("ORB_RIPPLE_RINGS"))
+        assertTrue(orb.contains("squeeze.animateTo(0f, spring(dampingRatio = Spring.DampingRatioLowBouncy"))
+        assertTrue(orb.contains("orbSquashScaleX(squeeze.value)"))
+        assertTrue(orb.contains("orbSquashScaleY(squeeze.value)"))
+        assertFalse("터치를 소비하지 않는다", orb.contains(".consume()"))
+        // 내부 굴절 그라데이션 + 물 광택 아크/점 + 하단 반사광
         assertTrue(orb.contains("colorStops = arrayOf("))
-        assertTrue(orb.contains("0f to colors[1].copy(alpha = 0.34f)"))
-        assertTrue(orb.contains("Color.White.copy(alpha = 0.55f)"))
-        assertTrue(orb.contains("color = colors[3].copy(alpha = 0.32f)"))
+        assertTrue(orb.contains("Color.White.copy(alpha = if (dark) 0.88f else 0.96f)"))
+        assertTrue(orb.contains("startAngle = 198f"))
+        assertTrue(orb.contains("startAngle = 32f"))
         // 호흡 스케일
         assertTrue(orb.contains("orbPhase(reduce, phase)"))
         assertTrue(orb.contains("orbPulseScale(reduce, breath)"))
         assertTrue(orb.contains("RepeatMode.Reverse"))
         assertTrue(orb.length >= 1000)
 
-        // AmbientBackdrop — 오브 3개(Violet · Blue · Rose) + busy 시 2배 빠른 드리프트
+        // AmbientBackdrop — 1.0.106 무채색 수면 광원 3개 (토큰이 전부 무채색) + busy 시 2배 빠른 드리프트
         val backdrop = g.substring(g.indexOf("fun AmbientBackdrop("), g.indexOf("fun Modifier.liquidGlass("))
         assertEquals(3, Regex("drawCircle\\(").findAll(backdrop).count())
         assertTrue(backdrop.contains("palette.ambientViolet"))
@@ -159,6 +172,13 @@ class Version1104Test {
         assertTrue(backdrop.contains("AMBIENT_DRIFT_FAST_MS"))
         assertTrue(backdrop.contains("ambientBrightness(reduce, glow)"))
         assertTrue(backdrop.contains("if (dark) 0.62f else 0.34f"))
+        // 무채색 확인 — 수면 광원에 쓰이는 5개 토큰 모두 R=G=B
+        for (c in listOf(
+            LiquidGlassTokens.AMBIENT_VIOLET, LiquidGlassTokens.APPLE_BLUE, LiquidGlassTokens.CYAN,
+            LiquidGlassTokens.ROSE, LiquidGlassTokens.SOFT_LILAC,
+        )) {
+            assertEquals("무채색 '" + c + "'", true, maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue) <= 0.03f)
+        }
     }
 
     // ─────────── ④ 강화된 빔 · 말풍선 그라데이션 ───────────
@@ -250,8 +270,10 @@ class Version1104Test {
         val h = mainSrc("ui/HomeScreen.kt")
         // 백드롭 소스 상태 + 전체 화면 Box + 상단 유리 바를 소스 바깥에 플로팅
         assertTrue(h.contains("val backdrop = rememberBackdropBlurState()"))
-        assertTrue(h.contains(".glassBackdropBlur(backdrop, barShape, liquidRefraction = true, ripple = ripple)")) // 1.0.105: 액체 굴절 + 터치 리플 연결
+        // 1.0.106 — 고정 상단 바 해체: 양쪽 모서리 독립 물방울 버튼이 자기 모양(원형)대로 블러된다
+        assertTrue(h.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
         assertTrue(h.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)"))
+        assertFalse("1.0.106 고정 상단 바 제거", h.contains("barShape"))
         // 스크롤 컨텐츠만 소스로 기록 — 컴포저/상단바는 소스 바깥(피드백 없음)
         assertTrue(h.contains("Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)"))
         assertTrue(h.contains("Modifier.fillMaxSize().padding(top = topInset)"))
@@ -262,23 +284,20 @@ class Version1104Test {
         assertTrue(h.contains("onSizeChanged { topOverlayPx = it.height }"))
         assertTrue(h.contains("onSizeChanged { bottomOverlayPx = it.height }"))
         assertTrue(h.contains("internal val FLOATING_TOP_BAR_SPACE = 56.dp"))
-        // 상단 바 — 블러 위 반투명 틴트(surfaceAlpha) + 앰비언트
+        // 상단 — 1.0.106: 고정 바 없이 양쪽 모서리에 독립된 투명 물방울 버튼만
         assertTrue(h.contains("AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())"))
-        assertTrue(h.contains(".liquidGlass(barShape, variant = LiquidGlassVariant.FLOATING, surfaceAlpha = if (blurOn) 0.68f else 1f)"))
+        assertTrue(h.contains("GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp"))
+        assertTrue(h.contains(".liquidGlass(\n                shape = shape,\n                variant = LiquidGlassVariant.FLOATING,"))
 
-        // ② 빈 화면 교체 — Orb + 큰 타이포 + 제안 캡슐 2×2
+        // ② 빈 화면 교체 — 1.0.106: 물방울 오브 + 물방울 아이콘 버튼 5개 (긴 문장 제안 카드/타이포 제거)
         assertTrue(h.contains("LiquidResonanceOrb("))
         assertTrue(h.contains("size = LiquidGlassTokens.ORB_SIZE"))
-        assertTrue(h.contains("Text(\n            \"무엇을 도와드릴까요\","))
-        assertTrue(h.contains("letterSpacing = (-0.81).sp"))
-        assertTrue(h.contains("color = palette.textPrimary"))
-        assertTrue(h.contains("fontSize = 27.sp"))
-        assertTrue(h.contains("internal val HOME_SUGGESTIONS: List<Pair<Glyph, String>>"))
-        assertTrue(h.contains("maxItemsInEachRow = 2"))
-        assertTrue(h.contains("SuggestionCapsule(glyph, text) { onSuggestion(text) }"))
-        assertTrue(h.contains("private fun SuggestionCapsule(glyph: Glyph, text: String, onClick: () -> Unit)"))
-        assertTrue(h.contains("WelcomeView(Modifier.fillMaxSize().padding(top = topInset), onSuggestion = { text -> onInput(text) })"))
-        assertTrue(h.contains("Glyph.PENCIL to \"오늘 할 일 정리해줘\""))
+        assertTrue(h.contains("internal val HOME_DEW_ACTIONS: List<HomeDewAction>"))
+        assertTrue(h.contains("private fun DewActionButton("))
+        assertTrue(h.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
+        assertTrue(h.contains("\"안녕\""))
+        assertTrue(h.contains("WelcomeView(\n                    Modifier.fillMaxSize().padding(top = topInset),"))
+        assertFalse("1.0.106 긴 문장 제안 카드 제거", h.contains("HOME_SUGGESTIONS") || h.contains("SuggestionCapsule"))
 
         // ③ 사용자 말풍선 — 그라데이션 + 22dp/6dp + 스펙큘러
         val userArea = h.substring(h.indexOf("Role.USER -> Row("), h.indexOf("Role.NEXUS -> {"))
@@ -292,14 +311,14 @@ class Version1104Test {
         // ⑤ 컴포저 — 2.2dp 빔 + 블러 위 틴트
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
-        assertTrue(inputBar.contains("surfaceAlpha = if (blurOn) 0.66f else 1f"))
+        assertTrue(inputBar.contains("surfaceAlpha = if (blurOn) 0.95f else 1f"))
         assertTrue(inputBar.contains("backdrop: BackdropBlurState? = null"))
         // ⑥ 사이드바 — 깊은 반투명 글래스 시트 + 우측 하이라이트 보더 + 둥근 선택 필
         assertTrue(h.contains("topLeft = Offset(size.width - w, 0f)"))
         assertTrue(h.contains("Modifier.liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.22f))"))
 
         // 기존 동작·문구 보존
-        assertTrue(h.contains("else -> ForceDeviceCommand.PLACEHOLDER_HINT"))
+        assertTrue(h.contains("else -> \"말 걸기\""))
         assertTrue(h.contains("val failureLine = if (state.lastFailureCause.isBlank()) \"응답을 받지 못했어요\" else \"응답을 받지 못했어요 · \${state.lastFailureCause}\""))
         assertTrue(h.contains("ComposerHelper.shouldSendOnDoubleEnter(input, next)"))
         assertTrue(h.contains("keyboardActions = KeyboardActions(onSend = { onSend() })"))
@@ -353,8 +372,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(105, code)
-        assertTrue(props.contains("versionName=1.0.105"))
+        assertEquals(106, code)
+        assertTrue(props.contains("versionName=1.0.106"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -367,7 +386,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(105, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.105", BuildConfig.VERSION_NAME)
+        assertEquals(106, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.106", BuildConfig.VERSION_NAME)
     }
 }

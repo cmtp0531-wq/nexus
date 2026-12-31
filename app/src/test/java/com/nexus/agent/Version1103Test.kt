@@ -49,12 +49,12 @@ class Version1103Test {
 
     @Test
     fun liquidGlassTokensMatchAppleLiquidGlassPalette() {
-        // Dark canvas · Elevated · Glass tint (#1A1826 alpha 0.56f)
-        assertEquals(Color(0xFF07070B), LiquidGlassTokens.DARK_CANVAS)
-        assertEquals(Color(0xFF101018), LiquidGlassTokens.DARK_ELEVATED)
-        assertEquals(Color(0xFF1A1826), LiquidGlassTokens.DARK_GLASS_BASE)
-        close(LiquidGlassTokens.DARK_GLASS_TINT_ALPHA, 0.56f)
-        close(LiquidGlassTokens.DARK_GLASS_TINT.alpha, 0.56f)
+        // Dark canvas · Elevated · Glass tint — 1.0.106 초투명 무채색: #050505 · #0F0F10 · White alpha 0.10
+        assertEquals(Color(0xFF050505), LiquidGlassTokens.DARK_CANVAS)
+        assertEquals(Color(0xFF0F0F10), LiquidGlassTokens.DARK_ELEVATED)
+        assertEquals(Color(0xFFFFFFFF), LiquidGlassTokens.DARK_GLASS_BASE)
+        close(LiquidGlassTokens.DARK_GLASS_TINT_ALPHA, 0.10f)
+        close(LiquidGlassTokens.DARK_GLASS_TINT.alpha, 0.10f)
         assertEquals(LiquidGlassTokens.DARK_GLASS_BASE, Color(
             LiquidGlassTokens.DARK_GLASS_TINT.red, LiquidGlassTokens.DARK_GLASS_TINT.green, LiquidGlassTokens.DARK_GLASS_TINT.blue,
         ))
@@ -67,30 +67,32 @@ class Version1103Test {
         assertEquals(Color.White, Color(LiquidGlassTokens.HAIRLINE.red, LiquidGlassTokens.HAIRLINE.green, LiquidGlassTokens.HAIRLINE.blue))
         close(LiquidGlassTokens.HAIRLINE.alpha, 0.11f)
 
-        // Accents — 포인트·빛에만 절제해서 사용
-        assertEquals(Color(0xFF0A84FF), LiquidGlassTokens.APPLE_BLUE)
-        assertEquals(Color(0xFFC9B8FF), LiquidGlassTokens.SOFT_LILAC)
-        assertEquals(Color(0xFF7B5CFF), LiquidGlassTokens.AMBIENT_VIOLET)
-        assertEquals(Color(0xFF32ADE6), LiquidGlassTokens.CYAN)
-        assertEquals(Color(0xFFFF6482), LiquidGlassTokens.ROSE)
+        // Accents — 1.0.106 무채색(실버·화이트·그라파이트)으로 통일 (프로퍼티 이름만 하위호환 유지)
+        assertEquals(Color(0xFFE5E5E7), LiquidGlassTokens.APPLE_BLUE)
+        assertEquals(Color(0xFFC7C7CC), LiquidGlassTokens.SOFT_LILAC)
+        assertEquals(Color(0xFF8E8E93), LiquidGlassTokens.AMBIENT_VIOLET)
+        assertEquals(Color(0xFFAEAEB2), LiquidGlassTokens.CYAN)
+        assertEquals(Color(0xFFD1D1D6), LiquidGlassTokens.ROSE)
 
-        // Light mode clean studio — #F5F5F9 · #1C1C1E · frosted white alpha 0.72f
-        assertEquals(Color(0xFFF5F5F9), LiquidGlassTokens.LIGHT_CANVAS)
+        // Light mode clean studio — #F6F6F6 · #1C1C1E · 초투명 white alpha 0.30
+        assertEquals(Color(0xFFF6F6F6), LiquidGlassTokens.LIGHT_CANVAS)
         assertEquals(Color(0xFF1C1C1E), LiquidGlassTokens.LIGHT_TEXT)
         assertEquals(Color.White, LiquidGlassTokens.LIGHT_GLASS_WHITE)
-        close(LiquidGlassTokens.LIGHT_GLASS_ALPHA, 0.72f)
-        close(LiquidGlassTokens.LIGHT_GLASS_TINT.alpha, 0.72f)
+        close(LiquidGlassTokens.LIGHT_GLASS_ALPHA, 0.30f)
+        close(LiquidGlassTokens.LIGHT_GLASS_TINT.alpha, 0.30f)
 
-        // 모션·형태 상수
-        close(LiquidGlassTokens.PRESS_SCALE, 0.97f)
-        close(LiquidGlassTokens.ENTER_SCALE_FROM, 0.98f)
-        assertEquals(12.dp, LiquidGlassTokens.ENTER_LIFT)
-        assertEquals(2.2.dp, LiquidGlassTokens.BEAM_STROKE) // 1.0.104: 1.5dp → 2.2dp 네온-글래스 빔
+        // 모션·형태 상수 — 1.0.106 물방울 스커시/액체 등장으로 강화
+        close(LiquidGlassTokens.PRESS_SCALE_X, 1.03f)
+        close(LiquidGlassTokens.PRESS_SCALE_Y, 0.91f)
+        close(LiquidGlassTokens.ENTER_SCALE_FROM, 0.94f)
+        assertEquals(22.dp, LiquidGlassTokens.ENTER_LIFT)
+        assertEquals(2.2.dp, LiquidGlassTokens.BEAM_STROKE)
         assertEquals(28.dp, LiquidGlassTokens.COMPOSER_RADIUS)
         assertEquals(900, LiquidGlassTokens.BUSY_ANIM_MS)
-        close(LiquidGlassTokens.SPECULAR_TOP_ALPHA, 0.24f)
-        close(LiquidGlassTokens.SPECULAR_MID_ALPHA, 0.04f)
-        close(LiquidGlassTokens.BOTTOM_RIM_ALPHA, 0.22f)
+        // 1.0.106 물 표면 장력 림(meniscus): 0.48 → 0.10 → 0.28
+        close(LiquidGlassTokens.SPECULAR_TOP_ALPHA, 0.48f)
+        close(LiquidGlassTokens.SPECULAR_MID_ALPHA, 0.10f)
+        close(LiquidGlassTokens.BOTTOM_RIM_ALPHA, 0.28f)
 
         // 팔레트 두 벌 — 다크/라이트
         assertTrue(LiquidGlassDark.dark)
@@ -116,27 +118,26 @@ class Version1103Test {
         assertEquals(LiquidGlassDark.glassFloating, glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.FLOATING))
         assertEquals(LiquidGlassDark.glassSheet, glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.SHEET))
         assertEquals(LiquidGlassLight.glassTint, glassSurfaceColor(LiquidGlassLight, LiquidGlassVariant.SURFACE))
-        close(glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.SURFACE).alpha, 0.56f)
-        close(glassSurfaceColor(LiquidGlassLight, LiquidGlassVariant.SURFACE).alpha, 0.72f)
+        close(glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.SURFACE).alpha, 0.10f) // 1.0.106 초투명
+        close(glassSurfaceColor(LiquidGlassLight, LiquidGlassVariant.SURFACE).alpha, 0.30f)
         // 플로팅(상단바·컴포저·원형 버튼)이 표면보다 더 불투명하다
         assertTrue(glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.FLOATING).alpha >
             glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.SURFACE).alpha)
-        // tint 를 주면 Apple Blue 쪽으로 86% 섞인다 (포인트 버튼·활성 칩)
-        val blue = glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.FLOATING, LiquidGlassTokens.APPLE_BLUE)
-        assertNotEquals(LiquidGlassDark.glassFloating, blue)
-        assertTrue("파란 tint", blue.blue > blue.red)
+        // tint 를 주면 tint 쪽으로 86% 섞인다 (1.0.106: 무채색 실버 tint — 여전히 무채색)
+        val silverTint = glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.FLOATING, LiquidGlassTokens.APPLE_BLUE)
+        assertNotEquals(LiquidGlassDark.glassFloating, silverTint)
+        assertEquals(silverTint.red, silverTint.blue, 0.01f)
         // 투명 tint 는 무시된다
         assertEquals(LiquidGlassDark.glassTint, glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.SURFACE, Color.Transparent))
 
-        // 컴포저 Conic 빔 색 순서: Blue → Lilac → Rose → Cyan → transparent → Blue
+        // 1.0.106 컴포저 빔 — 무지개 회전 제거, 맑은 화이트-실버 광택(White 0.85 → White 0.25 → Transparent)
         val beam = composerBeamColors(LiquidGlassDark)
         assertEquals(6, beam.size)
-        assertEquals(LiquidGlassTokens.APPLE_BLUE, beam[0])
-        assertEquals(LiquidGlassTokens.SOFT_LILAC, beam[1])
-        assertEquals(LiquidGlassTokens.ROSE, beam[2])
-        assertEquals(LiquidGlassTokens.CYAN, beam[3])
-        assertEquals(Color.Transparent, beam[4])
-        assertEquals(LiquidGlassTokens.APPLE_BLUE, beam[5])
+        close(beam[0].alpha, 0.85f, 0.01f)
+        close(beam[1].alpha, 0.25f, 0.01f)
+        assertEquals(Color.Transparent, beam[2])
+        assertEquals(Color.White, Color(beam[0].red, beam[0].green, beam[0].blue))
+        assertTrue(beam.all { it.red == it.blue && it.green == it.blue })
         assertEquals(beam, composerBeamColors(LiquidGlassLight))
     }
 
@@ -215,10 +216,11 @@ class Version1103Test {
         assertTrue(blur.contains("GlassBackdropScrim("))
         assertTrue(g.contains("fun GlassBackdropScrim("))
 
-        // liquidPress — 0.97f · MediumBouncy / MediumLow · clickable 이 scale 바깥
+        // liquidPress — 1.0.106 물방울 스커시(scaleX 1.03 / scaleY 0.91) · LowBouncy / MediumLow · clickable 이 scale 바깥
         val press = g.substring(g.indexOf("fun Modifier.liquidPress("), g.indexOf("fun Modifier.composerBeam("))
-        assertTrue(press.contains("LiquidGlassTokens.PRESS_SCALE"))
-        assertTrue(press.contains("Spring.DampingRatioMediumBouncy"))
+        assertTrue(press.contains("LiquidGlassTokens.PRESS_SCALE_X"))
+        assertTrue(press.contains("LiquidGlassTokens.PRESS_SCALE_Y"))
+        assertTrue(press.contains("Spring.DampingRatioLowBouncy"))
         assertTrue(press.contains("Spring.StiffnessMediumLow"))
         assertTrue(press.contains("collectIsPressedAsState()"))
         assertTrue(press.contains("this.then(clickableMod).graphicsLayer"))
@@ -243,12 +245,12 @@ class Version1103Test {
         assertTrue(shimmer.contains("rememberInfiniteTransition(label = \"thinkingShimmer\")"))
         assertTrue(shimmer.contains("if (reduce)"))
 
-        // messageEnterMotion — 페이드 + 12dp→0 + 0.98→1 스프링
+        // messageEnterMotion — 1.0.106 페이드 + 22dp→0 + 0.94→1 LowBouncy 스프링
         val enter = g.substring(g.indexOf("fun Modifier.messageEnterMotion("))
         assertTrue(enter.contains("LiquidGlassTokens.ENTER_LIFT.value"))
         assertTrue(enter.contains("LiquidGlassTokens.ENTER_SCALE_FROM"))
         assertTrue(enter.contains("translationY = lift.dp.toPx()"))
-        assertTrue(enter.contains("Spring.DampingRatioMediumBouncy"))
+        assertTrue(enter.contains("Spring.DampingRatioLowBouncy"))
         assertTrue(enter.contains("Spring.StiffnessMediumLow"))
         assertTrue(enter.contains("tween(260"))
         assertTrue(enter.contains("if (!reduce) shown = true"))
@@ -261,17 +263,17 @@ class Version1103Test {
         // 다크
         assertEquals(LiquidGlassTokens.DARK_CANVAS, DarkNexusPalette.Bg)
         assertEquals(LiquidGlassTokens.DARK_ELEVATED, DarkNexusPalette.Panel)
-        assertEquals(LiquidGlassTokens.DARK_GLASS_BASE, DarkNexusPalette.Panel2)
+        assertEquals(Color(0xFF141416), DarkNexusPalette.Panel2) // 1.0.106 무채색 불투명 승강면
         assertEquals(LiquidGlassTokens.TEXT_PRIMARY, DarkNexusPalette.Text)
         assertEquals(LiquidGlassTokens.HAIRLINE, DarkNexusPalette.Hairline)
         assertEquals(LiquidGlassTokens.APPLE_BLUE, DarkNexusPalette.Accent)
         assertEquals(LiquidGlassTokens.APPLE_BLUE, DarkNexusPalette.Mist)
-        assertEquals(Color.White, DarkNexusPalette.OnMist)
+        assertEquals(Color(0xFF0A0A0B), DarkNexusPalette.OnMist) // 1.0.106 밝은 실버 Mist 위 어두운 글자
         assertEquals(Color.White, DarkNexusPalette.UserBubbleText)
         assertEquals(LiquidGlassTokens.SOFT_LILAC, DarkNexusPalette.MistSoft)
         assertEquals(LiquidGlassTokens.AMBIENT_VIOLET, DarkNexusPalette.Violet)
         assertEquals(LiquidGlassTokens.CYAN, DarkNexusPalette.Cyan)
-        assertEquals(LiquidGlassTokens.ROSE, Color(0xFFFF6482))
+        assertEquals(LiquidGlassTokens.ROSE, Color(0xFFD1D1D6))
         close(DarkNexusPalette.Sub.alpha, 0.62f)
         close(DarkNexusPalette.Dim.alpha, 0.40f)
         // 라이트 — clean studio
@@ -317,11 +319,15 @@ class Version1103Test {
         val h = mainSrc("ui/HomeScreen.kt")
         // 전체 배경 앰비언트 백드롭
         assertTrue(h.contains("AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())"))
-        // 플로팅 유리 상단 캡슐바 + 원형 glass 버튼 + liquidPress
+        // 1.0.106 — 고정 상단 바 해체: 양쪽 모서리에 독립된 투명 물방울 버튼만 (가운데 뻥 뚫림)
         val top = h.substring(h.indexOf("private fun TopBar("), h.indexOf("private fun ChatColumn("))
-        assertTrue(top.contains(".liquidGlass(barShape, variant = LiquidGlassVariant.FLOATING, surfaceAlpha = if (blurOn) 0.68f else 1f)"))
+        assertFalse("1.0.106 고정 상단 바 제거", top.contains("barShape"))
+        assertTrue(top.contains("GlassIconButton(Glyph.MENU, onMenu, size = 44.dp"))
+        assertTrue(top.contains("GlassIconButton(Glyph.PLUS, onNew, size = 44.dp"))
         assertTrue(top.contains("GlassIconButton(Glyph.MENU"))
         assertTrue(top.contains("GlassIconButton(Glyph.PLUS"))
+        assertTrue(top.contains(".align(Alignment.CenterStart)"))
+        assertTrue(top.contains(".align(Alignment.CenterEnd)"))
         assertTrue(top.contains("Glyph.SOUND") && top.contains("Glyph.SOUND_OFF"))
         assertTrue(top.contains("VoiceFeedbackToggle.next(app.settings.voiceFeedback)"))
         assertTrue(top.contains("if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)"))
@@ -332,7 +338,8 @@ class Version1103Test {
         val guest = h.substring(h.indexOf("private fun GuestLoginChip("), h.indexOf("private fun ChatColumn("))
         assertTrue(guest.contains(".liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)"))
         assertTrue(guest.contains(".liquidPress(src, enabled = true, onClick = onClick)"))
-        assertTrue(guest.contains("Text(\"로그인 · 회원가입\""))
+        // 1.0.106 — 글자 최소화: 게스트 버튼도 아이콘 중심(접근성 설명으로 대체)
+        assertTrue(guest.contains("contentDescription = \"로그인 · 회원가입\""))
         // 사용자 말풍선 — 필 버블 + 상단 하이라이트 (기존 토큰 배경 문자열 유지)
         val userArea = h.substring(h.indexOf("Role.USER -> Row("), h.indexOf("Role.NEXUS -> {"))
         assertTrue(userArea.contains(".liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)"))
@@ -355,7 +362,7 @@ class Version1103Test {
         // 하단 플로팅 컴포저 — 28dp 풀 필 + composerBeam + 모핑 + liquidPress
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertTrue(inputBar.contains("val shape = RoundedCornerShape(28.dp)"))
-        assertTrue(inputBar.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, surfaceAlpha = if (blurOn) 0.66f else 1f)"))
+        assertTrue(inputBar.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss, surfaceAlpha = if (blurOn) 0.95f else 1f)"))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
         assertTrue(inputBar.contains("AnimatedContent("))
         assertTrue(inputBar.contains("LiquidGlassTokens.ROSE"))
@@ -369,7 +376,8 @@ class Version1103Test {
         assertTrue(h.contains("ComposerHelper.shouldSendOnDoubleEnter(input, next)"))
         assertTrue(h.contains("KeyboardOptions(imeAction = ImeAction.Send)"))
         assertTrue(h.contains("keyboardActions = KeyboardActions(onSend = { onSend() })"))
-        assertTrue(h.contains("else -> ForceDeviceCommand.PLACEHOLDER_HINT"))
+        // 1.0.106 — 플레이스홀더 글 최소화("말 걸기") · 기존 상수는 호환용으로 유지
+        assertTrue(h.contains("else -> \"말 걸기\""))
         assertTrue(h.contains("val failureLine = if (state.lastFailureCause.isBlank()) \"응답을 받지 못했어요\" else \"응답을 받지 못했어요 · \${state.lastFailureCause}\""))
         assertTrue(h.contains("private fun GeneratedFileCard(att: GeneratedFileAttachment)"))
         assertTrue(h.contains("CardAction(\"공유\", glyph = Glyph.SHARE)"))
@@ -426,8 +434,8 @@ class Version1103Test {
     fun versionBumpedTo1103AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(105, code)
-        assertTrue(props.contains("versionName=1.0.105"))
+        assertEquals(106, code)
+        assertTrue(props.contains("versionName=1.0.106"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.103"))
         assertTrue(readme.contains("Version1103Test.kt"))
@@ -441,7 +449,7 @@ class Version1103Test {
         assertTrue("1.0.103 이 1.0.102 위에 있다", readme.indexOf("## NOX 1.0.103") in 0 until readme.indexOf("## NOX 1.0.102"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1103Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(105, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.105", BuildConfig.VERSION_NAME)
+        assertEquals(106, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.106", BuildConfig.VERSION_NAME)
     }
 }

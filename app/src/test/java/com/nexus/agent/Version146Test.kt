@@ -94,12 +94,8 @@ class Version146Test {
         assertFalse(m.contains("suggestions"))
         assertFalse(m.contains("비 젖은 미래 도시"))
 
-        // 깔끔한 중립 안내만 남는다
-        assertTrue(h.contains("imageMode -> \"무엇이든 그려보세요\""))
-        assertTrue(h.contains("videoMode -> \"무엇을 영상으로 만들어볼까요?\""))
-        assertTrue(h.contains("codingMode -> \"무엇을 만들어 볼까요?\""))
-        assertTrue(h.contains("writingMode -> \"무엇을 써 볼까요?\""))
-        assertTrue(h.contains("learningMode -> \"무엇을 함께 공부해볼까요?\""))
+        // 깔끔한 중립 안내만 남는다 — 1.0.106 홈은 플레이스홀더도 짧은 한 마디로 최소화
+        assertTrue(h.contains("else -> \"말 걸기\""))
         assertTrue(m.contains("placeholder = \"무엇을 그려볼까요?\""))
         assertTrue(m.contains("placeholder = \"무엇을 영상으로 만들어볼까요?\""))
         assertTrue(m.contains("ImageEmptyState(") && m.contains("VideoEmptyState("))
