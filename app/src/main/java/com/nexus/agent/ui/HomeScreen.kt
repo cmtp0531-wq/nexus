@@ -98,8 +98,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
@@ -108,7 +110,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -311,6 +315,17 @@ internal fun openSessionFromList(app: NexusApp, s: ChatSession, go: (Screen) -> 
     return true
 }
 
+/** 1.0.104 — 상단 플로팅 유리 바가 차지하는 세로 공간(48dp 바 + 상하 4dp 패딩) — 스크롤 컨텐츠가 첫 메시지를 바 아래에서 시작하도록 */
+internal val FLOATING_TOP_BAR_SPACE = 56.dp
+
+/** 1.0.104 — 빈 채팅 화면 추천 캡슐 카드 4개(누르면 입력창에 바로 들어간다) */
+internal val HOME_SUGGESTIONS: List<Pair<Glyph, String>> = listOf(
+    Glyph.PENCIL to "오늘 할 일 정리해줘",
+    Glyph.SEARCH to "수학 문제 풀이 알려줘",
+    Glyph.CODE to "파이썬 코드 써 줘",
+    Glyph.BOOK to "영어 문장 번역해줘",
+)
+
 /** 1.0.22 — Claude 모바일 앱처럼 초미니멀한 Composer-first 홈 채팅. 1.0.38부터 사이드바는 [NexusRoot] 가 그린다. */
 @Composable
 fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit = {}) {
@@ -476,21 +491,16 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
         app.agent.continueCurrentChatWithLocal()
     }
 
-    // 1.0.38 — 사이드바는 [NexusRoot] 최상위 푸시 분할 레이아웃이 그린다. 홈은 자기 콘텐츠만 채운다.
-    // 1.0.103 — Apple Liquid Glass: 배경 뒤에 Violet/Blue/Cyan 앰비언트 오브 (생각·작업 중에만 은은하게 밝아짐)
+    // 1.0.103 — Apple Liquid Glass: 배경 뒤에 Violet/Blue/Cyan 앰비언트 오로라
+    // 1.0.104 — ✨ 진짜 실시간 백드롭 블러: 스크롤되는 채팅 컨텐츠를 화면 전체의 소스 레이어로 기록하고,
+    //           상단 유리 바와 하단 유리 컴포저가 그 레이어를 블러해 자기 모양대로 잘라 그린다(메시지가 바 뒤로 흐르며 흐려진다).
     Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
         AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            TopBar(
-                activity,
-                newEnabled = true,
-                onMenu = onMenu,
-                onNew = { startNewChat() },
-                loggedIn = loggedIn,
-                onLogin = { go(Screen.CLOUD) },
-            )
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
-                Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+        val backdrop = rememberBackdropBlurState()
+        Box(Modifier.fillMaxSize()) {
+            // ① 채팅 컬럼 — 그 안에서 스크롤 컨텐츠만 백드롭 소스로 기록되고, 유리 바·컴포저는 그 바깥에서 블러로 비춘다
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Box(Modifier.widthIn(max = 760.dp).fillMaxSize().align(Alignment.TopCenter)) {
                     ChatColumn(
                         activity = activity,
                         sessionId = activeSessionId ?: 0L,
@@ -500,6 +510,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         started = started,
                         input = input,
                         onInput = { input = it },
+                        backdrop = backdrop,
+                        topInset = FLOATING_TOP_BAR_SPACE,
                         attachments = attachments,
                         onRemoveAttachment = { a -> attachments = attachments - a },
                         onPickAttachment = {
@@ -546,6 +558,17 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                     )
                 }
             }
+            // ② 상단 플로팅 유리 캡슐 바 — 뒤로 지나가는 메시지를 실제 블러로 비춘다
+            TopBar(
+                activity,
+                newEnabled = true,
+                onMenu = onMenu,
+                onNew = { startNewChat() },
+                loggedIn = loggedIn,
+                onLogin = { go(Screen.CLOUD) },
+                backdrop = backdrop,
+                modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
+            )
         }
 
         // ── 입력창 `＋` 도구 시트 ──
@@ -609,16 +632,20 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     }
 }
 
-/** 1.0.103 — Liquid Glass 플로팅 상단 캡슐 헤더: ☰ · 모델 pill · 🔊 음성 읽기 토글 · ＋ 새 대화 (48dp 슬림) */
+/** 1.0.103 — Liquid Glass 플로팅 상단 캡슐 헤더: ☰ · 모델 pill · 🔊 음성 읽기 토글 · ＋ 새 대화 (48dp 슬림)
+ *  1.0.104 — [backdrop] 을 받으면 뒤로 지나가는 메시지가 실제로 블러되어 비친다(진짜 유리). */
 @Composable
-private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Unit, onNew: () -> Unit, loggedIn: Boolean = true, onLogin: () -> Unit = {}) {
+private fun TopBar(activity: MainActivity, newEnabled: Boolean, onMenu: () -> Unit, onNew: () -> Unit, loggedIn: Boolean = true, onLogin: () -> Unit = {}, backdrop: BackdropBlurState? = null, modifier: Modifier = Modifier) {
     val app = activity.app
     val voiceVer by app.settings.version.collectAsState()
     // 1.0.53 — 음성 읽기 ON/OFF 원터치 토글 (settings.voiceFeedback "off" ↔ "final", 끌 때는 읽던 음성 즉시 중단)
     val voiceOn = remember(voiceVer) { VoiceFeedbackToggle.isOn(app.settings.voiceFeedback) }
+    val barShape = RoundedCornerShape(50)
+    val blurOn = backdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).height(48.dp)
-            .liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
+        modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).height(48.dp)
+            .then(if (backdrop != null) Modifier.glassBackdropBlur(backdrop, barShape) else Modifier)
+            .liquidGlass(barShape, variant = LiquidGlassVariant.FLOATING, surfaceAlpha = if (blurOn) 0.68f else 1f)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -734,6 +761,8 @@ private fun ChatColumn(
     localOnly: Boolean = false,
     onContinueLocal: () -> Unit = {},
     onSwitchLocal: () -> Unit = {},
+    backdrop: BackdropBlurState? = null,
+    topInset: Dp = FLOATING_TOP_BAR_SPACE,
 ) {
     val app = activity.app
     // 1.0.41 — 대화방 전환·새 대화 때 이전 방의 스크롤 상태가 남지 않도록 세션별로 완전히 격리한다
@@ -768,38 +797,28 @@ private fun ChatColumn(
         if (chat.isNotEmpty()) listState.animateScrollToItem(chat.lastIndex)
     }
 
-    Column(Modifier.fillMaxSize()) {
-        // 1.0.25 — 채팅 상단 헤더: 현재 활성 에이전트 이름 배지 (클릭하면 전환·해제)
-        // 1.0.66 — 에이전트(Gem)는 계정 귀속 기능이라 게스트(로그아웃) 상태에서는 숨긴다
-        if (loggedIn) GemHeaderRow(gems = gems, activeGem = activeGem, running = state.running, onSelect = onSelectGem, onManage = { go(Screen.AGENT) })
-        // 1.0.45 — 로컬 AI 전용(오프라인) 대화방 배지
-        if (localOnly) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Cyan.copy(alpha = 0.14f))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlyphIcon(Glyph.CLOUD, NexusColors.Cyan, size = 12.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text(OfflineChatPolicy.LOCAL_CHAT_BADGE, color = NexusColors.Cyan, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.width(8.dp))
-                Text("인터넷이 끊겨도 로컬 AI로만 답해요", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+    // 1.0.104 — 스크롤 컨텐츠가 상/하단 플로팅 유리 바 **뒤로** 흐르도록, 목록은 화면 전체를 채우고
+    //           오버레이(상단 배지·하단 카드/칩+컴포저)의 실제 높이만큼 contentPadding 을 준다.
+    val density = LocalDensity.current
+    var topOverlayPx by remember { mutableIntStateOf(0) }
+    var bottomOverlayPx by remember { mutableIntStateOf(0) }
+    val topPad = topInset + with(density) { topOverlayPx.toDp() } + 10.dp
+    val bottomPad = with(density) { bottomOverlayPx.toDp() } + 14.dp
+
+    // 1.0.104 — 전체 화면 Box: ① 스크롤 컨텐츠(전체 화면 · 백드롭 소스) ② 상단 배지 오버레이 ③ 하단 유리 컴포저 오버레이
+    Box(Modifier.fillMaxSize()) {
+        // ① 스크롤 컨텐츠 — 이 부분만 백드롭 레이어로 기록된다. 상단 유리 바·하단 유리 컴포저 뒤로 지나가며 실제로 블러된다
         if (!started) {
-            WelcomeView(Modifier.weight(1f).fillMaxWidth())
+            Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {
+                WelcomeView(Modifier.fillMaxSize().padding(top = topInset), onSuggestion = { text -> onInput(text) })
+            }
         } else {
             // 1.0.41 — LazyColumn 전체를 세션 ID 로 key 처리해 이전 채팅방의 animateItem·타이핑(typedChars)·스크롤이 절대 겹치지 않게 한다
             androidx.compose.runtime.key("chat-$sessionId") {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+                    modifier = Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPad, bottom = bottomPad),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     // 1.0.61 — key 에 인덱스(i)·time 을 넣지 않고 메시지 고유 ID 로만 고정한다.
@@ -849,6 +868,51 @@ private fun ChatColumn(
             }
         }
 
+        // ② 상단 배지 오버레이 — 플로팅 유리 바 바로 아래에 떠 있는다(목록은 그 밑으로 흐른다)
+        Column(
+            Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(top = topInset)
+                .onSizeChanged { topOverlayPx = it.height }
+        ) {
+            // 1.0.25 — 채팅 상단 헤더: 현재 활성 에이전트 이름 배지 (클릭하면 전환·해제)
+            // 1.0.66 — 에이전트(Gem)는 계정 귀속 기능이라 게스트(로그아웃) 상태에서는 숨긴다
+            if (loggedIn) GemHeaderRow(gems = gems, activeGem = activeGem, running = state.running, onSelect = onSelectGem, onManage = { go(Screen.AGENT) })
+            // 1.0.45 — 로컬 AI 전용(오프라인) 대화방 배지
+            if (localOnly) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(NexusColors.Cyan.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlyphIcon(Glyph.CLOUD, NexusColors.Cyan, size = 12.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(OfflineChatPolicy.LOCAL_CHAT_BADGE, color = NexusColors.Cyan, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("인터넷이 끊겨도 로컬 AI로만 답해요", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        // ③ 하단 오버레이 — 안내·카드·칩 + 플로팅 유리 컴포저(뒤로 지나가는 메시지를 실제 블러로 비춘다)
+        Column(
+            Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+                .onSizeChanged { bottomOverlayPx = it.height }
+                .drawBehind {
+                    // 목록 위에 부드러운 페이드 스크림 — 유리 컴포저·칩 글자가 항상 읽히게
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.32f to NexusColors.Bg.copy(alpha = 0.42f),
+                            1f to NexusColors.Bg.copy(alpha = 0.88f),
+                            startY = 0f, endY = size.height,
+                        )
+                    )
+                }
+        ) {
         // 연결·키 안내는 입력창 바로 위 한 줄로만 조용히
         val notice = when {
             // 1.0.66 — 게스트(로그아웃) 상태: 모델·키 설정 대신 로그인/회원가입으로 안내
@@ -1118,7 +1182,9 @@ private fun ChatColumn(
             onTools = onTools,
             onRewrite = { rewriteInput() },
             rewriting = rewriting,
+            backdrop = backdrop,
         )
+        }
     }
 }
 
@@ -1201,28 +1267,24 @@ private fun GemHeaderRow(
 }
 
 /**
- * 1.0.38 — 클로드 스타일 빈 채팅 화면.
- * NOX 로고가 회전 + 탄성 스프링으로 굴러 들어오고, 시간대별 무작위 인사말이 타자 치듯 나타난다.
- * 추천 프롬프트/예시 샘플 칩은 모두 제거했다.
+ * 1.0.104 — Apple Intelligence 스타일 빈 채팅 화면 전면 교체.
+ *  화면 중앙에 살아 움직이는 유리 구체 [LiquidResonanceOrb] → 큰 타이포 인사말("무엇을 도와드릴까요", -0.03em · SemiBold · #F5F5F7)
+ *  → 타자로 나타나는 시간대별 서브라인 → 둥둥 뜨는 Liquid Glass 제안 캡슐 카드 2×2.
  */
 @Composable
-private fun WelcomeView(modifier: Modifier = Modifier) {
+private fun WelcomeView(modifier: Modifier = Modifier, onSuggestion: (String) -> Unit = {}) {
+    val palette = liquidGlassPalette(NexusColors.isDark)
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
     val greeting = remember(hour) { Greetings.pickRandom(hour) }
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
-    // NOX 로고: 굴러 들어오며(회전 -140° → 0°) MediumBouncy 스프링으로 톡 튀어 오른다
-    val logoRot by animateFloatAsState(
-        if (entered) 0f else -140f,
-        NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow),
-        label = "logoRot",
-    )
-    val logoScale by animateFloatAsState(
-        if (entered) 1f else 0.52f,
+    // 1.0.104 — Orb 진입: 아래에서 살짝 떠오르며 0.86→1 스프링 스케일 + 페이드
+    val orbScale by animateFloatAsState(
+        if (entered) 1f else 0.86f,
         NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow),
-        label = "logoScale",
+        label = "orbEnterScale",
     )
-    val logoGlow by animateFloatAsState(if (entered) 1f else 0f, tween(420, easing = NexusMotion.EaseOut), label = "logoGlow")
+    val orbAlpha by animateFloatAsState(if (entered) 1f else 0f, tween(420, easing = NexusMotion.EaseOut), label = "orbEnterAlpha")
     // 인사말 타자 모션
     var typed by remember(greeting) { mutableIntStateOf(0) }
     LaunchedEffect(greeting) {
@@ -1238,35 +1300,65 @@ private fun WelcomeView(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Box(
-                Modifier.size(118.dp).glow(
-                    NexusColors.Mist, radius = 40.dp, corner = 59.dp, alpha = 0.16f * logoGlow,
-                )
-            )
-            Box(
-                Modifier.size(132.dp).graphicsLayer {
-                    rotationZ = logoRot
-                    scaleX = logoScale
-                    scaleY = logoScale
-                    alpha = if (entered) 1f else 0f
-                },
-                contentAlignment = Alignment.Center,
-            ) {
-                NoxLogoMark(Modifier.fillMaxSize(), tint = NexusColors.Mist)
-            }
-        }
-        Spacer(Modifier.height(24.dp))
+        // 1) Liquid Resonance Orb — 유리 구체 + 4색 회전 오비탈 리본 + 블룸 글로우
+        LiquidResonanceOrb(
+            size = LiquidGlassTokens.ORB_SIZE,
+            modifier = Modifier.graphicsLayer {
+                scaleX = orbScale
+                scaleY = orbScale
+                alpha = orbAlpha
+            },
+        )
+        Spacer(Modifier.height(26.dp))
+        // 2) 큰 타이포그래피 인사말 — tight letter-spacing(-0.03em) · SemiBold · 고대비 #F5F5F7
         Text(
-            greeting.take(typed) + if (typed < greeting.length) "▍" else "",
-            color = NexusColors.Text,
-            fontSize = 19.sp,
+            "무엇을 도와드릴까요",
+            color = palette.textPrimary,
+            fontSize = 27.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
-            letterSpacing = (-0.4).sp,
-            lineHeight = 27.sp,
+            letterSpacing = (-0.81).sp,
+            lineHeight = 34.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        // 3) 시간대별 서브라인(타자 모션)
+        Text(
+            greeting.take(typed) + if (typed < greeting.length) "▍" else "",
+            color = palette.textSecondary,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Normal,
+            textAlign = TextAlign.Center,
+            letterSpacing = (-0.2).sp,
+            lineHeight = 21.sp,
             modifier = Modifier.widthIn(max = 470.dp),
         )
+        Spacer(Modifier.height(26.dp))
+        // 4) 둥둥 뜨는 Liquid Glass 제안 캡슐 카드 2×2 — 누르면 바로 입력창에 들어간다
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+            maxItemsInEachRow = 2,
+        ) {
+            HOME_SUGGESTIONS.forEach { (glyph, text) ->
+                SuggestionCapsule(glyph, text) { onSuggestion(text) }
+            }
+        }
+    }
+}
+
+/** 1.0.104 — 빈 화면 제안 캡슐 카드: 유리 필 + 누르면 0.97 스케일(liquidPress) */
+@Composable
+private fun SuggestionCapsule(glyph: Glyph, text: String, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    Row(
+        Modifier.liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING, surfaceAlpha = 0.80f)
+            .liquidPress(src, enabled = true, onClick = onClick)
+            .padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(glyph, NexusColors.Mist, size = 13.dp)
+        Spacer(Modifier.width(7.dp))
+        Text(text, color = NexusColors.Text.copy(alpha = 0.92f), fontSize = 13.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.1).sp, maxLines = 1)
     }
 }
 
@@ -1445,16 +1537,21 @@ fun Bubble(
                             }
                             Text(formatChatTime(item.time), color = NexusColors.Faint, fontSize = 10.5.sp, lineHeight = 13.sp)
                         }
-                        val userBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 8.dp)
+                        // 1.0.104 — Apple Messages + AI 앱 감성: Apple Blue → Violet(#5E5CE6) 그라데이션 + 상단 유리 스펙큘러 하이라이트 + 22dp 라운드(우하단 6dp 꼬리)
+                        val userBubbleShape = RoundedCornerShape(
+                            topStart = LiquidGlassTokens.USER_BUBBLE_RADIUS, topEnd = LiquidGlassTokens.USER_BUBBLE_RADIUS,
+                            bottomStart = LiquidGlassTokens.USER_BUBBLE_RADIUS, bottomEnd = LiquidGlassTokens.USER_BUBBLE_TAIL,
+                        )
                         Column(
                             // 1.0.103 — Apple Liquid Glass 필 버블: 둥근 모서리 + 한쪽만 살짝 각진 코너 + 미세 상단 하이라이트
                             Modifier.widthIn(max = 540.dp)
                                 .liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)
                                 .background(NexusColors.UserBubble)
+                                .background(brush = userBubbleGradientBrush())
                                 .border(
-                                    0.8.dp,
+                                    0.9.dp,
                                     Brush.verticalGradient(
-                                        listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.04f)),
+                                        listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.08f), Color.Transparent),
                                     ),
                                     userBubbleShape,
                                 )
@@ -1657,9 +1754,15 @@ fun Bubble(
                         ChatThinkingCard(item.thinkingLog, running = false, failed = item.thinkingFailed, modifier = Modifier.padding(bottom = 6.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 타자 모션 동안 NOX 로고가 계속 굴러가고, 완료되면 부드럽게 제자리로 멈춘다
-                        NoxTypingLogo(typing = typingActive, size = 15.dp)
-                        Spacer(Modifier.width(5.dp))
+                        // 1.0.104 — 작은 NOX 유리 뱃지(점) 위에 로고가 뜬다 — 답변 상단에 깔끔하게 붙는 유리 질감
+                        Box(
+                            Modifier.size(24.dp).liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, surfaceAlpha = 0.9f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            // 타자 모션 동안 NOX 로고가 계속 굴러가고, 완료되면 부드럽게 제자리로 멈춘다
+                            NoxTypingLogo(typing = typingActive, size = 13.dp)
+                        }
+                        Spacer(Modifier.width(6.dp))
                         Text(agentName, color = NexusColors.Faint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp, maxLines = 1)
                         if (item.model.isNotBlank()) {
                             Text("  ${item.model}", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -2270,6 +2373,8 @@ fun InputBar(
     onRewrite: (() -> Unit)? = null,
     /** 1.0.57 — 자동수정 요청이 진행 중이면 버튼을 스피너로 바꾼다 */
     rewriting: Boolean = false,
+    /** 1.0.104 — 배경 소스 상태 — 주어지면 유리 컴포저 뒤에 스크롤 메시지가 실제로 블러되어 비친다 */
+    backdrop: BackdropBlurState? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val borderAlpha by animateFloatAsState(if (focused) 0.30f else 0.0f, NexusMotion.easeOut(260), label = "border")
@@ -2278,7 +2383,9 @@ fun InputBar(
         onDispose { com.nexus.agent.voice.AlwaysOnVoiceService.setChatTypingPaused(false) }
     }
     // 1.0.103 — Apple Liquid Glass 풀 필 컴포저(28dp) + 작업 중 360° 회전 빔 + 전송↔중지 모핑
+    // 1.0.104 — 진짜 백드롭 블러: 컴포저 뒤로 채팅이 흐르며 흐려지고, 2.2dp 네온-글래스 빔 + 바깥 글로우가 돈다
     val shape = RoundedCornerShape(28.dp)
+    val blurOn = backdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
     val actionGlyph = when {
         running && allowSendWhileRunning && input.isNotBlank() -> Glyph.SEND
         running -> Glyph.STOP
@@ -2305,12 +2412,13 @@ fun InputBar(
         animationSpec = tween(320, easing = NexusMotion.EaseOut), label = "composerActionFg",
     )
     Row(
-        Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp).fillMaxWidth().heightIn(min = 52.dp)
+        Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 52.dp)
             // 1.0.38 — 입력창 높이 변화(여러 줄)도 탄성 스프링으로 부드럽게 늘어난다
             .animateContentSize(NexusMotion.springBouncy())
-            // 1.0.103 — 반투명 Liquid Glass 필 + 포커스 시 은은한 Apple Blue 틴트 + 작업 중 회전 Conic 빔
-            .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent)
-            .composerBeam(active = running, shape = shape, strokeWidth = 1.5.dp)
+            // 1.0.104 — 실제 백드롭 블러 레이어를 먼저 깔고 → Liquid Glass 필(반투명 틴트) → 2.2dp 회전 빔 + 글로우
+            .then(if (backdrop != null) Modifier.glassBackdropBlur(backdrop, shape) else Modifier)
+            .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, surfaceAlpha = if (blurOn) 0.66f else 1f)
+            .composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2683,7 +2791,22 @@ fun ChatSidebar(
     loggedIn: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.background(NexusColors.SidebarBg).border(0.5.dp, NexusColors.Hairline)) {
+    // 1.0.104 — 불투명 검은 판 대신 깊은 반투명 글래스 시트 + 우측 미세 하이라이트 보더 + 둥근 선택 필
+    Box(
+        modifier.background(NexusColors.SidebarBg)
+            .drawBehind {
+                // 우측 가장자리 미세 하이라이트 보더 (위 → 중간 → 아래 호흡)
+                val w = 1.2.dp.toPx()
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.26f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.18f))
+                    ),
+                    topLeft = Offset(size.width - w, 0f),
+                    size = androidx.compose.ui.geometry.Size(w, size.height),
+                )
+            }
+            .border(0.5.dp, NexusColors.Hairline)
+    ) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -2715,10 +2838,13 @@ fun ChatSidebar(
                     itemsIndexed(sessions, key = { i, s -> "${s.id}_$i" }) { _, s ->
                         val active = s.id == activeId
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
-                                .background(if (active) NexusColors.Panel2 else Color.Transparent)
+                            Modifier.fillMaxWidth()
+                                .then(
+                                    if (active) Modifier.liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.22f))
+                                    else Modifier.clip(RoundedCornerShape(50))
+                                )
                                 .clickable { onSelect(s) }
-                                .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(start = 14.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -2812,13 +2938,13 @@ private fun SidebarThemeToggle() {
 @Composable
 private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, active: Boolean = false, onClick: () -> Unit) {
     val rowMod = if (active) {
-        // 1.0.103 — 선택된 항목은 Liquid Glass 필 서피스
-        Modifier.liquidGlass(RoundedCornerShape(12.dp), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.18f))
+        // 1.0.103 — 선택된 항목은 Liquid Glass 필 서피스 · 1.0.104 — 둥근 선택 필(pill)
+        Modifier.liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.20f))
     } else Modifier
     Row(
-        Modifier.fillMaxWidth().then(rowMod).clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().then(rowMod).then(if (active) Modifier else Modifier.clip(RoundedCornerShape(50)))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlyphIcon(glyph, if (active) NexusColors.Text else if (enabled) NexusColors.Dim else NexusColors.Faint, size = 17.dp)

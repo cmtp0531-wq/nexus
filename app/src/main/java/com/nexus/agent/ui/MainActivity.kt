@@ -4,13 +4,19 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -24,6 +30,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.collectAsState
@@ -723,15 +731,45 @@ fun NexusRoot(activity: MainActivity) {
                 modifier = Modifier.width(sidebarWidth).fillMaxHeight(),
             )
         }
+        val reduceMotionForNavigation = rememberReduceMotion()
         val content: @Composable () -> Unit = {
-            // 1.0.38 — 다른 AI 앱처럼 새 창 슬라이드 대신 콘텐츠만 부드럽게 페이드 전환한다
-            Crossfade(targetState = screen, animationSpec = tween(130, easing = NexusMotion.EaseOut), label = "screen") { s ->
+            // 1.0.103 디자인 패치 — 화면 전환은 짧은 페이드 + 아주 작은 수평 이동으로 연결한다.
+            // 과한 패럴랙스 대신 방향감만 주고, 시스템 애니메이터가 꺼져 있으면 페이드만 쓴다.
+            AnimatedContent(
+                targetState = screen,
+                transitionSpec = {
+                    if (reduceMotionForNavigation) {
+                        fadeIn(tween(100, easing = NexusMotion.EaseOut)) togetherWith fadeOut(tween(80))
+                    } else {
+                        (fadeIn(tween(190, easing = NexusMotion.EaseOut)) +
+                            slideInHorizontally(tween(230, easing = NexusMotion.EaseOut)) { it / 22 }) togetherWith
+                            (fadeOut(tween(110, easing = NexusMotion.EaseOut)) +
+                                slideOutHorizontally(tween(170, easing = NexusMotion.EaseOut)) { -it / 30 })
+                    }
+                },
+                label = "screen",
+            ) { s ->
+                // The departing page gets a very short, low-radius softening pass.
+                // This is a Gaussian transition blur (not a fake claim of directional optical motion blur).
+                val transitionBlur by transition.animateFloat(
+                    transitionSpec = { tween(if (reduceMotionForNavigation) 0 else 210, easing = NexusMotion.EaseOut) },
+                    label = "screenTransitionBlur",
+                ) { state -> if (state == EnterExitState.PostExit && !reduceMotionForNavigation) 2.4f else 0f }
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && transitionBlur > 0.05f) {
+                            val radius = transitionBlur.dp.toPx()
+                            BlurEffect(radius, radius, TileMode.Clamp)
+                        } else null
+                    }
+                ) {
                 when {
                     s == Screen.HOME -> HomeScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
                     // 1.0.43 — 자동화도 일반 채팅(HomeScreen)과 같은 ☰ · 자동화 팀 드롭다운 · ＋ 헤더를 직접 그린다
                     s == Screen.AUTOMATION -> AutomationScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
                     s.depth >= 2 -> SubPage(s, s.parent, onBack = { go(s.parent) }) { ScreenBody(activity, s, go) }
                     else -> TopLevelPage(s, onMenu = { sidebarOpen = !sidebarOpen }) { ScreenBody(activity, s, go) }
+                }
                 }
             }
         }

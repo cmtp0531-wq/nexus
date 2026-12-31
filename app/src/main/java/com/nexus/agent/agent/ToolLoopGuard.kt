@@ -127,16 +127,17 @@ object ToolLoopGuard {
         return t.contains("모든 파일 접근") || t.contains("MANAGE_EXTERNAL_STORAGE")
     }
 
-    /** 반복 차단 배너 */
+    /** 반복 차단 배너 — 1.0.104: 도구 이름만이 아니라 인자까지(shortSign) 보여 원인을 바로 알 수 있다 */
     fun blockedBanner(sig: String, seen: Int): String =
-        "반복 차단: 같은 도구(${toolName(sig)})를 같은 인자로 ${seen}번째 부르려 해서 실행하지 않았다. " +
+        "반복 차단: 같은 도구(${shortSign(sig)})를 같은 인자로 ${seen}번째 부르려 해서 실행하지 않았다. " +
             "이미 같은 도구를 실행했습니다 — 반복 금지, 다음 단계로 진행하거나 done 으로 마무리하라."
 
+    /** 1.0.104 — stop 메시지에도 정확한 도구+인자 요약(shortSign)을 찍는다 */
     fun stopSummary(sig: String, seen: Int): String =
-        "같은 도구(${toolName(sig)})를 같은 인자로 ${seen}번 반복해 자동으로 멈췄어요. 반복을 끊고 지금까지 한 일만 정리해요."
+        "같은 도구(${shortSign(sig)})를 같은 인자로 ${seen}번 반복해 자동으로 멈췄어요. 반복을 끊고 지금까지 한 일만 정리해요."
 
     fun failureStopSummary(sig: String, fails: Int, observation: String): String =
-        "같은 도구(${toolName(sig)})가 ${fails}번 연속 실패해 자동으로 멈췄어요. 마지막 오류: ${observation.replace(Regex("\\s+"), " ").trim().take(140)}"
+        "같은 도구(${shortSign(sig)})가 ${fails}번 연속 실패해 자동으로 멈췄어요. 마지막 오류: ${observation.replace(Regex("\\s+"), " ").trim().take(140)}"
 
     /**
      * 한 작업(run) 동안의 도구 호출 기록.
@@ -206,6 +207,11 @@ object ToolLoopGuard {
             return "\n\n# 반복 금지 (이미 실행한 도구·인자)\n- " + repeated.joinToString(", ") +
                 " — 이미 같은 도구를 같은 인자로 실행했습니다 — 반복 금지, 다음 단계로 진행하거나 done 으로 마무리하라."
         }
+
+        /** 1.0.104 — 지금까지 반복(2회 이상)된 도구+인자 서명 목록 (다음 제보 진단용) */
+        fun repeatedSigns(): List<String> =
+            counts.filter { it.value >= WARN_AT && !isUiAction(toolName(it.key)) }
+                .keys.map { shortSign(it) }.distinct()
     }
 
     /**

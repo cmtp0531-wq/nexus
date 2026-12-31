@@ -92,7 +92,7 @@ class Version199Test {
         assertEquals(ToolLoopGuard.Verdict.BLOCK, d4.verdict)
         assertEquals(4, d4.seen)
         assertTrue(d4.stop)
-        assertTrue(d4.stopMessage.contains("같은 도구(list_files)"))
+        assertTrue(d4.stopMessage.contains("같은 도구(list_files(folder=download))")) // 1.0.104 — 인자 포함 shortSign
         assertTrue(d4.stopMessage.contains("자동으로 멈췄"))
         assertEquals(2, h.totalBlocks())
 
@@ -551,8 +551,8 @@ class Version199Test {
     fun versionBumpedTo199AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(103, code)
-        assertTrue(props.contains("versionName=1.0.103"))
+        assertEquals(104, code)
+        assertTrue(props.contains("versionName=1.0.104"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.99"))
         assertTrue(readme.contains("Version199Test.kt"))
@@ -565,7 +565,7 @@ class Version199Test {
         }
         assertTrue("1.0.99 이 1.0.98 위에 있다", readme.indexOf("## NOX 1.0.99") in 0 until readme.indexOf("## NOX 1.0.98"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version199Test.kt").isFile)
-        assertEquals(103, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.103", BuildConfig.VERSION_NAME)
+        assertEquals(104, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.104", BuildConfig.VERSION_NAME)
     }
 }

@@ -7,6 +7,38 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.104 — 🎨 진짜 블러 · Apple Intelligence Liquid Orb · 플로팅 전면 리디자인 (Real Backdrop Blur + LiquidResonanceOrb)
+
+> 1.0.103 피드백: **"지금 디자인 걍 색깔 파란색으로 바꾼거 말곤 다른게 없어보임"** → 원인은 ① 블러 헬퍼만 있고 실제 스크롤 컨텐츠가 유리 바 뒤로 흐르는 실시간 블러 레이어가 배선되지 않음 ② 홈 첫 화면·상단바 구조·입력창·앰비언트 강도가 그대로였음. 이번 판은 첫 화면부터 스크롤·입력할 때까지 눈으로 확 달라지게 전면 교체했다.
+
+- **① 진짜 실시간 백드롭 블러 (`ui/LiquidGlass.kt` — Haze 스타일 배경 분리 오버레이, 외부 라이브러리 추가 없음)**:
+  - `BackdropBlurState` · `rememberBackdropBlurState()` — 배경을 기록하는 `GraphicsLayer` 와 루트 좌표를 감싼 상태.
+  - `Modifier.backdropSource(state)` — 채팅 목록(LazyColumn)·빈 화면 컨텐츠를 매 프레임 `state.layer.record { drawContent() }` 로 기록하고 그대로 그린다. **스크롤 컨텐츠만** 기록하므로 유리 바/컴포저가 자기 자신을 블러하는 피드백 루프가 없다.
+  - `Modifier.glassBackdropBlur(state, shape, blurRadius = 28.dp)` — 유리 바 뒤에 까는 실시간 블러 레이어. `effectLayer.record { translate(sourceOrigin - effectOrigin) { drawLayer(state.layer) } }` 로 스크롤 위치와 정확히 맞춘 뒤, Android 12+(API 31+)에서 `effectLayer.renderEffect = BlurEffect(radiusPx, radiusPx, TileMode.Clamp)`(Compose RenderEffect)로 흐려, `clipPath` 로 바 모양대로 잘라 그린다. **글자·아이콘은 그 위에 선명하게** 따로 그려진다(글자 블러 금지). API 30 미만은 블러 없이 유리 틴트만.
+  - `Modifier.liquidGlass(..., surfaceAlpha)` — 새 `surfaceAlpha` 로 블러 위 유리 틴트 불투명도를 낮춰(0.66~0.68) 뒤로 지나가는 메시지가 실제로 비쳐 보인다.
+- **② 홈 첫 화면 완전 교체 — Apple Intelligence `LiquidResonanceOrb` (`ui/LiquidGlass.kt` + `ui/HomeScreen.kt`)**:
+  - `LiquidResonanceOrb(size = 152.dp)` — Compose `Canvas` 로 그리는 살아 움직이는 유리 구체: **4색 회전 오비탈 리본**(Cyan `#32ADE6` · Apple Blue `#0A84FF` · Soft Lilac `#C9B8FF` · Soft Rose `#FF6482` — `orbRibbonColors`, `Brush.sweepGradient`, 기울기를 달리한 타원 궤도 4개) + 바깥 부드러운 블룸 글로우 + 반투명 유리 렌즈 본체 + 좌상단 convex lens 스펙큘러 하이라이트 + 하단 로즈 림 + 호흡 스케일(`orbPulseScale` 1.0 ↔ 1.05, `rememberInfiniteTransition`, Reduce Motion 이면 정지 구도 `orbPhase` 0.35 · 스케일 1.0).
+  - 그 아래 **Apple-style 큰 타이포 인사말** `"무엇을 도와드릴까요"`(27sp · SemiBold · letter-spacing `-0.81sp` = -0.03em · 고대비 `#F5F5F7` `palette.textPrimary`) + 시간대별 서브라인(타자 모션 유지) + **둥둥 뜨는 Liquid Glass 제안 캡슐 카드 2×2**(`HOME_SUGGESTIONS` · `SuggestionCapsule` · `FlowRow(maxItemsInEachRow = 2)` · `liquidPress`) — 누르면 바로 입력창에 들어간다(`onSuggestion` → `onInput`).
+- **③ 확연히 보이는 앰비언트 오로라 (`AmbientBackdrop`)**:
+  - 오브 **3개**로 확장 — 좌상단 Ambient Violet→Apple Blue · 우하단 Apple Blue→Cyan · 우상단 Soft Rose→Ambient Violet (`AMBIENT_ORB_COUNT = 3`, `palette.rose` 추가). 알파·반지름을 대폭 키워(다크 0.62/0.54/0.36 · 라이트 0.34/0.30/0.26) 휴식 중에도 오로라 깊이가 분명히 보인다.
+  - `ambientBrightness` — 휴식 0.58 · busy 1.0 · Reduce Motion 0.74. `busy`(생각·작업 중)면 900ms 에 밝아지고 드리프트 주기도 26s → 13s(`AMBIENT_DRIFT_FAST_MS`)로 살짝 빨라진다. 라이트 모드도 파스텔 블루/라일락/피치 메시 그라데이션으로 유리 카드와 대비가 살아난다.
+- **④ 모션·질감 업그레이드 (`ui/LiquidGlass.kt` + `ui/HomeScreen.kt`)**:
+  - `composerBeam(active)` — 빔 굵기 `BEAM_STROKE` 1.5dp → **2.2dp**, 빔 바깥에 **글로우(`BEAM_GLOW_ALPHA = 0.35`)** 두 겹(`Stroke(w * 3.4f)` · `Stroke(w * 2.1f)`)을 Conic sweep 과 함께 360° 회전 — 작업 중이면 입력창 테두리가 살아 움직인다. Reduce Motion 이면 회전 없이 정지 빔.
+  - **사용자 말풍선** — 단색 박스 → **Apple Blue `#0A84FF` → Violet `#5E5CE6` 그라데이션**(`userBubbleGradientColors` · `userBubbleGradientBrush`) + 상단 유리 스펙큘러 하이라이트(White 0.42 → 0.08 → Transparent 보더) + `USER_BUBBLE_RADIUS = 22.dp` 라운드에 우하단 `USER_BUBBLE_TAIL = 6.dp`.
+  - **AI 답변** — 테두리 없이 여유로운 여백·행간 유지 + 상단에 작은 **NOX 유리 뱃지**(24dp `liquidGlass(CircleShape, FLOATING)` 안에 `NoxTypingLogo`).
+  - **사이드바 드로어** — 불투명 검은 판 대신 깊은 반투명 글래스 시트(`SidebarBg` 0xB8) + **우측 미세 하이라이트 보더**(`drawBehind` 세로 그라데이션) + **둥근 선택 필**(최근 대화 active·`SidebarRow` active = `liquidGlass(RoundedCornerShape(50))` 틴트 필).
+  - **홈 플로팅 레이아웃** — ChatColumn 을 전체 화면 `Box` 로 바꿔 목록이 상단 유리 캡슐 바·하단 유리 컴포저 **뒤로 흐른다**. `LazyColumn.contentPadding` 은 상단바 높이(`FLOATING_TOP_BAR_SPACE = 56.dp`) + 상단 배지 오버레이 높이 + 하단 오버레이(카드·칩·컴포저) 높이를 `onSizeChanged` 로 실측해 `topPad`·`bottomPad` 로 준다 — 첫/끝 메시지가 가리지 않는다. 하단 오버레이에는 부드러운 페이드 스크림.
+  - **Reduce Motion**(`isReduceMotion`) 존중 유지.
+- **⑤ 방어 점검 — `ToolLoopGuard` 메시지 정밀화 (`agent/ToolLoopGuard.kt`)**:
+  - 제보: "같은 도구 반복으로 자동중단이 자꾸 실행됨". 무한루프 방지 계약(`WARN_AT 2` · `BLOCK_AT 3` · `MAX_CONSECUTIVE_BLOCKS 2` · `MAX_SAME_FAILURES 3` · `UI_ACTION_TOOLS` 제외)은 그대로 유지.
+  - `blockedBanner()` · `stopSummary()` · `failureStopSummary()` 가 도구 이름만이 아니라 **인자까지 포함한 `shortSign(sig)`**(예: `list_files(folder=download)`)를 찍는다. `repeatedSigns()` 로 2회 이상 반복된 도구+인자 목록을 진단할 수 있다 — 다음 제보 때 원인을 즉시 알 수 있다.
+- **⑥ 사용자 `apple-motion-polish` zip 선별 병합 (덮어쓰기 아님)**:
+  - `ui/MainActivity.kt` — `Crossfade` → `AnimatedContent` 화면 전환. Reduce Motion 이면 `fadeIn(100) togetherWith fadeOut(80)`, 기본은 `fadeIn(190) + slideInHorizontally(230) { it / 22 }` togetherWith `fadeOut(110) + slideOutHorizontally(170) { -it / 30 }`. 나가는 페이지에만 API 31+ 짧은 `2.4dp` Gaussian `BlurEffect` 전환 블러(`transition.animateFloat` → `screenTransitionBlur`) — 들어오는 페이지는 선명하게 유지.
+  - `ui/LiquidGlass.kt` `liquidGlass` — 단색 `surface` 채우기 대신 수직 휘도 그라데이션(`lerp(surface, palette.highlight, …)` → `surface` → `lerp(surface, palette.rim, …)`) + 얇은 **inner lens highlight**(`Stroke(stroke * 2.2f)`). 기존 `surfaceAlpha` · `glassBackdropBlur`(GraphicsLayer.record + BlurEffect) · `LiquidResonanceOrb` 는 그대로 유지.
+  - zip 의 `GlassBackdropScrim` 스크맆 변경(“Compose RenderEffect 로는 진짜 backdrop blur 불가”)은 **채택하지 않음** — 1.0.104 는 `backdropSource` + `glassBackdropBlur` 로 배경을 별도 GraphicsLayer 에 기록해 실제로 블러하므로 zip 의 제한 설명은 해당되지 않는다. zip 의 `APPLE_DESIGN_RESEARCH.md` 도 이 판의 실제 구현과 맞지 않아 넣지 않았다.
+- **호환 유지**: `ForceDeviceCommand.PLACEHOLDER_HINT` · `"응답을 받지 못했어요"` · `lastFailureCause` · `GeneratedFileCard` `[공유]` · `RichBlockParser` · `NexusColors` 프로퍼티명 · AI 라우팅/도구/음성/얼굴인식/손제스처/파일정리/위임(`DeviceHandoff`) 로직 무변경.
+- **테스트**: `Version1104Test.kt` — 1.0.104 토큰·순수 함수(`orbRibbonColors`/`orbPhase`/`orbPulseScale`/`userBubbleGradientColors`/`ambientBrightness`) · 실시간 백드롭 블러 배선(`BackdropBlurState`·`backdropSource`·`glassBackdropBlur`·`BlurEffect`·글자 레이어 분리) · `LiquidResonanceOrb` 4색 리본·렌즈 하이라이트·호흡 · `AmbientBackdrop` 오브 3개 · 강화된 `composerBeam`(2.2dp·글로우 0.35) · 사용자 말풍선 그라데이션 · `ToolLoopGuard` `shortSign` 메시지 · `HomeScreen` 전체 화면 Box·contentPadding·플로팅 배선 · 버전 104 / `1.0.104` / README.
+
 ## NOX 1.0.103 — ✨ Apple Liquid Glass (iOS 26) 디자인·모션 전면 개편 (LiquidGlass.kt · AmbientBackdrop · composerBeam · ThinkingShimmerText · MessageEnterMotion)
 
 - **디자인 언어**: Apple Liquid Glass (iOS 26) + 2026 AI Chat UI — 깊은 옵시디언 인디고 캔버스(`#07070B`) · Elevated surface(`#101018`) · Glass tint(`#1A1826`, alpha `0.56f`) · Text primary `#F5F5F7` / secondary alpha `0.62f` / dim `0.40f` · hairline `White` alpha `0.11f`. Accent 는 Apple Blue `#0A84FF` · Soft Lilac `#C9B8FF` · Ambient Violet `#7B5CFF` · Cyan `#32ADE6` · Rose `#FF6482` 를 포인트·빛에만 절제해서 사용. Light mode 는 clean studio `#F5F5F9` · `#1C1C1E` · frosted white glass alpha `0.72f`. `NexusColors` 프로퍼티명·시그니처는 그대로 호환 유지.

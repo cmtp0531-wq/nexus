@@ -115,9 +115,11 @@ class Version151Test {
     @Test fun emptyChatShowsWelcomeViewWithTimeGreetingAndLogo() {
         val h = homeSrc()
         assertTrue(h.contains("val started = chat.any { it.role == Role.USER } || state.running"))
-        assertTrue(h.contains("if (!started) {\n            WelcomeView("))
+        // 1.0.104 — 빈 화면은 전체 화면 Box 안 LiquidResonanceOrb WelcomeView
+        assertTrue(h.contains("if (!started) {"))
+        assertTrue(h.contains("WelcomeView(Modifier.fillMaxSize().padding(top = topInset), onSuggestion = { text -> onInput(text) })"))
         assertTrue(h.contains("Greetings.pickRandom(hour)"))
-        assertTrue(h.contains("NoxLogoMark(Modifier.fillMaxSize(), tint = NexusColors.Mist)"))
+        assertTrue(h.contains("LiquidResonanceOrb("))
         assertFalse(h.contains("listOf(greeting"))
     }
 
@@ -137,8 +139,8 @@ class Version151Test {
     @Test fun versionBumpedTo151() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(103, code)
-        assertTrue(props.contains("versionName=1.0.103"))
+        assertEquals(104, code)
+        assertTrue(props.contains("versionName=1.0.104"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.51"))
         assertTrue(readme.contains("Version151Test.kt"))

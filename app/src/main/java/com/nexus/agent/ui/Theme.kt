@@ -136,7 +136,7 @@ val DarkNexusPalette = NexusPalette(
     UserBubble = LiquidGlassTokens.APPLE_BLUE.copy(alpha = 0.82f),
     UserBubbleText = Color(0xFFFFFFFF),
     CodeBg = Color(0xFF0A0A12),
-    SidebarBg = Color(0xCC0C0B14),
+    SidebarBg = Color(0xB80C0B14), // 1.0.104 — 깊은 반투명 글래스 시트(72%)
 )
 
 /** 1.0.103 — clean studio 라이트 팔레트: #F5F5F9 배경 · #1C1C1E 텍스트 · frosted white glass(alpha .72) */
@@ -167,7 +167,7 @@ val LightNexusPalette = NexusPalette(
     UserBubble = LiquidGlassTokens.APPLE_BLUE,
     UserBubbleText = Color(0xFFFFFFFF),
     CodeBg = Color(0xFFF2F1F8),
-    SidebarBg = Color(0xCCF7F6FB),
+    SidebarBg = Color(0xD1F7F6FB), // 1.0.104 — 라이트 글래스 시트
 )
 
 /** 두 팔레트를 [t] (0=다크, 1=라이트) 만큼 부드럽게 섞는다 — 테마 전환 애니메이션용 (순수 Kotlin) */

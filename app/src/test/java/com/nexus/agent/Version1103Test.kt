@@ -85,7 +85,7 @@ class Version1103Test {
         close(LiquidGlassTokens.PRESS_SCALE, 0.97f)
         close(LiquidGlassTokens.ENTER_SCALE_FROM, 0.98f)
         assertEquals(12.dp, LiquidGlassTokens.ENTER_LIFT)
-        assertEquals(1.5.dp, LiquidGlassTokens.BEAM_STROKE)
+        assertEquals(2.2.dp, LiquidGlassTokens.BEAM_STROKE) // 1.0.104: 1.5dp → 2.2dp 네온-글래스 빔
         assertEquals(28.dp, LiquidGlassTokens.COMPOSER_RADIUS)
         assertEquals(900, LiquidGlassTokens.BUSY_ANIM_MS)
         close(LiquidGlassTokens.SPECULAR_TOP_ALPHA, 0.24f)
@@ -149,13 +149,14 @@ class Version1103Test {
         assertFalse(isReduceMotion(1f))
         assertFalse(isReduceMotion(0.5f))
         // busy 밝기: Reduce Motion 이면 busy 와 무관하게 고정
-        close(ambientBrightness(true, 0f), 0.70f)
-        close(ambientBrightness(true, 1f), 0.70f)
-        close(ambientBrightness(false, 0f), 0.45f)
+        // 1.0.104: 휴식 0.58 · busy 1.0 · Reduce Motion 0.74 (오로라가 분명히 보이게 강화)
+        close(ambientBrightness(true, 0f), 0.74f)
+        close(ambientBrightness(true, 1f), 0.74f)
+        close(ambientBrightness(false, 0f), 0.58f)
         close(ambientBrightness(false, 1f), 1.0f)
         // 범위 클램핑
         close(ambientBrightness(false, 3f), 1.0f)
-        close(ambientBrightness(false, -1f), 0.45f)
+        close(ambientBrightness(false, -1f), 0.58f)
         // 드리프트 위상: Reduce Motion 이면 0 (정적)
         close(ambientDriftPhase(true, 0.73f), 0f)
         close(ambientDriftPhase(false, 0.73f), 0.73f)
@@ -191,7 +192,7 @@ class Version1103Test {
         assertTrue(backdrop.contains("tween(LiquidGlassTokens.BUSY_ANIM_MS"))
         assertTrue(backdrop.contains("ambientDriftPhase(reduce, phase)"))
         assertTrue(backdrop.contains("ambientBrightness(reduce, glow)"))
-        assertEquals(2, Regex("drawCircle\\(").findAll(backdrop).count())
+        assertEquals(3, Regex("drawCircle\\(").findAll(backdrop).count()) // 1.0.104: 오브 3개
 
         // liquidGlass — 스펙큘러 하이라이트 · 하단 다크 림 · 반투명 서피스 · 그림자
         val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
@@ -318,7 +319,7 @@ class Version1103Test {
         assertTrue(h.contains("AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())"))
         // 플로팅 유리 상단 캡슐바 + 원형 glass 버튼 + liquidPress
         val top = h.substring(h.indexOf("private fun TopBar("), h.indexOf("private fun ChatColumn("))
-        assertTrue(top.contains(".liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)"))
+        assertTrue(top.contains(".liquidGlass(barShape, variant = LiquidGlassVariant.FLOATING, surfaceAlpha = if (blurOn) 0.68f else 1f)"))
         assertTrue(top.contains("GlassIconButton(Glyph.MENU"))
         assertTrue(top.contains("GlassIconButton(Glyph.PLUS"))
         assertTrue(top.contains("Glyph.SOUND") && top.contains("Glyph.SOUND_OFF"))
@@ -337,7 +338,8 @@ class Version1103Test {
         assertTrue(userArea.contains(".liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)"))
         assertTrue(userArea.contains(".background(NexusColors.UserBubble)"))
         assertTrue(userArea.contains("Brush.verticalGradient("))
-        assertTrue(userArea.contains("RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 8.dp)"))
+        assertTrue(userArea.contains("topStart = LiquidGlassTokens.USER_BUBBLE_RADIUS, topEnd = LiquidGlassTokens.USER_BUBBLE_RADIUS"))
+        assertTrue(userArea.contains("bottomEnd = LiquidGlassTokens.USER_BUBBLE_TAIL"))
         assertTrue(h.contains("NexusColors.UserBubbleText"))
         // 말풍선 진입 모션
         assertTrue(h.contains("Modifier.messageEnterMotion(item.id)"))
@@ -353,8 +355,8 @@ class Version1103Test {
         // 하단 플로팅 컴포저 — 28dp 풀 필 + composerBeam + 모핑 + liquidPress
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertTrue(inputBar.contains("val shape = RoundedCornerShape(28.dp)"))
-        assertTrue(inputBar.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent)"))
-        assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 1.5.dp)"))
+        assertTrue(inputBar.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, surfaceAlpha = if (blurOn) 0.66f else 1f)"))
+        assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
         assertTrue(inputBar.contains("AnimatedContent("))
         assertTrue(inputBar.contains("LiquidGlassTokens.ROSE"))
         assertTrue(inputBar.contains("CircleButton(Glyph.SEND, onSend"))
@@ -377,7 +379,7 @@ class Version1103Test {
         // 사이드바 유리 톤 + 선택 항목 글래스
         assertTrue(h.contains("background(NexusColors.SidebarBg)"))
         assertTrue(h.contains("SidebarThemeToggle()"))
-        assertTrue(h.contains("Modifier.liquidGlass(RoundedCornerShape(12.dp), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.18f))"))
+        assertTrue(h.contains("Modifier.liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.20f))"))
         // 도구 시트 라운드 28dp
         assertTrue(h.contains("shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)"))
     }
@@ -424,8 +426,8 @@ class Version1103Test {
     fun versionBumpedTo1103AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(103, code)
-        assertTrue(props.contains("versionName=1.0.103"))
+        assertEquals(104, code)
+        assertTrue(props.contains("versionName=1.0.104"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.103"))
         assertTrue(readme.contains("Version1103Test.kt"))
@@ -439,7 +441,7 @@ class Version1103Test {
         assertTrue("1.0.103 이 1.0.102 위에 있다", readme.indexOf("## NOX 1.0.103") in 0 until readme.indexOf("## NOX 1.0.102"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1103Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(103, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.103", BuildConfig.VERSION_NAME)
+        assertEquals(104, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.104", BuildConfig.VERSION_NAME)
     }
 }
