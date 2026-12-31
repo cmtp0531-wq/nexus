@@ -227,12 +227,13 @@ class Version1103Test {
         assertFalse(press.contains("pointerInput") || press.contains("detectTapGestures"))
         assertTrue(press.contains("indication = null"))
 
-        // composerBeam — 1.5dp · sweepGradient · 360 회전 · animateFloatAsState · 평상시 헤어라인
+        // composerBeam — 1.5dp · SweepGradient Shader 회전 · 360 회전 · animateFloatAsState · 평상시 헤어라인
         val beam = g.substring(g.indexOf("fun Modifier.composerBeam("), g.indexOf("fun ThinkingShimmerText("))
         assertTrue(beam.contains("LiquidGlassTokens.BEAM_STROKE"))
-        assertTrue(beam.contains("Brush.sweepGradient(colors = colors, center = center)"))
+        // 1.0.107 — outline 은 고정, SweepGradient Shader 의 localMatrix 만 회전
+        assertTrue(beam.contains("android.graphics.SweepGradient("))
+        assertTrue(beam.contains("setRotate(if (reduce) 0f else angle, center.x, center.y)"))
         assertTrue(beam.contains("targetValue = 360f"))
-        assertTrue(beam.contains("rotate(degrees = if (reduce) 0f else angle, pivot = center)"))
         assertTrue(beam.contains("animateFloatAsState("))
         assertTrue(beam.contains("drawOutline(outline, hairline.copy("))
         assertTrue(beam.contains("style = Stroke(w)"))
@@ -434,8 +435,8 @@ class Version1103Test {
     fun versionBumpedTo1103AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(106, code)
-        assertTrue(props.contains("versionName=1.0.106"))
+        assertEquals(107, code)
+        assertTrue(props.contains("versionName=1.0.107"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.103"))
         assertTrue(readme.contains("Version1103Test.kt"))
@@ -449,7 +450,7 @@ class Version1103Test {
         assertTrue("1.0.103 이 1.0.102 위에 있다", readme.indexOf("## NOX 1.0.103") in 0 until readme.indexOf("## NOX 1.0.102"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1103Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(106, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.106", BuildConfig.VERSION_NAME)
+        assertEquals(107, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.107", BuildConfig.VERSION_NAME)
     }
 }

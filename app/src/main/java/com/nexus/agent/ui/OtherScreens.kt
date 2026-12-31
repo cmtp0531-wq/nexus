@@ -297,6 +297,25 @@ fun MemoryScreen(activity: MainActivity) {
             }
         }
         Spacer(Modifier.height(4.dp))
+        // 1.0.107 — 채팅방 간 기억 공유 토글 (기본 OFF = 채팅방 완전 격리)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = NexusColors.Panel),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("채팅방 간 기억 공유", color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "끄면 각 채팅방이 자기 대화만 기억해요. '아까 다른 채팅에서'·'지난번에'처럼 직접 찾을 때만 참고해요.",
+                        color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = app.settings.crossChatMemory, onCheckedChange = { app.settings.crossChatMemory = it })
+            }
+        }
+        Spacer(Modifier.height(4.dp))
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f), singleLine = true,
                 placeholder = { Text("기억할 내용을 입력하세요") })

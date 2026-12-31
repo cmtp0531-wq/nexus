@@ -230,7 +230,7 @@ class Version141Test {
 
         // 소스 불변식: AgentEngine.submit → start 오프라인 직행 경로
         val e = engineSrc()
-        assertTrue(e.contains("val offline = runCatching { app.router.isOffline() }.getOrDefault(false)"))
+        assertTrue(e.contains("val offline = !app.router.refreshOnline()"))
         assertTrue(e.contains("app.router.hasOfflineModel()"))
         assertTrue(e.contains("addChat(ChatItem(Role.NEXUS, OfflineChat.NO_MODEL_MESSAGE, model = OfflineChat.LOCAL_LABEL))"))
         assertTrue(e.contains("runChat(goal, conversation, attachments, offline = true)"))

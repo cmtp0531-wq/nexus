@@ -529,6 +529,7 @@ class FirebaseSync(private val app: NexusApp) {
         memoryAt = prefs.getLong("memory_at", 0L),
         memoryScope = app.settings.memoryScope.name,
         memoryScopeAt = prefs.getLong("memory_scope_at", 0L),
+        crossChatMemory = app.settings.crossChatMemory,
         faceProfileJson = app.faceProfile.exportJson(),
         faceProfileAt = prefs.getLong("face_profile_at", 0L),
         voiceProfileJson = app.voiceProfile.exportJson(),
@@ -551,6 +552,8 @@ class FirebaseSync(private val app: NexusApp) {
             if (cloud.memoryScopeAt > local.memoryScopeAt) {
                 val scope = MemoryScope.fromName(merged.memoryScope)
                 if (app.settings.memoryScope != scope) app.settings.memoryScope = scope
+                // 1.0.107 — 채팅방 간 기억 공유 설정도 최신 기기 값을 따른다
+                if (app.settings.crossChatMemory != merged.crossChatMemory) app.settings.crossChatMemory = merged.crossChatMemory
             }
             // 1.0.65 — 얼굴인식 프로필 · 내 목소리 프로필도 계정 따라 내려와 복원한다
             if (cloud.faceProfileAt > local.faceProfileAt) app.faceProfile.applyJson(merged.faceProfileJson)

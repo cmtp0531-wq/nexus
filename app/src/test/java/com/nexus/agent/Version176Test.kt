@@ -886,7 +886,7 @@ class Version176Test {
         val engine = src("${agentDir}AgentEngine.kt")
         assertTrue(engine.contains("private fun skillNote(goal: String)"))
         assertTrue(engine.contains("SkillRouter.promptFor(goal)"))
-        assertTrue(engine.contains("chatSystem(voice) + skillNote(goal) + visionNote"))
+        assertTrue(engine.contains("chatSystem(voice, goal) + skillNote(goal) + visionNote"))
         assertTrue(src("${agentDir}SkillRuntime.kt").contains("object SkillRuntime"))
         assertTrue(src("${agentDir}SkillOrchestrator.kt").contains("object ParallelWorkerPool"))
         assertTrue(src("${agentDir}AcademicResearch.kt").contains("citeMla9"))
@@ -894,9 +894,9 @@ class Version176Test {
 
         // 버전 76 / 1.0.76
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=106"))
-        assertTrue(props.contains("versionName=1.0.106"))
-        assertEquals(106, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=107"))
+        assertTrue(props.contains("versionName=1.0.107"))
+        assertEquals(107, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.76"))
         assertTrue(readme.contains("Version176Test.kt"))
@@ -906,7 +906,7 @@ class Version176Test {
         assertTrue(readme.contains("ParallelWorkerPool"))
         assertTrue(readme.indexOf("## NOX 1.0.76") < readme.indexOf("## NOX 1.0.75"))
         // 이전 버전 단언 테스트도 76 으로 갱신됨
-        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionCode=106"))
-        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionName=1.0.106"))
+        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionCode=107"))
+        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionName=1.0.107"))
     }
 }

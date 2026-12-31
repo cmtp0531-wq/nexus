@@ -216,7 +216,7 @@ class Version147Test {
         assertTrue(e.contains("private fun ttsScript(): String"))
         assertTrue(e.contains("Prompt.audioTagsSupportedBy(app.settings.ttsEngine, app.settings.elevenModelId, app.settings.fishModel)"))
         assertFalse("구형 고정 ttsScriptInstruction() 호출이 남으면 안 된다", e.contains("Prompt.ttsScriptInstruction()"))
-        assertTrue(e.contains("quickChatSystem()") && e.contains("Quick") || e.contains("quickChatSystem(): String"))
+        assertTrue(e.contains("private fun quickChatSystem("))
         val p = promptSrc()
         assertTrue(p.contains("fun ttsScriptInstruction(audioTags: Boolean = true): String"))
         assertTrue(p.contains("fun audioTagsSupportedBy(engine: String, elevenModel: String, fishModel: String): Boolean"))

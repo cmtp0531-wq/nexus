@@ -469,7 +469,7 @@ class Version145Test {
         assertTrue(e.contains("val localSession = currentSession()?.isLocalOnly == true || currentLocalOnly"))
         assertTrue(e.contains("localOnly = offline"))
         // 기존 1.0.41 오프라인 직행 경로(로컬 전용 방)도 유지
-        assertTrue(e.contains("val offline = runCatching { app.router.isOffline() }.getOrDefault(false)"))
+        assertTrue(e.contains("val offline = !app.router.refreshOnline()"))
         assertTrue(e.contains("addChat(ChatItem(Role.NEXUS, OfflineChat.NO_MODEL_MESSAGE, model = OfflineChat.LOCAL_LABEL))"))
         assertTrue(e.contains("runChat(goal, conversation, attachments, offline = true)"))
 

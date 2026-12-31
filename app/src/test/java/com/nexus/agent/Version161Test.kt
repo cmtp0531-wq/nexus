@@ -187,9 +187,9 @@ class Version161Test {
         val chatSys = e.substring(e.indexOf("private fun chatSystem("), e.indexOf("private fun isQuickCandidate("))
         assertTrue("chatSystem 에 현재 시각 블록", chatSys.contains("Prompt.currentTimeBlock()"))
         assertTrue("chatSystem 에 내부 라벨/추적 지침", chatSys.contains("Prompt.CONTEXT_CONTINUATION_GUIDE"))
-        val localSys = e.substring(e.indexOf("private fun localChatSystem()"), e.indexOf("private fun quickChatSystem()"))
+        val localSys = e.substring(e.indexOf("private fun localChatSystem("), e.indexOf("private fun quickChatSystem("))
         assertTrue("localChatSystem 에 현재 시각", localSys.contains("Prompt.currentTimeLine()"))
-        val quickFn = e.substring(e.indexOf("private fun quickChatSystem()"), e.indexOf("private fun buildChatUser("))
+        val quickFn = e.substring(e.indexOf("private fun quickChatSystem("), e.indexOf("private fun buildChatUser("))
         assertTrue("quickChatSystem 에 현재 시각 블록", quickFn.contains("Prompt.currentTimeBlock()"))
         val bcu = e.substring(e.indexOf("private fun buildChatUser("), e.indexOf("private suspend fun runChat("))
         assertTrue("buildChatUser 에도 현재 시각 블록", bcu.contains("Prompt.currentTimeBlock()"))
@@ -320,7 +320,7 @@ class Version161Test {
         assertTrue("SMALL_TALK 정렬", fn.contains("intent = IntentKind.SMALL_TALK"))
         assertTrue("최근 대화 맥락 + 시각", fn.contains("ConversationMemory.proactiveContext(conversationTurns(), conversationTurnTimes())"))
         assertTrue("ProactiveChat.user 사용", fn.contains("ProactiveChat.user("))
-        assertTrue("현재 시각 포함된 chatSystem", fn.contains("chatSystem(false)"))
+        assertTrue("현재 시각 포함된 chatSystem", fn.contains("chatSystem(false, \"\", allowGlobalMemory = false)"))
 
         // 일반 대화 정렬에서 groq 대형 llama 가 밀리고, 초경량 instant 는 유지된다
         val llama70 = ChainItem("groq", "llama-3.3-70b-versatile", vision = false)
@@ -446,8 +446,8 @@ class Version161Test {
     @Test fun versionIs161() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=106"))
-        assertTrue(props.contains("versionName=1.0.106"))
+        assertTrue(props.contains("versionCode=107"))
+        assertTrue(props.contains("versionName=1.0.107"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.61"))
         assertTrue(readme.contains("Version161Test.kt"))

@@ -391,6 +391,19 @@ class Settings(context: Context) {
     var onMemoryScopeChange: (() -> Unit)? = null
 
     /**
+     * 1.0.107 — 채팅방 간 기억 공유 (기본 OFF = 채팅방 완전 격리).
+     * 끄면 각 채팅방이 자기 대화만 기억한다. 전역 기억은 "아까 다른 채팅에서"·"지난번에"처럼
+     * 사용자가 직접 찾을 때만 참고한다. 켜면 기존처럼 기억 범위(memoryScope)를 따른다.
+     */
+    var crossChatMemory: Boolean
+        get() = p.getBoolean("cross_chat_memory", com.nexus.agent.agent.SessionIsolation.DEFAULT_CROSS_CHAT_MEMORY)
+        set(v) {
+            p.edit().putBoolean("cross_chat_memory", v).apply()
+            bump()
+            onMemoryScopeChange?.invoke()
+        }
+
+    /**
      * 1.0.36 — 피클식 친구 채팅 UX: 앱이 켜져 있고 45~90초 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다(혼잣말).
      * 설정에서 조용히 끄고 켤 수 있다.
      */

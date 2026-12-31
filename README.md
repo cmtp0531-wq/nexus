@@ -7,6 +7,27 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.107 — 🔒 채팅방 완전 격리 · 전 모델 빈 약속 차단 · composerBeam 테두리 고정
+
+> 사용자 피드백: **"지금 채팅이 다 연결돼서 다른 채팅걸 자꾸 마음대로 물어보는데 일반 개별화되어있고 필요할때만 확인할수있게 해"** · **"인터넷 복귀하니까 '어' 한마디에 갑자기 엉뚱한 걸 실행하겠다고 하잖아"** · **"빔이 자꾸 동그랗게 돌면서 틀 밖으로 나간다"**
+> → 증상 땜질이 아닌 **3가지 구조적 불변식**으로 막았다. 채팅방은 기본 서로 격리되고, 빈 실행 약속은 어느 모델이 답했든 내보내지 않으며, `composerBeam` 은 테두리를 절대 회전시키지 않는다.
+
+- **① 채팅방 완전 격리 — `agent/SessionIsolation.kt` (신규 순수 정책)**
+  - `Settings.crossChatMemory: Boolean` (기본 **`false`** = 채팅방 완전 격리) · `CloudLogic.CloudExtras` 동기화(기억 범위와 같은 LWW 시각) · `SettingsHub` 요약(`방 격리`/`방 공유`) · `OtherScreens.MemoryScreen` 토글(`채팅방 간 기억 공유` — "끄면 각 채팅방이 자기 대화만 기억해요. '아까 다른 채팅에서'·'지난번에'처럼 직접 찾을 때만 참고해요.").
+  - `SessionIsolation.shouldInjectGlobalMemory(question, crossChatMemory, memoryScope)` — `crossChatMemory == false`(기본)이면 `"어"`·`"응"`·`"안녕"`·`"계속"`·`"기아"` 같은 일반 발화에는 **무조건 false**. `"다른 채팅"`·`"다른 방"`·`"저번 채팅"`·`"예전 대화"`·`"지난번에"`·`"기억해둔"`·`"기억나"`·`"저장한 기억"`·`"내 정보"`·`"내 취향"`·`"내 계정"`·`"내가 좋아"` 처럼 **명시적으로 찾을 때만 true**. `crossChatMemory == true` 면 기존 `memoryScope` 를 따른다.
+  - `AgentEngine.memoryBlock(userText = "")` / `memorySuffix(userText = "", allowGlobalMemory = true)` — 모든 호출처가 `SessionIsolation` 게이트를 통과해야만 전역 `app.memory` 를 붙인다(인자 없는 호출은 격리 시 빈 문자열). `chatSystem`·`localChatSystem`·`quickChatSystem`·`voiceQuickChatSystem`·`runDevice`(매 스텝 `Prompt.buildUser` 기억 목록 포함)·학습·글쓰기·검색·코딩·딥씽크·백그라운드 웹 전부 `goal` 기준 게이트.
+  - `scheduleMemoryExtract` 자동 전역 기억 추출은 `crossChatMemory` 가 켜졌을 때만(`SessionIsolation.allowsAutoExtract`). 명시적 `"기억해줘"`·`remember` 도구는 그대로 허용.
+  - `ProactiveChat` / `runProactiveNudge` — `memoryBlock` 차단(`allowGlobalMemory = false`) · **전역 기억 금지(현재 방 최근 턴만)** · 그 방의 로컬/온라인 상태를 그대로 따라 선톡 모델과 다음 사용자 답의 모델이 갈라지지 않는다.
+- **② 단일 네트워크 판정 + 전 모델 공통 빈 실행 약속 차단**
+  - `ModelRouter.refreshOnline()` — 매 턴 라우팅 직전 실제 연결을 한 번 확인하고 `_online` StateFlow(UI)까지 같은 값으로 맞춘다. `AgentEngine.submitWithReply` · `runProactiveNudge` 가 같은 판정을 쓴다.
+  - `localChatSystem` 강화 — "이전 대화에 없는 앱·게임·주제를 임의로 지어내거나 기억에서 꺼내지 마라. 바로 앞 AI 발화(질문)에는 그 질문에만 짧게 답하라. 실행·열기·정리를 '지금 바로 실행해 드리겠습니다'처럼 말로만 약속하지 마라."
+  - `SessionIsolation.localContext(prior, goal)` — 로컬 온디바이스 모델에도 현재 방의 직전 2~6턴을 압축해 넘기고, 바로 앞 AI 질문이 잘렸으면 `[직전 AI 발화 — 이 질문/말에만 이어서 답하라]` 로 반드시 붙인다.
+  - `agent/EmptyPromiseGuard.kt` (신규 순수 가드) — 도구 호출·조작 AI 위임 없이 끝난 응답(`toolExecuted = false`)에 `"지금 바로 실행해 드리겠습니다"`·`"실행하겠습니다"`·`"열어 드릴게"`·`"정리 시작할게"`·`"지금 바로 시작할게"` 같은 **미실행 완료/착수 약속**이 남으면 `REPLACEMENT_MESSAGE`(정직한 안내)로 교체. `runChat` 한 곳에서 Gemini·GPT·OpenRouter·로컬 Gemma 모두에 공통 적용. 질문·인용·설명 약속·실제 도구 실행은 건드리지 않는다.
+- **③ `composerBeam` 테두리 고정 + 빛 Shader 행렬만 회전 (`ui/LiquidGlass.kt`)**
+  - 기존 `rotate(degrees = …, pivot = center) { drawOutline(outline, …) }` **완전 삭제** — 캡슐 도형(outline) 자체를 통째로 회전시켜 프로펠러처럼 틀 밖으로 튀어나가던 원인.
+  - `outline` 은 제자리에 고정하고 `android.graphics.SweepGradient` 의 `localMatrix.setRotate(angle, center.x, center.y)` 만 회전하는 `ShaderBrush` 로 교체. `clipPath(outlinePath)` 로 빔·글로우를 테두리 안쪽으로 잘라 어떤 캡슐 크기·비율·모양에서도 테두리 밖으로 1px도 삐져나가지 않는다.
+- **검증** — `Version1107Test.kt` (SessionIsolation · AgentEngine 게이트 · EmptyPromiseGuard · composerBeam · 1.0.106 디자인 계약 보존 · 버전 107/README) · 전체 단위 테스트 통과 · 학습·글쓰기·검색·코딩 경로 버전 단언 107 갱신.
+
 ## NOX 1.0.106 — 💧 무채색 투명 물방울(Clear Water Glass) · 체감형 액체 모션 · 고정 틀 해체
 
 > 사용자 피드백: **"내가 원하는 디자인은 거의 투명에 물만 있고 무채색 느낌으로 만드는건데"** · **"모션도 더 어떻게 해봐 달라진게 없잖아"** · **"완전 자연스럽고 친화적이게 하고 글은 최소화 아이콘으로 대체하고 걍 원래있던 고정 틀을 깨. 걍 화면에 묻은것같은 정도의 물방울까지"**

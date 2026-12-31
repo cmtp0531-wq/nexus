@@ -52,7 +52,7 @@ class Version173Test {
         assertTrue(e.contains("const val VOICE_VISION_MAX_TOKENS = 450"))
         assertTrue(e.contains("const val VOICE_FAST_HISTORY_TURNS = 6"))
         assertTrue(e.contains("private fun voiceFastCandidate(goal: String, hasImages: Boolean): Boolean"))
-        assertTrue(e.contains("private fun voiceQuickChatSystem(): String"))
+        assertTrue(e.contains("private fun voiceQuickChatSystem(userText: String = \"\", allowGlobalMemory: Boolean = true): String"))
         assertTrue(e.contains("val voiceFast = voice && voiceFastCandidate(goal, images.isNotEmpty())"))
         assertTrue(e.contains("val quick = activeGem() == null && (isQuickCandidate(goal, attachments) || voiceFast) && !Prompt.isGraphRequest(goal) && images.isEmpty() && !offline"))
         assertFalse("통화 중 quick 을 막던 !voice 제한이 남아 있으면 안 된다", e.contains("&& !offline && !voice"))
@@ -60,17 +60,17 @@ class Version173Test {
         assertTrue(e.contains("maxTokens = if (voice) (if (images.isNotEmpty()) VOICE_VISION_MAX_TOKENS else VOICE_FAST_MAX_TOKENS) else if (quick) QUICK_MAX_TOKENS else params.maxTokens"))
         assertTrue(e.contains("hedgeAfterMs = when { offline -> -1L; voice -> VOICE_FAST_HEDGE_MS; quick -> QUICK_HEDGE_MS; else -> 6_000L }"))
         assertTrue(e.contains("if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns"))
-        assertTrue(e.contains("if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote"))
+        assertTrue(e.contains("if (quick) (if (voice) voiceQuickChatSystem(goal) else quickChatSystem(goal)) + visionNote else chatSystem(voice, goal) + skillNote(goal) + visionNote"))
 
         // 통화 경량 프롬프트: 통화 지침(추임새·구어체) 포함 · [tts_script] 대본 미요청
-        val vq = e.substring(e.indexOf("private fun voiceQuickChatSystem()"), e.indexOf("private fun buildChatUser("))
+        val vq = e.substring(e.indexOf("private fun voiceQuickChatSystem("), e.indexOf("private fun buildChatUser("))
         assertTrue(vq.contains("Prompt.voiceCallInstruction()"))
         assertTrue(vq.contains("Prompt.chatMoodInstruction()"))
         assertFalse("통화 패스트트랙은 tts_script 대본을 요청하지 않는다", vq.contains("ttsScript()"))
         assertFalse(vq.contains("RICH_FORMAT_GUIDE"))
 
         // voiceFastCandidate: 검색·조작·코딩·그래프·예약·열기·글쓰기·백그라운드 웹은 제외
-        val cand = e.substring(e.indexOf("private fun voiceFastCandidate(goal: String, hasImages: Boolean): Boolean"), e.indexOf("private fun voiceQuickChatSystem()"))
+        val cand = e.substring(e.indexOf("private fun voiceFastCandidate(goal: String, hasImages: Boolean): Boolean"), e.indexOf("private fun voiceQuickChatSystem("))
         listOf(
             "if (hasImages) return false",
             "Prompt.isGraphRequest(goal)", "WebAnswer.needsSearch(goal)", "IntentGate.wantsResearch(goal)",
@@ -476,9 +476,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=106"))
-        assertTrue(props.contains("versionName=1.0.106"))
-        assertEquals(106, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=107"))
+        assertTrue(props.contains("versionName=1.0.107"))
+        assertEquals(107, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

@@ -188,8 +188,9 @@ class Version1104Test {
         val g = mainSrc("ui/LiquidGlass.kt")
         val beam = g.substring(g.indexOf("fun Modifier.composerBeam("), g.indexOf("fun ThinkingShimmerText("))
         assertTrue(beam.contains("LiquidGlassTokens.BEAM_STROKE"))
-        assertTrue(beam.contains("Brush.sweepGradient(colors = colors, center = center)"))
-        assertTrue(beam.contains("rotate(degrees = if (reduce) 0f else angle, pivot = center)"))
+        // 1.0.107 — outline 고정 + SweepGradient Shader localMatrix 회전
+        assertTrue(beam.contains("android.graphics.SweepGradient("))
+        assertTrue(beam.contains("setRotate(if (reduce) 0f else angle, center.x, center.y)"))
         // 1.0.104 — 바깥 글로우(alpha 0.35) + 2.2dp 본체 빔
         assertTrue(beam.contains("alpha = beam * LiquidGlassTokens.BEAM_GLOW_ALPHA, style = Stroke(w * 3.4f)"))
         assertTrue(beam.contains("alpha = beam * LiquidGlassTokens.BEAM_GLOW_ALPHA * 0.7f, style = Stroke(w * 2.1f)"))
@@ -372,8 +373,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(106, code)
-        assertTrue(props.contains("versionName=1.0.106"))
+        assertEquals(107, code)
+        assertTrue(props.contains("versionName=1.0.107"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -386,7 +387,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(106, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.106", BuildConfig.VERSION_NAME)
+        assertEquals(107, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.107", BuildConfig.VERSION_NAME)
     }
 }

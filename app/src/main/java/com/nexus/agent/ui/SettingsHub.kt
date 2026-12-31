@@ -798,7 +798,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 GroupRow(Glyph.SCHEDULE, NexusColors.Dim, "예약", "${app.schedules.items.collectAsState().value.count { it.enabled }}개 켜짐", divider = false) { go(Screen.SCHEDULES) }
             }
             GroupBox {
-                GroupRow(Glyph.BOOK, NexusColors.Violet, "기억", "${memory.size}개") { go(Screen.MEMORY) }
+                GroupRow(Glyph.BOOK, NexusColors.Violet, "기억", "${memory.size}개 · " + if (remember(ver) { app.settings.crossChatMemory }) "방 공유" else "방 격리") { go(Screen.MEMORY) }
                 GroupRow(Glyph.CLOCK, NexusColors.Cyan, "작업 기록", "${history.size}개") { go(Screen.HISTORY) }
                 GroupRow(Glyph.LIST, NexusColors.Dim, "최근 작업 단계", divider = false) { go(Screen.TASKS) }
             }

@@ -342,7 +342,7 @@ class Version158Test {
         val e = engineSrc()
         val chatSys = e.substring(e.indexOf("private fun chatSystem("), e.indexOf("private fun isQuickCandidate("))
         assertTrue(chatSys.contains("Prompt.CONTEXT_CONTINUATION_GUIDE"))
-        val quickFn = e.substring(e.indexOf("private fun quickChatSystem()"), e.indexOf("private fun buildChatUser("))
+        val quickFn = e.substring(e.indexOf("private fun quickChatSystem("), e.indexOf("private fun buildChatUser("))
         assertTrue(quickFn.contains("Prompt.CONTEXT_CONTINUATION_GUIDE"))
         assertTrue(promptSrc().contains("val CONTEXT_CONTINUATION_GUIDE"))
 
@@ -372,8 +372,8 @@ class Version158Test {
     @Test fun versionIs158() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=106"))
-        assertTrue(props.contains("versionName=1.0.106"))
+        assertTrue(props.contains("versionCode=107"))
+        assertTrue(props.contains("versionName=1.0.107"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.58"))
         assertTrue(readme.contains("Version158Test.kt"))

@@ -52,8 +52,10 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
@@ -1352,8 +1354,18 @@ fun Modifier.composerBeam(
         drawOutline(outline, hairline.copy(alpha = hairline.alpha * (1f - 0.6f * beam)), style = Stroke(w * 0.45f))
         if (beam > 0.01f) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val brush = Brush.sweepGradient(colors = colors, center = center)
-            rotate(degrees = if (reduce) 0f else angle, pivot = center) {
+            // 1.0.107 — 테두리(outline)는 절대 회전하지 않고 제자리에 고정한 채, SweepGradient Shader 의 localMatrix 만 회전한다.
+            //   (기존 rotate { drawOutline(outline) } 은 캡슐 도형 자체를 프로펠러처럼 돌려 빔이 틀 밖으로 튀어나갔다)
+            val matrix = android.graphics.Matrix().apply {
+                setRotate(if (reduce) 0f else angle, center.x, center.y)
+            }
+            val shader = android.graphics.SweepGradient(center.x, center.y, colors.map { it.toArgb() }.toIntArray(), null).apply {
+                setLocalMatrix(matrix)
+            }
+            val brush = ShaderBrush(shader)
+            val outlinePath = Path().apply { addOutline(outline) }
+            // 1.0.107 — 빔·글로우를 테두리 안쪽으로 clip 해 어떤 캡슐 크기·비율·모양에서도 테두리 밖으로 1px도 삐져나가지 않게 한다
+            clipPath(outlinePath) {
                 // 1.0.104 — 바깥 글로우(alpha 0.35): 빔을 따라 번지는 네온-글래스 광채
                 drawOutline(outline, brush, alpha = beam * LiquidGlassTokens.BEAM_GLOW_ALPHA, style = Stroke(w * 3.4f))
                 drawOutline(outline, brush, alpha = beam * LiquidGlassTokens.BEAM_GLOW_ALPHA * 0.7f, style = Stroke(w * 2.1f))

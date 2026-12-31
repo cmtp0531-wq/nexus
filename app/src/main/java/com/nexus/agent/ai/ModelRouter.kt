@@ -106,7 +106,7 @@ class ModelRouter(private val app: NexusApp) {
     val online: StateFlow<Boolean> = _online
 
     fun watchNetwork() {
-        _online.value = !isOffline()
+        refreshOnline()
         runCatching {
             app.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) { forgiveNetworkErrors(); _online.value = true }
@@ -122,6 +122,18 @@ class ModelRouter(private val app: NexusApp) {
 
     /** 1.0.41 — 지금 오프라인인지 (웹 검색·외부 API 대신 로컬 채팅으로 직행하는 판단) */
     fun isOffline(): Boolean = !runCatching { isOnline() }.getOrDefault(true)
+
+    /**
+     * 1.0.107 — 매 턴 라우팅 직전 단일 네트워크 판정: 실제 연결을 지금 한 번 확인하고 UI 가 보는 [_online] 도
+     * 같은 값으로 맞춘다. 인터넷 복귀 직후 stale 캐시 때문에 라우팅은 오프라인·화면은 온라인(또는 반대)으로
+     * 갈라지던 불일치를 없앤다.
+     * @return true = 온라인
+     */
+    fun refreshOnline(): Boolean {
+        val on = !isOffline()
+        if (_online.value != on) _online.value = on
+        return on
+    }
 
     private fun detectOnline(): Boolean = runCatching {
         val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true

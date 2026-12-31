@@ -48,7 +48,7 @@ class Version193Test {
     @Test
     fun localChatSystemRemovesTimeObsessionAndDemandsImmediateOutput() {
         val e = engineSrc()
-        val localSys = e.substring(e.indexOf("private fun localChatSystem()"), e.indexOf("private fun quickChatSystem()"))
+        val localSys = e.substring(e.indexOf("private fun localChatSystem("), e.indexOf("private fun quickChatSystem("))
 
         assertFalse("1.0.93 — 시간대 강박 문장 제거", localSys.contains("지금 시각을 기준으로 낮/밤·시간대를 판단해서 답한다"))
         assertTrue("시간은 참고용으로만 남긴다", localSys.contains("Prompt.currentTimeLine()") && localSys.contains("참고용"))
@@ -57,7 +57,7 @@ class Version193Test {
         assertTrue("예고만 하고 미루지 마라", localSys.contains("'준비 중', '바로 낼게', '곧 해줄게', '기다려'"))
         assertTrue("짧은 후속 요청에도 바로 문제/내용 출력", localSys.contains("지금 이 답변에서 바로 문제/내용을 작성해 출력하라"))
         assertTrue("직전 문구 반복 금지", localSys.contains("직전 답변과 같은 문구"))
-        assertTrue("메모리 블록 600자 이내", localSys.contains("val mem = memoryBlock().take(600)"))
+        assertTrue("메모리 블록 600자 이내", localSys.contains("val mem = memoryBlock(userText, allowGlobalMemory).take(600)"))
         assertFalse("기존 1200자 예산 제거", localSys.contains("memoryBlock().take(1200)"))
     }
 
@@ -146,11 +146,11 @@ class Version193Test {
         assertTrue("로컬 턴 판별", run.contains("val localTurn = offline || localProvider") && run.contains("ModelRoutePlanner.isLocalBaseUrl"))
         assertTrue("빈 약속 가드 호출", run.contains("LocalReplyGuard.isDeferredEmptyPromise(goal, conversation, firstClean)"))
         assertTrue("보정 프롬프트", run.contains("LocalReplyGuard.correctionPrompt(goal, conversation)"))
-        assertTrue("원래 요구 문맥 압축", run.contains("LocalReplyGuard.compactConversation(prior, goal)"))
+        assertTrue("원래 요구 문맥 압축", run.contains("SessionIsolation.localContext(prior, goal)"))
         assertTrue("보정 시스템 지침", run.contains("LocalReplyGuard.RETRY_SYSTEM_NOTE"))
         assertTrue("재시도는 로컬 강제", run.contains("localOnly = true"))
         assertTrue("두 번 모두 빈 약속이면 솔직 안내", run.contains("LocalReplyGuard.STILL_DEFERRED_MESSAGE"))
-        assertTrue("로컬 첫 요청도 압축 문맥 사용", run.contains("val localContext = if (isLocal) LocalReplyGuard.compactConversation(prior, goal) else conversation"))
+        assertTrue("로컬 첫 요청도 압축 문맥 사용", run.contains("val localContext = if (isLocal) SessionIsolation.localContext(prior, goal) else conversation"))
         assertTrue("빈 약속 가드 1회 재요청", run.contains("로컬 AI가 바로 답하도록 다시 요청하는 중"))
     }
 
@@ -226,8 +226,8 @@ class Version193Test {
     fun versionBumpedTo193AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(106, code)
-        assertTrue(props.contains("versionName=1.0.106"))
+        assertEquals(107, code)
+        assertTrue(props.contains("versionName=1.0.107"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.93"))
         assertTrue("1.0.93 이 1.0.92 보다 위에 있다", readme.indexOf("## NOX 1.0.93") in 0 until readme.indexOf("## NOX 1.0.92"))

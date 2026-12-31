@@ -696,6 +696,8 @@ data class CloudExtras(
     /** 1.0.57 — 기억 범위 (MemoryScope.name) · 마지막 변경 시각 */
     val memoryScope: String = MemoryScope.BASIC.name,
     val memoryScopeAt: Long = 0L,
+    /** 1.0.107 — 채팅방 간 기억 공유 (기본 false = 채팅방 완전 격리). memoryScope 와 같은 시각(memoryScopeAt)으로 LWW 동기화한다 */
+    val crossChatMemory: Boolean = false,
     /** 1.0.65 — 자체 얼굴인식 프로필(face_profile.json) · 마지막 변경 시각 */
     val faceProfileJson: String = "",
     val faceProfileAt: Long = 0L,
@@ -717,6 +719,7 @@ data class CloudExtras(
             .put("memoryAt", memoryAt)
             .put("memoryScope", memoryScope)
             .put("memoryScopeAt", memoryScopeAt)
+            .put("crossChatMemory", crossChatMemory)
             .put("faceProfile", faceProfileJson)
             .put("faceProfileAt", faceProfileAt)
             .put("voiceProfile", voiceProfileJson)
@@ -741,6 +744,7 @@ data class CloudExtras(
                 memoryAt = o.optLong("memoryAt", 0L),
                 memoryScope = MemoryScope.fromName(o.optString("memoryScope", MemoryScope.BASIC.name)).name,
                 memoryScopeAt = o.optLong("memoryScopeAt", 0L),
+                crossChatMemory = o.optBoolean("crossChatMemory", false),
                 faceProfileJson = o.optString("faceProfile", ""),
                 faceProfileAt = o.optLong("faceProfileAt", 0L),
                 voiceProfileJson = o.optString("voiceProfile", ""),
@@ -801,12 +805,14 @@ object ExtrasSync {
         val (memoryJson, memoryAt) = mergeMemory(local.memoryJson, local.memoryAt, cloud.memoryJson, cloud.memoryAt)
         val memoryScope = if (cloud.memoryScopeAt > local.memoryScopeAt) cloud.memoryScope else local.memoryScope
         val memoryScopeAt = maxOf(local.memoryScopeAt, cloud.memoryScopeAt)
+        // 1.0.107 — 채팅방 간 기억 공유 설정도 기억 범위와 같은 LWW 시각으로 합친다
+        val crossChatMemory = if (cloud.memoryScopeAt > local.memoryScopeAt) cloud.crossChatMemory else local.crossChatMemory
         // 1.0.65 — 얼굴인식 프로필 · 내 목소리 프로필은 한 덩어리 LWW (더 최근에 바꾼 쪽)
         val (faceProfileJson, faceProfileAt) = mergeProfile(local.faceProfileJson, local.faceProfileAt, cloud.faceProfileJson, cloud.faceProfileAt)
         val (voiceProfileJson, voiceProfileAt) = mergeProfile(local.voiceProfileJson, local.voiceProfileAt, cloud.voiceProfileJson, cloud.voiceProfileAt)
         return CloudExtras(
             plugins, pluginsAt, vaultJson, vaultAt, historyJson, historyAt,
-            memoryJson, memoryAt, memoryScope, memoryScopeAt,
+            memoryJson, memoryAt, memoryScope, memoryScopeAt, crossChatMemory,
             faceProfileJson, faceProfileAt, voiceProfileJson, voiceProfileAt,
         )
     }

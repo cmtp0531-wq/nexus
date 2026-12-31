@@ -113,33 +113,34 @@ class Version157Test {
 
     @Test fun memoryBlockIsInjectedIntoAllMajorPrompts() {
         val e = engineSrc()
-        // 공통 헬퍼: 기억 범위에 따라 memoryBlock 을 만들고 비어 있지 않을 때만 \n\n + 붙인다
-        assertTrue(e.contains("private fun memoryBlock(): String = Prompt.memoryBlock(app.settings.memoryScope, app.memory.items.value)"))
-        assertTrue(e.contains("""private fun memorySuffix(): String = memoryBlock().let { if (it.isBlank()) "" else "\n\n${'$'}it" }"""))
-        // 일반 대화 · 초고속 대화 · 로컬 AI
-        assertTrue(e.contains("val withMemory = withVault + memorySuffix()"))
-        assertTrue(e.contains("Prompt.multiBubbleInstruction() + memorySuffix() + gemBlockNow"))
-        assertTrue(e.contains("val mem = memoryBlock().take(600)"))
+        // 공통 헬퍼: 1.0.107 — SessionIsolation 게이트(채팅방 격리)를 통과할 때만 기억 블록을 붙인다
+        assertTrue(e.contains("private fun memoryBlock(userText: String = \"\", allowGlobalMemory: Boolean = true): String"))
+        assertTrue(e.contains("SessionIsolation.shouldInjectGlobalMemory(userText, app.settings.crossChatMemory, app.settings.memoryScope)"))
+        assertTrue(e.contains("private fun memorySuffix(userText: String = \"\", allowGlobalMemory: Boolean = true): String"))
+        // 일반 대화 · 초고속 대화 · 로컬 AI (goal 기준 게이트)
+        assertTrue(e.contains("val withMemory = withVault + memorySuffix(userText, allowGlobalMemory)"))
+        assertTrue(e.contains("Prompt.multiBubbleInstruction() + memorySuffix(userText, allowGlobalMemory) + gemBlockNow"))
+        assertTrue(e.contains("val mem = memoryBlock(userText, allowGlobalMemory).take(600)"))
         // 학습 · 글쓰기 · 검색/심층리서치
-        assertTrue(e.contains("val sys = withGem + memorySuffix() + (if (personality.isEmpty())"))
-        assertTrue(e.contains("}.trim() + gemBlock() + memorySuffix() + projectSuffix()"))
-        assertTrue(e.contains("ttsScript()).trim() + gemBlock() + memorySuffix() + projectSuffix()"))
+        assertTrue(e.contains("val sys = withGem + memorySuffix(goal) + (if (personality.isEmpty())"))
+        assertTrue(e.contains("}.trim() + gemBlock() + memorySuffix(goal) + projectSuffix()"))
+        assertTrue(e.contains("ttsScript()).trim() + gemBlock() + memorySuffix(goal) + projectSuffix()"))
         // 코딩(설계·코드·패치·비평·수정)
-        assertTrue(e.contains("Prompt.codingPlanSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix() + projectSuffix()"))
-        assertTrue(e.contains("Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix() + projectSuffix()"))
-        assertTrue(e.contains("Prompt.codingCodeSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix() + projectSuffix()"))
-        assertTrue(e.contains("Prompt.codingCriticSystem(app.settings.agentNameOr()) + rulesExtra + memorySuffix()"))
-        assertTrue(e.contains("Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + memorySuffix()"))
+        assertTrue(e.contains("Prompt.codingPlanSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix(goal) + projectSuffix()"))
+        assertTrue(e.contains("Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix(goal) + projectSuffix()"))
+        assertTrue(e.contains("Prompt.codingCodeSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix(goal) + projectSuffix()"))
+        assertTrue(e.contains("Prompt.codingCriticSystem(app.settings.agentNameOr()) + rulesExtra + memorySuffix(goal)"))
+        assertTrue(e.contains("Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + memorySuffix(goal)"))
         // 깊게 생각하기(병렬 분석 · 종합)
-        assertTrue(e.contains("DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + memorySuffix() + projectSuffix()"))
-        assertTrue(e.contains("DeepThink.synthSystem(agentName) + \"\\n\\n\" + ttsScript() + gemBlock() + memorySuffix() + projectSuffix()"))
-        // 화면 조작: OFF 면 기억 목록도 비우고, 시스템 프롬프트에 memorySuffix 추가
-        assertTrue(e.contains("if (app.settings.memoryScope == MemoryScope.OFF) emptyList()"))
+        assertTrue(e.contains("DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + memorySuffix(goal) + projectSuffix()"))
+        assertTrue(e.contains("DeepThink.synthSystem(agentName) + \"\\n\\n\" + ttsScript() + gemBlock() + memorySuffix(goal) + projectSuffix()"))
+        // 화면 조작: 1.0.107 — 목표가 명시적으로 요청했을 때만 기억 목록을 넣는다
+        assertTrue(e.contains("if (!SessionIsolation.shouldInjectGlobalMemory(goal, app.settings.crossChatMemory, app.settings.memoryScope)) emptyList()"))
         assertTrue(e.contains("Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem),"))
         // 1.0.85 — 시스템 프롬프트를 deviceStepSystem(전체+초간결 지시 / 2스텝째부터 초간결)으로 감싼다
         assertTrue(e.contains("Prompt.deviceStepSystem("))
         // memorySuffix 호출이 여러 프롬프트에 흩어져 있다
-        assertTrue(e.substringAfter("private fun chatSystem").substringBefore("private fun isQuickCandidate").contains("memorySuffix()"))
+        assertTrue(e.substringAfter("private fun chatSystem").substringBefore("private fun isQuickCandidate").contains("memorySuffix(userText, allowGlobalMemory)"))
     }
 
     // ─────────── ③ MemoryItem 카테고리 · 클라우드 병합 ───────────
@@ -397,8 +398,8 @@ class Version157Test {
     @Test fun versionIs157() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=106"))
-        assertTrue(props.contains("versionName=1.0.106"))
+        assertTrue(props.contains("versionCode=107"))
+        assertTrue(props.contains("versionName=1.0.107"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.57"))
         assertTrue(readme.contains("Version157Test.kt"))

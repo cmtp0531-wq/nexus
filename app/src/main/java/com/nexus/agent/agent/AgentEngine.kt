@@ -1135,11 +1135,21 @@ class AgentEngine(private val app: NexusApp) {
         return if (block.isBlank()) "" else "\n\n$block"
     }
 
-    /** 1.0.57 — 기억 범위(memoryScope)에 따라 사용자 기억을 프롬프트 블록으로 만든다. OFF 면 빈 문자열 */
-    private fun memoryBlock(): String = Prompt.memoryBlock(app.settings.memoryScope, app.memory.items.value)
+    /**
+     * 1.0.57 — 기억 범위(memoryScope)에 따라 사용자 기억을 프롬프트 블록으로 만든다. OFF 면 빈 문자열.
+     * 1.0.107 — 채팅방 완전 격리: SessionIsolation.shouldInjectGlobalMemory 를 통과할 때만 전역 기억을 붙인다.
+     *   [userText] 가 비어 있으면(인자 없는 호출) 기본 격리 상태에서는 무조건 빈 문자열 → 무단 누출 경로 0개.
+     *   [allowGlobalMemory] = false 면 채팅방 간 기억 공유를 켰더라도 절대 전역 기억을 붙이지 않는다(선톡 등).
+     */
+    private fun memoryBlock(userText: String = "", allowGlobalMemory: Boolean = true): String {
+        if (!allowGlobalMemory) return ""
+        if (!SessionIsolation.shouldInjectGlobalMemory(userText, app.settings.crossChatMemory, app.settings.memoryScope)) return ""
+        return Prompt.memoryBlock(app.settings.memoryScope, app.memory.items.value)
+    }
 
     /** 1.0.57 — 모든 주요 AI 시스템 프롬프트 뒤에 공통으로 붙이는 기억 블록 (비어 있으면 "") */
-    private fun memorySuffix(): String = memoryBlock().let { if (it.isBlank()) "" else "\n\n$it" }
+    private fun memorySuffix(userText: String = "", allowGlobalMemory: Boolean = true): String =
+        memoryBlock(userText, allowGlobalMemory).let { if (it.isBlank()) "" else "\n\n$it" }
 
     private fun enabledPlugins(): List<com.nexus.agent.data.PluginDef> {
         // 1.0.65 — 로그아웃 상태에서는 기본 채팅만: 개인 API 키·플러그인 도구는 로그인 후에만 쓴다
@@ -1665,7 +1675,9 @@ class AgentEngine(private val app: NexusApp) {
 
         // 1.0.41 — 오프라인 채팅 직행: 인터넷이 끊겨 있으면 웹 검색·클라우드·외부 API 때문에 막히거나 에러 내지 않고
         //          바로 로컬 AI(온디바이스 local-ondevice 또는 LAN PC Ollama/LM Studio)로 일반 채팅 응답을 만든다
-        val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
+        // 1.0.107 — 매 턴 라우팅 직전 단일 네트워크 판정: refreshOnline() 이 실제 연결을 지금 한 번 확인하고
+        //           UI 의 online 상태까지 같은 값으로 맞춰 인터넷 복귀 직후 온라인/로컬이 갈라지지 않게 한다
+        val offline = !app.router.refreshOnline()
         // 1.0.45 — 로컬 AI 전용 대화방이면 인터넷이 돌아와도 온디바이스·LAN 로컬 AI 로만 답한다
         val localSession = currentSession()?.isLocalOnly == true || currentLocalOnly
         if (offline && !localSession) {
@@ -2363,7 +2375,7 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     /** 짧은 대화용 시스템 프롬프트 — 거대한 에이전트 프롬프트를 쓰지 않는다. NEXUS 정체성을 분명히 하고, 성격·말투와 활성 에이전트(Gem)의 역할·지침·참고 자료를 반영한다. */
-    private fun chatSystem(voiceCall: Boolean = false): String {
+    private fun chatSystem(voiceCall: Boolean = false, userText: String = "", allowGlobalMemory: Boolean = true): String {
         val name = app.settings.agentNameOr()
         val gem = activeGem()
         val voice = if (voiceCall) "\n\n" + Prompt.voiceCallInstruction() else ""
@@ -2386,7 +2398,8 @@ class AgentEngine(private val app: NexusApp) {
         val vaultSec = app.vault.promptSection()
         val withVault = if (vaultSec.isBlank()) withGem else withGem + "\n\n" + vaultSec
         // 1.0.57 — 기억 범위(memoryScope)에 따른 사용자 기억 주입 (OFF 면 빈 문자열)
-        val withMemory = withVault + memorySuffix()
+        // 1.0.107 — 채팅방 격리 게이트(이번 사용자 발화가 명시적으로 요청할 때만) 통과분만 주입
+        val withMemory = withVault + memorySuffix(userText, allowGlobalMemory)
         val proj = projectSuffix()
         val withProject = if (proj.isBlank()) withMemory else withMemory + proj
         val personality = app.settings.personalityInstruction().trim()
@@ -2415,12 +2428,12 @@ class AgentEngine(private val app: NexusApp) {
      * 무거운 RICH_FORMAT_GUIDE·플러그인·금고·프로젝트 블록 없이 정체성·표정·리액션·말투만 넣는다.
      */
     /** 1.0.52 — 작은 로컬 모델용 짧은 지침. 온라인용 긴 지침을 넣으면 그것만으로 입력 한도가 찬다 */
-    private fun localChatSystem(): String {
+    private fun localChatSystem(userText: String = "", allowGlobalMemory: Boolean = true): String {
         // 1.0.93 — 시간대 앵무새·빈 약속 반복 수리: 시각은 참고용으로만 두고, 매 턴 시간대 잡담을 금지한다.
         //          메모리 블록도 600자로 줄여 실제 대화 맥락(user)에 입력 토큰을 더 남긴다.
         val gem = activeGem()?.let { "\n" + gemBlock().trim().take(400) }.orEmpty()
         val personality = app.settings.personalityInstruction().trim().take(240).let { if (it.isEmpty()) "" else "\n말투: $it" }
-        val mem = memoryBlock().take(600).let { if (it.isEmpty()) "" else "\n" + it }
+        val mem = memoryBlock(userText, allowGlobalMemory).take(600).let { if (it.isEmpty()) "" else "\n" + it }
         return "너의 이름은 ${app.settings.agentNameOr()}이다. 한국어로 자연스럽고 간결하게 답한다. 답 앞에 이름을 붙이지 않는다. " +
             "앞 대화의 맥락을 이어서 답한다. " +
             "현재 시각: ${Prompt.currentTimeLine()} (참고용 — 사용자가 시간을 물을 때만 짧게 언급하고, 시간대 인사·잡담을 반복하지 마라.) " +
@@ -2428,10 +2441,13 @@ class AgentEngine(private val app: NexusApp) {
             "사용자가 문제 출제·요약·설명·작성을 요구하면(예: 'ㅇ', '빨리 내라고', '내줘'), 미루지 말고 지금 이 답변에서 바로 문제/내용을 작성해 출력하라. " +
             "직전 답변과 같은 문구(예: 시간대 인사, 준비 중)를 반복하지 마라. " +
             "이미 끝났다·보고 왔다고 한 일은 완료된 과거로만 다루고 아직 하는 중처럼 되묻지 않는다. [이전 대화 흐름] 같은 내부 라벨은 말하지 않는다. " +
+            // 1.0.107 — 로컬 소형 모델 환각·빈 실행 약속 차단 강화
+            "이전 대화에 없는 앱·게임·주제를 임의로 지어내거나 기억에서 꺼내지 마라. 바로 앞 AI 발화(질문)에는 그 질문에만 짧게 답하라. " +
+            "실행·열기·정리를 '지금 바로 실행해 드리겠습니다'처럼 말로만 약속하지 마라. 도구 없이 할 수 없으면 솔직히 말한다. " +
             "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem
     }
 
-    private fun quickChatSystem(): String {
+    private fun quickChatSystem(userText: String = "", allowGlobalMemory: Boolean = true): String {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 짧고 빠르게 한국어로 답한다.\n\n" +
             Prompt.currentTimeBlock() + "\n\n" +
@@ -2440,7 +2456,7 @@ class AgentEngine(private val app: NexusApp) {
         val personality = app.settings.personalityInstruction().trim()
         // 1.0.75 — 빠른 대화 경로라도 에이전트 지침·참고자료는 반드시 최우선으로 붙인다 + 피클식 말풍선 지침
         val gemBlockNow = gemBlock()
-        return base + "\n\n" + Prompt.multiBubbleInstruction() + memorySuffix() + gemBlockNow + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
+        return base + "\n\n" + Prompt.multiBubbleInstruction() + memorySuffix(userText, allowGlobalMemory) + gemBlockNow + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
     }
 
     /**
@@ -2474,13 +2490,13 @@ class AgentEngine(private val app: NexusApp) {
      * 통화 지침(실제 사람 같은 구어체 추임새·1~3문장)을 넣되, `[tts_script]` 대본 블록은 요청하지 않는다 —
      * 스트리밍으로 도착하는 본문을 그대로 말로 읽어(첫 문장이 완성되는 즉시 TTS 시작) 지연과 토큰을 함께 줄인다.
      */
-    private fun voiceQuickChatSystem(): String {
+    private fun voiceQuickChatSystem(userText: String = "", allowGlobalMemory: Boolean = true): String {
         val name = app.settings.agentNameOr()
         val base = "너는 사용자의 Galaxy Tab S10+ 위에서 동작하는 $name AI 에이전트다. 너의 이름은 '$name'이며, 지금은 실시간 음성 통화 중이라 짧고 빠르게 한국어 구어체로 답한다.\n\n" +
             Prompt.currentTimeBlock() + "\n\n" +
             Prompt.chatMoodInstruction() + "\n\n" + Prompt.voiceCallInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction() + "\n\n" + Prompt.voiceTracksInstruction() + "\n\n" + DeviceHandoff.systemGuide()
         val personality = app.settings.personalityInstruction().trim()
-        return base + memorySuffix() + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
+        return base + memorySuffix(userText, allowGlobalMemory) + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
     }
 
     /**
@@ -2494,7 +2510,8 @@ class AgentEngine(private val app: NexusApp) {
         val prior = (voiceTrackTurns.toList() + priorConversationTurns()).takeLast(VOICE_FAST_HISTORY_TURNS)
         val historyTurns = ConversationMemory.toHistoryTurns(prior)
         val executed = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-        val offline = runCatching { app.router.isOffline() }.getOrDefault(false)
+        // 1.0.107 — 통화 트랙도 매 턴 단일 네트워크 판정
+        val offline = !app.router.refreshOnline()
         val raw = StringBuilder()
         val reply = runCatching {
             withTimeout(45_000L) {
@@ -2502,7 +2519,7 @@ class AgentEngine(private val app: NexusApp) {
                 val params = Prompt.ModeTuning.forMode("general")
                 val req: suspend (ChainItem) -> LlmRequest = { item ->
                     LlmRequest(
-                        system = voiceQuickChatSystem(),
+                        system = voiceQuickChatSystem(command),
                         user = buildChatUser(goal, "", emptyList(), "", historyTurns),
                         historyTurns = historyTurns,
                         temperature = params.temperature,
@@ -2653,9 +2670,10 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.93 — 로컬에는 최근 빈 약속 턴을 걸러 낸 짧은 문맥 + 원래 사용자 요구를 넣어 문맥이 잘리지 않게 한다.
                     // 1.0.73 — 통화 중 패스트트랙은 최근 6턴만 짧게 싣는다 (입력 토큰·첫 토큰 지연 축소)
                     val turns = if (isLocal) emptyList() else if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns
-                    val localContext = if (isLocal) LocalReplyGuard.compactConversation(prior, goal) else conversation
+                    // 1.0.107 — 로컬도 현재 방의 직전 2~6턴(특히 바로 앞 AI 질문)을 반드시 포함한다
+                    val localContext = if (isLocal) SessionIsolation.localContext(prior, goal) else conversation
                     LlmRequest(
-                        system = (if (isLocal) localChatSystem() else if (quick) (if (voice) voiceQuickChatSystem() else quickChatSystem()) + visionNote else chatSystem(voice) + skillNote(goal) + visionNote) + voiceContextNote(),
+                        system = (if (isLocal) localChatSystem(goal) else if (quick) (if (voice) voiceQuickChatSystem(goal) else quickChatSystem(goal)) + visionNote else chatSystem(voice, goal) + skillNote(goal) + visionNote) + voiceContextNote(),
                         user = buildChatUser(if (isLocal) goal else aiUserGoal, if (isLocal) localContext else if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
                         onPartial = if (offline) ({ t -> set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
@@ -2694,7 +2712,7 @@ class AgentEngine(private val app: NexusApp) {
                 val firstClean = InlineCommandParser.stripTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first)
                 if (localTurn && LocalReplyGuard.isDeferredEmptyPromise(goal, conversation, firstClean)) {
                     set { it.copy(streamText = "", status = "로컬 AI가 바로 답하도록 다시 요청하는 중…") }
-                    val retryUser = buildChatUser(goal, LocalReplyGuard.compactConversation(prior, goal), attachments, pluginData, emptyList()) +
+                    val retryUser = buildChatUser(goal, SessionIsolation.localContext(prior, goal), attachments, pluginData, emptyList()) +
                         "\n\n" + LocalReplyGuard.correctionPrompt(goal, conversation)
                     val retry = runCatching {
                         app.router.complete(
@@ -2710,7 +2728,7 @@ class AgentEngine(private val app: NexusApp) {
                         ) { item ->
                             set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                             LlmRequest(
-                                system = localChatSystem() + "\n\n" + LocalReplyGuard.RETRY_SYSTEM_NOTE,
+                                system = localChatSystem(goal) + "\n\n" + LocalReplyGuard.RETRY_SYSTEM_NOTE,
                                 user = retryUser,
                                 historyTurns = emptyList(),
                                 onPartial = if (offline) ({ t -> set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
@@ -2769,6 +2787,15 @@ class AgentEngine(private val app: NexusApp) {
                         replyStreamed = false
                         set { it.copy(streamText = "") }
                     }
+                }
+                // 1.0.107 — 전 모델 공통(로컬 온디바이스 Gemma · Gemini · GPT · OpenRouter) 빈 실행 약속 후처리:
+                //   도구 호출·조작 AI 위임 없이 끝난 응답(toolExecuted=false)에 "지금 바로 실행해 드리겠습니다"·"열어 드릴게" 같은
+                //   미실행 착수/완료 약속이 남으면 그대로 내보내지 않고 정직한 안내로 교체한다.
+                if (delegateGoal == null && EmptyPromiseGuard.shouldBlock(finalText, toolExecuted = false)) {
+                    finalText = EmptyPromiseGuard.REPLACEMENT_MESSAGE
+                    mood = Mood.APOLOGETIC
+                    replyStreamed = false
+                    set { it.copy(streamText = "") }
                 }
                 status = "done"
             }
@@ -2964,7 +2991,7 @@ class AgentEngine(private val app: NexusApp) {
                 // 1.0.36 — 활성 에이전트(Gem) 지침은 시스템 프롬프트 최우선 상단에 배치
                 val withGem = if (gem == null) core else GemContext.promptBlock(gem) + GemSpecialty.guide(gem) + "\n\n" + core
                 val personality = app.settings.personalityInstruction().trim()
-                val sys = withGem + memorySuffix() + (if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality) + projectSuffix()
+                val sys = withGem + memorySuffix(goal) + (if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality) + projectSuffix()
                 set { it.copy(status = "학습 코치가 준비하는 중…", stageMood = Mood.THINKING) }
                 val learnReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
@@ -3098,7 +3125,7 @@ class AgentEngine(private val app: NexusApp) {
                     append("\n\n").append(Prompt.WRITING_STYLE_GUIDE)
                     append(comboExtra)
                     if (voice) append("\n\n").append(Prompt.voiceCallInstruction())
-                }.trim() + gemBlock() + memorySuffix() + projectSuffix()
+                }.trim() + gemBlock() + memorySuffix(goal) + projectSuffix()
                 val params = Prompt.ModeTuning.forMode("writing")
                 val writeReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
@@ -3527,7 +3554,7 @@ class AgentEngine(private val app: NexusApp) {
                 // 1.0.42 — 검색과 함께 켜진 학습·글쓰기·코딩·깊게 생각하기 지침을 함께 적용한다
                 val plan = CapabilityPlan.from(app.settings)
                 val comboExtra = CapabilityCombo.extraSystem(plan, "search")
-                val sys = ((baseSys + comboExtra + (if (voice) "\n\n" + Prompt.voiceCallInstruction() else "")) + "\n\n" + ttsScript()).trim() + gemBlock() + memorySuffix() + projectSuffix()
+                val sys = ((baseSys + comboExtra + (if (voice) "\n\n" + Prompt.voiceCallInstruction() else "")) + "\n\n" + ttsScript()).trim() + gemBlock() + memorySuffix(goal) + projectSuffix()
                 // 1.0.32 — 검색·심층리서치 경로 모두에 롤링 요약 + 최근 대화 맥락을 반드시 넘긴다
                 val user = when {
                     sources.isEmpty() -> buildChatUser(aiGoal(goal), conversationContext)
@@ -3659,7 +3686,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix() + projectSuffix(),
+                        system = Prompt.codingPlanSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix(goal) + projectSuffix(),
                         user = Prompt.codingPlanUser(goal, conversationContext, prevCode, prevName),
                         temperature = Prompt.ModeTuning.ARCHITECT.temperature,
                         maxTokens = Prompt.ModeTuning.ARCHITECT.maxTokens,
@@ -3690,8 +3717,8 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = if (editing) Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix() + projectSuffix()
-                            else Prompt.codingCodeSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix() + projectSuffix(),
+                        system = if (editing) Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix(goal) + projectSuffix()
+                            else Prompt.codingCodeSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix(goal) + projectSuffix(),
                         user = if (editing) Prompt.codingPatchUser(goal, prevCode, conversationContext = conversationContext)
                             else Prompt.codingCodeUser(goal, plan.analysis + "\n" + plan.design, conversationContext, prevCode, prevName),
                         temperature = codeParams.temperature,
@@ -3709,7 +3736,7 @@ class AgentEngine(private val app: NexusApp) {
                     val whole = app.router.streamLong(prefer = codeReply.item.key, domain = TaskDomain.CODING, intent = IntentKind.CODING, timing = CODING_TIMING, onText = ::wrote) { item ->
                         set { it.copy(activeModel = item.modelId) }
                         LlmRequest(
-                            system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix() + projectSuffix(),
+                            system = Prompt.codingCodeSystem(app.settings.agentNameOr()) + rulesExtra + comboExtra + gemBlock() + memorySuffix(goal) + projectSuffix(),
                             user = Prompt.codingCodeUser(goal, "", conversationContext, prevCode, prevName),
                             temperature = codeParams.temperature, maxTokens = codeParams.maxTokens, json = false, fast = false,
                         )
@@ -3745,7 +3772,7 @@ class AgentEngine(private val app: NexusApp) {
                                 ) { item ->
                                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                                     LlmRequest(
-                                        system = Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + gemBlock() + memorySuffix() + projectSuffix(),
+                                        system = Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + gemBlock() + memorySuffix(goal) + projectSuffix(),
                                         user = Prompt.codingPatchUser(goal, code, fb),
                                         temperature = codeParams.temperature,
                                         maxTokens = codeParams.maxTokens,
@@ -3800,7 +3827,7 @@ class AgentEngine(private val app: NexusApp) {
                         ) { item ->
                             set { it.copy(activeModel = item.modelId, stageMood = Mood.SCRUTINIZING) }
                             LlmRequest(
-                                system = Prompt.codingCriticSystem(app.settings.agentNameOr()) + rulesExtra + memorySuffix(),
+                                system = Prompt.codingCriticSystem(app.settings.agentNameOr()) + rulesExtra + memorySuffix(goal),
                                 user = Prompt.codingCriticUser(goal, best.code, report.toPromptText(), prevName.ifBlank { "artifact.${best.lang}" }, round + 1),
                                 temperature = criticParams.temperature,
                                 maxTokens = criticParams.maxTokens,
@@ -3826,7 +3853,7 @@ class AgentEngine(private val app: NexusApp) {
                         ) { item ->
                             set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                             LlmRequest(
-                                system = Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + memorySuffix(),
+                                system = Prompt.codingPatchSystem(app.settings.agentNameOr()) + rulesExtra + memorySuffix(goal),
                                 user = Prompt.codingPatchUser(goal, best.code, defects.joinToString("\n")),
                                 temperature = codeParams.temperature,
                                 maxTokens = codeParams.maxTokens,
@@ -3931,7 +3958,7 @@ class AgentEngine(private val app: NexusApp) {
             ) { item ->
                 set { it.copy(activeModel = item.modelId, stageMood = Mood.SCRUTINIZING) }
                 LlmRequest(
-                    system = WebSandboxVerifier.visualReviewSystem(app.settings.agentNameOr()) + gemBlock() + memorySuffix(),
+                    system = WebSandboxVerifier.visualReviewSystem(app.settings.agentNameOr()) + gemBlock() + memorySuffix(goal),
                     user = WebSandboxVerifier.visualReviewUser(goal, report),
                     imagesJpegB64 = listOf(b64),
                     temperature = 0.2,
@@ -4125,7 +4152,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 1) 여러 AI에 서로 다른 관점으로 병렬 요청 → 실패·타임아웃 모델은 제외
                             val res = app.router.attemptParallel(job.item, 55_000L) {
                                 LlmRequest(
-                                    system = DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + memorySuffix() + projectSuffix(),
+                                    system = DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + memorySuffix(goal) + projectSuffix(),
                                     user = DeepThink.userPrompt(goal, context),
                                     temperature = 0.6,
                                     maxTokens = 1000,
@@ -4167,7 +4194,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
                     LlmRequest(
-                        system = DeepThink.synthSystem(agentName) + "\n\n" + ttsScript() + gemBlock() + memorySuffix() + projectSuffix(),
+                        system = DeepThink.synthSystem(agentName) + "\n\n" + ttsScript() + gemBlock() + memorySuffix(goal) + projectSuffix(),
                         user = DeepThink.synthUser(goal, opinions, context),
                         temperature = 0.45,
                         maxTokens = 8192,
@@ -4289,6 +4316,9 @@ class AgentEngine(private val app: NexusApp) {
     private fun scheduleMemoryExtract(answer: String) {
         val scope = app.settings.memoryScope
         if (!MemoryScope.autoExtracts(scope)) return
+        // 1.0.107 — 채팅방 완전 격리: 자동 전역 기억 추출은 '채팅방 간 기억 공유'를 켰을 때만.
+        //   기본(격리)에서는 명시적 "기억해줘"·remember 도구만 저장되고, 대화가 새 방으로 새어 나가지 않는다.
+        if (!SessionIsolation.allowsAutoExtract(app.settings.crossChatMemory, scope)) return
         val sid = callSessionId.get() ?: _activeSessionId.value ?: -1L
         val msgs = if (isStaleBackgroundCall()) app.sessionStore.sessions.value.firstOrNull { it.id == sid }?.messages.orEmpty() else _chat.value
         val userText = msgs.lastOrNull { it.role == Role.USER }?.text?.trim().orEmpty()
@@ -4299,6 +4329,7 @@ class AgentEngine(private val app: NexusApp) {
             runCatching {
                 if (app.router.isOffline()) return@runCatching
                 if (!MemoryScope.autoExtracts(app.settings.memoryScope)) return@runCatching
+                if (!SessionIsolation.allowsAutoExtract(app.settings.crossChatMemory, app.settings.memoryScope)) return@runCatching
                 val reply = app.router.complete(
                     hedgeAfterMs = 400L,
                     attemptTimeoutMs = 6_000L,
@@ -4483,17 +4514,20 @@ class AgentEngine(private val app: NexusApp) {
         ) return
         // 1.0.41 — 지금 대화방 ID 를 붙잡아 두고, 응답이 돌아왔을 때 그대로인지 확인한다
         val targetSid = _activeSessionId.value
+        // 1.0.107 — 선톡도 그 방의 온라인/로컬 상태를 그대로 따른다 (로컬 전용 방에서 온라인 Gemini 가 선톡하고
+        //           다음 '어' 는 로컬 Gemma 가 받는 불일치를 막는다)
+        val targetLocalOnly = currentSession()?.isLocalOnly == true || currentLocalOnly
         val claimed = synchronized(proactiveLock) {
             if (now - lastProactiveAt < ProactiveChat.COOLDOWN_MS && lastProactiveAt > 0L) false
             else { lastProactiveAt = now; true }
         }
         if (!claimed) return
         cancelProactive()
-        proactiveJob = app.appScope.launch { runProactiveNudge(targetSid) }
+        proactiveJob = app.appScope.launch { runProactiveNudge(targetSid, targetLocalOnly) }
     }
 
     /** 가볍게 먼저 말 거는 한마디를 생성해 채팅에 띄운다 (말소리 없이 조용히) */
-    private suspend fun runProactiveNudge(targetSid: Long?) {
+    private suspend fun runProactiveNudge(targetSid: Long?, localRoom: Boolean = false) {
         var text = ""
         var model = ""
         var mood: Mood? = null
@@ -4501,14 +4535,21 @@ class AgentEngine(private val app: NexusApp) {
             withTimeout(25_000L) {
                 // 1.0.61 — 맥락 파악이 안정적인 일반 대화(FAST + SMALL_TALK 정렬) 모델을 타게 한다
                 //          (기존 TaskDomain.WRITING 은 llama·groq 오픈소스 모델로 쏠려 "아직도 팝콘 기다리는 중이야?" 같은 눈치 없는 선톡을 만들었다)
+                // 1.0.107 — 매 선톡 직전 단일 네트워크 판정 + 방 모드 일치 + 전역 기억 금지(현재 방 최근 턴만)
+                val offlineNow = !app.router.refreshOnline()
+                val localTurn = localRoom || offlineNow
+                // 전역 기억 금지: allowGlobalMemory = false 로 SessionIsolation 게이트를 우회하지 않는다
+                val proactiveSystem = if (localTurn) localChatSystem("", allowGlobalMemory = false)
+                    else chatSystem(false, "", allowGlobalMemory = false)
                 val reply = app.router.complete(
-                    hedgeAfterMs = 6_000L,
-                    attemptTimeoutMs = 20_000L,
+                    hedgeAfterMs = if (localTurn) -1L else 6_000L,
+                    attemptTimeoutMs = if (localTurn) 300_000L else 20_000L,
                     domain = TaskDomain.FAST,
+                    localOnly = localTurn,
                     intent = IntentKind.SMALL_TALK,
                 ) { item ->
                     LlmRequest(
-                        system = chatSystem(false) + "\n\n" + ProactiveChat.system(app.settings.agentNameOr()),
+                        system = proactiveSystem + "\n\n" + ProactiveChat.system(app.settings.agentNameOr()),
                         user = ProactiveChat.user(ConversationMemory.proactiveContext(conversationTurns(), conversationTurnTimes())),
                         temperature = 0.85,
                         maxTokens = 300,
@@ -5152,7 +5193,8 @@ class AgentEngine(private val app: NexusApp) {
                     val userPrompt = Prompt.buildUser(
                         goal,
                         // 1.0.57 — 기억 범위 OFF 면 화면 조작 프롬프트에도 기억을 넣지 않는다 (최신 30개)
-                        if (app.settings.memoryScope == MemoryScope.OFF) emptyList()
+                        // 1.0.107 — 채팅방 격리: 이번 목표가 명시적으로 다른 채팅/저장 기억을 요청했을 때만 전역 기억을 넣는다
+                        if (!SessionIsolation.shouldInjectGlobalMemory(goal, app.settings.crossChatMemory, app.settings.memoryScope)) emptyList()
                         else app.memory.items.value.sortedBy { it.time }.takeLast(30).map { it.text },
                         emptyList(),
                         steps.map { Prompt.StepView(it.n, it.thought, it.action, it.args, it.observation) },
@@ -5921,7 +5963,7 @@ class AgentEngine(private val app: NexusApp) {
                 ) { item ->
                     set { it.copy(stageMood = Mood.THINKING) }
                     LlmRequest(
-                        system = system + vaultPromptSuffix() + memorySuffix(),
+                        system = system + vaultPromptSuffix() + memorySuffix(goal),
                         user = user,
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         maxTokens = 2048,
