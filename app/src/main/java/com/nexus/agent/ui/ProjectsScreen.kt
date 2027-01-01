@@ -215,9 +215,11 @@ private fun ProjectDetail(activity: MainActivity, project: Project, go: (Screen)
                         if (app.agent.newSession(project.id)) go(Screen.HOME) else activity.toast("작업 중에는 새 대화를 시작할 수 없어요")
                     }, primary = true, glyph = Glyph.PLUS)
                     ClaudeButton("삭제", {
-                        app.projects.delete(project.id)
-                        activity.toast("프로젝트를 삭제했어요")
-                        onBack()
+                        DeleteGuard.ask("프로젝트를 삭제할까요?", "‘${project.name}’ 프로젝트가 삭제돼요.") {
+                            app.projects.delete(project.id)
+                            activity.toast("프로젝트를 삭제했어요")
+                            onBack()
+                        }
                     }, compact = true, glyph = Glyph.TRASH)
                 }
             }

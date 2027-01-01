@@ -19,7 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -323,4 +328,53 @@ fun ReactionPickerRow(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
             ) { Text(e, fontSize = 14.sp) }
         }
     }
+}
+
+
+/**
+ * 1.0.111 — iOS 스타일 삭제 확인 팝업(취소 + 빨간 삭제).
+ * 화면 어디서든 [DeleteGuard.ask] 로 요청하면 [DeleteConfirmHost] 가 루트에서 AlertDialog 를 띄운다.
+ * 확인을 누르기 전에는 어떤 삭제도 실행되지 않는다.
+ */
+data class DeleteRequest(val title: String, val message: String, val confirmLabel: String = "삭제", val action: () -> Unit)
+
+object DeleteGuard {
+    var pending by mutableStateOf<DeleteRequest?>(null)
+        private set
+
+    /** 삭제/비우기 요청 — 바로 지우지 않고 확인 팝업을 먼저 띄운다 */
+    fun ask(title: String, message: String, confirmLabel: String = "삭제", action: () -> Unit) {
+        pending = DeleteRequest(title, message, confirmLabel, action)
+    }
+
+    fun confirm() {
+        val p = pending
+        pending = null
+        p?.action?.invoke()
+    }
+
+    fun dismiss() { pending = null }
+}
+
+/** 앱 루트에 한 번 두면 모든 삭제 요청에 확인 팝업을 띄운다 */
+@Composable
+fun DeleteConfirmHost() {
+    val req = DeleteGuard.pending ?: return
+    AlertDialog(
+        onDismissRequest = { DeleteGuard.dismiss() },
+        containerColor = NexusColors.Panel,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text(req.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text) },
+        text = { Text(req.message, fontSize = 13.5.sp, lineHeight = 19.sp, color = NexusColors.Dim) },
+        confirmButton = {
+            TextButton(onClick = { DeleteGuard.confirm() }) {
+                Text(req.confirmLabel, color = NexusColors.Red, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { DeleteGuard.dismiss() }) {
+                Text("취소", color = NexusColors.Mist, fontSize = 14.5.sp)
+            }
+        },
+    )
 }

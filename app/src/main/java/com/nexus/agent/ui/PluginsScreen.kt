@@ -301,11 +301,11 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
                     // 1.0.29 — hasKey 는 keyVer 기준으로 이미 계산해 둔 값이다 (재그리기마다 SecureStore 를 다시 읽지 않는다)
                     if (hasKey) {
                         Spacer(Modifier.width(4.dp))
-                        ClaudeButton("삭제", {
-                            scope.launch {
+                        ClaudeButton("삭제", { // 1.0.111 — 확인 팝업 후 삭제
+                            DeleteGuard.ask("플러그인을 삭제할까요?", "이 플러그인 연결이 삭제돼요.") { scope.launch {
                                 withContext(Dispatchers.IO) { app.secure.put(kn, null) }
                                 activity.toast("${def.name} 키 삭제했어요")
-                            }
+                            } }
                         }, compact = true)
                     }
                 }

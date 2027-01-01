@@ -173,9 +173,9 @@ class Version138Test {
         // 넓은 화면에서는 선택해도 사이드바를 닫지 않는다 (좁은 화면에서만 closeIfNarrow)
         assertTrue(root.contains("val closeIfNarrow: () -> Unit = { if (!wide) sidebarOpen = false }"))
         assertTrue(root.contains("activeScreen = screen"))
-        // spring 모션
-        assertTrue(main.contains("NexusMotion.springLowBouncy"))
-        assertTrue(main.contains("NexusMotion.springSnappy"))
+        // spring 모션 (1.0.111 — Apple 감쇠 스프링으로 통일)
+        assertTrue(main.contains("NexusMotion.appleSpring"))
+        assertTrue(main.contains("NexusMotion.AppleEase") || main.contains("NexusMotion.springSnappy"))
 
         // HomeScreen 안의 플로팅 드로어 구조 제거
         val home = homeSrc()

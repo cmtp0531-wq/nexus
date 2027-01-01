@@ -341,12 +341,12 @@ fun MemoryScreen(activity: MainActivity) {
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(m.text, Modifier.weight(1f), fontSize = 15.sp)
-                    TextButton(onClick = { app.memory.delete(m.id) }) { Text("삭제", color = NexusColors.Red) }
+                    TextButton(onClick = { DeleteGuard.ask("기억을 삭제할까요?", "‘${m.text.take(30)}’ 기억이 삭제돼요.") { app.memory.delete(m.id) } }) { Text("삭제", color = NexusColors.Red) }
                 }
                 HorizontalDivider(color = NexusColors.Line)
             }
         }
-        if (items.isNotEmpty()) TextButton(onClick = { app.memory.clear() }) { Text("모두 지우기", color = NexusColors.Red) }
+        if (items.isNotEmpty()) TextButton(onClick = { DeleteGuard.ask("기억을 모두 지울까요?", "저장된 기억 ${items.size}개가 모두 삭제돼요.", confirmLabel = "모두 지우기") { app.memory.clear() } }) { Text("모두 지우기", color = NexusColors.Red) }
     }
 }
 
@@ -382,7 +382,7 @@ fun HistoryScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         if (openId == r.id) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
                                 OutlinedButton(onClick = { app.agent.submit(r.goal); go(Screen.HOME) }) { Text("다시 실행") }
-                                TextButton(onClick = { app.history.delete(r.id) }) { Text("삭제", color = NexusColors.Red) }
+                                TextButton(onClick = { DeleteGuard.ask("작업 기록을 삭제할까요?", "이 작업 기록이 삭제돼요.") { app.history.delete(r.id) } }) { Text("삭제", color = NexusColors.Red) }
                             }
                             r.steps.forEach { StepCard(it); Spacer(Modifier.height(4.dp)) }
                         }
@@ -774,10 +774,12 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                         }, glyph = Glyph.DOWNLOAD, compact = true, primary = true)
                     } else {
                         ClaudeButton("삭제", {
-                            scope.launch {
-                                withContext(Dispatchers.IO) { app.offlineTts.delete(s) }
-                                app.speaker.releaseNeuralTts()
-                                activity.toast("오프라인 음성 모델을 삭제했어요")
+                            DeleteGuard.ask("오프라인 음성 모델을 삭제할까요?", "저장된 오프라인 음성 모델 파일이 삭제돼요.") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { app.offlineTts.delete(s) }
+                                    app.speaker.releaseNeuralTts()
+                                    activity.toast("오프라인 음성 모델을 삭제했어요")
+                                }
                             }
                         }, compact = true)
                     }

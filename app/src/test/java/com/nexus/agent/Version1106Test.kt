@@ -61,14 +61,14 @@ class Version1106Test {
     @Test
     fun achromaticTokensAndUltraTransparentGlassFor1106() {
         // 다크 캔버스 · 초투명 유리 틴트 (White 기반 0.06~0.11)
-        assertEquals(Color(0xFF050505), LiquidGlassTokens.DARK_CANVAS)
-        assertEquals(Color(0xFF0F0F10), LiquidGlassTokens.DARK_ELEVATED)
+        assertEquals(Color(0xFF121215), LiquidGlassTokens.DARK_CANVAS)
+        assertEquals(Color(0xFF1C1C1F), LiquidGlassTokens.DARK_ELEVATED)
         assertEquals(Color(0xFFFFFFFF), LiquidGlassTokens.DARK_GLASS_BASE)
         assertTrue(LiquidGlassTokens.DARK_GLASS_TINT_ALPHA in 0.06f..0.11f)
         assertTrue(LiquidGlassTokens.DARK_GLASS_FLOATING_ALPHA in 0.04f..0.08f)
         assertTrue(LiquidGlassTokens.LIGHT_GLASS_ALPHA in 0.28f..0.42f)
         assertTrue(LiquidGlassTokens.LIGHT_GLASS_FLOATING_ALPHA in 0.08f..0.16f)
-        assertEquals(Color(0xFFF6F6F6), LiquidGlassTokens.LIGHT_CANVAS)
+        assertEquals(Color(0xFFF2F2F7), LiquidGlassTokens.LIGHT_CANVAS)
         assertEquals(Color.White, LiquidGlassTokens.LIGHT_GLASS_WHITE)
 
         // 유구 컬러 토큰 전부 무채색 (이름만 하위호환 유지)
@@ -123,11 +123,11 @@ class Version1106Test {
         assertAchromatic("Dark glassFloating", darkFloat)
         assertAchromatic("Light glassFloating", lightFloat)
         assertEquals(
-            listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.08f)),
+            listOf(LiquidGlassTokens.USER_BUBBLE_DARK_START, LiquidGlassTokens.USER_BUBBLE_DARK_END),
             userBubbleGradientColors(LiquidGlassDark),
         )
         assertEquals(
-            listOf(Color.Black.copy(alpha = 0.86f), Color.Black.copy(alpha = 0.92f)),
+            listOf(LiquidGlassTokens.USER_BUBBLE_LIGHT_START, LiquidGlassTokens.USER_BUBBLE_LIGHT_END),
             userBubbleGradientColors(LiquidGlassLight),
         )
 
@@ -180,9 +180,9 @@ class Version1106Test {
         assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
         assertTrue(s.contains("float outA = clamp(a + caustic * 0.45 + (spec + bounceSpec) * specularStrength * 0.22, 0.0, 1.0);"))
         // 무채색 가산광 — R=G=B (기존 0.99 / 0.97 채널 틴트 제거)
-        assertTrue(s.contains("clamp(r * glassShade + addLight, 0.0, outA)"))
-        assertTrue(s.contains("clamp(g * glassShade + addLight, 0.0, outA)"))
-        assertTrue(s.contains("clamp(b * glassShade + addLight, 0.0, outA)"))
+        assertTrue(s.contains("clamp(r * glassShade + lightOut + prismR, 0.0, outA)"))
+        assertTrue(s.contains("clamp(g * glassShade + lightOut + prismG, 0.0, outA)"))
+        assertTrue(s.contains("clamp(b * glassShade + lightOut + prismB, 0.0, outA)"))
         assertFalse(s.contains("addLight * 0.99"))
         assertFalse(s.contains("addLight * 0.97"))
         // 지오메트리 계약 유지 — SDF·굴절·clamp·premultiplied alpha
@@ -291,7 +291,7 @@ class Version1106Test {
         val enter = g.substring(g.indexOf("fun Modifier.messageEnterMotion("))
         assertTrue(enter.contains("LiquidGlassTokens.ENTER_LIFT.value"))
         assertTrue(enter.contains("LiquidGlassTokens.ENTER_SCALE_FROM"))
-        assertTrue(enter.contains("Spring.DampingRatioLowBouncy"))
+        assertTrue(enter.contains("NexusMotion.appleSpring()"))
 
         // 스크롤 속도 반응 유리 바 — ±3dp · 0.985~1.0
         close(scrollReactiveBoost(0f), 0f)
@@ -451,8 +451,8 @@ class Version1106Test {
     fun versionBumpedTo1106AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(110, code)
-        assertTrue(props.contains("versionName=1.0.110"))
+        assertEquals(111, code)
+        assertTrue(props.contains("versionName=1.0.111"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.106"))
         assertTrue(readme.contains("Version1106Test.kt"))
@@ -466,7 +466,7 @@ class Version1106Test {
         }
         assertTrue("1.0.106 이 1.0.105 위에 있다", readme.indexOf("## NOX 1.0.106") in 0 until readme.indexOf("## NOX 1.0.105"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1106Test.kt").isFile)
-        assertEquals(110, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
+        assertEquals(111, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
     }
 }

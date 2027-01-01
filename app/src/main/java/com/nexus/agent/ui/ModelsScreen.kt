@@ -424,9 +424,11 @@ private fun SearchApiKeysCard(activity: MainActivity) {
                 }) { Text("저장") }
                 if (has) {
                     TextButton(onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { app.secure.put(keyName, null) }
-                            activity.toast("$label 키 삭제했어요")
+                        DeleteGuard.ask("${label} 키를 삭제할까요?", "저장된 ${label} API 키가 삭제돼요.") {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.secure.put(keyName, null) }
+                                activity.toast("$label 키 삭제했어요")
+                            }
                         }
                     }) { Text("삭제", color = NexusColors.Red) }
                 }
@@ -481,9 +483,11 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
             }) { Text("저장") }
             if (hasSaved) {
                 TextButton(onClick = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) { app.catalog.setKey(p.id, null) }
-                        activity.toast("${p.name} 키 삭제했어요")
+                    DeleteGuard.ask("${p.name} 키를 삭제할까요?", "저장된 ${p.name} API 키가 삭제돼요.") {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { app.catalog.setKey(p.id, null) }
+                            activity.toast("${p.name} 키 삭제했어요")
+                        }
                     }
                 }) { Text("삭제", color = NexusColors.Red) }
             }
@@ -672,10 +676,12 @@ private fun LocalOnDeviceCard(activity: MainActivity) {
                                     selectedName = p.label
                                 }, compact = true)
                                 ClaudeButton("삭제", {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) { app.localModels.delete(p.fileName, app.settings) }
-                                        if (selectedPath == target.absolutePath) { selectedPath = ""; selectedName = "" }
-                                        activity.toast("삭제했어요")
+                                    DeleteGuard.ask("로컬 AI 모델 파일을 삭제할까요?", "‘${p.label}’ 모델 파일이 기기에서 삭제돼요.") {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { app.localModels.delete(p.fileName, app.settings) }
+                                            if (selectedPath == target.absolutePath) { selectedPath = ""; selectedName = "" }
+                                            activity.toast("삭제했어요")
+                                        }
                                     }
                                 }, compact = true)
                             }
@@ -706,10 +712,12 @@ private fun LocalOnDeviceCard(activity: MainActivity) {
                             selectedName = app.localModels.labelFor(f)
                         }, compact = true, primary = selectedPath == f.absolutePath)
                         ClaudeButton("삭제", {
-                            scope.launch {
-                                withContext(Dispatchers.IO) { app.localModels.delete(f.name, app.settings) }
-                                if (selectedPath == f.absolutePath) { selectedPath = ""; selectedName = "" }
-                                activity.toast("삭제했어요")
+                            DeleteGuard.ask("로컬 AI 모델 파일을 삭제할까요?", "‘${f.name}’ 모델 파일이 기기에서 삭제돼요.") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { app.localModels.delete(f.name, app.settings) }
+                                    if (selectedPath == f.absolutePath) { selectedPath = ""; selectedName = "" }
+                                    activity.toast("삭제했어요")
+                                }
                             }
                         }, compact = true)
                     }

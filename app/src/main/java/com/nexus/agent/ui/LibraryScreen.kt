@@ -137,7 +137,7 @@ fun LibraryScreen(activity: MainActivity, go: (Screen) -> Unit) {
                             val file = app.library.fileOf(item)
                             if (!VideoEditor.shareFile(context, file, item.mime.ifBlank { LibraryMime.of(item.name) })) activity.toast("공유할 앱이 없어요")
                         },
-                        onDelete = { app.library.delete(item.id); if (open) openId = null },
+                        onDelete = { DeleteGuard.ask("라이브러리 항목을 삭제할까요?", "‘${item.name}’ 파일이 라이브러리에서 삭제돼요.") { app.library.delete(item.id); if (open) openId = null } },
                         onOpen = {
                             val file = app.library.fileOf(item)
                             if (!VideoEditor.openFile(context, file, item.mime.ifBlank { LibraryMime.of(item.name) })) activity.toast("열 수 있는 앱이 없어요")

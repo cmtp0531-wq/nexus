@@ -105,8 +105,10 @@ fun AgentScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 if (copy != null) activity.toast("'${copy.name}' 복제본을 만들었어요")
             },
             onDelete = { g ->
-                app.gems.delete(g.id)
-                activity.toast("'${g.name}' 에이전트를 삭제했어요")
+                DeleteGuard.ask("에이전트를 삭제할까요?", "‘${g.name}’ 에이전트가 삭제돼요.") {
+                    app.gems.delete(g.id)
+                    activity.toast("'${g.name}' 에이전트를 삭제했어요")
+                }
             },
             onStart = { startChat(it) },
         )

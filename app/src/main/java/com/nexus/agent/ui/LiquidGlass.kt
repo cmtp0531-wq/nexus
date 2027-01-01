@@ -103,8 +103,9 @@ import kotlin.math.sin
  */
 object LiquidGlassTokens {
     // ── 1.0.106 — 무채색(Achromatic) 캔버스: 오직 흑·백·그레이·실버 ──
-    val DARK_CANVAS = Color(0xFF050505)
-    val DARK_ELEVATED = Color(0xFF0F0F10)
+    /** 1.0.111 — 눈 편한 Apple톤 저대비: 생까망 대신 깊은 차콜/그래파이트 캔버스(#121215 · #1C1C1F) */
+    val DARK_CANVAS = Color(0xFF121215)
+    val DARK_ELEVATED = Color(0xFF1C1C1F)
     /** 1.0.106 — 초투명 유리 틴트의 베이스는 순수 화이트(알파로만 농도를 낸다) */
     val DARK_GLASS_BASE = Color(0xFFFFFFFF)
     const val DARK_GLASS_TINT_ALPHA = 0.10f
@@ -115,11 +116,16 @@ object LiquidGlassTokens {
     const val DARK_GLASS_BUBBLE_ALPHA = 0.06f
 
     // ── Text ──
-    val TEXT_PRIMARY = Color(0xFFF5F5F7)
+    /** 1.0.111 — 쨍한 순백(#FFFFFF) 대신 눈 편한 소프트 화이트(#E2E2E7) + 차분한 보조/미세 회색 */
+    val TEXT_PRIMARY = Color(0xFFE2E2E7)
+    val DARK_TEXT_SECONDARY = Color(0xFF9A9AA1)
+    val DARK_TEXT_DIM = Color(0xFF6E6E74)
+    val DARK_TEXT_FAINT = Color(0xFF4F4F55)
     const val TEXT_SECONDARY_ALPHA = 0.62f
     const val TEXT_DIM_ALPHA = 0.40f
     const val TEXT_FAINT_ALPHA = 0.28f
-    const val HAIRLINE_ALPHA = 0.11f
+    /** 1.0.111 — 과한 흰 구분선(0.11) 대신 은은한 헤어라인 White 0.08 */
+    const val HAIRLINE_ALPHA = 0.08f
     val HAIRLINE = Color.White.copy(alpha = HAIRLINE_ALPHA)
 
     // ── Accents — 1.0.106 무채색(실버·화이트·그라파이트)으로 통일. 프로퍼티 이름은 하위호환 유지 ──
@@ -130,9 +136,14 @@ object LiquidGlassTokens {
     val ROSE = Color(0xFFD1D1D6)
 
     // ── Light mode (clean studio) ──
-    val LIGHT_CANVAS = Color(0xFFF6F6F6)
-    /** 1.0.110 — 라이트 모드 유리 위 글자·아이콘 선명도 상향(#111114) */
-    val LIGHT_TEXT = Color(0xFF111114)
+    /** 1.0.111 — 부드러운 iOS 오프화이트(#F2F2F7) 캔버스 · 본문 #1C1C1E · 보조 #6E6E73 */
+    val LIGHT_CANVAS = Color(0xFFF2F2F7)
+    val LIGHT_TEXT = Color(0xFF1C1C1E)
+    val LIGHT_TEXT_SECONDARY = Color(0xFF6E6E73)
+    val LIGHT_TEXT_DIM = Color(0xFF8E8E93)
+    val LIGHT_TEXT_FAINT = Color(0xFFA1A1A6)
+    const val LIGHT_HAIRLINE_ALPHA = 0.08f
+    val LIGHT_HAIRLINE = Color.Black.copy(alpha = LIGHT_HAIRLINE_ALPHA)
     val LIGHT_GLASS_WHITE = Color.White
     const val LIGHT_GLASS_ALPHA = 0.30f
     val LIGHT_GLASS_TINT = LIGHT_GLASS_WHITE.copy(alpha = LIGHT_GLASS_ALPHA)
@@ -172,6 +183,11 @@ object LiquidGlassTokens {
     const val AMBIENT_ORB_COUNT = 3
     /** 1.0.106 — 사용자 말풍선 그라데이션 끝 색 (무채색 실버) */
     val USER_BUBBLE_END = Color(0xFFB8B8BE)
+    /** 1.0.111 — 사용자 말풍선 부드러운 차콜 그라데이션 (다크 #2C2C32 → #24242A) · 과한 흰 테두리 제거 */
+    val USER_BUBBLE_DARK_START = Color(0xFF2C2C32)
+    val USER_BUBBLE_DARK_END = Color(0xFF24242A)
+    val USER_BUBBLE_LIGHT_START = Color(0xFF3A3A3C)
+    val USER_BUBBLE_LIGHT_END = Color(0xFF2C2C2E)
     /** 사용자 말풍선 라운드 (우하단 꼬리 코너) */
     val USER_BUBBLE_RADIUS = 22.dp
     val USER_BUBBLE_TAIL = 6.dp
@@ -204,12 +220,16 @@ object LiquidGlassTokens {
     /** 스펙큘러 프레넬 림 강도 */
     const val SPECULAR_RIM_STRENGTH = 0.55f
     /** 1.0.110 — 대각선 이원 프레넬 림: 좌상단 주 광택 · 우하단 반사 바운스 · 1.2dp 스트로크 */
-    const val SPECULAR_DIAGONAL_TOP_ALPHA = 0.82f
-    const val SPECULAR_DIAGONAL_BOTTOM_ALPHA = 0.55f
+    /** 1.0.111 — 눈부신 순백 번쩍임 대신 차분한 실버 광택(0.58 · 0.36) */
+    const val SPECULAR_DIAGONAL_TOP_ALPHA = 0.58f
+    const val SPECULAR_DIAGONAL_BOTTOM_ALPHA = 0.36f
     val DIAGONAL_RIM_STROKE = 1.2.dp
     /** 1.0.110 — 라이트 모드 유리 경계 가시성: 밝은 흰색 외곽 스펙큘러(0.85~0.95) + 어두운 안쪽 컨택트 음영(0.10~0.16) */
-    const val LIGHT_RIM_SPECULAR_ALPHA = 0.90f
-    const val LIGHT_RIM_INNER_SHADOW_ALPHA = 0.14f
+    /** 1.0.111 — 라이트 모드 차분한 림: 컨택트 음영 0.12 + 외곽 스펙큘러 0.78 */
+    const val LIGHT_RIM_SPECULAR_ALPHA = 0.78f
+    const val LIGHT_RIM_INNER_SHADOW_ALPHA = 0.12f
+    /** 1.0.111 — 유리 외곽 베벨 프리즘 무지개 분산 강도 (중심부 0%) */
+    const val PRISM_INTENSITY = 1.0f
     /** 1.0.110 — 유리 위 글자 가독성 보호: 중심부에만 얇게 까는 투명 스크림 (다크 Black 0.24 · 라이트 White 0.40) */
     const val GLASS_TEXT_SCRIM_DARK_ALPHA = 0.24f
     const val GLASS_TEXT_SCRIM_LIGHT_ALPHA = 0.40f
@@ -237,6 +257,15 @@ object LiquidGlassTokens {
     /** 1.0.106 — 사이드바 깊이감 모션: 메인 화면 축소 0.94 · 블러 8dp */
     const val SIDEBAR_DEPTH_SCALE = 0.94f
     const val SIDEBAR_DEPTH_BLUR_DP = 8f
+    /** 1.0.111 — 피클식 상·하단 Scroll Edge Blur Fade: 부드러운 다단 수직 그라데이션 페이드 */
+    val SCROLL_EDGE_FADE_TOP = 116.dp
+    /** InputBar보다 넉넉히 위(약 88dp)에서부터 화면 하단까지 페이드 */
+    val SCROLL_EDGE_FADE_BOTTOM = 172.dp
+    const val SCROLL_EDGE_BOTTOM_LIFT_DP = 88f
+    const val SCROLL_EDGE_TOP_ALPHA_DARK = 0.85f
+    const val SCROLL_EDGE_TOP_ALPHA_LIGHT = 0.88f
+    const val SCROLL_EDGE_TOP_MID_ALPHA = 0.45f
+    const val SCROLL_EDGE_BOTTOM_ALPHA = 0.78f
 }
 
 /** Liquid Glass 팔레트 — 다크/라이트 한 벌씩 */
@@ -290,7 +319,7 @@ val LiquidGlassLight = LiquidGlassPalette(
     textPrimary = LiquidGlassTokens.LIGHT_TEXT,
     textSecondary = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
     textDim = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_DIM_ALPHA),
-    hairline = Color(0x1F1C1C1E),
+    hairline = LiquidGlassTokens.LIGHT_HAIRLINE,
     appleBlue = LiquidGlassTokens.APPLE_BLUE,
     softLilac = LiquidGlassTokens.SOFT_LILAC,
     ambientViolet = LiquidGlassTokens.AMBIENT_VIOLET,
@@ -356,13 +385,65 @@ fun orbPhase(reduceMotion: Boolean, phase: Float): Float = if (reduceMotion) 0.3
 fun orbPulseScale(reduceMotion: Boolean, breath: Float): Float =
     if (reduceMotion) 1f else 1f + 0.05f * breath.coerceIn(0f, 1f)
 
-/** 1.0.106 — 사용자 말풍선 그라데이션(무채색): 다크 White 0.14 → 0.08 투명 유리 · 라이트 Black 0.86 → 0.92 */
+/**
+ * 1.0.106 — 사용자 말풍선 그라데이션(무채색).
+ * 1.0.111 — 눈부신 흰 0.14→0.08 대신 부드러운 차콜 그라데이션(다크 #2C2C32 → #24242A · 라이트 #3A3A3C → #2C2C2E).
+ */
 fun userBubbleGradientColors(palette: LiquidGlassPalette): List<Color> =
     if (palette.dark) {
-        listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.08f))
+        listOf(LiquidGlassTokens.USER_BUBBLE_DARK_START, LiquidGlassTokens.USER_BUBBLE_DARK_END)
     } else {
-        listOf(Color.Black.copy(alpha = 0.86f), Color.Black.copy(alpha = 0.92f))
+        listOf(LiquidGlassTokens.USER_BUBBLE_LIGHT_START, LiquidGlassTokens.USER_BUBBLE_LIGHT_END)
     }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1.0.111 — 피클식 상·하단 스크롤 엣지 페이드 (Scroll Edge Fade)
+//   상단: 배경색 0.85/0.88 → 0.45 → 0.0 (채팅 글이 상단 버튼 아래로 깔끔히 사라진다)
+//   하단: 0.0 → 0.35 → 0.78 다단 수직 페이드 (InputBar 모서리 바깥 검은 네모 없이 부드럽게 녹아든다)
+//   터치를 소비하지 않는 장식 레이어 — 스크롤·버튼 클릭이 그대로 통과한다.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 1.0.111 — 상단 스크롤 엣지 페이드 스톱 (position 0..1 → alpha). 0% 끝단은 완전 투명 */
+fun scrollEdgeTopStops(dark: Boolean): List<Pair<Float, Float>> {
+    val top = if (dark) LiquidGlassTokens.SCROLL_EDGE_TOP_ALPHA_DARK else LiquidGlassTokens.SCROLL_EDGE_TOP_ALPHA_LIGHT
+    return listOf(0f to top, 0.45f to LiquidGlassTokens.SCROLL_EDGE_TOP_MID_ALPHA, 1f to 0f)
+}
+
+/** 1.0.111 — 하단 스크롤 엣지 페이드 스톱: alpha 0.0 → 0.35 → 0.78 다단 수직 페이드 (사각 경계 0px) */
+fun scrollEdgeBottomStops(): List<Pair<Float, Float>> = listOf(
+    0f to 0f,
+    0.30f to 0.14f,
+    0.58f to 0.35f,
+    0.82f to 0.58f,
+    1f to LiquidGlassTokens.SCROLL_EDGE_BOTTOM_ALPHA,
+)
+
+enum class ScrollEdge { TOP, BOTTOM }
+
+/**
+ * 1.0.111 — 피클(iOS)식 Scroll Edge Blur Fade 레이어.
+ * 배경색(NexusColors.Bg) 기반의 부드러운 수직 그라데이션으로, 스크롤 글자가 화면 위·아래 유리 버튼 뒤로 자연스럽게 녹아든다.
+ * pointerInput/clickable 을 붙이지 않아 터치가 그대로 아래 스크롤 영역으로 통과한다.
+ */
+@Composable
+fun ScrollEdgeFade(edge: ScrollEdge, modifier: Modifier = Modifier) {
+    val bg = NexusColors.Bg
+    val stops = when (edge) {
+        ScrollEdge.TOP -> scrollEdgeTopStops(NexusColors.isDark)
+        ScrollEdge.BOTTOM -> scrollEdgeBottomStops()
+    }
+    Box(
+        modifier.drawBehind {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = stops.map { (pos, alpha) -> pos to bg.copy(alpha = alpha) }.toTypedArray(),
+                    startY = 0f,
+                    endY = size.height,
+                ),
+            )
+        }
+    )
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1.0.106 — 체감형 액체·물방울 모션 순수 함수 (단위 테스트 대상)
@@ -603,8 +684,8 @@ fun Modifier.liquidGlass(
             if (!palette.dark) {
                 val contact = Brush.linearGradient(
                     colorStops = arrayOf(
-                        0f to Color.Black.copy(alpha = 0.10f * borderAlpha),
-                        0.5f to Color.Black.copy(alpha = 0.07f * borderAlpha),
+                        0f to Color.Black.copy(alpha = 0.14f * borderAlpha),
+                        0.5f to Color.Black.copy(alpha = 0.10f * borderAlpha),
                         1f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_RIM_INNER_SHADOW_ALPHA * borderAlpha),
                     ),
                     start = Offset.Zero,
@@ -773,6 +854,9 @@ uniform float refractionStrength;
 uniform float chromaticStrength;
 uniform float specularStrength;
 uniform float causticStrength;
+uniform float prismIntensity;
+// 1.0.111 — 라이트 모드(1.0)에서는 흰 가산광 대신 어두운 컨택트 음영으로 유리를 또렷이 보이게 한다
+uniform float lightMode;
 
 // SDF — 둥근 박스까지의 부호 거리 (안쪽 음수, 테두리 0)
 float sdRoundedBox(float2 p, float2 b, float r) {
@@ -843,6 +927,15 @@ half4 main(float2 fragCoord) {
     float b = float(sB.b);
     float a = float(sG.a);
 
+    // 3b) 1.0.111 — 유리 외곽 프리즘 무지개 분산 (Prism Rainbow Dispersion)
+    //     굽힘이 가장 큰 얇은 베벨 테두리(edgeCurve)에서만 6색(R/Y/G/C/B/V) 무지개 빛이 맑게 번뜩인다.
+    //     버튼 중심부(글자·아이콘 자리)는 edgeCurve·prismBand 가 0 이라 0% — 가독성을 완벽히 보호한다.
+    float prismAngle = atan(normal.y, normal.x);
+    float prismBand = smoothstep(0.12, 0.55, edgeCurve);
+    float3 prismRainbow = 0.5 + 0.5 * cos(prismAngle + float3(0.0, 2.094, 4.189));
+    // 1.0.111 — 라이트 모드에서는 프리즘 무지개를 조금 더 선명하게(×1.9) 보여 흰 배경에서도 유리 굴절이 보인다
+    float prism = prismIntensity * edgeCurve * 0.28 * prismBand * (1.0 + lightMode * 0.9);
+
     // 4) 대각선 이원 프레넬 스펙큘러 림 (Dual-Corner Specular)
     //    좌상단 주 광원(-0.6,-0.8)의 얇고 선명한 흰색 유리 엣지 + 우하단 반사 바운스(0.6,0.8) 림
     float rimLit = clamp(dot(normal, lightDir), 0.0, 1.0);
@@ -853,6 +946,9 @@ half4 main(float2 fragCoord) {
     // 4b) 테두리 바로 안쪽 미세 깊이 음영 (refraction thickness shadow) — 두꺼운 유리 덩어리가 공중에 붕 뜬 입체감
     float rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist);
     float glassShade = 1.0 - rimShadow * 0.30;
+    // 1.0.111 — 라이트 모드: 흰 배경 위에서 사라지던 유리를 외곽 베벨 컨택트 음영 + 어두운 프리즘 림으로 또렷이 보이게
+    float lightContact = lightMode * (rimShadow * 0.42 + edgeCurve * 0.16);
+    glassShade = glassShade * (1.0 - lightContact);
 
     // 5) 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 (white caustic ring):
     //    물결이 퍼지는 좁은 띠에 하얀 빛이 뚝게 번쩍이며 물방울이 일렁이는 느낌을 준다.
@@ -870,10 +966,16 @@ half4 main(float2 fragCoord) {
     // 6) 무채색 가산광 — 림(좌상단 + 우하단 바운스)·코스틱 모두 흰빛만 더한다 (R=G=B)
     float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;
     float outA = clamp(a + caustic * 0.45 + (spec + bounceSpec) * specularStrength * 0.22, 0.0, 1.0);
+    // 1.0.111 — 외곽 베벨 프리즘 무지개 광택을 R/G/B 에 얇게 얹는다 (중심부는 prism=0)
+    float prismR = prism * float(prismRainbow.r);
+    float prismG = prism * float(prismRainbow.g);
+    float prismB = prism * float(prismRainbow.b);
+    // 1.0.111 — 라이트 모드에서는 흰색 가산광을 거의 끄고(흰 배경에서 안 보임) 어두운 컨택트 음영·프리즘·굴절이 유리를 보여 준다
+    float lightOut = addLight * (1.0 - lightMode * 0.85);
     return half4(
-        clamp(r * glassShade + addLight, 0.0, outA),
-        clamp(g * glassShade + addLight, 0.0, outA),
-        clamp(b * glassShade + addLight, 0.0, outA),
+        clamp(r * glassShade + lightOut + prismR, 0.0, outA),
+        clamp(g * glassShade + lightOut + prismG, 0.0, outA),
+        clamp(b * glassShade + lightOut + prismB, 0.0, outA),
         outA
     );
 }
@@ -956,6 +1058,8 @@ class LiquidGlassShaderCache internal constructor() {
         val rippleProgress: Float,
         val refractionBandPx: Float,
         val chromaticPx: Float,
+        /** 1.0.111 — 라이트 모드(1f)에서는 흰 가산광 대신 어두운 컨택트 음영으로 유리를 보이게 한다 */
+        val lightMode: Float,
     )
 
     private var shader: RuntimeShader? = null
@@ -976,6 +1080,7 @@ class LiquidGlassShaderCache internal constructor() {
         rippleProgress: Float,
         refractionBandPx: Float,
         chromaticPx: Float,
+        lightMode: Float = 0f,
     ): androidx.compose.ui.graphics.RenderEffect? {
         if (failed || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         val key = LensKey(
@@ -988,6 +1093,7 @@ class LiquidGlassShaderCache internal constructor() {
             rippleProgress = rippleProgress.coerceIn(0f, 1f),
             refractionBandPx = refractionBandPx,
             chromaticPx = chromaticPx,
+            lightMode = lightMode,
         )
         // 1.0.109 — 캐시 키 검증: 모든 입력이 직전과 똑같으면 이미 만든 RenderEffect 를 그대로 반환.
         //   정적 버튼은 크기가 확정된 뒤 딱 1회만 재생성해 0 오버헤드, 리플 애니메이션 중엔 매 프레임 갱신된다.
@@ -1007,6 +1113,10 @@ class LiquidGlassShaderCache internal constructor() {
             s.setFloatUniform("chromaticStrength", key.chromaticPx)
             s.setFloatUniform("specularStrength", LiquidGlassTokens.SPECULAR_RIM_STRENGTH)
             s.setFloatUniform("causticStrength", LiquidGlassTokens.CAUSTIC_RING_STRENGTH)
+            // 1.0.111 — 유리 외곽 프리즘 무지개 분산 강도 (중심부 0%)
+            s.setFloatUniform("prismIntensity", LiquidGlassTokens.PRISM_INTENSITY)
+            // 1.0.111 — 라이트 모드 유리 가시성 (흰 가산광 끄고 어두운 컨택트 음영 + 선명한 프리즘)
+            s.setFloatUniform("lightMode", key.lightMode)
             // 모든 uniform 설정이 끝난 뒤에야 RenderEffect 스냅샷을 만든다!
             val shaderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(s, "content")
             // 1.0.109 — blurRadiusPx <= 0.5f 이면 블러 없이 순수 셰이더 효과만, > 0.5f 이면 BlurEffect 체인으로 적용
@@ -1072,6 +1182,8 @@ fun Modifier.glassBackdropBlur(
     val bandNominalPx = with(density) { LiquidGlassTokens.REFRACTION_BAND.toPx() }
     val bandMinPx = with(density) { LiquidGlassTokens.REFRACTION_BAND_MIN.toPx() }
     val blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    // 1.0.111 — 라이트 모드에서도 유리가 실제로 보이도록 셰이더에 lightMode 전달
+    val lightModeValue = if (NexusColors.isDark) 0f else 1f
     val reduce = rememberReduceMotion()
     // 1.0.105 — API 33+ AGSL RuntimeShader 캐시 (생성·컴파일 실패 시 null → BlurEffect 폴백)
     val shaderCache = remember { LiquidGlassShaderCache() }
@@ -1106,6 +1218,7 @@ fun Modifier.glassBackdropBlur(
                         rippleProgress = if (reduce) 0f else (ripple?.progress ?: 0f),
                         refractionBandPx = bandPx,
                         chromaticPx = LiquidGlassTokens.CHROMATIC_STRENGTH_PX,
+                        lightMode = lightModeValue,
                     )
                 } else null
                 if (liquidEffect != null) {
@@ -1494,19 +1607,20 @@ fun Modifier.messageEnterMotion(key: Any? = null): Modifier {
     val reduce = rememberReduceMotion()
     var shown by remember(key) { mutableStateOf(reduce) }
     LaunchedEffect(key) { if (!reduce) shown = true }
+    // 1.0.111 — iOS 감쇠 리듬: AppleEase 페이드 + appleSpring() 안착 (과하게 튀지 않는 무게감)
     val enterAlpha by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(260, easing = NexusMotion.EaseOut),
+        animationSpec = tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase),
         label = "msgEnterAlpha",
     )
     val lift by animateFloatAsState(
         targetValue = if (shown) 0f else LiquidGlassTokens.ENTER_LIFT.value,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = NexusMotion.appleSpring(),
         label = "msgEnterLift",
     )
     val sc by animateFloatAsState(
         targetValue = if (shown) 1f else LiquidGlassTokens.ENTER_SCALE_FROM,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = NexusMotion.appleSpring(),
         label = "msgEnterScale",
     )
     return graphicsLayer {

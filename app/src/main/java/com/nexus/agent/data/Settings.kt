@@ -1092,7 +1092,7 @@ class Settings(context: Context) {
         /** 1.0.49 — ✨ 프롬프트 보조 (목적별 프롬프트 구조화·보강) 기본 켜짐 */
         const val PROMPT_ASSIST_DEFAULT = true
         /** 1.0.36 — 먼저 말 걸기(혼잣말) 기본 켜짐 */
-        const val PROACTIVE_CHAT_DEFAULT = true
+        const val PROACTIVE_CHAT_DEFAULT = false // 1.0.111 — 기본 꺼짐: 사용자가 설정에서 켤 때만 선톡 (몇 분마다 오는 폭주 차단)
 
         /** 1.0.37 — 알림 감시 브리핑 기본 켜짐 */
         const val NOTIFICATION_WATCH_DEFAULT = true

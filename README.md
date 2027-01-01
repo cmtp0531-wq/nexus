@@ -7,6 +7,39 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.111 — 🍎 피클식 상·하단 블러 페이드 · Apple톤 저대비 · iOS 감쇠 모션 · 설정 5그룹 정리 · 외곽 무지개 프리즘 · 선톡 폭주 차단 · 2단계 파이프라인
+
+> 사용자 피드백: **"채팅의 위와 아래에 블러 넣어서 피클처럼해"** · **"지금 채팅창 대비 너무 많아"** · **"그 대비를 너무 많이 주면 안된다"** · **"모션 효과 움직임 다 부드럽고 자연스럽게 해. 걍 ios박은듯이 해"** · **"삼성은 바로바로 되는데 애플은 자연스럽게 딜레이가 있잖아"** · **"유리 빛 굴절에 무지개 까지 다표현"** · **"설정 너무 어지럽잖아"** · **"몇분마다 계속 문자 오잖아"** · **"화이트 모드때 유리 적용안되는것도 고치고"** · **"뭔가 지우거나 할때 팝업 띄워서 지울거냐고 물어보는 그런거 해"** · **"새대화를 누르면 바로 옆 사이드바에 추가 되는게 아니라 대화를 시작해야지 추가되야지"**
+> → 피클(iOS)식 Scroll Edge Fade, 눈 편한 Apple 저대비 팔레트, Apple 감쇠 리듬(AppleEase 400ms · appleSpring), iOS 설정식 5그룹 정리, 라이트 모드 유리 가시성, 유리 외곽 프리즘 무지개 분산, 선톡 폭주 근본 차단, 2단계 빠른 AI → 대화/실행 AI 파이프라인, 삭제 확인 팝업, 빈 새 대화 숨김을 한 번에 반영했다.
+
+- **① 피클식 상·하단 Scroll Edge Blur Fade (`ui/LiquidGlass.kt` `ScrollEdgeFade` · `ui/HomeScreen.kt`)**
+  - **상단**: 배경색 기반 `Brush.verticalGradient` 3스톱 페이드(다크 `0.85 → 0.45 → 0.0` · 라이트 `0.88 → 0.45 → 0.0`)로 스크롤되는 채팅 글이 떠 있는 상단 버튼 아래로 깔끔히 녹아든다.
+  - **하단**: `InputBar`보다 넉넉히 위(약 88dp)에서 화면 하단까지 **alpha `0.0 → 0.35 → 0.78` 5스톱 다단 수직 페이드** — 둥근 캡슐 모서리 바깥 검은 네모 경계 0px(1.0.110 의 직사각 스크림 제거 유지). `pointerInput`/`clickable` 이 없는 장식 레이어라 터치는 그대로 스크롤·버튼으로 통과한다.
+  - 토큰: `SCROLL_EDGE_FADE_TOP`(116dp) · `SCROLL_EDGE_FADE_BOTTOM`(172dp) · `scrollEdgeTopStops` · `scrollEdgeBottomStops` · `SCROLL_EDGE_TOP_ALPHA_DARK/LIGHT` · `SCROLL_EDGE_BOTTOM_ALPHA`.
+- **② 눈 편한 Apple톤 낮은 대비 (`ui/Theme.kt` · `ui/LiquidGlass.kt`)**
+  - **다크**: 생까망 대신 깊은 차콜 **`DARK_CANVAS = #121215`** · **`DARK_ELEVATED = #1C1C1F`** · 본문 **`TEXT_PRIMARY = #E2E2E7`** · 보조 **`#9A9AA1`** · 미세 **`#6E6E74`** · 헤어라인 `White 0.08f`.
+  - **라이트**: 부드러운 iOS 오프화이트 **`LIGHT_CANVAS = #F2F2F7`** · 카드 `#FFFFFF` · 본문 **`LIGHT_TEXT = #1C1C1E`** · 보조 `#6E6E73` · 헤어라인 `Black 0.08f`.
+  - **사용자 말풍선**: 쨍한 흰 테두리(0.42)를 제거하고 부드러운 차콜 그라데이션 **`USER_BUBBLE_DARK_START` `#2C2C32 → #24242A`**(라이트 `#3A3A3C → #2C2C2E`)로 정리. 유리 대각선 림도 차분한 실버(다크 `0.58`/`0.36` · 라이트 컨택트 음영 `0.12` + 외곽 `0.78`)로 다듬었다.
+- **③ 유리 외곽 프리즘 무지개 분산 (`ui/LiquidGlass.kt` `LIQUID_GLASS_AGSL`)**
+  - 외곽 베벨(`edgeCurve > 0.12`)에서만 `cos(angle + float3(0.0, 2.094, 4.189))` 기반 6색(R/Y/G/C/B/V) **프리즘 레인보우**가 얇게 번뜩인다: `prismBand = smoothstep(0.12, 0.55, edgeCurve)` · `prism = prismIntensity * edgeCurve * 0.28 * prismBand`. 중심부(글자·아이콘 자리)는 `edgeCurve = 0` 이라 **0%**.
+  - `PRISM_INTENSITY = 1.0f` uniform 을 `createRuntimeShaderEffect` 이전에 설정(1.0.109 uniform 선행 호출 유지). `pow(max(` 안전 규칙 유지.
+- **④ 라이트 모드 유리 가시성 (`LiquidGlass.kt`)**
+  - `glassBackdropBlur` 가 `lightMode` uniform 을 전달 — 라이트 모드에서는 흰색 가산광(`addLight`)을 거의 끄고(`lightOut`) **어두운 컨택트 음영(`lightContact`)** + 더 선명한 프리즘(×1.9) + 컨택트 스트로크(0.14/0.10/0.12)로 흰 배경 위에서도 유리 굴절·무지개가 또렷이 보인다.
+- **⑤ Apple 가중 감쇠 리듬 모션 (`ui/Theme.kt` `NexusMotion` · `MainActivity.kt` · `HomeScreen.kt`)**
+  - **`NexusMotion.AppleEase = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)`** · **`NAV_DURATION_MS = 400`** · **`SHEET_DURATION_MS = 380`** · **`appleSpring()`**(dampingRatio 0.88 · stiffness 320).
+  - 화면 전환 `AnimatedContent`: 방향에 맞춘 28dp 슬라이드 + 미세 스케일(0.97↔1.0) + 400ms `AppleEase`, 뒤로 물러나는 화면은 살짝 어두워지며 2dp 블러. 사이드바·아코디언·말풍선 등장(`messageEnterMotion`)·모델 메뉴도 `AppleEase`/`appleSpring()` 으로 통일(스크롤 버튼 고정 유지).
+- **⑥ 설정창 iOS식 5그룹 전면 정리 (`ui/SettingsHub.kt`)**
+  - `SettingsSectionHeader` + `GroupBox` 구분행 스타일로 **① 계정 및 동기화 ② AI · 모델 ③ 화면 및 접근성 ④ 권한 · 연동 ⑤ 고급 · API 키(기본 접힘 아코디언)** 5개 섹션 재구성. 기존 설정 항목·상태·핸들러·저장 로직 **100% 보존**, AI · 모델 그룹에 **"먼저 말 걸기 (혼잣말)" 토글** 추가, 화면 및 접근성에 "움직임 줄이기" 행 추가.
+- **⑦ 선톡(ProactiveChat) 폭주 근본 차단 (`ProactiveChat.kt` · `Settings.kt` · `AgentEngine.kt`)**
+  - **`PROACTIVE_CHAT_DEFAULT = false`**(기본 꺼짐 — 설정에서 켰을 때만), **`COOLDOWN_MS = 6시간`**(21,600,000ms), **`MAX_CONSECUTIVE = 1`**. 대화방 전환(`switchSession`)·버려진 선톡(`resetProactiveClaim`)으로 쿨다운/연속 카운트를 초기화하지 않아 같은 방에서 답 없이 연속 선톡하지 않는다.
+- **⑧ 피클식 2단계 파이프라인 + 나눠 말하기 (`TaskQuickAck.kt` · `AgentEngine.kt` · `Prompt.kt`)**
+  - 1단계 빠른 AI(`TaskDomain.FAST`)가 의도를 파악해 **일반 대화(CHAT)와 화면조작(DEVICE) 모두**에서 짧은 착수 버블("응, 잠깐만. 바로 해 줄게." · 성격 지침 반영 · `FALLBACK_ACK`)을 먼저 띄우고, 2단계 대화용/실행 AI(`runChat`/`runDevice`)가 정확하고 자세한 본 답변을 이어 준다. "ㅇㅇ"·"안녕" 같은 1초 인사는 `isLightGreeting` 으로 생략.
+  - `multiBubbleInstruction`: 길게 설명할 것은 **억지로 자르지 않고**, 첫 말풍선에 핵심 결론/반응을 먼저 내보내 체감 대기 시간을 줄이고 긴 내용은 **2~4줄 자연스러운 문단(버블) 단위**로 나눠 보낸다. 장황한 서론·호출센터 말투·벽돌 문단 금지. `localChatSystem` 에도 동일 지침.
+- **⑨ 안전 확인 팝업 · 빈 새 대화 숨김 (`Widgets.kt` `DeleteGuard`/`DeleteConfirmHost` · `HistoryStore.kt`)**
+  - 사이드바 대화 삭제 쓰레기통, 금고 삭제/비우기, API 키 삭제, 기억·기록·예약·프로젝트·라이브러리·플러그인·모델 삭제가 **iOS 스타일 AlertDialog(취소 + 빨간 삭제)**를 먼저 띄운다.
+  - `visibleSidebarSessions` 필터로 **메시지가 0개인 빈 "새 대화" 세션은 첫 메시지를 보낼 때까지 사이드바에 나타나지 않는다**.
+- **검증** — `Version1111Test.kt` 신규: 스크롤 엣지 다단 그라데이션(끝단 투명 · pointer 미소비) · Apple 저대비 토큰/사용자 말풍선 · 프리즘 무지개(`2.094`/`4.189` · 중심부 0 · `pow(max(`) · 라이트 모드 `lightMode` 유리 가시성 · `AppleEase`/`NAV_DURATION_MS`/`appleSpring`/`AnimatedContent` · 설정 5그룹+토글 · 선톡 기본 꺼짐/6시간/연속 1회 · 2단계 착수 버블+나눠 말하기 프롬프트 · 삭제 확인 팝업 · 빈 새 대화 숨김 · 1.0.110/109/107 불변식 · 버전 111. 기존 테스트 버전 단언 110→111 및 의도적으로 바뀐 토큰/문구만 최소 갱신. 전체 단위 테스트 통과(실패 0).
+
 ## NOX 1.0.110 — 💎 Apple iOS 26 리퀴드 글래스 두꺼운 베벨 굴절 · 대각선 이원 림 · 외곽 프리즘 · 검은 사각형 모서리 제거 · 가독성 균형
 
 > 사용자 피드백: **"이런식으로 굴절을 시키라고"** (Apple iOS 26 Control Center Liquid Glass 레퍼런스 사진) · **"이렇게 표시한것처럼 대화창 밑에 둥근부분 나머지로 네모나게 검은색으로 있음"** · **"다크모드때만 물방울효과 그나마 있는것같고 그리고 스크롤 할떄 버튼들 움직이는거 지워"** · **"이렇게 하면 글 읽기도 힘들고 그렇잖아 잘 읽을수있으면서 유리효과 적용할수있게 해봐"**

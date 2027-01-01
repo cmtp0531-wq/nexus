@@ -299,7 +299,7 @@ class Version159Test {
     @Test fun proactiveChatWaitsThreeMinutesAndDoesNotNag() {
         assertEquals(180_000L, ProactiveChat.MIN_IDLE_MS)
         assertEquals(300_000L, ProactiveChat.MAX_IDLE_MS)
-        assertEquals(480_000L, ProactiveChat.COOLDOWN_MS)
+        assertEquals(6L * 60 * 60 * 1000, ProactiveChat.COOLDOWN_MS)
         assertEquals(180_000L, ProactiveChat.thresholdFor(0))
         assertTrue(ProactiveChat.thresholdFor(60) in 180_000L..300_000L)
 
@@ -349,8 +349,8 @@ class Version159Test {
     @Test fun versionIs159() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=110"))
-        assertTrue(props.contains("versionName=1.0.110"))
+        assertTrue(props.contains("versionCode=111"))
+        assertTrue(props.contains("versionName=1.0.111"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.59"))
         assertTrue(readme.contains("Version159Test.kt"))

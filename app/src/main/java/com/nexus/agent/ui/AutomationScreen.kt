@@ -790,7 +790,7 @@ private fun HistoryList(
                     )
                 }
                 Box(
-                    Modifier.size(28.dp).clip(CircleShape).bouncyClick(enabled = !running) { onDelete(s.id) },
+                    Modifier.size(28.dp).clip(CircleShape).bouncyClick(enabled = !running) { DeleteGuard.ask("자동화 대화를 삭제할까요?", "이 자동화 대화가 목록에서 삭제돼요.") { onDelete(s.id) } },
                     contentAlignment = Alignment.Center,
                 ) { GlyphIcon(Glyph.TRASH, NexusColors.Faint, size = 13.dp) }
             }

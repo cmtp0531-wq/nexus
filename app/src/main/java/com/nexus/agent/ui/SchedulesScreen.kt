@@ -208,8 +208,10 @@ private fun ScheduleCard(activity: MainActivity, s: Schedule, onRunNow: () -> Un
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             ClaudeButton("지금 실행", onRunNow, compact = true, glyph = Glyph.PLAY)
             ClaudeButton("삭제", {
-                ScheduleAlarm.cancel(context, s.id)
-                app.schedules.delete(s.id)
+                DeleteGuard.ask("예약을 삭제할까요?", "이 예약이 취소되고 삭제돼요.") {
+                    ScheduleAlarm.cancel(context, s.id)
+                    app.schedules.delete(s.id)
+                }
             }, compact = true, glyph = Glyph.TRASH)
         }
     }

@@ -311,26 +311,26 @@ class Version139Test {
     @Test fun palettesThemeModeAndBlendWork() {
         // 다크 (1.0.103 Apple Liquid Glass: #07070B 캔버스 · #101018 · glass tint #1A1826 · Apple Blue #0A84FF)
         assertTrue(DarkNexusPalette.dark)
-        assertEquals(Color(0xFF050505), DarkNexusPalette.Bg)
-        assertEquals(Color(0xFF0F0F10), DarkNexusPalette.Panel)
-        assertEquals(Color(0xFF141416), DarkNexusPalette.Panel2)
-        assertEquals(Color(0xFFF5F5F7), DarkNexusPalette.Text)
+        assertEquals(Color(0xFF121215), DarkNexusPalette.Bg)
+        assertEquals(Color(0xFF1C1C1F), DarkNexusPalette.Panel)
+        assertEquals(Color(0xFF232328), DarkNexusPalette.Panel2)
+        assertEquals(Color(0xFFE2E2E7), DarkNexusPalette.Text)
         assertEquals(Color(0xFFE5E5E7), DarkNexusPalette.Accent)
 
         // 라이트 (clean studio: #F5F5F9 배경 · 화이트 글래스 · #1C1C1E 텍스트)
         assertFalse(LightNexusPalette.dark)
-        assertEquals(Color(0xFFF6F6F6), LightNexusPalette.Bg)
+        assertEquals(Color(0xFFF2F2F7), LightNexusPalette.Bg)
         assertEquals(Color(0xFFFFFFFF), LightNexusPalette.Panel)
-        assertEquals(Color(0xFFEDEDEF), LightNexusPalette.Panel2)
-        assertEquals(Color(0xFF111114), LightNexusPalette.Text)
-        assertEquals(Color(0xFFE2E2E5), LightNexusPalette.Hairline)
+        assertEquals(Color(0xFFE9E9ED), LightNexusPalette.Panel2)
+        assertEquals(Color(0xFF1C1C1E), LightNexusPalette.Text)
+        assertEquals(Color.Black.copy(alpha = 0.08f), LightNexusPalette.Hairline)
         assertNotEquals(DarkNexusPalette.Bg, LightNexusPalette.Bg)
         assertNotEquals(DarkNexusPalette.UserBubble, LightNexusPalette.UserBubble)
         // 라이트 배경은 밝고 글자는 어둡다
         assertTrue(LightNexusPalette.Bg.luminance() > 0.85f)
         assertTrue(LightNexusPalette.Text.luminance() < 0.05f)
         assertTrue(DarkNexusPalette.Bg.luminance() < 0.05f)
-        assertTrue(DarkNexusPalette.Text.luminance() > 0.85f)
+        assertTrue(DarkNexusPalette.Text.luminance() > 0.70f)
 
         // NexusColors 전역 창구: setDark 로 전체 프로퍼티가 즉시 전환된다
         try {

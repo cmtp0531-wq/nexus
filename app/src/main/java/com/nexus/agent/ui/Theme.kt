@@ -110,15 +110,16 @@ data class NexusPalette(
  */
 val DarkNexusPalette = NexusPalette(
     dark = true,
+    // 1.0.111 — 눈 편한 Apple톤 저대비: 깊은 차콜 캔버스(#121215) · 승강면(#1C1C1F) · 소프트 화이트 본문(#E2E2E7)
     Bg = LiquidGlassTokens.DARK_CANVAS,
     Panel = LiquidGlassTokens.DARK_ELEVATED,
-    Panel2 = Color(0xFF141416),
-    Panel3 = Color(0xFF1F1F22),
+    Panel2 = Color(0xFF232328),
+    Panel3 = Color(0xFF2C2C32),
     Text = LiquidGlassTokens.TEXT_PRIMARY,
-    Sub = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
-    Dim = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_DIM_ALPHA),
-    Faint = LiquidGlassTokens.TEXT_PRIMARY.copy(alpha = LiquidGlassTokens.TEXT_FAINT_ALPHA),
-    Line = Color(0xFF2A2A2D),
+    Sub = LiquidGlassTokens.DARK_TEXT_SECONDARY,
+    Dim = LiquidGlassTokens.DARK_TEXT_DIM,
+    Faint = LiquidGlassTokens.DARK_TEXT_FAINT,
+    Line = Color(0xFF33333A),
     Hairline = LiquidGlassTokens.HAIRLINE,
     Accent = LiquidGlassTokens.APPLE_BLUE,
     AccentDim = Color(0xFF9A9AA0),
@@ -132,25 +133,26 @@ val DarkNexusPalette = NexusPalette(
     Green = Color(0xFF30D158),
     Amber = Color(0xFFFFD60A),
     Red = Color(0xFFFF453A),
-    UserBubble = Color.White.copy(alpha = 0.12f),
+    UserBubble = LiquidGlassTokens.USER_BUBBLE_DARK_START,
     UserBubbleText = Color(0xFFFFFFFF),
-    CodeBg = Color(0xFF0A0A0B),
+    CodeBg = Color(0xFF17171B),
     SidebarBg = Color(0x5208080A), // 1.0.106 — 더 투명한 무채색 유리 시트(32%)
 )
 
 /** 1.0.106 — clean studio 라이트 팔레트: #F6F6F6 배경 · #1C1C1E 텍스트 · 그라파이트 액센트(무채색) */
 val LightNexusPalette = NexusPalette(
     dark = false,
+    // 1.0.111 — 부드러운 iOS 오프화이트(#F2F2F7) · 카드 #FFFFFF · 본문 #1C1C1E · 보조 #6E6E73 · 헤어라인 Black 0.08
     Bg = LiquidGlassTokens.LIGHT_CANVAS,
     Panel = Color(0xFFFFFFFF),
-    Panel2 = Color(0xFFEDEDEF),
-    Panel3 = Color(0xFFE3E3E6),
+    Panel2 = Color(0xFFE9E9ED),
+    Panel3 = Color(0xFFDEDEE3),
     Text = LiquidGlassTokens.LIGHT_TEXT,
-    Sub = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_SECONDARY_ALPHA),
-    Dim = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_DIM_ALPHA),
-    Faint = LiquidGlassTokens.LIGHT_TEXT.copy(alpha = LiquidGlassTokens.TEXT_FAINT_ALPHA),
-    Line = Color(0xFFD8D8DC),
-    Hairline = Color(0xFFE2E2E5),
+    Sub = LiquidGlassTokens.LIGHT_TEXT_SECONDARY,
+    Dim = LiquidGlassTokens.LIGHT_TEXT_DIM,
+    Faint = LiquidGlassTokens.LIGHT_TEXT_FAINT,
+    Line = Color(0xFFD1D1D6),
+    Hairline = LiquidGlassTokens.LIGHT_HAIRLINE,
     Accent = Color(0xFF1C1C1E),
     AccentDim = Color(0xFF6E6E73),
     Mist = Color(0xFF1C1C1E),
@@ -163,9 +165,9 @@ val LightNexusPalette = NexusPalette(
     Green = Color(0xFF34C759),
     Amber = Color(0xFFB45309),
     Red = Color(0xFFFF3B30),
-    UserBubble = Color(0xFF1C1C1E),
+    UserBubble = LiquidGlassTokens.USER_BUBBLE_LIGHT_START,
     UserBubbleText = Color(0xFFFFFFFF),
-    CodeBg = Color(0xFFF0F0F2),
+    CodeBg = Color(0xFFEDEDF0),
     SidebarBg = Color(0x78F7F7F7), // 1.0.106 — 더 투명한 라이트 무채색 유리 시트
 )
 
@@ -266,6 +268,19 @@ object NexusMotion {
     fun <T> springSnappy(
         stiffness: Float = Spring.StiffnessMedium,
     ): SpringSpec<T> = spring(dampingRatio = 0.72f, stiffness = stiffness)
+
+    // ── 1.0.111 — Apple iOS 감쇠 리듬 (Deceleration Rhythm) ──
+    /** Apple iOS 시트·네비게이션 표준 감쇠 커브 — 빠르게 출발해 끝에서 우아하게 감속한다 */
+    val AppleEase: CubicBezierEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+    /** 화면 전환 호흡 (350~450ms) — 삼성처럼 휙휙 바뀌지 않고 자연스럽게 딜레이를 두고 전환된다 */
+    const val NAV_DURATION_MS = 400
+    /** 시트·아코디언·드롭다운 전환 (380ms) */
+    const val SHEET_DURATION_MS = 380
+    /** 1.0.111 — 과하게 튀지 않으면서 부드러운 무게감으로 안착하는 Apple 스프링 (damping 0.88 · stiffness 320) */
+    fun <T> appleSpring(
+        dampingRatio: Float = 0.88f,
+        stiffness: Float = 320f,
+    ): SpringSpec<T> = spring(dampingRatio = dampingRatio, stiffness = stiffness)
 }
 
 /** 1.0.39 — 현재 팔레트(dark/light)로 Material3 색 구성표를 만든다 (1.0.42 — 팔레트를 인자로 받아 remember 로 캐시) */

@@ -394,7 +394,7 @@ class Version196Test {
         assertTrue(e.contains("ChatItem(Role.NEXUS, ack, model = TaskQuickAck.MODEL_LABEL, quickAck = true)"))
         // coding · fileExport · writing · search(deep/explicit/auto) · deepThink · runDevice · runAiRoute(작업형)
         assertTrue(e.split("launchTaskQuickAck(goal)").size - 1 >= 8)
-        assertTrue(e.contains("if (route != AiRoute.CHAT) launchTaskQuickAck(goal)"))
+        assertTrue("1.0.111 — 1단계 빠른 AI 착수 버블이 CHAT 포함 모든 경로에서 먼저 나간다", e.contains("launchTaskQuickAck(goal)\n        when (route)"))
     }
 
     @Test
@@ -503,8 +503,8 @@ class Version196Test {
     fun versionBumpedTo196AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(110, code)
-        assertTrue(props.contains("versionName=1.0.110"))
+        assertEquals(111, code)
+        assertTrue(props.contains("versionName=1.0.111"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.96"))
         assertTrue(readme.contains("Version196Test.kt"))
@@ -517,7 +517,7 @@ class Version196Test {
         assertTrue(readme.contains("shareFile"))
         assertTrue("1.0.96 이 1.0.95 위에 있다", readme.indexOf("## NOX 1.0.96") in 0 until readme.indexOf("## NOX 1.0.95"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version196Test.kt").isFile)
-        assertEquals(110, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
+        assertEquals(111, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
     }
 }

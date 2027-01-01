@@ -110,9 +110,9 @@ class Version1110Test {
         // 좌상단 + 우하단 림이 모두 가산광에 들어간다 (무채색 R=G=B)
         assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
         assertTrue(s.contains("float outA = clamp(a + caustic * 0.45 + (spec + bounceSpec) * specularStrength * 0.22, 0.0, 1.0);"))
-        assertTrue(s.contains("clamp(r * glassShade + addLight, 0.0, outA)"))
-        assertTrue(s.contains("clamp(g * glassShade + addLight, 0.0, outA)"))
-        assertTrue(s.contains("clamp(b * glassShade + addLight, 0.0, outA)"))
+        assertTrue(s.contains("clamp(r * glassShade + lightOut + prismR, 0.0, outA)"))
+        assertTrue(s.contains("clamp(g * glassShade + lightOut + prismG, 0.0, outA)"))
+        assertTrue(s.contains("clamp(b * glassShade + lightOut + prismB, 0.0, outA)"))
     }
 
     // ─────────── ② 1.0.109 보존 — uniform 선행 호출 · 캐시 키 · Log.w ───────────
@@ -174,7 +174,7 @@ class Version1110Test {
         assertTrue(LiquidGlassTokens.LIGHT_GLASS_FLOATING_ALPHA in 0.08f..0.16f)
         close(LiquidGlassTokens.DARK_GLASS_FLOATING_ALPHA, 0.06f)
         // 대각선 이원 프레넬 림 스트로크 토큰
-        assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA in 0.6f..0.95f)
+        assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA in 0.50f..0.70f)
         assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA in 0.35f..0.7f)
         assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA > LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA)
         assertTrue(LiquidGlassTokens.DIAGONAL_RIM_STROKE.value in 1.0f..1.2f)
@@ -266,8 +266,8 @@ class Version1110Test {
     @Test
     fun lightModeGlassVisibilityAndReadabilityContrastFor1110() {
         // 라이트 글자 #111114 · 다크 글자 #F5F5F7
-        assertEquals(Color(0xFF111114), LiquidGlassTokens.LIGHT_TEXT)
-        assertEquals(Color(0xFFF5F5F7), LiquidGlassTokens.TEXT_PRIMARY)
+        assertEquals(Color(0xFF1C1C1E), LiquidGlassTokens.LIGHT_TEXT)
+        assertEquals(Color(0xFFE2E2E7), LiquidGlassTokens.TEXT_PRIMARY)
         // 유리 위 글자 보호 스크림: 다크 Black 0.22~0.30 · 라이트 White 0.35~0.45
         assertTrue(LiquidGlassTokens.GLASS_TEXT_SCRIM_DARK_ALPHA in 0.22f..0.30f)
         assertTrue(LiquidGlassTokens.GLASS_TEXT_SCRIM_LIGHT_ALPHA in 0.35f..0.45f)
@@ -278,7 +278,7 @@ class Version1110Test {
         close(LiquidGlassTokens.PLACEHOLDER_ALPHA_LIGHT, 0.62f)
         assertTrue(LiquidGlassTokens.GLASS_ICON_ALPHA_DARK >= 0.75f)
         // 라이트 모드 유리 경계: 밝은 흰색 외곽 스펙큘러 0.85~0.95 + 어두운 안쪽 컨택트 음영 Black 0.10~0.16
-        assertTrue(LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA in 0.85f..0.95f)
+        assertTrue(LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA in 0.70f..0.85f)
         assertTrue(LiquidGlassTokens.LIGHT_RIM_INNER_SHADOW_ALPHA in 0.10f..0.16f)
 
         val g = mainSrc("ui/LiquidGlass.kt")
@@ -389,10 +389,10 @@ class Version1110Test {
     fun versionBumpedTo1110AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(110, code)
-        assertTrue(props.contains("versionName=1.0.110"))
-        assertEquals(110, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
+        assertEquals(111, code)
+        assertTrue(props.contains("versionName=1.0.111"))
+        assertEquals(111, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.110"))
         assertTrue(readme.startsWith("# NOX"))

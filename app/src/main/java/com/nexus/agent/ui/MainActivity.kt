@@ -25,6 +25,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -626,6 +628,8 @@ fun NexusRoot(activity: MainActivity) {
     // 1.0.38 — 넓은 화면(태블릿)은 사이드바 기본 열림, 좁은 폰 세로 화면은 기본 닫힘
     var sidebarOpen by rememberSaveable { mutableStateOf(configuration.screenWidthDp >= PUSH_SIDEBAR_MIN_WIDTH_DP) }
     val sessions by app.sessionStore.sessions.collectAsState()
+    // 1.0.111 — 첫 메시지를 보내기 전 빈 "새 대화" 세션은 사이드바에 나타나지 않는다
+    val sidebarSessions = remember(sessions) { com.nexus.agent.data.visibleSidebarSessions(sessions) }
     val account by app.sync.account.collectAsState()
     // 1.0.66 — 게스트(로그아웃) 상태에서는 사이드바에도 기본 채팅 + 로그인/회원가입만 보여 준다
     val loggedIn = account != null
@@ -688,7 +692,7 @@ fun NexusRoot(activity: MainActivity) {
         val closeIfNarrow: () -> Unit = { if (!wide) sidebarOpen = false }
         val sidebar: @Composable () -> Unit = {
             ChatSidebar(
-                sessions = sessions,
+                sessions = sidebarSessions,
                 activeId = activeId,
                 agentName = agentName,
                 running = state.running,
@@ -732,19 +736,26 @@ fun NexusRoot(activity: MainActivity) {
             )
         }
         val reduceMotionForNavigation = rememberReduceMotion()
+        // 1.0.111 — Apple 감쇠 리듬: 28dp 부드러운 슬라이드 + 미세 스케일(0.97↔1.0) + AppleEase 400ms 전환
+        val navSlidePx = with(androidx.compose.ui.platform.LocalDensity.current) { 28.dp.roundToPx() }
         val content: @Composable () -> Unit = {
-            // 1.0.103 디자인 패치 — 화면 전환은 짧은 페이드 + 아주 작은 수평 이동으로 연결한다.
-            // 과한 패럴랙스 대신 방향감만 주고, 시스템 애니메이터가 꺼져 있으면 페이드만 쓴다.
+            // 1.0.111 — 삼성처럼 휙휙 바뀌지 않고, Apple iOS처럼 자연스러운 딜레이(400ms)와 감쇠 커브로 전환한다.
+            // 방향(깊이 들어가면 오른쪽 →, 나오면 왼쪽 ←)에 맞춰 28dp 슬라이드 + 0.97↔1.0 미세 스케일,
+            // 뒤로 물러나는 화면은 살짝 어두워지며 2dp 블러로 깊이감을 준다. Reduce Motion 이면 페이드만 쓴다.
             AnimatedContent(
                 targetState = screen,
                 transitionSpec = {
                     if (reduceMotionForNavigation) {
-                        fadeIn(tween(100, easing = NexusMotion.EaseOut)) togetherWith fadeOut(tween(80))
+                        fadeIn(tween(100, easing = NexusMotion.AppleEase)) togetherWith fadeOut(tween(80))
                     } else {
-                        (fadeIn(tween(190, easing = NexusMotion.EaseOut)) +
-                            slideInHorizontally(tween(230, easing = NexusMotion.EaseOut)) { it / 22 }) togetherWith
-                            (fadeOut(tween(110, easing = NexusMotion.EaseOut)) +
-                                slideOutHorizontally(tween(170, easing = NexusMotion.EaseOut)) { -it / 30 })
+                        val forward = targetState.depth >= initialState.depth
+                        val dir = if (forward) 1f else -1f
+                        (fadeIn(tween(NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase)) +
+                            slideInHorizontally(tween(NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase)) { (navSlidePx * dir).toInt() } +
+                            scaleIn(tween(NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase), initialScale = 0.97f)) togetherWith
+                            (fadeOut(tween(NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase)) +
+                                slideOutHorizontally(tween(NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase)) { (-navSlidePx * 0.72f * dir).toInt() } +
+                                scaleOut(tween(NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase), targetScale = 0.985f))
                     }
                 },
                 label = "screen",
@@ -752,9 +763,14 @@ fun NexusRoot(activity: MainActivity) {
                 // The departing page gets a very short, low-radius softening pass.
                 // This is a Gaussian transition blur (not a fake claim of directional optical motion blur).
                 val transitionBlur by transition.animateFloat(
-                    transitionSpec = { tween(if (reduceMotionForNavigation) 0 else 210, easing = NexusMotion.EaseOut) },
+                    transitionSpec = { tween(if (reduceMotionForNavigation) 0 else NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase) },
                     label = "screenTransitionBlur",
-                ) { state -> if (state == EnterExitState.PostExit && !reduceMotionForNavigation) 2.4f else 0f }
+                ) { state -> if (state == EnterExitState.PostExit && !reduceMotionForNavigation) 2.0f else 0f }
+                // 1.0.111 — 뒤로 물러나는 화면은 살짝 어두워지며 2dp 블러로 깊이감 (iOS 전환 느낌)
+                val dim by transition.animateFloat(
+                    transitionSpec = { tween(if (reduceMotionForNavigation) 0 else NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase) },
+                    label = "screenTransitionDim",
+                ) { state -> if (state == EnterExitState.PostExit && !reduceMotionForNavigation) 0.10f else 0f }
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
                         renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && transitionBlur > 0.05f) {
@@ -763,6 +779,7 @@ fun NexusRoot(activity: MainActivity) {
                         } else null
                     }
                 ) {
+                if (dim > 0.01f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = dim }.background(Color.Black))
                 when {
                     s == Screen.HOME -> HomeScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
                     // 1.0.43 — 자동화도 일반 채팅(HomeScreen)과 같은 ☰ · 자동화 팀 드롭다운 · ＋ 헤더를 직접 그린다
@@ -779,8 +796,8 @@ fun NexusRoot(activity: MainActivity) {
             Row(Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = sidebarOpen,
-                    enter = expandHorizontally(NexusMotion.springLowBouncy()) + fadeIn(NexusMotion.springBouncy<Float>()),
-                    exit = shrinkHorizontally(NexusMotion.springSnappy()) + fadeOut(tween(160, easing = NexusMotion.EaseOut)),
+                    enter = expandHorizontally(NexusMotion.appleSpring()) + fadeIn(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)),
+                    exit = shrinkHorizontally(NexusMotion.appleSpring()) + fadeOut(tween(220, easing = NexusMotion.AppleEase)),
                 ) { sidebar() }
                 Box(Modifier.weight(1f).fillMaxHeight()) { content() }
             }
@@ -790,7 +807,7 @@ fun NexusRoot(activity: MainActivity) {
             //          iOS 공간 깊이감이 바로 체감된다 (Reduce Motion 이면 이동만 · 블러/축소 생략)
             val open by animateFloatAsState(
                 if (sidebarOpen) 1f else 0f,
-                spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow), label = "push",
+                NexusMotion.appleSpring(), label = "push",
             )
             val depthOpen = open.coerceIn(0f, 1f)
             val depthScale = if (reduceMotionForNavigation) 1f else sidebarDepthScale(depthOpen)
@@ -833,6 +850,8 @@ fun NexusRoot(activity: MainActivity) {
         ) {
             LiveCallScreen(activity, onClose = { activity.endVoiceCall() })
         }
+        // 1.0.111 — 모든 삭제 버튼이 띄우는 iOS 스타일 확인 팝업 (취소 + 빨간 삭제)
+        DeleteConfirmHost()
         // 1.0.34 — 클로드 스타일 전체화면 아티팩트 뷰어 (어느 화면 위에도 바로 덮는다 — 화면 이동 없음)
         ArtifactSheet.request?.let { req ->
             ArtifactViewerOverlay(req) { ArtifactSheet.close() }

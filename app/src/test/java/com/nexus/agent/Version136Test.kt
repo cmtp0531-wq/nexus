@@ -65,7 +65,7 @@ class Version136Test {
         assertTrue(st.contains("var smartRouting: Boolean"))
         assertTrue(st.contains("var proactiveChat: Boolean"))
         assertTrue(st.contains("const val SMART_ROUTING_DEFAULT = true"))
-        assertTrue(st.contains("const val PROACTIVE_CHAT_DEFAULT = true"))
+        assertTrue(st.contains("const val PROACTIVE_CHAT_DEFAULT = false"))
         assertTrue(st.contains("\"learning_mode\""))
         assertTrue(st.contains("\"video_mode\""))
         assertTrue(st.contains("\"smart_routing\""))

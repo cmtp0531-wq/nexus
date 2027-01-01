@@ -710,9 +710,16 @@ class AgentEngine(private val app: NexusApp) {
         if (app.voiceCallActive) return
         if (currentSession()?.isLocalOnly == true || currentLocalOnly) return
         if (runCatching { app.router.isOffline() }.getOrDefault(false)) return
-        // 성격·말투 지침이 비어 있으면 띄우지 않는다 (성격 미반영 고정 문구 금지)
-        val system = TaskQuickAck.buildSystemPrompt(app.settings.agentNameOr(), app.settings.personalityInstruction()) ?: return
+        // 성격·말투 지침이 있으면 초고속 AI 가 그 말투로 직접 생성하고, 없으면 중립 착수 한 줄을 즉시 띄운다
+        val system = TaskQuickAck.buildSystemPrompt(app.settings.agentNameOr(), app.settings.personalityInstruction())
         val sid = callSessionId.get() ?: _activeSessionId.value ?: -1L
+        if (system == null) {
+            val msgs = roomMessages()
+            val lastUserIdx = msgs.indexOfLast { it.role == Role.USER }
+            val answeredSince = lastUserIdx >= 0 && msgs.drop(lastUserIdx + 1).any { it.role == Role.NEXUS && !it.quickAck }
+            if (!answeredSince) addChat(ChatItem(Role.NEXUS, TaskQuickAck.fallbackAck(), model = TaskQuickAck.MODEL_LABEL, quickAck = true))
+            return
+        }
         val recent = priorConversationTurns().takeLast(2).joinToString("\n") { "${it.first}: ${it.second.take(120)}" }
         taskQuickAckJob?.cancel()
         taskQuickAckJob = app.appScope.launch(callSessionId.asContextElement(sid)) {
@@ -1202,8 +1209,7 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.75 — 자동화 대화방(mode="team")은 AgentTeamEngine 소유다. 일반 채팅 AI 가 이 방을 물려받지 못하게 막는다
         if (!AutomationChatGuard.canAgentUseRoom(s.mode)) return false
         cancelProactive()
-        consecutiveProactiveCount = 0
-        lastProactiveAt = 0L
+        // 1.0.111 — 대화방을 옮길 때마다 선톡 카운트·쿨다운을 초기화하지 않는다 (방을 돌아다니며 몇 분마다 선톡이 터지던 폭주 차단)
         if (_activeSessionId.value == id) return true
         parkState()
         _activeSessionId.value = id // 1.0.49 — 대상 방 ID 를 먼저 바꾼다 (이전 방 작업은 취소하지 않고 배경 계속)
@@ -2044,6 +2050,8 @@ class AgentEngine(private val app: NexusApp) {
         lastWasDevice = !pure
         if (pure) {
             _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
+            // 1.0.111 — 일반 대화도 1단계 빠른 AI 착수 버블을 먼저 띄우고 2단계 대화용 AI가 자세히 답한다
+            launchTaskQuickAck(goal)
             job = launchProcessing { runChat(goal, conversation, attachments) }
             return
         }
@@ -2092,8 +2100,9 @@ class AgentEngine(private val app: NexusApp) {
         val recentFileWorkAi = pendingWork || DeviceHandoff.hasRecentFileWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))
         if (FileOrganizeIntent.isFollowUpMove(goal, recentFileWorkAi)) route = AiRoute.DEVICE
         think(IntentRouter.thoughtFor(route, goal))
-        // 1.0.96 — 작업형 경로로 정해졌으면 성격 맞춤 착수 말풍선을 먼저 띄운다 (일반 대화 CHAT 에서는 띄우지 않는다)
-        if (route != AiRoute.CHAT) launchTaskQuickAck(goal)
+        // 1.0.111 — 피클식 2단계 파이프라인: 1단계 빠른 AI가 의도를 파악한 직후, CHAT(대화용 AI)이든 DEVICE(실행 AI)든
+        //           곧바로 짧은 착수 한 줄을 먼저 띄워 기다림을 줄인다. ("ㅇㅇ"·"안녕" 같은 1초 인사는 shouldAck 가 생략)
+        launchTaskQuickAck(goal)
         when (route) {
             AiRoute.CHAT -> {
                 lastWasTask = false
@@ -2212,6 +2221,8 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 1.0.52 — 애매한 요청: 가장 빠른 AI 에게 분류만 시키고(최대 1.2초) 전문 경로로 넘긴다. 못 받으면 규칙으로 정한다 */
     private suspend fun runUnsure(goal: String, conversation: String) {
+        // 1.0.111 — 1단계 빠른 AI 분류가 끝나기를 기다리는 동안에도 짧은 착수 버블을 먼저 띄운다
+        launchTaskQuickAck(goal)
         // 1.0.58 — "그거 해줘"·"계속" 같은 후속 말이 엉뚱하게 분류되지 않도록 직전 2턴을 함께 넘긴다
         val recent = priorConversationTurns().takeLast(IntentGate.CLASSIFIER_CONTEXT_TURNS)
         val letter = kotlinx.coroutines.withTimeoutOrNull(IntentGate.CLASSIFY_LIMIT_MS) {
@@ -2444,6 +2455,8 @@ class AgentEngine(private val app: NexusApp) {
             // 1.0.107 — 로컬 소형 모델 환각·빈 실행 약속 차단 강화
             "이전 대화에 없는 앱·게임·주제를 임의로 지어내거나 기억에서 꺼내지 마라. 바로 앞 AI 발화(질문)에는 그 질문에만 짧게 답하라. " +
             "실행·열기·정리를 '지금 바로 실행해 드리겠습니다'처럼 말로만 약속하지 마라. 도구 없이 할 수 없으면 솔직히 말한다. " +
+            // 1.0.111 — 피클식 나눠 말하기: 길게 설명할 것은 길게 쓰되, 첫 문장(핵심 결론/반응)을 먼저 보여 기다림을 줄이고 2~4줄 버블로 나눠 쓴다
+            "친구처럼 자연스럽게 답하되, 첫 문장에 핵심 결론·반응을 먼저 보여 주고 긴 내용은 2~4줄씩 <bubble>...</bubble> 문단(버블) 단위로 나눠 쓴다. 장황한 서론·호출센터 말투·벽돌 문단은 금지. 길게 설명할 내용은 억지로 줄이지 마라. " +
             "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem
     }
 
@@ -4595,9 +4608,9 @@ class AgentEngine(private val app: NexusApp) {
         }
     }
 
-    /** 1.0.41 — 버려진 혼잣말 쿨다운을 풀어 새 대화방에서 곧바로 다시 판단하게 한다 */
+    /** 1.0.111 — 버려진 선톡이라도 쿨다운을 풀지 않는다 (대화방 전환·빈 채팅으로 다시 터지는 폭주 차단) */
     private fun resetProactiveClaim() {
-        synchronized(proactiveLock) { lastProactiveAt = 0L }
+        synchronized(proactiveLock) { lastProactiveAt = System.currentTimeMillis() }
     }
 
     // ─────────── 다른 기기에서 받은 원격 명령 ───────────

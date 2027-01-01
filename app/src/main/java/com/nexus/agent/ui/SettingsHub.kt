@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -208,6 +209,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     }
 
     val cardShape = RoundedCornerShape(18.dp)
+    val reduceMotionOn = rememberReduceMotion()
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 28.dp)) {
             ClaudePageHeader(
@@ -255,10 +257,64 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 ) { go(Screen.CLOUD) }
             }
 
-            // ── 1.0.39 테마 (다크 / 라이트 / 시스템) 즉시 전환 ──
-            Spacer(Modifier.height(8.dp))
-            ThemeModeCard(app.settings, ver)
 
+            // 1.0.111 — iOS 설정 앱 스타일: 5개 깔끔한 그룹 섹션(SectionHeader + GroupBox 구분행)으로 전면 정리 (기능 삭제 0)
+            // ── ① 계정 및 동기화 ─────────────────────────────────────────────
+            SettingsSectionHeader("계정 및 동기화")
+            GroupBox {
+                GroupRow(Glyph.CLOUD, NexusColors.Cyan, "구글 계정 · 동기화 · 원격 제어",
+                    when {
+                        account == null -> "로그인 필요"
+                        remoteTrusted -> account!!.email.substringBefore('@') + " · 인증됨"
+                        else -> account!!.email.substringBefore('@')
+                    },
+                ) { go(Screen.CLOUD) }
+                GroupRow(Glyph.BOOK, NexusColors.Violet, "기억", "${memory.size}개 · " + if (remember(ver) { app.settings.crossChatMemory }) "방 공유" else "방 격리") { go(Screen.MEMORY) }
+                GroupRow(Glyph.PROJECT, NexusColors.Dim, "프로젝트", "${app.projects.items.collectAsState().value.size}개") { go(Screen.PROJECTS) }
+                GroupRow(Glyph.LIBRARY, NexusColors.Dim, "라이브러리", "${app.library.items.collectAsState().value.size}개") { go(Screen.LIBRARY) }
+                GroupRow(Glyph.CLOCK, NexusColors.Cyan, "작업 기록", "${history.size}개") { go(Screen.HISTORY) }
+                GroupRow(Glyph.LIST, NexusColors.Dim, "최근 작업 단계") { go(Screen.TASKS) }
+                GroupRow(Glyph.SCHEDULE, NexusColors.Dim, "예약", "${app.schedules.items.collectAsState().value.count { it.enabled }}개 켜짐", divider = false) { go(Screen.SCHEDULES) }
+            }
+
+            // ── ② AI · 모델 ──────────────────────────────────────────────────
+            SettingsSectionHeader("AI · 모델")
+            GroupBox {
+                GroupRow(Glyph.SPARKLE, NexusColors.Accent, "AI 엔진", engine) { go(Screen.MODELS) }
+                GroupRow(Glyph.DOWNLOAD, NexusColors.Cyan, "로컬 AI (온디바이스 · PC)", localSummary) { go(Screen.MODELS) }
+                GroupRow(Glyph.WAVE, NexusColors.Amber, "에이전트 이름·성격·음성", "${app.settings.agentNameOr()} · ${app.settings.personalityLabel()}") { go(Screen.PREFS) }
+                GroupRow(Glyph.MIC, if (voiceProfile != null) NexusColors.Green else NexusColors.Amber, "내 목소리 학습 · 실시간 테스트", voiceEnrollSummary) { go(Screen.VOICE_ENROLL) }
+                GroupRow(Glyph.SPARKLE, NexusColors.Mist, "스킬 카탈로그", com.nexus.agent.agent.SkillRegistry.all.size.toString() + "개 · 10개 영역") { go(Screen.SKILLS) }
+                // 1.0.111 — 선톡(혼잣말) 토글: 기본 꺼짐 · 켜도 6시간 쿨다운 · 답 없으면 연속 1회 제한 (몇 분마다 오는 폭주 차단)
+                SettingsToggleRow(
+                    glyph = Glyph.WAVE,
+                    tint = NexusColors.Mist,
+                    title = "먼저 말 걸기 (혼잣말)",
+                    desc = "기본 꺼짐. 켜도 6시간에 한 번만, 사용자가 답하지 않으면 다시 말을 걸지 않아요.",
+                    checked = app.settings.proactiveChat,
+                    divider = false,
+                ) { app.settings.proactiveChat = it }
+            }
+
+            // ── ③ 화면 및 접근성 ─────────────────────────────────────────────
+            SettingsSectionHeader("화면 및 접근성")
+            ThemeModeCard(app.settings, ver)
+            GroupBox {
+                GroupRow(
+                    Glyph.SUN, NexusColors.Mist, "움직임 줄이기",
+                    if (reduceMotionOn) "켜짐 · 기기 설정" else "꺼짐 · 기기 설정",
+                    divider = false,
+                ) { runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } }
+            }
+
+            // ── ④ 권한 · 연동 ────────────────────────────────────────────────
+            SettingsSectionHeader("권한 · 연동")
+            GroupBox {
+                GroupRow(Glyph.TOUCH, if (connected) NexusColors.Green else NexusColors.Red, "화면 제어 권한", if (connected) "켜짐" else "꺼짐") { go(Screen.DEVICE) }
+                GroupRow(Glyph.PIN, if (faceLockOn && faceProfile != null) NexusColors.Green else NexusColors.Amber, "자체 얼굴인식 · 내 얼굴 학습", faceSummary) { go(Screen.FACE_ENROLL) }
+                GroupRow(Glyph.PLUGIN, NexusColors.Dim, "플러그인", "${app.plugins.states.collectAsState().value.count { it.value }}개 켜짐", divider = false) { go(Screen.PLUGINS) }
+            }
+            Spacer(Modifier.height(4.dp))
             // ── 1.0.37 알림 감시 (NotificationListenerService) ──
             Spacer(Modifier.height(6.dp))
             Column(
@@ -375,9 +431,12 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         }
                     }, primary = true, glyph = Glyph.CHECK, enabled = vaultSite.isNotBlank())
                     if (vaultEntries.isNotEmpty()) ClaudeButton("모두 비우기", {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { app.vault.clear() }
-                            activity.toast("금고를 비웠어요")
+                        // 1.0.111 — 바로 비우지 않고 확인 팝업
+                        DeleteGuard.ask("금고를 모두 비울까요?", "저장된 로그인 ${vaultEntries.size}개가 모두 삭제돼요.", confirmLabel = "모두 비우기") {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.vault.clear() }
+                                activity.toast("금고를 비웠어요")
+                            }
                         }
                     }, compact = true, glyph = Glyph.TRASH)
                     SaveFlashBadge(vaultSaved.value)
@@ -398,9 +457,12 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                                 )
                             }
                             ClaudeButton("삭제", {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { app.vault.delete(e.site) }
-                                    activity.toast("금고에서 지웠어요")
+                                // 1.0.111 — 확인 팝업 후 삭제
+                                DeleteGuard.ask("로그인 정보를 삭제할까요?", "‘${e.site}’의 저장된 아이디·비밀번호가 금고에서 삭제돼요.") {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { app.vault.delete(e.site) }
+                                        activity.toast("금고에서 지웠어요")
+                                    }
                                 }
                             }, compact = true, glyph = Glyph.TRASH)
                         }
@@ -408,6 +470,9 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 }
             }
 
+
+            // ── ⑤ 고급 · API 키 (기본 접힘 아코디언) ─────────────────────────
+            SettingsSectionHeader("고급 · API 키")
             // ── 1.0.37 API 키 · 고급 설정 아코디언 (첫 화면 스크롤 압박 제거) ──
             Spacer(Modifier.height(6.dp))
             Row(
@@ -474,9 +539,11 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                             }
                         }, primary = true, glyph = Glyph.CHECK, enabled = agnesKey.isNotBlank())
                         if (hasAgnes) ClaudeButton("삭제", {
-                            scope.launch {
-                                withContext(Dispatchers.IO) { app.secure.put(AgnesApi.KEY_NAME, null) }
-                                activity.toast("Agnes 키를 삭제했어요")
+                            DeleteGuard.ask("Agnes API 키를 삭제할까요?", "저장된 Agnes 키가 삭제돼요.") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { app.secure.put(AgnesApi.KEY_NAME, null) }
+                                    activity.toast("Agnes 키를 삭제했어요")
+                                }
                             }
                         }, compact = true)
                         ClaudeButton("발급 페이지", {
@@ -532,9 +599,11 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                             }
                         }, primary = true, glyph = Glyph.CHECK, enabled = zhipuKey.isNotBlank())
                         if (hasZhipu) ClaudeButton("삭제", {
-                            scope.launch {
-                                withContext(Dispatchers.IO) { app.secure.put(ZhipuVideoApi.KEY_NAME, null) }
-                                activity.toast("Zhipu 키를 삭제했어요")
+                            DeleteGuard.ask("Zhipu API 키를 삭제할까요?", "저장된 Zhipu 키가 삭제돼요.") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { app.secure.put(ZhipuVideoApi.KEY_NAME, null) }
+                                    activity.toast("Zhipu 키를 삭제했어요")
+                                }
                             }
                         }, compact = true)
                         ClaudeButton("Zhipu 키 발급", {
@@ -599,9 +668,11 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                             }
                         }, primary = true, glyph = Glyph.CHECK, enabled = geminiKey.isNotBlank())
                         if (hasGemini) ClaudeButton("삭제", {
-                            scope.launch {
-                                withContext(Dispatchers.IO) { app.secure.put(NanoBananaApi.KEY_NAME, null) }
-                                activity.toast("Google Gemini 키를 삭제했어요")
+                            DeleteGuard.ask("Google Gemini 키를 삭제할까요?", "저장된 Google Gemini 키가 삭제돼요.") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { app.secure.put(NanoBananaApi.KEY_NAME, null) }
+                                    activity.toast("Google Gemini 키를 삭제했어요")
+                                }
                             }
                         }, compact = true)
                         ClaudeButton("발급 페이지", {
@@ -675,12 +746,14 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                             }
                         }, primary = true, glyph = Glyph.CHECK, enabled = cfAccount.isNotBlank() || cfToken.isNotBlank())
                         if (hasCfAccount || hasCfToken) ClaudeButton("삭제", {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    app.secure.put(CloudflareImageApi.KEY_ACCOUNT, null)
-                                    app.secure.put(CloudflareImageApi.KEY_TOKEN, null)
+                            DeleteGuard.ask("Cloudflare 키를 삭제할까요?", "저장된 Cloudflare Account ID·API Token 이 삭제돼요.") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        app.secure.put(CloudflareImageApi.KEY_ACCOUNT, null)
+                                        app.secure.put(CloudflareImageApi.KEY_TOKEN, null)
+                                    }
+                                    activity.toast("Cloudflare 키를 삭제했어요")
                                 }
-                                activity.toast("Cloudflare 키를 삭제했어요")
                             }
                         }, compact = true)
                         ClaudeButton("발급 페이지", {
@@ -763,46 +836,19 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                             activity.toast("저장됐어요")
                         }, primary = true, glyph = Glyph.CHECK)
                         if (app.settings.remoteBrowserUrl.isNotBlank()) ClaudeButton("비우기", {
-                            app.settings.remoteBrowserUrl = ""
-                            remoteUrl = ""
-                            activity.toast("원격 브라우저 서버를 비웠어요")
+                            DeleteGuard.ask("원격 브라우저 서버 주소를 비울까요?", "저장된 원격 브라우저 서버 URL 이 삭제돼요.", confirmLabel = "비우기") {
+                                app.settings.remoteBrowserUrl = ""
+                                remoteUrl = ""
+                                activity.toast("원격 브라우저 서버를 비웠어요")
+                            }
                         }, compact = true)
                         SaveFlashBadge(remoteSaved.value)
                     }
                 }
             }
 
-            // ── 나머지 설정 바로가기 ──
-            Spacer(Modifier.height(4.dp))
-            GroupBox {
-                GroupRow(Glyph.PIN, if (faceLockOn && faceProfile != null) NexusColors.Green else NexusColors.Amber, "자체 얼굴인식 · 내 얼굴 학습", faceSummary) { go(Screen.FACE_ENROLL) }
-                GroupRow(Glyph.MIC, if (voiceProfile != null) NexusColors.Green else NexusColors.Amber, "내 목소리 학습 · 실시간 테스트", voiceEnrollSummary) { go(Screen.VOICE_ENROLL) }
-                GroupRow(Glyph.WAVE, NexusColors.Amber, "에이전트 이름·성격·음성", "${app.settings.agentNameOr()} · ${app.settings.personalityLabel()}") { go(Screen.PREFS) }
-                GroupRow(Glyph.SPARKLE, NexusColors.Accent, "AI 엔진", engine) { go(Screen.MODELS) }
-                GroupRow(Glyph.DOWNLOAD, NexusColors.Cyan, "로컬 AI (온디바이스 · PC)", localSummary) { go(Screen.MODELS) }
-                GroupRow(Glyph.CLOUD, NexusColors.Cyan, "구글 계정 · 동기화 · 원격 제어",
-                    when {
-                        account == null -> "로그인 필요"
-                        remoteTrusted -> account!!.email.substringBefore('@') + " · 인증됨"
-                        else -> account!!.email.substringBefore('@')
-                    },
-                ) { go(Screen.CLOUD) }
-                GroupRow(Glyph.TOUCH, if (connected) NexusColors.Green else NexusColors.Red, "화면 제어 권한", if (connected) "켜짐" else "꺼짐", divider = false) { go(Screen.DEVICE) }
-            }
-            GroupBox {
-                GroupRow(Glyph.PROJECT, NexusColors.Dim, "프로젝트", "${app.projects.items.collectAsState().value.size}개") { go(Screen.PROJECTS) }
-                GroupRow(Glyph.LIBRARY, NexusColors.Dim, "라이브러리", "${app.library.items.collectAsState().value.size}개") { go(Screen.LIBRARY) }
-                GroupRow(Glyph.PLUGIN, NexusColors.Dim, "플러그인", "${app.plugins.states.collectAsState().value.count { it.value }}개 켜짐") { go(Screen.PLUGINS) }
-                // 1.0.76 — 110+ 스킬 카탈로그 브라우저
-                GroupRow(Glyph.SPARKLE, NexusColors.Mist, "스킬 카탈로그", com.nexus.agent.agent.SkillRegistry.all.size.toString() + "개 · 10개 영역") { go(Screen.SKILLS) }
-                GroupRow(Glyph.SCHEDULE, NexusColors.Dim, "예약", "${app.schedules.items.collectAsState().value.count { it.enabled }}개 켜짐", divider = false) { go(Screen.SCHEDULES) }
-            }
-            GroupBox {
-                GroupRow(Glyph.BOOK, NexusColors.Violet, "기억", "${memory.size}개 · " + if (remember(ver) { app.settings.crossChatMemory }) "방 공유" else "방 격리") { go(Screen.MEMORY) }
-                GroupRow(Glyph.CLOCK, NexusColors.Cyan, "작업 기록", "${history.size}개") { go(Screen.HISTORY) }
-                GroupRow(Glyph.LIST, NexusColors.Dim, "최근 작업 단계", divider = false) { go(Screen.TASKS) }
-            }
             } // 1.0.66 — if (account != null) 끝
+
             Spacer(Modifier.height(14.dp))
             Text(
                 "NOX ${BuildConfig.VERSION_NAME}",
@@ -810,6 +856,51 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
             )
         }
+    }
+}
+
+/** 1.0.111 — iOS 설정 앱 스타일 그룹 섹션 헤더 (옅은 캡션 + 헤어라인) */
+@Composable
+private fun SettingsSectionHeader(title: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = NexusColors.Dim, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp)
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f).height(0.5.dp).background(NexusColors.Hairline))
+    }
+}
+
+/** 1.0.111 — iOS 설정 스타일 토글 행 (GroupBox 안에서 헤어라인으로 구분되는 한 줄) */
+@Composable
+private fun SettingsToggleRow(
+    glyph: Glyph,
+    tint: Color,
+    title: String,
+    desc: String,
+    checked: Boolean,
+    divider: Boolean = false,
+    onChange: (Boolean) -> Unit,
+) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(NexusColors.Panel2),
+                contentAlignment = Alignment.Center,
+            ) { GlyphIcon(glyph, NexusColors.Mist, size = 16.dp) }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = NexusColors.Text, fontSize = 14.sp, letterSpacing = (-0.15).sp)
+                Text(desc, color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 1.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            NexusSwitch(checked) { onChange(it) }
+        }
+        if (divider) Box(Modifier.fillMaxWidth().padding(start = 54.dp).height(0.5.dp).background(NexusColors.Hairline))
     }
 }
 

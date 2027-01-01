@@ -550,6 +550,13 @@ object SessionCodec {
 }
 
 /** 대화방 목록을 앱 내부 저장소(chat_sessions.json)에 보관한다. */
+/**
+ * 1.0.111 — 사이드바 최근 대화 목록 필터: 메시지가 0개인 빈 "새 대화" 세션은 첫 메시지를 보내기 전까지 목록에 보이지 않는다.
+ * (새 대화를 눌렀다는 이유만으로 사이드바에 빈 방이 바로 추가되던 문제 수리)
+ */
+fun visibleSidebarSessions(sessions: List<ChatSession>): List<ChatSession> =
+    sessions.filter { it.messages.isNotEmpty() }
+
 class ChatSessionStore(context: Context) {
     private val file = File(context.filesDir, "chat_sessions.json")
     private val activeFile = File(context.filesDir, "chat_active.txt")

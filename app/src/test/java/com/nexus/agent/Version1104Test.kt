@@ -78,11 +78,11 @@ class Version1104Test {
 
         // 사용자 말풍선 그라데이션 — 1.0.106 무채색: 다크 White 0.14→0.08 · 라이트 Black 0.86→0.92
         assertEquals(
-            listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.08f)),
+            listOf(LiquidGlassTokens.USER_BUBBLE_DARK_START, LiquidGlassTokens.USER_BUBBLE_DARK_END),
             userBubbleGradientColors(LiquidGlassDark),
         )
         assertEquals(
-            listOf(Color.Black.copy(alpha = 0.86f), Color.Black.copy(alpha = 0.92f)),
+            listOf(LiquidGlassTokens.USER_BUBBLE_LIGHT_START, LiquidGlassTokens.USER_BUBBLE_LIGHT_END),
             userBubbleGradientColors(LiquidGlassLight),
         )
 
@@ -306,7 +306,7 @@ class Version1104Test {
         assertTrue(userArea.contains(".background(brush = userBubbleGradientBrush())"))
         assertTrue(userArea.contains("topStart = LiquidGlassTokens.USER_BUBBLE_RADIUS"))
         assertTrue(userArea.contains("bottomEnd = LiquidGlassTokens.USER_BUBBLE_TAIL"))
-        assertTrue(userArea.contains("Color.White.copy(alpha = 0.42f)"))
+        assertTrue(userArea.contains("Color.White.copy(alpha = 0.10f)"))
         assertTrue(userArea.contains(".liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)"))
         // ④ AI 답변 상단 유리 뱃지
         assertTrue(h.contains("Modifier.size(24.dp).liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, surfaceAlpha = 0.9f)"))
@@ -346,12 +346,12 @@ class Version1104Test {
         assertTrue(m.contains("AnimatedContent("))
         assertTrue(m.contains("targetState = screen,"))
         assertTrue(m.contains("if (reduceMotionForNavigation) {"))
-        assertTrue(m.contains("fadeIn(tween(100, easing = NexusMotion.EaseOut)) togetherWith fadeOut(tween(80))"))
-        assertTrue(m.contains("slideInHorizontally(tween(230, easing = NexusMotion.EaseOut)) { it / 22 }"))
-        assertTrue(m.contains("slideOutHorizontally(tween(170, easing = NexusMotion.EaseOut)) { -it / 30 }"))
+        assertTrue(m.contains("fadeIn(tween(100, easing = NexusMotion.AppleEase)) togetherWith fadeOut(tween(80))"))
+        assertTrue(m.contains("slideInHorizontally(tween(NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase))"))
+        assertTrue(m.contains("slideOutHorizontally(tween(NexusMotion.NAV_DURATION_MS, easing = NexusMotion.AppleEase))"))
         // 나가는 페이지에만 API 31+ 짧은 2.4dp Gaussian BlurEffect 전환 블러
         assertTrue(m.contains("val transitionBlur by transition.animateFloat("))
-        assertTrue(m.contains("if (state == EnterExitState.PostExit && !reduceMotionForNavigation) 2.4f else 0f")) // 나가는 페이지(PostExit)만 블러
+        assertTrue(m.contains("if (state == EnterExitState.PostExit && !reduceMotionForNavigation) 2.0f else 0f")) // 나가는 페이지(PostExit)만 블러
         assertTrue(m.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && transitionBlur > 0.05f"))
         assertTrue(m.contains("BlurEffect(radius, radius, TileMode.Clamp)"))
         assertFalse("옛 Crossfade 전환 제거", m.contains("Crossfade(targetState = screen"))
@@ -374,8 +374,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(110, code)
-        assertTrue(props.contains("versionName=1.0.110"))
+        assertEquals(111, code)
+        assertTrue(props.contains("versionName=1.0.111"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -388,7 +388,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(110, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
+        assertEquals(111, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
     }
 }

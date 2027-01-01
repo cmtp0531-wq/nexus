@@ -963,6 +963,19 @@ private fun ChatColumn(
             }
         }
 
+        // 1.0.111 — 피클식 상·하단 Scroll Edge Blur Fade: 스크롤 글자가 상단 버튼·하단 InputBar 뒤로 부드럽게 녹아든다.
+        //           pointerInput/clickable 이 없는 장식 레이어라 터치는 그대로 아래 스크롤·버튼으로 통과한다.
+        if (started) {
+            ScrollEdgeFade(
+                ScrollEdge.TOP,
+                Modifier.fillMaxWidth().align(Alignment.TopCenter).height(LiquidGlassTokens.SCROLL_EDGE_FADE_TOP),
+            )
+            ScrollEdgeFade(
+                ScrollEdge.BOTTOM,
+                Modifier.fillMaxWidth().align(Alignment.BottomCenter).height(LiquidGlassTokens.SCROLL_EDGE_FADE_BOTTOM),
+            )
+        }
+
         // ② 상단 배지 오버레이 — 플로팅 유리 바 바로 아래에 떠 있는다(목록은 그 밑으로 흐른다)
         Column(
             Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(top = topInset)
@@ -1030,8 +1043,8 @@ private fun ChatColumn(
             (!state.chatting && (state.running || state.steps.isNotEmpty() || state.requestSummary.isNotBlank())))
         AnimatedVisibility(
             visible = showTaskCard,
-            enter = fadeIn(NexusMotion.easeOut(240)) + expandVertically(NexusMotion.springLowBouncy()),
-            exit = fadeOut(NexusMotion.easeOut(160)) + shrinkVertically(NexusMotion.springSnappy()),
+            enter = fadeIn(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)) + expandVertically(NexusMotion.appleSpring()),
+            exit = fadeOut(tween(200, easing = NexusMotion.AppleEase)) + shrinkVertically(NexusMotion.appleSpring()),
         ) {
             TaskProgressCard(state, activeModel) { app.agent.stop() }
         }
@@ -1695,10 +1708,11 @@ fun Bubble(
                                 .liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)
                                 .background(NexusColors.UserBubble)
                                 .background(brush = userBubbleGradientBrush())
+                                // 1.0.111 — 과한 흰 테두리(0.42) 제거: 차분한 실버 헤어라인으로 부드럽게 구분
                                 .border(
-                                    0.9.dp,
+                                    0.6.dp,
                                     Brush.verticalGradient(
-                                        listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.08f), Color.Transparent),
+                                        listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.03f), Color.Transparent),
                                     ),
                                     userBubbleShape,
                                 )
@@ -2126,7 +2140,7 @@ fun SourceCard(sources: List<WebSource>) {
             Spacer(Modifier.width(3.dp))
             GlyphIcon(Glyph.DOWN, NexusColors.Faint, size = 12.dp, modifier = Modifier.rotate(if (open) 180f else 0f))
         }
-        AnimatedVisibility(visible = open, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        AnimatedVisibility(visible = open, enter = fadeIn(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)) + expandVertically(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)), exit = fadeOut(tween(200, easing = NexusMotion.AppleEase)) + shrinkVertically(tween(280, easing = NexusMotion.AppleEase))) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 sources.forEach { s ->
                     Row(
@@ -2167,7 +2181,7 @@ private fun DeepOpinionCard(opinions: List<DeepOpinion>) {
             Spacer(Modifier.width(3.dp))
             GlyphIcon(Glyph.DOWN, NexusColors.Faint, size = 12.dp, modifier = Modifier.rotate(if (open) 180f else 0f))
         }
-        AnimatedVisibility(visible = open, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        AnimatedVisibility(visible = open, enter = fadeIn(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)) + expandVertically(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)), exit = fadeOut(tween(200, easing = NexusMotion.AppleEase)) + shrinkVertically(tween(280, easing = NexusMotion.AppleEase))) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 opinions.forEach { o ->
                     var full by remember(o) { mutableStateOf(false) }
@@ -3037,7 +3051,10 @@ fun ChatSidebar(
                                 }
                             }
                             Box(
-                                Modifier.size(28.dp).clip(CircleShape).clickable(enabled = !running) { onDelete(s.id) },
+                                Modifier.size(28.dp).clip(CircleShape).clickable(enabled = !running) {
+                                    // 1.0.111 — 바로 지우지 않고 iOS 스타일 확인 팝업(취소 · 빨간 삭제)
+                                    DeleteGuard.ask("대화를 삭제할까요?", "‘${s.title.ifBlank { ChatSession.DEFAULT_TITLE }}’ 대화가 목록에서 삭제돼요.") { onDelete(s.id) }
+                                },
                                 contentAlignment = Alignment.Center,
                             ) { GlyphIcon(Glyph.TRASH, NexusColors.Faint, size = 13.dp) }
                         }
