@@ -80,32 +80,32 @@ class Version1108Test {
 
     @Test
     fun refractionUsesLightBlurAndStrongerLensCurveFor1108() {
-        // 1.0.109 — 2dp 맑은 렌즈 블러 · 깔끔하고 부드러운 굴절 강도(1.45)
+        // 1.0.110 — 1.5dp 맑은 렌즈 블러 · 두꺼운 베벨 굴절 강도(2.0)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 8.dp)
-        assertEquals(2.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
-        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 2f)
+        assertEquals(1.5.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
+        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 1.5f)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
-        // 굴절 강도 (1.35 ~ 1.55) · 밴드 24dp · 색수차 0 유지(무채색)
-        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.35f..1.55f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.45f)
+        // 굴절 강도 (1.85 ~ 2.2) · 밴드 24dp · 외곽 한정 색수차 2px
+        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.85f..2.2f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 2.0f)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
-        assertEquals(0f, LiquidGlassTokens.CHROMATIC_STRENGTH_PX)
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 2.0f)
 
         val s = LIQUID_GLASS_AGSL
-        // 1.0.109 — 매끄러운 smoothstep 볼록 렌즈 곡률 + 부드러운 굴절
-        assertTrue(s.contains("float domeSpan = max(band * 1.75, 1.0);"))
-        assertTrue(s.contains("float lensT = clamp(0.55 * edgeT + 0.45 * domeT, 0.0, 1.0);"))
-        assertTrue(s.contains("float lensCurve = lensT * lensT * (3.0 - 2.0 * lensT) * refractionStrength;"))
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.52;"))
+        // 1.0.110 — Apple iOS 26 두꺼운 베벨 곡률(pow 2.4) + 중앙 맑은 확대(0.96~0.98) + 강한 방사형 굴절
+        assertTrue(s.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
+        assertTrue(s.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
+        assertTrue(s.contains("float lensCurve = edgeCurve * refractionStrength;"))
+        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.85;"))
         assertFalse(s.contains("band * 0.46"))
-        // 은은한 프레넬 스펙큘러 림 + 내부 코스틱 반사 (무채색 화이트 · NaN 보호 pow(max(x, 0.0001)))
-        assertTrue(s.contains("float innerCaustic = pow(max(innerLit, 0.0001), 2.0) * edgeT * (0.55 + 0.45 * lensCurve);"))
-        assertTrue(s.contains("float rimGlow = pow(max(rimLit, 0.0001), 6.0) * edgeT;"))
-        assertTrue(s.contains("addLight += innerCaustic * 0.22 + rimGlow * 0.18;"))
-        assertTrue(s.contains("clamp(r + addLight, 0.0, outA)"))
-        assertTrue(s.contains("clamp(g + addLight, 0.0, outA)"))
-        assertTrue(s.contains("clamp(b + addLight, 0.0, outA)"))
-        // 색수차 0 유지 · AGSL 문법 균형
+        // 대각선 이원 프레넬 림 + 내부 깊이 음영 (무채색 화이트 · NaN 보호 pow(max(x, 0.0001)))
+        assertTrue(s.contains("float bounceSpec = pow(max(bounceLit, 0.0001), 5.0) * edgeT * 0.55;"))
+        assertTrue(s.contains("float rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist);"))
+        assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
+        assertTrue(s.contains("clamp(r * glassShade + addLight, 0.0, outA)"))
+        assertTrue(s.contains("clamp(g * glassShade + addLight, 0.0, outA)"))
+        assertTrue(s.contains("clamp(b * glassShade + addLight, 0.0, outA)"))
+        // 외곽 베벨 한정 색수차 · AGSL 문법 균형
         assertTrue(s.contains("uniform float chromaticStrength;"))
         assertTrue(s.contains("float chroma = chromaticStrength"))
         val code = s.lineSequence().filterNot { it.trim().startsWith("//") }.joinToString("\n")
@@ -246,10 +246,10 @@ class Version1108Test {
     fun versionBumpedTo1108AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(109, code)
-        assertTrue(props.contains("versionName=1.0.109"))
-        assertEquals(109, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
+        assertEquals(110, code)
+        assertTrue(props.contains("versionName=1.0.110"))
+        assertEquals(110, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.108"))
         assertTrue(readme.startsWith("# NOX"))

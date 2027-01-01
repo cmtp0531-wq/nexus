@@ -686,26 +686,10 @@ private fun TopBar(
     // 1.0.53 — 음성 읽기 ON/OFF 원터치 토글 (settings.voiceFeedback "off" ↔ "final", 끌 때는 읽던 음성 즉시 중단)
     val voiceOn = remember(voiceVer) { VoiceFeedbackToggle.isOn(app.settings.voiceFeedback) }
     val reduceMotion = rememberReduceMotion()
-    // 1.0.106 — 스크롤 속도 반응: 수직 패럴랙스(±3dp) · 압축 스케일(0.985~1.0) · 유리 광택 강도
-    val boost = scrollReactiveBoost(scroll?.velocity ?: 0f)
-    val shiftDp by animateFloatAsState(
-        targetValue = if (reduceMotion) 0f else scrollBarParallaxDp(scroll?.velocity ?: 0f),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "topBarScrollShift",
-    )
-    val barScale by animateFloatAsState(
-        targetValue = scrollBarScale(boost),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "topBarScrollScale",
-    )
-    val gloss = 1f + 0.45f * boost
+    // 1.0.110 — 스크롤에 따라 상단 버튼이 움직이거나 줄어들지 않는다: 제자리에 단단히 고정
+    val gloss = 1f
     Box(
         modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(48.dp)
-            .graphicsLayer {
-                translationY = shiftDp.dp.toPx()
-                scaleX = barScale
-                scaleY = barScale
-            }
     ) {
         // ── 왼쪽 모서리 — ☰ 독립 투명 물방울 버튼 ──
         GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp, tint = NexusColors.Text, backdrop = backdrop, borderBoost = gloss, desc = "메뉴", modifier = Modifier.align(Alignment.CenterStart))
@@ -1009,20 +993,11 @@ private fun ChatColumn(
         }
 
         // ③ 하단 오버레이 — 안내·카드·칩 + 플로팅 유리 컴포저(뒤로 지나가는 메시지를 실제 블러로 비춘다)
+        // 1.0.110 — Column 전체에 깔던 직사각형 drawBehind 스크림을 제거했다: 둥근 캡슐 모서리 바깥으로 검은 사각형이
+        //   튀어나오던 원인이었다. 대비는 캡슐 모양대로 클립되는 liquidGlass 자체의 가독성 보호 스크림이 맡는다.
         Column(
             Modifier.fillMaxWidth().align(Alignment.BottomCenter)
                 .onSizeChanged { bottomOverlayPx = it.height }
-                .drawBehind {
-                    // 목록 위에 부드러운 페이드 스크림 — 유리 컴포저·칩 글자가 항상 읽히게
-                    drawRect(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.32f to NexusColors.Bg.copy(alpha = 0.42f),
-                            1f to NexusColors.Bg.copy(alpha = 0.88f),
-                            startY = 0f, endY = size.height,
-                        )
-                    )
-                }
         ) {
         // 연결·키 안내는 입력창 바로 위 한 줄로만 조용히
         val notice = when {
@@ -2526,6 +2501,14 @@ private fun StepLine(s: StepLog) {
     }
 }
 
+/** 1.0.110 — 맑은 유리 위에서도 또렷이 읽히는 입력창 플레이스홀더 색 (다크 alpha 0.68 · 라이트 #111114 alpha 0.62) */
+private fun inputBarPlaceholderColor(): Color =
+    NexusColors.Text.copy(alpha = if (NexusColors.isDark) LiquidGlassTokens.PLACEHOLDER_ALPHA_DARK else LiquidGlassTokens.PLACEHOLDER_ALPHA_LIGHT)
+
+/** 1.0.110 — 유리 위 보조 아이콘(＋ · ✨) 대비 상향 */
+private fun inputBarGlyphColor(): Color =
+    if (NexusColors.isDark) NexusColors.Text.copy(alpha = LiquidGlassTokens.GLASS_ICON_ALPHA_DARK) else NexusColors.Text
+
 /** 바닥 고정 단일 캡슐 입력창 (1.0.23 — 46dp 슬림 캡슐): ＋ · 자동 확장 입력 · 상황별 단일 버튼 */
 @Composable
 fun InputBar(
@@ -2564,19 +2547,8 @@ fun InputBar(
     val ripple = rememberLiquidRippleState()
     LiquidRippleAnimator(ripple)
     val reduceMotion = rememberReduceMotion()
-    // 1.0.106 — 스크롤 속도 반응: 수직 패럴랙스(±3dp) · 압축 스케일(0.985~1.0) · 상단 유리 광택 강도
-    val scrollBoost = scrollReactiveBoost(scroll?.velocity ?: 0f)
-    val scrollShiftDp by animateFloatAsState(
-        targetValue = if (reduceMotion) 0f else scrollBarParallaxDp(scroll?.velocity ?: 0f),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "inputBarScrollShift",
-    )
-    val scrollScale by animateFloatAsState(
-        targetValue = scrollBarScale(scrollBoost),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "inputBarScrollScale",
-    )
-    val gloss = 1f + 0.45f * scrollBoost
+    // 1.0.110 — 스크롤해도 입력창이 움직이거나 줄지 않는다 (스크롤 반응 패럴랙스·축소 제거)
+    val gloss = 1f
     val actionGlyph = when {
         running && allowSendWhileRunning && input.isNotBlank() -> Glyph.SEND
         running -> Glyph.STOP
@@ -2604,12 +2576,6 @@ fun InputBar(
     )
     Row(
         Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 52.dp)
-            // 1.0.106 — 스크롤 속도 반응: 미세 압축(0.985~1.0) + 수직 패럴랙스(±3dp)
-            .graphicsLayer {
-                translationY = scrollShiftDp.dp.toPx()
-                scaleX = scrollScale
-                scaleY = scrollScale
-            }
             // 1.0.38 — 입력창 높이 변화(여러 줄)도 탄성 스프링으로 부드럽게 늘어난다
             .animateContentSize(NexusMotion.springBouncy())
             // 1.0.104 — 실제 백드롭 블러 레이어를 먼저 깔고 → Liquid Glass 필(초투명 틴트) → 2.2dp 화이트-실버 빔
@@ -2620,12 +2586,14 @@ fun InputBar(
                         .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)
                 } else Modifier
             )
-            .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss, surfaceAlpha = if (blurOn) 0.95f else 1f)
+            // 1.0.110 — surfaceAlpha 0.95 같은 뽀얀 흰 막대 제거: 맑은 유리 틴트(다크 0.06)만 남기고
+            //   굴절·대각선 림·가독성 보호 스크림은 캡슐 모양(shape) 안으로 정확히 클립된다.
+            .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss)
             .composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircleButton(Glyph.PLUS, onTools, size = 34.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 18.dp)
+        CircleButton(Glyph.PLUS, onTools, size = 34.dp, bg = Color.Transparent, fg = inputBarGlyphColor(), iconSize = 18.dp)
         BasicTextField(
             value = input,
             // 1.0.29 — 엔터 두 번(끝이 \n\n / \r\n\r\n)이면 즉시 전송. 내용 없는 엔터 두 번은 공백만 정리.
@@ -2656,7 +2624,7 @@ fun InputBar(
             keyboardActions = KeyboardActions(onSend = { onSend() }),
             decorationBox = { inner ->
                 Box {
-                    if (input.isEmpty()) Text(placeholder, color = NexusColors.Faint, fontSize = 14.sp, letterSpacing = (-0.15).sp, maxLines = 1)
+                    if (input.isEmpty()) Text(placeholder, color = inputBarPlaceholderColor(), fontSize = 14.sp, letterSpacing = (-0.15).sp, maxLines = 1)
                     inner()
                 }
             },
@@ -2675,7 +2643,7 @@ fun InputBar(
             } else {
                 CircleButton(
                     Glyph.PENCIL, onRewrite, size = 34.dp, bg = Color.Transparent,
-                    fg = if (canRewrite) NexusColors.Mist else NexusColors.Faint, iconSize = 15.dp, enabled = canRewrite,
+                    fg = if (canRewrite) inputBarGlyphColor() else NexusColors.Faint, iconSize = 15.dp, enabled = canRewrite,
                 )
             }
             Spacer(Modifier.width(2.dp))

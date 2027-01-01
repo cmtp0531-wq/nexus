@@ -99,16 +99,17 @@ class Version1109Test {
         assertFalse(s.contains("const float2 LIGHT_DIR"))
         assertFalse(s.contains("normalize(LIGHT_DIR)"))
         val mainBody = s.substring(s.indexOf("half4 main(float2 fragCoord)"))
-        assertTrue(mainBody.contains("float2 lightDir = normalize(float2(-0.5, -0.85));"))
+        assertTrue(mainBody.contains("float2 lightDir = normalize(float2(-0.6, -0.8));"))
         assertTrue(mainBody.contains("dot(normal, lightDir)"))
-        assertTrue(mainBody.contains("dot(-normal, lightDir)"))
+        assertTrue(mainBody.contains("float2 bounceDir = normalize(float2(0.6, 0.8));"))
+        assertTrue(mainBody.contains("dot(normal, bounceDir)"))
         // 모든 pow 는 pow(max(x, 0.0001), y) 로 NaN 보호 (Adreno/Mali)
         val code = s.lineSequence().filterNot { it.trim().startsWith("//") }.joinToString("\n")
         val unprotected = Regex("pow\\((?!max\\()").findAll(code).count()
         assertEquals("pow(max(...)) 로 전부 보호되어야 한다", 0, unprotected)
-        assertTrue(s.contains("pow(max(rimLit, 0.0001), 3.0)"))
-        assertTrue(s.contains("pow(max(innerLit, 0.0001), 2.0)"))
-        assertTrue(s.contains("pow(max(rimLit, 0.0001), 6.0)"))
+        assertTrue(s.contains("pow(max(rimLit, 0.0001), 5.0)"))
+        assertTrue(s.contains("pow(max(bounceLit, 0.0001), 5.0)"))
+        assertTrue(s.contains("pow(max(edgeT, 0.0001), 2.4)"))
         // 경계 안전 clamp — 0.5px 안쪽으로 잘라 테두리 블랙 에지 방지
         assertTrue(s.contains("clamp(uv + dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)))"))
         assertTrue(s.contains("clamp(uv, float2(0.5), max(res - float2(0.5), float2(0.5)))"))
@@ -125,35 +126,34 @@ class Version1109Test {
 
     @Test
     fun cleanSoftRefractionUses2dpClearLensFor1109() {
-        // 2dp 맑은 렌즈 블러 — 뒤 글자·선이 뭉개지지 않고 선명하게 휘어 보인다
-        assertEquals(2.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
-        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 2f)
+        // 1.0.110 — 1.5dp 맑은 렌즈 블러 — 뒤 글자·선이 뭉개지지 않고 선명하게 휘어 보인다
+        assertEquals(1.5.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
+        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 1.5f)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 3.dp)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
-        // 깔끔하고 부드러운 굴절 강도 1.45 (1.35 ~ 1.55) · 밴드 24dp · 색수차 0 유지
-        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.35f..1.55f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.45f)
+        // 1.0.110 — 두꺼운 베벨 굴절 2.0 (1.85 ~ 2.2) · 밴드 24dp · 외곽 한정 색수차 2px
+        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.85f..2.2f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 2.0f)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
-        assertEquals(0f, LiquidGlassTokens.CHROMATIC_STRENGTH_PX)
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 2.0f)
 
         val s = LIQUID_GLASS_AGSL
-        // smoothstep 볼록 렌즈 커브 — 테두리뿐 아니라 반경 안쪽까지 매끄럽게 이어진다
-        assertTrue(s.contains("float domeSpan = max(band * 1.75, 1.0);"))
-        assertTrue(s.contains("float domeT = 1.0 - smoothstep(0.0, domeSpan, edgeDist);"))
-        assertTrue(s.contains("float lensT = clamp(0.55 * edgeT + 0.45 * domeT, 0.0, 1.0);"))
-        assertTrue(s.contains("float lensCurve = lensT * lensT * (3.0 - 2.0 * lensT) * refractionStrength;"))
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.52;"))
-        // 은은하고 매끈한 유리 광택 — 눈부시지 않게 조절
-        assertTrue(s.contains("float innerCaustic = pow(max(innerLit, 0.0001), 2.0) * edgeT * (0.55 + 0.45 * lensCurve);"))
-        assertTrue(s.contains("float rimGlow = pow(max(rimLit, 0.0001), 6.0) * edgeT;"))
-        assertTrue(s.contains("addLight += innerCaustic * 0.22 + rimGlow * 0.18;"))
-        assertFalse(s.contains("innerCaustic * 0.38 + rimGlow * 0.30"))
+        // 1.0.110 — Apple iOS 26 두꺼운 베벨 렌즈: pow(edgeT, 2.4) 곡률 + 중앙 미세 확대(0.96~0.98)
+        assertTrue(s.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
+        assertTrue(s.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
+        assertTrue(s.contains("float lensCurve = edgeCurve * refractionStrength;"))
+        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.85;"))
+        // 대각선 이원 프레넬 림 + 베벨 내부 깊이 음영
+        assertTrue(s.contains("float bounceSpec = pow(max(bounceLit, 0.0001), 5.0) * edgeT * 0.55;"))
+        assertTrue(s.contains("float rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist);"))
+        assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
         // 잔잔한 터치 물결 — 진폭 9.0 · fade^3
         assertTrue(s.contains("ripple = ring * fade * fade * fade;"))
         assertTrue(s.contains("offset += rippleDir * ripple * 9.0 * cos((dist - waveRadius) * 0.05);"))
         assertTrue(s.contains("float waveWidth = 58.0 + 52.0 * rippleProgress;"))
-        // 무채색 유지
+        // 중앙은 색수차 0, 외곽 베벨(edgeCurve > 0.15)에서만 분산
         assertTrue(s.contains("float chroma = chromaticStrength"))
+        assertTrue(s.contains("float edgeChroma = smoothstep(0.15, 0.75, edgeCurve);"))
 
         // glassBackdropBlur 가 2dp 굴절 블러를 넘기고 폴백 유지
         val g = mainSrc("ui/LiquidGlass.kt")
@@ -257,10 +257,10 @@ class Version1109Test {
     fun versionBumpedTo1109AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(109, code)
-        assertTrue(props.contains("versionName=1.0.109"))
-        assertEquals(109, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
+        assertEquals(110, code)
+        assertTrue(props.contains("versionName=1.0.110"))
+        assertEquals(110, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.109"))
         assertTrue(readme.startsWith("# NOX"))

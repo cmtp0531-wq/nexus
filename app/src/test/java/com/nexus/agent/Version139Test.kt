@@ -322,7 +322,7 @@ class Version139Test {
         assertEquals(Color(0xFFF6F6F6), LightNexusPalette.Bg)
         assertEquals(Color(0xFFFFFFFF), LightNexusPalette.Panel)
         assertEquals(Color(0xFFEDEDEF), LightNexusPalette.Panel2)
-        assertEquals(Color(0xFF1C1C1E), LightNexusPalette.Text)
+        assertEquals(Color(0xFF111114), LightNexusPalette.Text)
         assertEquals(Color(0xFFE2E2E5), LightNexusPalette.Hairline)
         assertNotEquals(DarkNexusPalette.Bg, LightNexusPalette.Bg)
         assertNotEquals(DarkNexusPalette.UserBubble, LightNexusPalette.UserBubble)

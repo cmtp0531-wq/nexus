@@ -76,7 +76,7 @@ class Version1103Test {
 
         // Light mode clean studio — #F6F6F6 · #1C1C1E · 초투명 white alpha 0.30
         assertEquals(Color(0xFFF6F6F6), LiquidGlassTokens.LIGHT_CANVAS)
-        assertEquals(Color(0xFF1C1C1E), LiquidGlassTokens.LIGHT_TEXT)
+        assertEquals(Color(0xFF111114), LiquidGlassTokens.LIGHT_TEXT)
         assertEquals(Color.White, LiquidGlassTokens.LIGHT_GLASS_WHITE)
         close(LiquidGlassTokens.LIGHT_GLASS_ALPHA, 0.30f)
         close(LiquidGlassTokens.LIGHT_GLASS_TINT.alpha, 0.30f)
@@ -120,9 +120,9 @@ class Version1103Test {
         assertEquals(LiquidGlassLight.glassTint, glassSurfaceColor(LiquidGlassLight, LiquidGlassVariant.SURFACE))
         close(glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.SURFACE).alpha, 0.10f) // 1.0.106 초투명
         close(glassSurfaceColor(LiquidGlassLight, LiquidGlassVariant.SURFACE).alpha, 0.30f)
-        // 플로팅(상단바·컴포저·원형 버튼)이 표면보다 더 불투명하다
-        assertTrue(glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.FLOATING).alpha >
-            glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.SURFACE).alpha)
+        // 1.0.110 — 맑은 FLOATING 유리(다크 0.06 · 라이트 0.12)는 SURFACE(0.10)보다 더 투명해 굴절된 배경이 주인공이 된다
+        close(glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.FLOATING).alpha, 0.06f)
+        close(glassSurfaceColor(LiquidGlassLight, LiquidGlassVariant.FLOATING).alpha, 0.12f)
         // tint 를 주면 tint 쪽으로 86% 섞인다 (1.0.106: 무채색 실버 tint — 여전히 무채색)
         val silverTint = glassSurfaceColor(LiquidGlassDark, LiquidGlassVariant.FLOATING, LiquidGlassTokens.APPLE_BLUE)
         assertNotEquals(LiquidGlassDark.glassFloating, silverTint)
@@ -363,7 +363,7 @@ class Version1103Test {
         // 하단 플로팅 컴포저 — 28dp 풀 필 + composerBeam + 모핑 + liquidPress
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertTrue(inputBar.contains("val shape = RoundedCornerShape(28.dp)"))
-        assertTrue(inputBar.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss, surfaceAlpha = if (blurOn) 0.95f else 1f)"))
+        assertTrue(inputBar.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss)"))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
         assertTrue(inputBar.contains("AnimatedContent("))
         assertTrue(inputBar.contains("LiquidGlassTokens.ROSE"))
@@ -435,8 +435,8 @@ class Version1103Test {
     fun versionBumpedTo1103AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(109, code)
-        assertTrue(props.contains("versionName=1.0.109"))
+        assertEquals(110, code)
+        assertTrue(props.contains("versionName=1.0.110"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.103"))
         assertTrue(readme.contains("Version1103Test.kt"))
@@ -450,7 +450,7 @@ class Version1103Test {
         assertTrue("1.0.103 이 1.0.102 위에 있다", readme.indexOf("## NOX 1.0.103") in 0 until readme.indexOf("## NOX 1.0.102"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1103Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(109, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
+        assertEquals(110, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
     }
 }

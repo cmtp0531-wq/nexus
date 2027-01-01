@@ -324,7 +324,7 @@ class Version1107Test {
         // 1.0.108 — 화면에 그리던 가짜 물방울 그림 제거
         assertFalse(g.contains("SCREEN_DEW_DROPS"))
         assertFalse(g.contains("fun ScreenDewDrops("))
-        assertTrue(g.contains("CHROMATIC_STRENGTH_PX = 0.0f"))
+        assertTrue(g.contains("CHROMATIC_STRENGTH_PX = 2.0f"))
         // TopBar 해체 계약 유지
         val h = mainSrc("ui/HomeScreen.kt")
         val top = h.substring(h.indexOf("private fun TopBar("), h.indexOf("private fun GlassIconButton("))
@@ -338,8 +338,8 @@ class Version1107Test {
     fun versionBumpedTo1107AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(109, code)
-        assertTrue(props.contains("versionName=1.0.109"))
+        assertEquals(110, code)
+        assertTrue(props.contains("versionName=1.0.110"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.107"))
         assertTrue(readme.contains("Version1107Test.kt"))
@@ -352,7 +352,7 @@ class Version1107Test {
         }
         assertTrue("1.0.107 이 1.0.106 위에 있다", readme.indexOf("## NOX 1.0.107") in 0 until readme.indexOf("## NOX 1.0.106"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1107Test.kt").isFile)
-        assertEquals(109, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
+        assertEquals(110, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
     }
 }

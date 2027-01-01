@@ -7,6 +7,33 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.110 — 💎 Apple iOS 26 리퀴드 글래스 두꺼운 베벨 굴절 · 대각선 이원 림 · 외곽 프리즘 · 검은 사각형 모서리 제거 · 가독성 균형
+
+> 사용자 피드백: **"이런식으로 굴절을 시키라고"** (Apple iOS 26 Control Center Liquid Glass 레퍼런스 사진) · **"이렇게 표시한것처럼 대화창 밑에 둥근부분 나머지로 네모나게 검은색으로 있음"** · **"다크모드때만 물방울효과 그나마 있는것같고 그리고 스크롤 할떄 버튼들 움직이는거 지워"** · **"이렇게 하면 글 읽기도 힘들고 그렇잖아 잘 읽을수있으면서 유리효과 적용할수있게 해봐"**
+> → 첨부한 Apple iOS 26 Liquid Glass 사진의 **두꺼운 곡면 베벨 렌즈 굴절**을 AGSL 셰이더에 정밀 재구현하고, 입력창 둥근 모서리 바깥으로 튀어나오던 **검은 사각형 스크림을 제거**했으며, 라이트 모드 유리 가시성 · 스크롤 버튼 고정 · 맑은 유리 위 글자 가독성을 한 번에 잡았다.
+
+- **① Apple iOS 26 두꺼운 베벨 Snell 굴절 (`ui/LiquidGlass.kt` `LIQUID_GLASS_AGSL`)**
+  - **Thick Bevel Edge Refraction** — 바깥 베벨 구간(`edgeDist < band`)에서만 `edgeT = 1.0 - smoothstep(0.0, band, edgeDist)` → **`edgeCurve = pow(max(edgeT, 0.0001), 2.4)`** 곡률로 배경이 반경 방향으로 강하게 꺾인다. **`lensCurve = edgeCurve * refractionStrength`** · **`offset = normal * lensCurve * band * 0.85`** · **`REFRACTION_STRENGTH = 2.0f`** (1.85~2.2). 중앙은 **`centerZoom = mix(0.98, 0.96, centerT)`** 로 살짝 확대된 맑은 렌즈 투과.
+  - **베벨 밴드는 버튼 크기 비율** — `refractionBandPx(sizeMinPx, nominalPx, minPx, maxRatio)` 순수 함수: 최소 **16dp**(`REFRACTION_BAND_MIN`) · 기준 24dp(`REFRACTION_BAND`) · 버튼 최소 변의 **22%**(`REFRACTION_BAND_RATIO`) · 절대 **버튼 반높이의 42%**(`REFRACTION_BAND_MAX_RATIO`)를 넘지 않는다. 44dp 원형 버튼은 약 9.2dp 바깥 구간(20~35%)에만 베벨이 생겨 중앙이 맑게 남는다.
+  - **Edge-only Dispersion** — **`CHROMATIC_STRENGTH_PX = 2.0f`**. 중앙은 0이고 굽힘이 가장 큰 외곽 베벨에서만 `edgeChroma = smoothstep(0.15, 0.75, edgeCurve)` → `chroma = chromaticStrength * max(edgeChroma, ripple * 0.6)` 로 R/G/B 를 ±chroma 만큼만 살짝 분리해 사진 속 Focus 알약 같은 얇은 프리즘 림을 맺는다.
+  - **Dual-Corner Fresnel Rim** — 좌상단 주 광원 `float2 lightDir = normalize(float2(-0.6, -0.8));` + 반대편 `float2 bounceDir = normalize(float2(0.6, 0.8));` → `spec = pow(max(rimLit, 0.0001), 5.0) * edgeT` 와 `bounceSpec = pow(max(bounceLit, 0.0001), 5.0) * edgeT * 0.55` 가 양 모서리에 얇고 선명한 흰색 유리 엣지를 맺는다. 테두리 바로 안쪽에는 `rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist)` · `glassShade = 1.0 - rimShadow * 0.30` 깊이 음영으로 두꺼운 유리 덩어리의 입체감.
+  - **AGSL 안전성** — `const float2` 없음, 모든 `pow` 는 `pow(max(x, 0.0001), y)`, 샘플 좌표는 `clamp(uv, float2(0.5), max(res - float2(0.5), float2(0.5)))` 로 잘라 테두리 블랙 에지 방지. `REFRACTION_BLUR_RADIUS = 1.5.dp`(`REFRACTION_BLUR_DP = 1.5f`)로 더 맑고 선명한 투과.
+- **② 맑은 유리 버튼 + 대각선 이원 림 (`liquidGlass`)**
+  - `DARK_GLASS_FLOATING_ALPHA = 0.06f`(0.04~0.08) · `LIGHT_GLASS_FLOATING_ALPHA = 0.12f`(0.08~0.16) — 흰 안개 틴트를 걷어내 굴절된 뒷배경이 버튼의 주인공이 된다. `surfaceAlpha = 0.95f` 같은 뿌연 흰 막대는 제거.
+  - **대각선 이원 프레넬 림 스트로크** — `Brush.linearGradient` 로 좌상단 `SPECULAR_DIAGONAL_TOP_ALPHA = 0.82f` → 중간 투명 → 우하단 `SPECULAR_DIAGONAL_BOTTOM_ALPHA = 0.55f` 를 **`DIAGONAL_RIM_STROKE = 1.2.dp`** 두께로 그린다.
+  - **라이트 모드 유리 가시성** — 흰 배경 위에서도 경계가 보이도록 어두운 안쪽 컨택트 음영(`LIGHT_RIM_INNER_SHADOW_ALPHA = 0.14f`, Black 0.10~0.16) + 밝은 흰색 외곽 스펙큘러(`LIGHT_RIM_SPECULAR_ALPHA = 0.90f`)를 함께 그린다. `LIGHT_TEXT = 0xFF111114`.
+  - **모든 유리 레이어를 shape 로 클립** — `shadow(clip = true)` · `.clip(shape)` · `clipPath(clip) { drawLayer(effectLayer) }` 로 둥근 모서리 바깥에 1px의 검은 사각형·그림자 찌꺼기도 남지 않는다.
+- **③ 결함 A 수정 — 입력창 둥근 모서리 바깥 검은 사각형 제거 (`ui/HomeScreen.kt`)**
+  - 실제 원인은 하단 오버레이 `Column`의 직사각형 `drawBehind { drawRect(verticalGradient(NexusColors.Bg.copy(alpha = 0.88f))) }` 스크림이었다 — 캡슐의 둥근 모서리 바깥(특히 우측 하단 전화 버튼 옆)에 검은 네모로 튀어나왔다. 이 스크림을 **완전 제거**하고, 캡슐 모양 그대로 클립되는 `liquidGlass` 내부 가독성 스크림이 대비를 맡는다.
+  - `InputBar` 의 `surfaceAlpha = if (blurOn) 0.95f else 1f` 제거 — 뽀얀 불투명 흰 막대가 아니라 맑은 유리(다크 0.06)로 뒤 배경과 글자가 그대로 비친다.
+- **④ 결함 B · 스크롤 버튼 고정 — 스크롤 반응 패럴랙스·축소 제거**
+  - `TopBar` · `GlassIconButton` · `InputBar`에서 `scrollVelocity` 로 인한 `translationY` · `scaleX` · `scaleY`(`scrollBarParallaxDp` · `scrollBarScale` · `scrollReactiveBoost`)를 **전부 제거** — 스크롤 중에도 모든 버튼과 입력창이 제자리에 단단히 고정된다. `ScrollVelocityState`/`ScrollVelocityTracker` 순수 함수·토큰은 하위호환용으로만 남는다.
+- **⑤ 가독성 균형 — 조작계는 굴절, 읽기계는 차분한 유리**
+  - **조작계**(`GlassIconButton` · `ModelChip` · `GuestLoginChip` · `InputBar` · `CircleButton` · `PillButton`)는 두꺼운 베벨 굴절 유리 유지, **읽기계**(대화 본문 · AI 답변 카드 · 코드 블록 · 사용자 말풍선 · 설정 카드)는 굴절 없이 차분하고 선명한 반투명 유리 서피스 유지.
+  - **유리 위 글자 대비 보호** — FLOATING 유리 중심부에만 아주 얇은 투명 스크림(다크 `GLASS_TEXT_SCRIM_DARK_ALPHA = 0.24f` Black · 라이트 `GLASS_TEXT_SCRIM_LIGHT_ALPHA = 0.40f` White)을 글자 아래에 깔고, 다크 글자/아이콘 `#F5F5F7`~`#FFFFFF` · 라이트 `#111114`, 플레이스홀더 대비 상향(`PLACEHOLDER_ALPHA_DARK = 0.68f` · `PLACEHOLDER_ALPHA_LIGHT = 0.62f` · `GLASS_ICON_ALPHA_DARK = 0.82f`)으로 어떤 굴절 배경 위에서도 또렷이 읽힌다. 굴절은 테두리 베벨에 집중되고 글자가 놓인 중심부는 매끈하게 유지.
+- **보존** — 1.0.109 `LiquidGlassShaderCache` uniform 선행 호출(`setFloatUniform` < `createRuntimeShaderEffect`) · `LensKey` 캐시 키 · `Log.w("LiquidGlass", …)` · 깔끔한 `WelcomeView`(시간대별 `Greetings.pickRandom(hour)`) · 1.0.108 `NoxLogoMark` 복원 · `ScreenDewDrops` 0개 · `LocalBackdropBlurState` 전체 버튼 배선 · 1.0.107 3대 불변식(`SessionIsolation` · `EmptyPromiseGuard` · `composerBeam` 테두리 고정) 100% 유지.
+- **검증** — `Version1110Test.kt` 신규: 두꺼운 베벨 굴절(`edgeCurve` · `lensCurve` · `centerZoom`) · 외곽 한정 색수차(`CHROMATIC_STRENGTH_PX` > 0 · 중앙 0) · 대각선 이원 프레넬 림(좌상단 + 우하단) · `pow(max(`/안전 `clamp` · 1.0.109 uniform 순서·캐시·로그 보존 · `REFRACTION_BLUR_RADIUS ≤ 2.dp` · FLOATING 저불투명도 · 대각선 림 스트로크 · `refractionBandPx` 비율 밴드 · `InputBar` 모서리 바깥 직사각형 스크림 부재 · 불투명 흰 막대 제거 · 라이트 모드 림·스크림·글자 대비 · 스크롤 이동/축소 제거 · 1.0.107~109 보존 · 버전 110. 기존 테스트 버전 단언 109→110 일괄 갱신 + 의도적으로 바뀐 단언만 최소 갱신 · 전체 단위 테스트 통과(실패 0).
+
 ## NOX 1.0.109 — 🔧 AGSL 굴절 uniform 스냅샷 버그 수정 · 2dp 맑은 렌즈 굴절 · 깔끔한 첫 화면
 
 > 사용자 피드백: **"그리고 왜 아직도 굴절이 안됨?"** · **"그리고 그 새 채팅할떄 이상한 그 기능들 펼친거 지워. 별로야"** · **"효과는 깔끔하고 부드럽게"** · **"안녕도 지워 원래 그거 시간이나 그런거에 맞춰서 말하는거잖아"**

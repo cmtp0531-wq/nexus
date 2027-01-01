@@ -313,7 +313,7 @@ class Version1104Test {
         // ⑤ 컴포저 — 2.2dp 빔 + 블러 위 틴트
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
-        assertTrue(inputBar.contains("surfaceAlpha = if (blurOn) 0.95f else 1f"))
+        assertFalse(inputBar.contains("surfaceAlpha = if (blurOn) 0.95f else 1f"))
         assertTrue(inputBar.contains("backdrop: BackdropBlurState? = null"))
         // ⑥ 사이드바 — 깊은 반투명 글래스 시트 + 우측 하이라이트 보더 + 둥근 선택 필
         assertTrue(h.contains("topLeft = Offset(size.width - w, 0f)"))
@@ -374,8 +374,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(109, code)
-        assertTrue(props.contains("versionName=1.0.109"))
+        assertEquals(110, code)
+        assertTrue(props.contains("versionName=1.0.110"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -388,7 +388,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(109, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
+        assertEquals(110, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.110", BuildConfig.VERSION_NAME)
     }
 }

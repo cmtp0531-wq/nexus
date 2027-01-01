@@ -109,8 +109,8 @@ object LiquidGlassTokens {
     val DARK_GLASS_BASE = Color(0xFFFFFFFF)
     const val DARK_GLASS_TINT_ALPHA = 0.10f
     val DARK_GLASS_TINT = DARK_GLASS_BASE.copy(alpha = DARK_GLASS_TINT_ALPHA)
-    /** 1.0.106 — 떠 있는 유리(상단바·컴포저·원형 버튼) 다크 틴트 알파 (0.14~0.22) */
-    const val DARK_GLASS_FLOATING_ALPHA = 0.20f
+    /** 1.0.110 — 떠 있는 유리(상단바·컴포저·원형 버튼) 다크 틴트 알파 (0.04~0.08) — 흰 안개를 걷어내고 굴절된 뒷배경이 주인공이 된다 */
+    const val DARK_GLASS_FLOATING_ALPHA = 0.06f
     /** 1.0.106 — 사용자 말풍선 다크 유리 베이스 알파 */
     const val DARK_GLASS_BUBBLE_ALPHA = 0.06f
 
@@ -131,12 +131,13 @@ object LiquidGlassTokens {
 
     // ── Light mode (clean studio) ──
     val LIGHT_CANVAS = Color(0xFFF6F6F6)
-    val LIGHT_TEXT = Color(0xFF1C1C1E)
+    /** 1.0.110 — 라이트 모드 유리 위 글자·아이콘 선명도 상향(#111114) */
+    val LIGHT_TEXT = Color(0xFF111114)
     val LIGHT_GLASS_WHITE = Color.White
     const val LIGHT_GLASS_ALPHA = 0.30f
     val LIGHT_GLASS_TINT = LIGHT_GLASS_WHITE.copy(alpha = LIGHT_GLASS_ALPHA)
-    /** 1.0.106 — 라이트 떠 있는 유리 틴트 알파 (0.32~0.44) */
-    const val LIGHT_GLASS_FLOATING_ALPHA = 0.42f
+    /** 1.0.110 — 라이트 떠 있는 유리 틴트 알파 (0.08~0.16): 다크와 같이 맑고 투명한 유리로 통일 */
+    const val LIGHT_GLASS_FLOATING_ALPHA = 0.12f
     const val LIGHT_GLASS_BUBBLE_ALPHA = 0.30f
 
     /** 1.0.106 — 물 표면 장력 림(meniscus): 상단 White 0.48 → 중간 0.10 → 하단 0.28 */
@@ -184,22 +185,45 @@ object LiquidGlassTokens {
     const val ORB_PULSE_AMOUNT = 0.05f
     /** 실시간 백드롭 블러 반경 (1.0.108부터 AGSL 굴절 모드에는 쓰지 않고 API 31~32 폴백에만 쓰는 값) */
     val GLASS_BLUR_RADIUS = 28.dp
-    /** 1.0.109 — 맑은 2dp 렌즈 블러: 뒤 글자·선·배경이 뭉개지지 않고 물방울 렌즈를 통과하며 선명하게 휘어 보인다 */
-    val REFRACTION_BLUR_RADIUS = 2.dp
-    const val REFRACTION_BLUR_DP = 2f
-    /** 1.0.106 — AGSL 광학 액체 굴절: 테두리 렌즈 밴드 두께 (24dp) */
+    /** 1.0.110 — 맑고 선명한 1.5dp 렌즈 블러: 뒤 글자·선·배경이 뭉개지지 않고 두꺼운 유리 베벨을 통과하며 선명하게 휘어 보인다 */
+    val REFRACTION_BLUR_RADIUS = 1.5.dp
+    const val REFRACTION_BLUR_DP = 1.5f
+    /** 1.0.106 — AGSL 광학 액체 굴절: 테두리 렌즈 밴드 기준 두께 (24dp · 큰 버튼의 상한) */
     val REFRACTION_BAND = 24.dp
-    /** 1.0.109 — 깔끔하고 부드러운 굴절 강도(1.45): 눈에 분명히 보이되 글자가 찢어지지 않게 매끄럽게 휘는 볼록 렌즈 */
-    const val REFRACTION_STRENGTH = 1.45f
-    /** 1.0.106 — 색수차 0px (완전 무채색 순수 물 굴절 — 무지개 번짐 제로) */
-    const val CHROMATIC_STRENGTH_PX = 0.0f
+    /** 1.0.110 — Apple iOS 26 두꺼운 베벨 밴드: 최소 16dp · 버튼 최소 변의 22% 비율 · 최대 버튼 반높이의 42% */
+    val REFRACTION_BAND_MIN = 16.dp
+    const val REFRACTION_BAND_RATIO = 0.22f
+    const val REFRACTION_BAND_MAX_RATIO = 0.42f
+    /** 1.0.110 — Snell 스타일 두꺼운 베벨 굴절 강도(2.0): 바깥 베벨에서만 배경이 반경 방향으로 확 꺾인다 */
+    const val REFRACTION_STRENGTH = 2.0f
+    /** 1.0.110 — 외곽 베벨(edgeCurve > 0.15)에서만 은은하게 맺히는 프리즘 색수차(px) — 중앙은 0 */
+    const val CHROMATIC_STRENGTH_PX = 2.0f
+    /** 1.0.110 — 중앙 맑은 렌즈의 미세 확대율 (0.96~0.98) */
+    const val CENTER_ZOOM_MIN = 0.96f
+    const val CENTER_ZOOM_MAX = 0.98f
     /** 스펙큘러 프레넬 림 강도 */
     const val SPECULAR_RIM_STRENGTH = 0.55f
+    /** 1.0.110 — 대각선 이원 프레넬 림: 좌상단 주 광택 · 우하단 반사 바운스 · 1.2dp 스트로크 */
+    const val SPECULAR_DIAGONAL_TOP_ALPHA = 0.82f
+    const val SPECULAR_DIAGONAL_BOTTOM_ALPHA = 0.55f
+    val DIAGONAL_RIM_STROKE = 1.2.dp
+    /** 1.0.110 — 라이트 모드 유리 경계 가시성: 밝은 흰색 외곽 스펙큘러(0.85~0.95) + 어두운 안쪽 컨택트 음영(0.10~0.16) */
+    const val LIGHT_RIM_SPECULAR_ALPHA = 0.90f
+    const val LIGHT_RIM_INNER_SHADOW_ALPHA = 0.14f
+    /** 1.0.110 — 유리 위 글자 가독성 보호: 중심부에만 얇게 까는 투명 스크림 (다크 Black 0.24 · 라이트 White 0.40) */
+    const val GLASS_TEXT_SCRIM_DARK_ALPHA = 0.24f
+    const val GLASS_TEXT_SCRIM_LIGHT_ALPHA = 0.40f
+    /** 1.0.110 — 유리 위 플레이스홀더·보조 안내 대비 상향 (다크 0.68 · 라이트 0.62) */
+    const val PLACEHOLDER_ALPHA_DARK = 0.68f
+    const val PLACEHOLDER_ALPHA_LIGHT = 0.62f
+    /** 1.0.110 — 유리 위 보조 아이콘 최소 대비 */
+    const val GLASS_ICON_ALPHA_DARK = 0.82f
     /** 터치 물결 리플 1회 지속 시간(ms, EaseOut) */
     const val RIPPLE_MS = 520
     /** 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 강도 */
     const val CAUSTIC_RING_STRENGTH = 0.85f
-    /** 1.0.106 — 스크롤 속도 반응 유리 바: 최대 반응 속도(px/ms) · 최대 이동(±3dp) · 최소 스케일 */
+    /** 1.0.106 — 스크롤 속도 반응 유리 바: 최대 반응 속도(px/ms) · 최대 이동(±3dp) · 최소 스케일
+     *  1.0.110 — 스크롤 시 버튼·입력창이 움직이거나 줄어드는 효과는 제거됨(토큰·순수 함수는 하위호환용으로 유지) */
     const val SCROLL_BOOST_MAX_VELOCITY = 4f
     const val SCROLL_BAR_MAX_SHIFT_DP = 3f
     const val SCROLL_BAR_MIN_SCALE = 0.985f
@@ -517,6 +541,7 @@ fun Modifier.liquidGlass(
     val palette = liquidGlassPalette(NexusColors.isDark)
     val baseSurface = glassSurfaceColor(palette, variant, tint)
     val surface = if (surfaceAlpha >= 1f) baseSurface else baseSurface.copy(alpha = baseSurface.alpha * surfaceAlpha)
+    val floating = variant == LiquidGlassVariant.FLOATING
     val elevation = when (variant) {
         LiquidGlassVariant.SURFACE -> 2.dp
         LiquidGlassVariant.FLOATING -> 8.dp
@@ -527,19 +552,21 @@ fun Modifier.liquidGlass(
         .shadow(
             elevation = elevation,
             shape = shape,
-            clip = false,
+            // 1.0.110 — 둥근 모서리 바깥으로 그림자·레이어 찌꺼기가 새지 않게 shadow 레이어도 shape 로 클립한다
+            clip = true,
             ambientColor = palette.appleBlue.copy(alpha = if (palette.dark) 0.16f else 0.10f),
             spotColor = Color.Black.copy(alpha = if (palette.dark) 0.36f else 0.14f),
         )
         .clip(shape)
         // 1.0.104 (apple-motion-polish 병합) — 단색 채우기 대신 수직 휘도 그라데이션:
         // 밝은 유리(상단) → surface → 어두운 림(하단)으로 유리 같은 광학 가장자리를 만든다.
+        // 1.0.110 — FLOATING 은 틴트를 거의 맑은 유리(다크 0.06)로 낮춰 굴절된 뒷배경이 또렷이 보이게 한다.
         .background(
             brush = Brush.linearGradient(
                 colorStops = arrayOf(
-                    0f to lerp(surface, palette.highlight, if (palette.dark) 0.075f else 0.24f),
+                    0f to lerp(surface, palette.highlight, if (floating) (if (palette.dark) 0.03f else 0.06f) else if (palette.dark) 0.075f else 0.24f),
                     0.38f to surface,
-                    1f to lerp(surface, palette.rim, if (palette.dark) 0.10f else 0.035f),
+                    1f to lerp(surface, palette.rim, if (floating) (if (palette.dark) 0.05f else 0.02f) else if (palette.dark) 0.10f else 0.035f),
                 ),
                 start = Offset.Zero,
                 end = Offset(0f, 720f),
@@ -547,9 +574,44 @@ fun Modifier.liquidGlass(
             shape = shape,
         )
         .drawWithContent {
+            // 1.0.110 — 유리 위 글자 가독성 보호(Contrast Protection): FLOATING 유리의 중심부에만
+            //   아주 얇은 투명 스크림을 깔아 굴절은 그대로 비치되 글자·아이콘이 밝은 배경에 묻히지 않게 한다.
+            if (floating) {
+                val scrimColor = if (palette.dark) {
+                    Color.Black.copy(alpha = LiquidGlassTokens.GLASS_TEXT_SCRIM_DARK_ALPHA)
+                } else {
+                    Color.White.copy(alpha = LiquidGlassTokens.GLASS_TEXT_SCRIM_LIGHT_ALPHA)
+                }
+                val reach = maxOf(size.width, size.height) * 0.62f
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0f to scrimColor,
+                            0.62f to scrimColor.copy(alpha = scrimColor.alpha * 0.72f),
+                            1f to Color.Transparent,
+                        ),
+                        center = Offset(size.width / 2f, size.height / 2f),
+                        radius = reach,
+                    )
+                )
+            }
             drawContent()
             val outline = shape.createOutline(size, layoutDirection, this)
             val stroke = 1.dp.toPx()
+            // 1.0.110 — 라이트 모드: 어두운 미세 안쪽 컨택트 음영(Black 0.10~0.16)을 테두리 안쪽에 얇게 그려
+            //   흰 배경 위에서도 두꺼운 유리 물방울의 경계가 또렷이 구분되게 한다.
+            if (!palette.dark) {
+                val contact = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black.copy(alpha = 0.10f * borderAlpha),
+                        0.5f to Color.Black.copy(alpha = 0.07f * borderAlpha),
+                        1f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_RIM_INNER_SHADOW_ALPHA * borderAlpha),
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height),
+                )
+                drawOutline(outline, contact, style = Stroke(stroke * 2.4f))
+            }
             // 상단 스펙큘러 하이라이트 (좌상단 → 상단)
             val specular = Brush.linearGradient(
                 colorStops = arrayOf(
@@ -595,6 +657,20 @@ fun Modifier.liquidGlass(
                 endY = size.height,
             )
             drawOutline(outline, meniscus, style = Stroke(stroke))
+            // 1.0.110 — Apple iOS 26 대각선 이원 프레넬 림: 좌상단 밝은 흰색 → 중간 투명 → 우하단 반사 바운스 (1.2dp)
+            val diagTopAlpha = if (palette.dark) LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA else LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA
+            val diagonalRim = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0f to palette.highlight.copy(alpha = diagTopAlpha * borderAlpha),
+                    0.20f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
+                    0.50f to Color.Transparent,
+                    0.80f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
+                    1f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA * borderAlpha),
+                ),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
+            )
+            drawOutline(outline, diagonalRim, style = Stroke(LiquidGlassTokens.DIAGONAL_RIM_STROKE.toPx()))
         }
 }
 
@@ -706,7 +782,9 @@ float sdRoundedBox(float2 p, float2 b, float r) {
 
 half4 main(float2 fragCoord) {
     float2 res = max(resolution, float2(1.0));
-    float2 lightDir = normalize(float2(-0.5, -0.85));
+    // 1.0.110 — Apple iOS 26 대각선 이원 광원: 좌상단 주 광원 + 우하단 반사 바운스
+    float2 lightDir = normalize(float2(-0.6, -0.8));
+    float2 bounceDir = normalize(float2(0.6, 0.8));
     float2 halfBox = res * 0.5;
     float2 p = fragCoord - halfBox;
     float radius = clamp(cornerRadius, 0.0, min(halfBox.x, halfBox.y));
@@ -719,20 +797,19 @@ half4 main(float2 fragCoord) {
     float ny = sdRoundedBox(p + float2(0.0, e), box, radius) - sdRoundedBox(p - float2(0.0, e), box, radius);
     float2 normal = normalize(float2(nx, ny) + float2(0.00001, 0.00001));
 
-    // 테두리에서 안쪽으로 0..refractionBand px 구간의 렌즈 밴드 가중치 (테두리 1 → 안쪽 0)
+    // 1) 1.0.110 — Apple iOS 26 두꺼운 곡면 베벨 렌즈 (Thick Bevel Edge Refraction)
+    //    바깥 베벨 구간(edgeDist < band)에서만 배경이 반경 방향으로 강하게 꺾이고,
+    //    중앙은 살짝 확대(zoom 0.96~0.98)된 맑은 유리로 매끈하게 투과한다.
+    //    pow(edgeT, 2.4) 곡률이 두꺼운 볼록 유리 테두리의 Snell 굴절을 만든다.
     float edgeDist = max(-d, 0.0);
     float band = max(refractionBand, 1.0);
     float edgeT = 1.0 - smoothstep(0.0, band, edgeDist);
-    // 1.0.109 — 깔끔하고 부드러운 볼록 물방울 돔 곡률:
-    //   테두리(edgeT)뿐 아니라 반경 안쪽(domeT)까지 smoothstep 곡선이 끊김 없이 이어져,
-    //   글자가 찢어지거나 거칠게 일그러지지 않고 구면 렌즈처럼 매끄럽게 휘고 확대된다.
-    float domeSpan = max(band * 1.75, 1.0);
-    float domeT = 1.0 - smoothstep(0.0, domeSpan, edgeDist);
-    float lensT = clamp(0.55 * edgeT + 0.45 * domeT, 0.0, 1.0);
-    float lensCurve = lensT * lensT * (3.0 - 2.0 * lensT) * refractionStrength;
-
-    // 1) 광학 굴절 — 매끄러운 볼록 렌즈 커브가 바깥쪽 법선 방향으로 배경 픽셀을 부드럽게 당겨 꺾어 샘플링
-    float2 offset = normal * lensCurve * band * 0.52;
+    float edgeCurve = pow(max(edgeT, 0.0001), 2.4);
+    float centerT = smoothstep(0.0, max(band * 0.9, 1.0), max(edgeDist - band, 0.0));
+    float centerZoom = mix(0.98, 0.96, centerT);
+    float zoom = mix(1.0, centerZoom, centerT);
+    float lensCurve = edgeCurve * refractionStrength;
+    float2 offset = normal * lensCurve * band * 0.85;
 
     // 2) 터치 물결 리플 — 터치 지점에서 동심원 굴절 파동이 퍼졌다 가라앉는다 (progress 0..1)
     float ripple = 0.0;
@@ -745,14 +822,16 @@ half4 main(float2 fragCoord) {
         float fade = 1.0 - rippleProgress;
         ripple = ring * fade * fade * fade;
         float2 rippleDir = rp / max(dist, 0.001);
-        // 1.0.109 — 잔잔하게 퍼지다 사라지는 부드러운 물결(18.0 → 9.0)
         offset += rippleDir * ripple * 9.0 * cos((dist - waveRadius) * 0.05);
     }
 
-    // 3) 미세 색수차 — 1.0.106: chromaticStrength = 0.0 이라 완전 무채색 순수 물 굴절(무지개 번짐 제로)
-    float2 uv = fragCoord + offset;
+    // 3) 은은한 베벨 프리즘 색수차 (Edge-only Dispersion)
+    //    중앙은 0 — 굽힘이 가장 큰 외곽 베벨(edgeCurve > 0.15)에서만 R/G/B 를 ±chroma * edgeCurve 만큼
+    //    살짝 분리해 Apple 사진의 얇은 시안/핑크 프리즘 림만 맺는다.
+    float2 uv = halfBox + p * zoom + offset;
     float2 dir = normalize(offset + float2(0.00001, 0.00001));
-    float chroma = chromaticStrength * max(edgeT, ripple * 0.6);
+    float edgeChroma = smoothstep(0.15, 0.75, edgeCurve);
+    float chroma = chromaticStrength * max(edgeChroma, ripple * 0.6);
     float2 uvR = clamp(uv + dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)));
     float2 uvG = clamp(uv, float2(0.5), max(res - float2(0.5), float2(0.5)));
     float2 uvB = clamp(uv - dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)));
@@ -764,14 +843,16 @@ half4 main(float2 fragCoord) {
     float b = float(sB.b);
     float a = float(sG.a);
 
-    // 4) 스펙큘러 프레넬 림 — 좌상단 광원(-0.5, -0.85) 쪽 테두리에 빛이 맺힌다 (무채색 화이트)
+    // 4) 대각선 이원 프레넬 스펙큘러 림 (Dual-Corner Specular)
+    //    좌상단 주 광원(-0.6,-0.8)의 얇고 선명한 흰색 유리 엣지 + 우하단 반사 바운스(0.6,0.8) 림
     float rimLit = clamp(dot(normal, lightDir), 0.0, 1.0);
-    float spec = pow(max(rimLit, 0.0001), 3.0) * edgeT;
-    float sheen = edgeT * edgeT * 0.06;
-    // 4b) 1.0.109 — 볼록 렌즈 안쪽에 빛이 모이는 은은한 코스틱 반사 + 매끈한 프레넬 림 글로우 (무채색 화이트)
-    float innerLit = clamp(dot(-normal, lightDir), 0.0, 1.0);
-    float innerCaustic = pow(max(innerLit, 0.0001), 2.0) * edgeT * (0.55 + 0.45 * lensCurve);
-    float rimGlow = pow(max(rimLit, 0.0001), 6.0) * edgeT;
+    float bounceLit = clamp(dot(normal, bounceDir), 0.0, 1.0);
+    float spec = pow(max(rimLit, 0.0001), 5.0) * edgeT;
+    float bounceSpec = pow(max(bounceLit, 0.0001), 5.0) * edgeT * 0.55;
+    float sheen = edgeT * edgeT * 0.05;
+    // 4b) 테두리 바로 안쪽 미세 깊이 음영 (refraction thickness shadow) — 두꺼운 유리 덩어리가 공중에 붕 뜬 입체감
+    float rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist);
+    float glassShade = 1.0 - rimShadow * 0.30;
 
     // 5) 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 (white caustic ring):
     //    물결이 퍼지는 좁은 띠에 하얀 빛이 뚝게 번쩍이며 물방울이 일렁이는 느낌을 준다.
@@ -786,15 +867,13 @@ half4 main(float2 fragCoord) {
         caustic = cRing * cFade * cFade * causticStrength;
     }
 
-    // 6) 무채색 가산광 — 림·코스틱 모두 흰빛만 더한다 (R=G=B)
-    float addLight = (spec * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;
-    // 1.0.109 — 내부 코스틱 반사 + 프레넬 림 글로우를 눈부시지 않게 은은하고 매끈한 유리 광택으로 조절 (무채색 화이트 가산)
-    addLight += innerCaustic * 0.22 + rimGlow * 0.18;
-    float outA = clamp(a + caustic * 0.45 + spec * specularStrength * 0.22, 0.0, 1.0);
+    // 6) 무채색 가산광 — 림(좌상단 + 우하단 바운스)·코스틱 모두 흰빛만 더한다 (R=G=B)
+    float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;
+    float outA = clamp(a + caustic * 0.45 + (spec + bounceSpec) * specularStrength * 0.22, 0.0, 1.0);
     return half4(
-        clamp(r + addLight, 0.0, outA),
-        clamp(g + addLight, 0.0, outA),
-        clamp(b + addLight, 0.0, outA),
+        clamp(r * glassShade + addLight, 0.0, outA),
+        clamp(g * glassShade + addLight, 0.0, outA),
+        clamp(b * glassShade + addLight, 0.0, outA),
         outA
     );
 }
@@ -950,6 +1029,19 @@ class LiquidGlassShaderCache internal constructor() {
 }
 
 /**
+ * 1.0.110 — Apple iOS 26 두꺼운 베벨 렌즈 밴드(px) (순수 Kotlin, 단위 테스트 대상).
+ *  - 버튼 최소 변의 [LiquidGlassTokens.REFRACTION_BAND_RATIO](22%)을 기준으로 하되
+ *  - 최소 16dp([minPx]) · 최대 24dp([nominalPx]) · 그리고 절대 버튼 반높이의 42%([maxRatio])를 넘지 않는다.
+ *  → 작은 원형 버튼(44dp)은 바깥 20~35% 구간(약 0.42 × 半높이)에만 베벨이 생겨 중앙이 맑게 남는다.
+ */
+fun refractionBandPx(sizeMinPx: Float, nominalPx: Float, minPx: Float, maxRatio: Float): Float {
+    if (sizeMinPx <= 0f) return 0f
+    val ratioBand = sizeMinPx * LiquidGlassTokens.REFRACTION_BAND_RATIO
+    val bounded = ratioBand.coerceIn(minPx.coerceAtMost(nominalPx), nominalPx)
+    return minOf(bounded, sizeMinPx * 0.5f * maxRatio)
+}
+
+/**
  * 1.0.104 — 플로팅 유리 바 뒤에 까는 **실시간 블러 레이어**. [liquidGlass] 보다 먼저 체인에 붙인다.
  * ( drawBehind → 블러 레이어 → liquidGlass 의 반투명 틴트 → 글자·아이콘 → 스펙큘러·림 순서 )
  * 배경 소스와 자기 자신의 루트 좌표 차이만큼 옮겨 그려 스크롤 위치와 정확히 일치한다.
@@ -976,7 +1068,9 @@ fun Modifier.glassBackdropBlur(
     //          기존엔 28dp 로 완전히 뭉갠 배경을 굴절시켜 회색 덩어리만 보였고, 굴절이 눈에 전혀 안 보였다.
     val refractionBlurPx = with(density) { LiquidGlassTokens.REFRACTION_BLUR_RADIUS.toPx() }
     val cornerPx = with(density) { (cornerRadius ?: 0.dp).toPx() }
-    val bandPx = with(density) { LiquidGlassTokens.REFRACTION_BAND.toPx() }
+    // 1.0.110 — 베벌 밴드 상한(24dp)·하한(16dp) 토큰(px). 실제 밴드는 그리기 시점의 버튼 크기로 비율 계산한다.
+    val bandNominalPx = with(density) { LiquidGlassTokens.REFRACTION_BAND.toPx() }
+    val bandMinPx = with(density) { LiquidGlassTokens.REFRACTION_BAND_MIN.toPx() }
     val blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val reduce = rememberReduceMotion()
     // 1.0.105 — API 33+ AGSL RuntimeShader 캐시 (생성·컴파일 실패 시 null → BlurEffect 폴백)
@@ -988,6 +1082,13 @@ fun Modifier.glassBackdropBlur(
             val dy = state.origin.y - effectOrigin.y
             val outline = shape.createOutline(size, layoutDirection, this)
             val clip = Path().apply { addOutline(outline) }
+            // 1.0.110 — 두께 20~35% 베벌 렌즈 밴드: 버튼 최소 변의 22% · 최소 16dp · 최대 버튼 반높이의 42%
+            val bandPx = refractionBandPx(
+                sizeMinPx = size.minDimension,
+                nominalPx = bandNominalPx,
+                minPx = bandMinPx,
+                maxRatio = LiquidGlassTokens.REFRACTION_BAND_MAX_RATIO,
+            )
             // 1) 배경 소스 레이어를 같은 자리에 그대로 기록
             effectLayer.record {
                 translate(left = dx, top = dy) { drawLayer(state.layer) }
