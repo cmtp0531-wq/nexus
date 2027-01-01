@@ -1127,7 +1127,7 @@ private fun StepsView(b: RichBlock.Steps) {
 @Composable
 private fun SpoilerView(b: RichBlock.Spoiler, baseSize: TextUnit, baseLine: TextUnit) {
     var open by remember(b) { mutableStateOf(false) }
-    // 1.0.42 — 화살표 방향: 접힘 = 아래(▼), 펼침 = 위(▲, 180° 회전)
+    // 1.0.42 — 화살표 방향: 접힘 = 아래(), 펼침 = 위(, 180° 회전)
     val rot by animateFloatAsState(if (open) 180f else 0f, NexusMotion.springSnappy(), label = "spoilerChevron")
     Column(richCard().animateContentSize(NexusMotion.springSnappy())) {
         Row(

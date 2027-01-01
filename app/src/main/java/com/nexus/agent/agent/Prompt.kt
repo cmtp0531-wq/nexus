@@ -1789,43 +1789,50 @@ $RICH_FORMAT_GUIDE
      * 1.0.36 — 대화형 응답을 여러 말풍선으로 나눈다 (순수 Kotlin).
      *  - `<bubble>...</bubble>` 태그가 있으면 그 내용들을 말풍선으로 쓴다(1개여도 태그는 벗긴다).
      *  - 없으면 `\n\n---\n\n` 구분선으로 나눈다.
-     *  - 1.0.75 — 태그·구분선이 없어도 코드·목록·표가 아닌 짧은 줄 2~4개면 카톡처럼 말풍선으로 나눈다.
-     *  - 둘 다 없으면 원문 하나 그대로.
+     *  - 1.0.115 (사용자: "쓸때 없는데서 끊지 마" · "긴건 그대로 길게" · "피클식으로 쪼개") —
+     *    태그·구분선 없이 짧은 줄 여러 개를 **억지로 말풍선으로 쪼개던 규칙을 삭제**했다.
+     *    오직 모델이 명시적으로 `<bubble>` 로 나눈 서로 다른 말·리액션(또는 `---` 구분선)만 나눈다.
+     *  - 둘 다 없으면 원문 하나 그대로 (긴 글은 한 덩어리로 유지).
      */
     fun splitBubbles(text: String): List<String> {
         val t = text.trim()
         if (t.isEmpty()) return emptyList()
         val tagged = bubbleTagPattern.findAll(t).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
-        if (tagged.size >= 2) return tagged.take(MAX_BUBBLES)
+        if (tagged.size >= 2) return tagged
         val stripped = bubbleTagPattern.replace(t, "$1").trim()
         if (bubbleTagPattern.containsMatchIn(t) && tagged.size == 1) return listOf(stripped)
         if (stripped.contains("\n\n---\n\n")) {
             val parts = stripped.split("\n\n---\n\n").map { it.trim() }.filter { it.isNotEmpty() }
-            if (parts.size >= 2) return parts.take(MAX_BUBBLES)
-        }
-        // 1.0.75 — 짧은 줄 여러 개로 쓴 답도 말풍선으로 끊어 보낸다 (코드·목록·제목·표는 제외)
-        if (!stripped.contains("```") && !stripped.contains("|") && !stripped.contains("#") &&
-            stripped.lines().none { it.trimStart().startsWith("- ") || it.trimStart().startsWith("* ") || Regex("^\\s*\\d+[.)]\\s").containsMatchIn(it) }
-        ) {
-            val lines = stripped.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            if (lines.size in 2..MAX_BUBBLES && lines.all { it.length <= 70 } && lines.sumOf { it.length } >= 12) return lines
+            if (parts.size >= 2) return parts
         }
         return listOf(stripped.ifEmpty { t })
     }
 
+    /** 1.0.115 — 말풍선 개수 상한 (레거시 토큰 유지 · splitBubbles 는 더 이상 잘라내지 않는다) */
     const val MAX_BUBBLES = 4
 
     /**
-     * 1.0.111 — 피클식 나눠 보내기 + 체감 대기 시간 단축 지침.
-     *  길게 설명할 것은 절대 억지로 자르지 않는다 — 대신 **첫 버블에 핵심 결론/반응을 먼저 바로** 내보내
-     *  기다림을 줄이고, 긴 내용은 2~4줄씩 자연스러운 문단(버블) 단위로 나눠 보낸다.
+     * 1.0.115 — 단일 글쓰기 박스(WRITING_BOX) 결과인가에 따라 말풍선 목록을 정한다.
+     * 글쓰기 박스 결과는 **절대 splitBubbles 를 타지 않고** 통째로 하나의 글쓰기 카드(단일 버블)로 보여 준다.
+     */
+    fun bubblesFor(display: String, status: String = "done", writingBox: Boolean = false): List<String> {
+        if (writingBox) return listOf(display)
+        return if (status == "done") splitBubbles(display) else listOf(display)
+    }
+
+    /**
+     * 1.0.115 — 피클식 자연 버블 분할 지침 (사용자: "쓸때 없는데서 끊지 마" · "긴건 그대로 길게" · "피클식으로 쪼개").
+     *  - 서로 다른 말·리액션만 `<bubble>...</bubble>` 로 나눈다.
+     *  - 이어지는 긴 설명·한 덩어리의 글은 억지로 문장별/문단별로 쪼개지 말고 **한 버블에 통째로 유지**한다.
+     *  - 기존의 "2~4줄씩 자연스러운 문단(버블) 단위로 나눠 보낸다" 지침은 삭제했다.
      */
     fun multiBubbleInstruction(): String =
-        "# 말풍선 나누기 (카톡·피클처럼 · 체감 대기 시간 줄이기)\n" +
-            "- 사용자가 기다리지 않도록 **첫 말풍선에 핵심 결론·첫 반응부터 바로** 짧게 내보낸다. 서론·안내문·호출센터 말투('~에 대해 알려드리겠습니다')로 시작하지 마라.\n" +
-            "- 길게 설명할 내용은 절대 억지로 줄이거나 자르지 말고, <bubble>...</bubble> 로 **2~4줄씩 자연스러운 문단(버블) 단위**로 나눠 보낸다(2~${MAX_BUBBLES}개). 한 버블에 벽돌처럼 몰아넣지 않는다.\n" +
-            "- 짧은 잡담·질문에는 짧은 버블 1~2개로 친구처럼 답한다. 길게 이어지는 훈계조·설교조 한 문단은 금지.\n" +
-            "- 코드·목록·표·조사 보고서처럼 형식이 있는 긴 글은 억지로 자르지 말고 한 버블에 정리하되, 그 앞에 핵심 요약 한 줄을 먼저 둔다.\n" +
+        "# 말풍선 나누기 (카톡·피클처럼)\n" +
+            "- 사용자가 기다리지 않도록 **첫 말풍선에 핵심 결론·첫 반응부터 바로** 내보낸다. 서론·안내문·호출센터 말투('~에 대해 알려드리겠습니다')로 시작하지 마라.\n" +
+            "- **서로 다른 말·리액션만** `<bubble>...</bubble>` 로 나눈다(예: 짧은 공감 한 줄 + 이어지는 본론, 질문 + 덧붙임). 나누는 경계는 빈 줄로 둔다.\n" +
+            "- 이어지는 긴 설명·한 덩어리의 글은 **절대 억지로 문장별·문단별로 쪼개지 말고 한 버블에 통째로 길게** 둔다(쓸데없는 데서 끊지 마라).\n" +
+            "- 짧은 잡담·질문에는 짧은 버블 1~2개로 친구처럼 답한다. 훈계조·설교조·호출센터 말투는 금지.\n" +
+            "- 코드·목록·표·조사 보고서처럼 형식이 있는 긴 글은 나누지 말고 한 버블에 정리한다.\n" +
             "- 표정([mood:...])과 [tts_script] 는 bubble 바깥 맨 끝에 하나만 둔다."
 
     /** 1.0.75 — 혼잣말(선톡)에서 하지 않은 행동을 지어내는 역할극을 금지하는 지침 */

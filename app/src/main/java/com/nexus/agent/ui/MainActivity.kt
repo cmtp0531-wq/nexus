@@ -62,6 +62,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -695,7 +696,13 @@ fun NexusRoot(activity: MainActivity) {
     val go: (Screen) -> Unit = { target -> if (target != screen) screen = target }
     BoxWithConstraints(Modifier.fillMaxSize().background(NexusColors.Bg)) {
         // 1.0.103 — 홈 외 화면도 같은 Liquid Glass 앰비언트 백드롭 위에 그린다 (홈은 HomeScreen 이 직접 그림)
-        if (screen != Screen.HOME) AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())
+        // 1.0.115 — 설정 박스·카드·버튼도 은은한 광학 굴절을 받도록, 홈 외 화면은 앰비언트 백드롭을 백드롭 소스로 기록하고
+        //           LocalBackdropBlurState 를 제공한다 (liquidGlass SURFACE 가 자동으로 glassBackdropBlur 를 건다)
+        val pageBackdrop = rememberBackdropBlurState()
+        if (screen != Screen.HOME) AmbientBackdrop(
+            busy = state.running || state.chatting,
+            modifier = Modifier.fillMaxSize().backdropSource(pageBackdrop),
+        )
         val wide = maxWidth >= PUSH_SIDEBAR_MIN_WIDTH_DP.dp
         val sidebarWidth = minOf(312.dp, maxWidth * 0.84f)
         // 화면 폭이 바뀌면(회전·분할) 넓은 화면은 열림, 좁은 화면은 닫힘으로 맞춘다
@@ -801,12 +808,18 @@ fun NexusRoot(activity: MainActivity) {
                     }
                 ) {
                 if (dim > 0.01f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = dim }.background(Color.Black))
-                when {
-                    s == Screen.HOME -> HomeScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
-                    // 1.0.43 — 자동화도 일반 채팅(HomeScreen)과 같은 ☰ · 자동화 팀 드롭다운 · ＋ 헤더를 직접 그린다
-                    s == Screen.AUTOMATION -> AutomationScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
-                    s.depth >= 2 -> SubPage(s, s.parent, onBack = { go(s.parent) }) { ScreenBody(activity, s, go) }
-                    else -> TopLevelPage(s, onMenu = { sidebarOpen = !sidebarOpen }) { ScreenBody(activity, s, go) }
+                if (s == Screen.HOME) {
+                    HomeScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
+                } else {
+                    // 1.0.115 — 모든 설정 화면의 카드·박스·버튼에 광학 굴절을 입히도록 백드롭 상태를 내려 준다
+                    CompositionLocalProvider(LocalBackdropBlurState provides pageBackdrop) {
+                        when {
+                            // 1.0.43 — 자동화도 일반 채팅(HomeScreen)과 같은 메뉴 · 자동화 팀 드롭다운 · ＋ 헤더를 직접 그린다
+                            s == Screen.AUTOMATION -> AutomationScreen(activity, go, onMenu = { sidebarOpen = !sidebarOpen })
+                            s.depth >= 2 -> SubPage(s, s.parent, onBack = { go(s.parent) }) { ScreenBody(activity, s, go) }
+                            else -> TopLevelPage(s, onMenu = { sidebarOpen = !sidebarOpen }) { ScreenBody(activity, s, go) }
+                        }
+                    }
                 }
                 }
             }
@@ -938,7 +951,7 @@ private fun ScreenBody(activity: MainActivity, s: Screen, go: (Screen) -> Unit) 
 
 /**
  * 1.0.38 — 1차(톱레벨) 화면 틀.
- * `< 뒤로가기` 대신 사이드바 토글(`☰`)만 두고, 콘텐츠는 [NexusRoot] 오른쪽 메인 영역에 그대로 전환된다.
+ * `< 뒤로가기` 대신 사이드바 토글(``)만 두고, 콘텐츠는 [NexusRoot] 오른쪽 메인 영역에 그대로 전환된다.
  */
 @Composable
 private fun TopLevelPage(screen: Screen, onMenu: () -> Unit, content: @Composable () -> Unit) {

@@ -339,7 +339,7 @@ class Version199Test {
         assertFalse(safe.contains("삭제"))
         assertFalse(safe.contains("제거"))
         assertFalse(TaskQuickAck.promisesDeletion(safe))
-        assertTrue(safe.length <= TaskQuickAck.MAX_CHARS)
+        assertTrue(safe.isNotBlank())
         // 삭제 표현이 없는 문구는 그대로
         assertEquals("알았어. 3D 씬 만들고 영상 녹화해 줄게.", TaskQuickAck.filterDeletionPromise("알았어. 3D 씬 만들고 영상 녹화해 줄게."))
 
@@ -551,8 +551,8 @@ class Version199Test {
     fun versionBumpedTo199AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(114, code)
-        assertTrue(props.contains("versionName=1.0.114"))
+        assertEquals(115, code)
+        assertTrue(props.contains("versionName=1.0.115"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.99"))
         assertTrue(readme.contains("Version199Test.kt"))
@@ -565,7 +565,7 @@ class Version199Test {
         }
         assertTrue("1.0.99 이 1.0.98 위에 있다", readme.indexOf("## NOX 1.0.99") in 0 until readme.indexOf("## NOX 1.0.98"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version199Test.kt").isFile)
-        assertEquals(114, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.114", BuildConfig.VERSION_NAME)
+        assertEquals(115, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
     }
 }

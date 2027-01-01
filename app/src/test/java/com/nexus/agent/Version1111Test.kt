@@ -381,7 +381,7 @@ class Version1111Test {
         // AgentEngine 배선: CHAT 포함 모든 경로에서 1단계 빠른 AI 착수 버블 → 2단계 대화/실행 AI
         val e = mainSrc("agent/AgentEngine.kt")
         assertTrue(e.contains("TaskQuickAck.fallbackAck()"))
-        assertTrue("runAiRoute 가 CHAT 포함 모든 경로에서 착수 버블", e.contains("launchTaskQuickAck(goal)\n        when (route)"))
+        assertTrue("1.0.115 통합 FAST 디스패처가 quick_ack 을 한 번에 띄운다", e.contains("showDispatchQuickAck(decision, goal)"))
         val pure = e.substring(e.indexOf("lastWasDevice = !pure"), e.indexOf("lastWasDevice = !pure") + 700)
         assertTrue("순수 대화 경로도 착수 버블 후 runChat", pure.contains("launchTaskQuickAck(goal)\n            job = launchProcessing { runChat(goal, conversation, attachments) }"))
         val unsure = e.substring(e.indexOf("private suspend fun runUnsure("), e.indexOf("private suspend fun runUnsure(") + 400)
@@ -390,12 +390,13 @@ class Version1111Test {
         assertTrue(e.contains("domain = TaskDomain.FAST"))
         assertTrue(e.contains("ChatItem(Role.NEXUS, ack, model = TaskQuickAck.MODEL_LABEL, quickAck = true)"))
 
-        // 피클식 나눠 말하기 — 길이 억제 없이 첫 버블 핵심 결론 + 2~4줄 문단(버블) 분할
+        // 1.0.115 피클식 자연 버블 분할 — 서로 다른 말·리액션만 나누고 긴 설명은 쪼개지 않고 한 버블에 통째로
         val mb = Prompt.multiBubbleInstruction()
         assertTrue(mb.contains("첫 말풍선에 핵심 결론"))
-        assertTrue(mb.contains("2~4줄"))
-        assertTrue(mb.contains("억지로 줄이거나 자르지 말고"))
-        assertTrue(mb.contains("2~4"))
+        assertTrue(mb.contains("서로 다른 말·리액션만"))
+        assertTrue(mb.contains("한 버블에 통째로 길게"))
+        assertTrue(mb.contains("쪼개지 말고"))
+        assertFalse("2~4줄 억지 분할 제거", mb.contains("2~4줄"))
         assertTrue(mb.contains("<bubble>"))
         assertTrue(mb.contains("훈계조·설교조"))
         assertTrue(mb.contains("호출센터 말투"))
@@ -513,10 +514,10 @@ class Version1111Test {
     fun versionBumpedTo1111AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(114, code)
-        assertTrue(props.contains("versionName=1.0.114"))
-        assertEquals(114, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.114", BuildConfig.VERSION_NAME)
+        assertEquals(115, code)
+        assertTrue(props.contains("versionName=1.0.115"))
+        assertEquals(115, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.startsWith("# NOX"))
         assertTrue(readme.contains("## NOX 1.0.111"))

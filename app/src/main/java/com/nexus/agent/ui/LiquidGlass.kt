@@ -87,7 +87,7 @@ import kotlin.math.sin
 
 /**
  * 1.0.103 — Apple Liquid Glass (iOS 26) 디자인 시스템.
- * 1.0.106 — 💧 완전 무채색(흑·백·실버) Clear Water Glass + 체감형 액체 스프링 모션.
+ * 1.0.106 — 완전 무채색(흑·백·실버) Clear Water Glass + 체감형 액체 스프링 모션.
  *   컬러(파랑·보라·시안·로즈·라일락) 전면 제거 — 투명 물 유리·물 표면 장력 림·무채색 수면 광원만 남긴다.
  *
  * 순수 Compose/Android API 만으로 만든 토큰·모디파이어·컴포넌트 모음.
@@ -717,7 +717,16 @@ fun Modifier.liquidGlass(
         LiquidGlassVariant.SHEET -> 14.dp
         LiquidGlassVariant.BUBBLE -> 3.dp
     }
+    // 1.0.115 — "모든거 그 설정 박스나 모든 박스 / 버튼 다 굴절 넣어": 카드·설정 박스(SURFACE/SHEET)는 화면 루트가 제공하는
+    //   LocalBackdropBlurState 를 자동으로 읽어 은은한 무채색 광학 굴절(REFRACTION_STRENGTH 0.75 · 색분산 0.85px · 림 광택)을
+    //   일관되게 입힌다. 미지원 API(30 이하)는 glassBackdropBlur 가 아무것도 하지 않아 기존 유리 틴트 폴백 그대로 안전하다.
+    //   (FLOATING 버튼은 각 컴포넌트가 이미 터치 리플과 함께 직접 굴절을 붙이므로 중복 적용하지 않는다. BUBBLE 은 제외.)
+    val autoBackdrop = LocalBackdropBlurState.current
+    val autoRefraction = if (autoBackdrop != null && (variant == LiquidGlassVariant.SURFACE || variant == LiquidGlassVariant.SHEET)) {
+        Modifier.glassBackdropBlur(autoBackdrop, shape, liquidRefraction = true, cornerRadius = null)
+    } else Modifier
     return this
+        .then(autoRefraction)
         .shadow(
             elevation = elevation,
             shape = shape,
@@ -920,7 +929,7 @@ fun Modifier.backdropSource(state: BackdropBlurState): Modifier =
         }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 1.0.105 — 🫧 AGSL RuntimeShader 광학 액체 굴절 (Optical Liquid Glass Refraction, Android 13+ / API 33+)
+// 1.0.105 — AGSL RuntimeShader 광학 액체 굴절 (Optical Liquid Glass Refraction, Android 13+ / API 33+)
 //
 //  * [LIQUID_GLASS_AGSL] — 순수 AGSL 문자열. BlurEffect 로 흐려진 배경(content)을 받아
 //      SDF 라운드 박스 테두리에서 ① 바깥쪽 법선 방향 렌즈 굴절 ② 미세 색수차(R/G/B ±px)
@@ -1178,7 +1187,7 @@ class LiquidGlassShaderCache internal constructor() {
         if (cached != null && key == lastKey) return cached
         return runCatching {
             val s = shader ?: RuntimeShader(LIQUID_GLASS_AGSL).also { shader = it }
-            // ★ 1.0.109 치명 버그 수정 — createRuntimeShaderEffect(shader, "content") 는 **호출 시점의 uniform 값을 스냅샷**한다.
+            // 1.0.109 치명 버그 수정 — createRuntimeShaderEffect(shader, "content") 는 **호출 시점의 uniform 값을 스냅샷**한다.
             //   그래서 반드시 모든 setFloatUniform 을 먼저 호출하고, 그 다음에 createRuntimeShaderEffect / createChainEffect 를 만든다.
             //   (1.0.108 까지는 RenderEffect 를 먼저 만든 뒤 uniform 을 넣어 전부 0 인 채로 굴절이 0% 작동했다)
             s.setFloatUniform("resolution", key.widthPx, key.heightPx)
@@ -1310,7 +1319,7 @@ fun Modifier.glassBackdropBlur(
 }
 
 /**
- * 1.0.106 — 💧**Clear Water Drop** 오브 (1.0.104 4색 회전 리본 전면 제거).
+ * 1.0.106 —**Clear Water Drop** 오브 (1.0.104 4색 회전 리본 전면 제거).
  *  화면 중앙에 맺힌 무치색 투명 물방울:
  *   - 여러 하모닉 sin/cos 으로 외곽선 자체가 천천히 출렁이는 유기적 물방울 Path([waterDropRadiusScale])
  *   - 투명한 실버-화이트 내부 굴절 그라데이션 + 상단 좌상단 날카로운 물 광택(스펙큘러 점 · 초승달 아크) + 하단 반사광(caustic arc)

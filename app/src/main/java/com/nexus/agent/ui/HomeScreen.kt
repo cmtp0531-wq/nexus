@@ -396,7 +396,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val learningMode = remember(settingsVer) { app.settings.learningMode }
     val videoMode = remember(settingsVer) { app.settings.videoMode }
     val videoAspect = remember(settingsVer) { app.settings.videoAspect }
-    // 1.0.49 — ✨ 프롬프트 보조 토글 (목적별 프롬프트 구조화·보강)
+    // 1.0.49 — 프롬프트 보조 토글 (목적별 프롬프트 구조화·보강)
     val promptAssist = remember(settingsVer) { app.settings.promptAssistEnabled }
     val videoEngine = remember(settingsVer) { app.settings.videoEngine }
     var input by rememberSaveable { mutableStateOf("") }
@@ -404,7 +404,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     var attachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
     // 1.0.43 — 특정 말풍선을 인용해 답장할 대상
     var replyTarget by remember { mutableStateOf<ChatItem?>(null) }
-    // 1.0.112 — ✨ 말 다듬기를 입력창 오른쪽 버튼에서 `+` 메뉴 안으로 옮겼다 (입력창 주 버튼 1개 유지)
+    // 1.0.112 — 말 다듬기를 입력창 오른쪽 버튼에서 `+` 메뉴 안으로 옮겼다 (입력창 주 버튼 1개 유지)
     var rewriting by remember { mutableStateOf(false) }
     val rewriteScope = rememberCoroutineScope()
     val latestInput by androidx.compose.runtime.rememberUpdatedState(input)
@@ -536,7 +536,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     }
 
     // 1.0.103 — Apple Liquid Glass: 배경 뒤에 무채색 앰비언트 광원
-    // 1.0.104 — ✨ 진짜 실시간 백드롭 블러: 장면(AmbientBackdrop + 스크롤/웰컴 콘텐츠)을 소스 레이어로 기록하고,
+    // 1.0.104 — 진짜 실시간 백드롭 블러: 장면(AmbientBackdrop + 스크롤/웰컴 콘텐츠)을 소스 레이어로 기록하고,
     //           유리 버튼·컴포저가 그 레이어를 자기 모양대로 굴절·블러해 그린다.
     // 1.0.108 — 화면 가장자리의 가짜 물방울 그림은 완전히 제거하고, 화면 루트에서
     //           LocalBackdropBlurState 를 제공해 모든 버튼이 파라미터 없이도 실제 굴절 물방울 렌즈가 되게 한다.
@@ -643,10 +643,10 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         toolsOpen = false
                         takePhoto()
                     }
-                    // 1.0.112 — ✨ 말 다듬기: 입력창 오른쪽 별도 버튼을 없애고 이 메뉴로 수납 (기능 그대로)
+                    // 1.0.112 — 말 다듬기: 입력창 오른쪽 별도 버튼을 없애고 이 메뉴로 수납 (기능 그대로)
                     ToolRow(
                         Glyph.PENCIL,
-                        if (rewriting) "말 다듬는 중…" else "✨ 말 다듬기",
+                        if (rewriting) "말 다듬는 중…" else "말 다듬기",
                         "입력한 요청을 보내기 좋은 말투로 다듬어요",
                     ) {
                         if (!rewriting && input.isNotBlank() && !state.running) {
@@ -681,9 +681,9 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         AbilityToggleRow(Glyph.PHOTO, "이미지 만들기", "채팅처럼 말하면 바로 이미지를 만들고 이어서 수정해요", imageMode) { app.settings.imageMode = !imageMode }
                         AbilityToggleRow(Glyph.VIDEO, "동영상 만들기", "채팅처럼 말하면 바로 동영상을 만들고 이어서 수정해요", videoMode) { app.settings.videoMode = !videoMode }
                         AbilityToggleRow(Glyph.BOOK, "학습", "답을 바로 주지 않고 2~3단계 로드맵·힌트로 스스로 풀게 이끄는 학습 코치", learningMode) { app.settings.learningMode = !learningMode }
-                        // 1.0.49 — ✨ 프롬프트 보조: 목적에 맞게 요청을 구조화·보강해 AI 에 넘긴다 (화면엔 원문 그대로)
-                        AbilityToggleRow(Glyph.DEEP, "✨ 프롬프트 보조", "목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 넘겨요 · 화면 말풍선엔 원문 그대로", promptAssist) { app.settings.promptAssistEnabled = !promptAssist }
-                        // 1.0.57 — ✨ 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
+                        // 1.0.49 — 프롬프트 보조: 목적에 맞게 요청을 구조화·보강해 AI 에 넘긴다 (화면엔 원문 그대로)
+                        AbilityToggleRow(Glyph.DEEP, "프롬프트 보조", "목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강해 AI 에 넘겨요 · 화면 말풍선엔 원문 그대로", promptAssist) { app.settings.promptAssistEnabled = !promptAssist }
+                        // 1.0.57 — 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
                         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                         ToolRow(Glyph.SCHEDULE, "예약하기", "\"매일 밤 9시 반에 …\"처럼 말로 예약 — 등록·조회·관리") { toolsOpen = false; go(Screen.SCHEDULES) }
                     } else {
@@ -718,6 +718,8 @@ object ChatTypography {
     const val LINE_HEIGHT_MULT = 1.58f
     const val LINE_HEIGHT_SP = 24.5f
     const val TURN_GAP_DP = 22
+    /** 1.0.115 — 상단 `자동 >` 알약·오버레이와 첫 말풍선(생각 과정 카드)이 겹치지 않게 넉넉히 띄우는 상단 여백 */
+    const val TOP_CONTENT_GAP_DP = 28
     const val READING_MAX_WIDTH_DP = 760
     const val LATEST_ACTIONS_VISIBLE = true
     /** 가장 최신 AI 답변일 때만 액션 줄을 기본으로 펼친다 (이전 메시지는 탭/길게 누르면 펼침) */
@@ -727,7 +729,7 @@ object ChatTypography {
 /**
  * 1.0.106 — 고정 상단 바 해체: 화면을 가로지르던 한 줄 유리 바를 없앴다.
  *  화면 양쪽 모서리에 각각 독립된 투명 물방울 원형 버튼만 띄운다 — 가운데는 뻥 뚫려 화면이 끝까지 탁 트인다.
- *   · 왼쪽 모서리: ☰ 메뉴
+ *   · 왼쪽 모서리: 메뉴
  *   · 오른쪽 모서리: 모델(아이콘만 · 탭하면 모델 선택 메뉴) · 음성 읽기 토글 · ＋ 새 대화
  *  스크롤 속도에 반응하는 유리 바: ±3dp 수직 패럴랙스 · 0.985~1.0 압축 스케일 · 상단 유리 광택 강도가 살아난다.
  */
@@ -748,12 +750,12 @@ private fun TopBar(
     // 1.0.110 — 스크롤해도 상단 버튼이 움직이거나 줄어들지 않는다: 제자리에 단단히 고정
     val gloss = 1f
     // 1.0.112 — ChatGPT · Claude · Gemini 식 3슬롯 초미니멀 헤더 (52dp)
-    //   왼쪽 ☰ 메뉴 · 가운데 현재 모델/자동 선택 필 · 오른쪽 ＋ 새 대화.
+    //   왼쪽 메뉴 · 가운데 현재 모델/자동 선택 필 · 오른쪽 ＋ 새 대화.
     //   음성 읽기 토글은 헤더에서 빼서 입력창 `+` 메뉴 안으로 깔끔히 옮겼다 (기능 100% 유지).
     Box(
         modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(ChatTypography.HEADER_HEIGHT_DP.dp)
     ) {
-        // ── 왼쪽 슬롯 — ☰ 메뉴 ──
+        // ── 왼쪽 슬롯 — 메뉴 ──
         GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp, tint = NexusColors.Text, backdrop = backdrop, borderBoost = gloss, desc = "메뉴", modifier = Modifier.align(Alignment.CenterStart))
         // ── 가운데 슬롯 — 현재 모델 선택 필 (게스트면 로그인 칩) ──
         Box(Modifier.align(Alignment.Center)) {
@@ -909,7 +911,8 @@ private fun ChatColumn(
     val density = LocalDensity.current
     var topOverlayPx by remember { mutableIntStateOf(0) }
     var bottomOverlayPx by remember { mutableIntStateOf(0) }
-    val topPad = topInset + with(density) { topOverlayPx.toDp() } + 10.dp
+    // 1.0.115 — 상단 모델 필(`자동 >`)·에이전트 배지와 `생각 과정 · 완료` 카드가 겹치던 문제: contentPadding.top 여백을 넉넉히(28dp) 띄운다
+    val topPad = topInset + with(density) { topOverlayPx.toDp() } + ChatTypography.TOP_CONTENT_GAP_DP.dp
     val bottomPad = with(density) { bottomOverlayPx.toDp() } + 14.dp
 
     // 1.0.104 — 전체 화면 Box: ① 스크롤 컨텐츠(전체 화면 · 백드롭 소스) ② 상단 배지 오버레이 ③ 하단 유리 컴포저 오버레이
@@ -1006,7 +1009,7 @@ private fun ChatColumn(
         // ② 상단 배지 오버레이 — 플로팅 유리 바 바로 아래에 떠 있는다(목록은 그 밑으로 흐른다)
         Column(
             // 1.0.112 — 오버레이 UI(에이전트 배지·카드·컴포저)는 읽기 컬럼과 같은 최대 760dp 중앙 정렬
-            Modifier.widthIn(max = ChatTypography.READING_MAX_WIDTH_DP.dp).fillMaxWidth().align(Alignment.TopCenter).padding(top = topInset)
+            Modifier.widthIn(max = ChatTypography.READING_MAX_WIDTH_DP.dp).fillMaxWidth().align(Alignment.TopCenter).padding(top = topInset + 6.dp)
                 .onSizeChanged { topOverlayPx = it.height }
         ) {
             // 1.0.25 — 채팅 상단 헤더: 현재 활성 에이전트 이름 배지 (클릭하면 전환·해제)
@@ -1196,14 +1199,14 @@ private fun ChatColumn(
             }
         }
 
-        // 1.0.36 — 첨부 파일 칩(오른쪽 ✕ 로 즉시 삭제)을 이미지·동영상 화면과 공유한다
+        // 1.0.36 — 첨부 파일 칩(오른쪽 로 즉시 삭제)을 이미지·동영상 화면과 공유한다
         AttachmentChipRow(
             attachments = attachments,
             onRemove = onRemoveAttachment,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
         )
 
-        // 1.0.43 — 인용 답장 미리보기 바 (입력창 바로 위 · ✕ 로 취소)
+        // 1.0.43 — 인용 답장 미리보기 바 (입력창 바로 위 · 로 취소)
         val rep = replyTarget
         if (rep != null) {
             Row(
@@ -1385,7 +1388,7 @@ private fun GemHeaderRow(
 }
 
 /**
- * 1.0.109 — 🫧 홈 첫 화면: 투명 유리 원형 렌즈 프레임 안의 선명한 NOX 로고 + 원래 시간대별 인사말.
+ * 1.0.109 — 홈 첫 화면: 투명 유리 원형 렌즈 프레임 안의 선명한 NOX 로고 + 원래 시간대별 인사말.
  *  - ① 장면 레이어(backdropSource) — 전체 화면 AmbientBackdrop + 투명 유리 원형 렌즈 프레임 안의 선명한 NOX 로고([NoxLogoMark]) + 시간대별 인사말([Greetings.pickRandom] · 타자 모션 · 듣는 중에는 "듣고 있어")
  *  - ② 로고 주변에 펼쳐 놓았던 기능 버튼 오버레이([DewActionButton] 5개)는 1.0.109에서 완전히 제거해 깔끔하고 고급스러운 첫 화면만 남긴다.
  *  - 화면 가장자리에 그리던 가짜 물방울 그림은 1.0.108에서 완전히 제거했다.
@@ -1643,7 +1646,7 @@ private fun StreamingBubble(agentName: String, state: AgentState) {
             }
             if (voiceOn && speakingNow) {
                 Spacer(Modifier.width(6.dp))
-                Text("🔊 말하는 중", color = NexusColors.Mist, fontSize = 10.5.sp, maxLines = 1)
+                Text("말하는 중", color = NexusColors.Mist, fontSize = 10.5.sp, maxLines = 1)
             }
         }
         Spacer(Modifier.height(5.dp))
@@ -1772,7 +1775,7 @@ fun Bubble(
                                 }
                             }
                             SelectionContainer { Text(displaySource, color = NexusColors.UserBubbleText, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = (-0.15).sp) }
-                            // 1.0.55 — ✨ 프롬프트 자동수정으로 다듬어진 프롬프트를 원문 아래 작은 캡션으로 보여 준다
+                            // 1.0.55 — 프롬프트 자동수정으로 다듬어진 프롬프트를 원문 아래 작은 캡션으로 보여 준다
                             if (item.refinedPrompt.isNotBlank()) {
                                 Spacer(Modifier.height(5.dp))
                                 Text(
@@ -1783,7 +1786,7 @@ fun Bubble(
                             }
                         }
                     }
-                    // 1.0.45 — 전송 실패 말풍선: 카톡처럼 빨간 ! 옆에 [↻ 재전송] · [✕ 삭제]
+                    // 1.0.45 — 전송 실패 말풍선: 카톡처럼 빨간 ! 옆에 [↻ 재전송] · [삭제]
                     if (item.sendFailed) {
                         Row(
                             Modifier.padding(top = 4.dp),
@@ -1980,7 +1983,10 @@ fun Bubble(
                         QuoteBox(item.replyToSender.ifBlank { "답장" }, item.replyToText, tint = NexusColors.Mist)
                     }
                     Spacer(Modifier.height(5.dp))
-                    if (typingActive) {
+                    if (item.writingBox && !typingActive) {
+                        // 1.0.115 — 단일 글쓰기 박스(WRITING_BOX): 말풍선 여러 개로 쪼개지 않고 카드 하나 + 복사 버튼으로 깔끔하게 보여 준다
+                        WritingBoxCard(item)
+                    } else if (typingActive) {
                         // 타자 중에는 부분 마크다운이 깨지지 않게 일반 텍스트 + 커서로 바로 그린다
                         SelectionContainer {
                             Text(
@@ -2062,6 +2068,53 @@ fun Bubble(
                     lineHeight = 18.sp, modifier = Modifier.widthIn(max = 560.dp).padding(vertical = 2.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * 1.0.115 — 단일 글쓰기 박스(WRITING_BOX) 카드.
+ * "1000자 아무 말" 같은 글쓰기 요청 결과를 말풍선 여러 개로 잘라 헤더를 반복하지 않고,
+ * 하나의 유리 카드(헤더 1번 + 본문 + 복사 버튼)로 통째로 보여 준다.
+ */
+@Composable
+private fun WritingBoxCard(item: ChatItem) {
+    val context = LocalContext.current
+    val body = remember(item.text) { Prompt.stripMoodTags(item.text) }
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.fillMaxWidth().liquidGlass(shape, LiquidGlassVariant.SURFACE).padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(NexusColors.Panel2),
+                contentAlignment = Alignment.Center,
+            ) { GlyphIcon(Glyph.PENCIL, NexusColors.Mist, size = 15.dp) }
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text("글쓰기", color = NexusColors.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp)
+                Text("${body.trim().length}자 · 글쓰기 박스", color = NexusColors.Faint, fontSize = 10.5.sp)
+            }
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.FLOATING)
+                    .bouncyClick {
+                        runCatching {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("NOX", body))
+                            android.widget.Toast.makeText(context, "복사했어요", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(Glyph.COPY, NexusColors.Mist, size = 12.dp)
+                Spacer(Modifier.width(4.dp))
+                Text("복사", color = NexusColors.Mist, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(0.5.dp).background(NexusColors.Hairline))
+        SelectionContainer {
+            MarkdownMessage(body, color = NexusColors.Text.copy(alpha = 0.95f), fontSize = ChatTypography.BODY_SP.sp, lineHeight = ChatTypography.LINE_HEIGHT_SP.sp)
         }
     }
 }
@@ -2573,7 +2626,7 @@ private fun StepLine(s: StepLog) {
 private fun inputBarPlaceholderColor(): Color =
     NexusColors.Text.copy(alpha = if (NexusColors.isDark) LiquidGlassTokens.PLACEHOLDER_ALPHA_DARK else LiquidGlassTokens.PLACEHOLDER_ALPHA_LIGHT)
 
-/** 1.0.110 — 유리 위 보조 아이콘(＋ · ✨) 대비 상향 */
+/** 1.0.110 — 유리 위 보조 아이콘(＋ ·) 대비 상향 */
 private fun inputBarGlyphColor(): Color =
     if (NexusColors.isDark) NexusColors.Text.copy(alpha = LiquidGlassTokens.GLASS_ICON_ALPHA_DARK) else NexusColors.Text
 
@@ -2869,7 +2922,7 @@ fun TypingIndicatorBubble(label: String) {
 
 /**
  * 1.0.36 — 첨부 파일 칩 목록 (일반 채팅 · 이미지 · 동영상 화면 공통).
- * 오른쪽 ✕(CLOSE) 버튼을 누르면 [onRemove] 로 즉시 첨부 목록에서 제거된다.
+ * 오른쪽(CLOSE) 버튼을 누르면 [onRemove] 로 즉시 첨부 목록에서 제거된다.
  */
 @Composable
 fun AttachmentChipRow(attachments: List<ChatAttachment>, onRemove: (ChatAttachment) -> Unit, modifier: Modifier = Modifier) {
@@ -2928,7 +2981,7 @@ private fun CompactRatioChip(text: String, selected: Boolean, onClick: () -> Uni
 }
 
 /**
- * 1.0.42 — 입력창 위 활성 능력 칩. ✕ 터치 영역을 28dp 로 넓히고 표준 clickable 로 즉시 반응하게.
+ * 1.0.42 — 입력창 위 활성 능력 칩. 터치 영역을 28dp 로 넓히고 표준 clickable 로 즉시 반응하게.
  */
 @Composable
 private fun ActiveAbilityChip(glyph: Glyph, label: String, tint: Color = NexusColors.Mist, onRemove: () -> Unit) {

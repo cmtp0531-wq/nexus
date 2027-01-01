@@ -414,7 +414,7 @@ class Version129Test {
         assertTrue(engine.contains("val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text)).first\n        val parts = VoiceTuning.splitDisplayAndScript(clean)"))
         // ChatItem 에는 본문(display)만 저장
         // 1.0.53 — 스트리밍으로 이미 나온 답인지(streamed)를 말풍선에 함께 전달한다
-        assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != \"done\")"))
+        assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != \"done\", writingBox = writingBox)"))
         assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, deepOpinions = opinions)"))
         assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model)"))
         assertTrue(engine.contains("ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, answer, model = steps.lastOrNull()?.model.orEmpty(), generatedFiles = files.toList(), thinkingFailed = status != \"done\")"))

@@ -137,6 +137,8 @@ data class ChatItem(
     val thinkingFailed: Boolean = false,
     /** 1.0.88 — 모카식 2단 채팅의 1단계 '첫 반응' 말풍선 (본 작업 완료 말풍선과 구분 · 실패 안전망 replied 계산에서 제외) */
     val quickAck: Boolean = false,
+    /** 1.0.115 — 단일 글쓰기 박스(WRITING_BOX) 결과 — 말풍선 분할 없이 글쓰기 카드 하나로 렌더링한다 */
+    val writingBox: Boolean = false,
 )
 
 data class AgentState(
@@ -697,6 +699,9 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 1.0.96 — 작업형 요청이 시작될 때 성격 맞춤 착수 말풍선을 만드는 작업 */
     private var taskQuickAckJob: Job? = null
+
+    /** 1.0.115 — 통합 FAST 디스패처가 이번 턴을 "새 화제"로 판단했는지 (이전 대화 문맥을 비운다) */
+    @Volatile private var topicShiftedTurn: Boolean = false
 
     /**
      * 1.0.96 — 피클 스타일: 실제 작업(CODING · FILE · DEVICE · SEARCH · 백그라운드 웹 등)이 시작되면
@@ -1538,6 +1543,7 @@ class AgentEngine(private val app: NexusApp) {
         val goal = if (forcedCmd.forced && forcedCmd.body.isNotBlank()) forcedCmd.body else goal
         // 1.0.81 — 음성인식(STT)으로 들어온 요청이면 맥락 교정 지침을 프롬프트에 함께 넣는다 (토글 voiceContextCorrection)
         voiceInputTurn = voiceInput
+        topicShiftedTurn = false
         // 1.0.75 — 자동화 대화방이 활성으로 남아 있으면 일반 채팅이 그 방을 덮지 않도록 새 일반 대화방으로 옮긴다
         if (currentSession()?.mode == ChatSession.MODE_TEAM) newSession()
         // 1.0.47 — 초고속 의도 분류(규칙 0ms): ① 일반 소통 → 가장 빠른 AI ② 업무·검색·학습 → Gemini ③ 코딩 → Claude·GPT ④ 글쓰기 → GPT·Claude
@@ -1784,7 +1790,7 @@ class AgentEngine(private val app: NexusApp) {
         //    {CHAT|DEVICE|REMOTE|CODING|SEARCH|OPEN|SCHEDULE} 를 직접 판단한다.
         val explicitAbility = imageModeOn || videoModeOn || learningModeOn || app.settings.codingMode || app.settings.writingMode ||
             app.settings.searchMode == Settings.SEARCH_QUICK || app.settings.searchMode == Settings.SEARCH_DEEP || app.settings.deepThink
-        if (attachments.isEmpty() && !explicitAbility && !voiceFast && gem == null && fileExportPlan == null && IntentRouter.needsAiRouting(goal)) {
+        if (attachments.isEmpty() && !explicitAbility && !voiceFast && gem == null && fileExportPlan == null && (IntentRouter.needsAiRouting(goal) || !IntentRouter.isTrivialFastCommand(goal))) {
             lastWasTask = true
             val summary = goal.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
             _state.value = AgentState(
@@ -2085,56 +2091,89 @@ class AgentEngine(private val app: NexusApp) {
      *  - 판단 과정은 [think] 로 사고 과정 카드에 실시간 누적된다.
      */
     private suspend fun runAiRoute(goal: String, conversation: String) {
-        val recent = priorConversationTurns().takeLast(IntentRouter.CONTEXT_TURNS)
-        val letter = kotlinx.coroutines.withTimeoutOrNull(IntentRouter.ROUTER_TIMEOUT_MS) {
+        val recent = priorConversationTurns().takeLast(FastDispatcher.CONTEXT_TURNS)
+        // 1.0.115 — 통합 1단계 빠른 AI: FAST 모델 **1회 호출**로 route + topic_shifted + quick_ack(글자수 제한 없음)을 한 번에 받는다.
+        val raw = kotlinx.coroutines.withTimeoutOrNull(FastDispatcher.TIMEOUT_MS) {
             runCatching {
-                app.router.complete(hedgeAfterMs = 300L, attemptTimeoutMs = 1_500L, domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK) {
-                    LlmRequest(system = IntentRouter.systemPrompt(), user = IntentRouter.userPrompt(goal, recent), temperature = 0.0, maxTokens = IntentRouter.ROUTER_MAX_TOKENS, json = false)
+                app.router.complete(hedgeAfterMs = 300L, attemptTimeoutMs = FastDispatcher.TIMEOUT_MS, domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK) {
+                    LlmRequest(
+                        system = FastDispatcher.systemPrompt(app.settings.agentNameOr(), app.settings.personalityInstruction()),
+                        user = FastDispatcher.userPrompt(goal, recent),
+                        temperature = 0.1, maxTokens = FastDispatcher.MAX_TOKENS, json = true, fast = true,
+                    )
                 }.text
             }.getOrElse { if (it is CancellationException) throw it; null }
         }
-        // 1.0.81 — 현재 화면·문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데" · "이 화면 봐봐")은 라우터 응답과 무관하게 기기 조작(DEVICE)
-        // 1.0.98 — 파일 정리·분류·이동·이름 변경·폴더 생성·스캔 요청은 라우터가 무슨 글자를 답했든 절대 CHAT 으로 보내지 않고 DEVICE(파일 도구)로 직결한다
+        val parsed = FastDispatcher.parse(raw)
+        // 1.0.81 — 현재 화면·문서 맥락 요청("67페이지로 이동" · "지금 파일 열려있는데")은 라우터 응답과 무관하게 기기 조작(DEVICE)
         val fileOrg = FileOrganizeIntent.isRequest(goal)
-        // 1.0.100 — 직전 미완료 기기·파일 작업이 남아 있으면 짧은 계속·확인 발화("계속"·"어"·"진행해")를 라우터가 CHAT 을 골라도 DEVICE 로 이어 간다
+        // 1.0.100 — 직전 미완료 기기·파일 작업이 남아 있으면 짧은 계속·확인 발화("계속"·"어"·"진행해")를 이어 간다
         val pendingWork = DeviceHandoff.hasPendingDeviceWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))
-        val route0 = if (fileOrg || IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
-        else letter?.let { IntentRouter.parseRoute(it) } ?: IntentRouter.fallbackRoute(goal, pendingWork)
-        // 1.0.96 — 외부 파일 조회·다운로드·깃허브/백그라운드 요청("앱뒤에서 크롬에서 깃허브 열어서 apk파일 불러와줘")은
-        //          파일 생성(FILE)이나 빈 약속(CHAT)으로 새지 않고 실제 GitHub/백그라운드 웹 도구를 호출하는 루프로 보낸다
+        val recentFileWorkAi = pendingWork || DeviceHandoff.hasRecentFileWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))
+        // 통합 FAST 응답을 못 받았을 때(오프라인·타임아웃·깨진 JSON)만 정규식 폴백으로 내린다
+        val baseDecision = parsed ?: FastDispatcher.fallback(
+            goal, pendingWork, recentFileWorkAi, app.settings.writingMode, app.settings.searchMode, app.settings.deepThink,
+        )
+        val decision = FastDispatcher.guardrails(baseDecision, goal, pendingWork, recentFileWorkAi)
+        // 1.0.115 — 화제 전환: 새 화제라면 본 AI 에게 넘기는 이전 대화 문맥을 과감히 비우고 새 화제에만 집중시킨다
+        topicShiftedTurn = decision.topicShifted
+        val ctx = FastDispatcher.contextFor(conversation, decision)
+        // 1.0.96 — 외부 파일 조회·다운로드·깃허브/백그라운드 요청은 파일 생성·대화로 새지 않고 도구 루프로 보낸다
         val bgTools = GitHubPolicy.isGitHubWork(goal) || BackgroundWebPolicy.isBackgroundRequest(goal)
+        // 1.0.115 — 통합 응답의 quick_ack 을 그대로 착수 말풍선으로 띄운다 (별도 FAST 호출·글자수 제한 없음)
+        showDispatchQuickAck(decision, goal)
+        val route0 = if (fileOrg || IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
+        else if (decision.route != DispatchRoute.CHAT) FastDispatcher.toAiRoute(decision.route)
+        else if (parsed != null) AiRoute.CHAT
+        else IntentRouter.fallbackRoute(goal, pendingWork)
         var route = when {
             bgTools && (route0 == AiRoute.FILE || route0 == AiRoute.CHAT) -> AiRoute.DEVICE
             else -> IntentRouter.refineRoute(route0, goal, pendingWork)
         }
         // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어")은 라우터가 CHAT·CODING 을 골라도
         //           코드 작성이 아니라 파일 도구(DEVICE)로 바로잡는다
-        val recentFileWorkAi = pendingWork || DeviceHandoff.hasRecentFileWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))
         if (FileOrganizeIntent.isFollowUpMove(goal, recentFileWorkAi)) route = AiRoute.DEVICE
         think(IntentRouter.thoughtFor(route, goal))
-        // 1.0.111 — 피클식 2단계 파이프라인: 1단계 빠른 AI가 의도를 파악한 직후, CHAT(대화용 AI)이든 DEVICE(실행 AI)든
-        //           곧바로 짧은 착수 한 줄을 먼저 띄워 기다림을 줄인다. ("ㅇㅇ"·"안녕" 같은 1초 인사는 shouldAck 가 생략)
-        launchTaskQuickAck(goal)
         when (route) {
             AiRoute.CHAT -> {
                 lastWasTask = false
                 lastWasDevice = false
                 set { it.copy(chatting = true, screenControl = false, status = "생각 중…", stageMood = Mood.THINKING) }
                 think("실행할 조작이 없는 대화로 판단 → 대화 경로로 답한다")
-                runChat(goal, conversation)
+                runChat(goal, ctx)
+            }
+            AiRoute.WRITING_BOX -> {
+                lastWasTask = true
+                lastWasDevice = false
+                set { it.copy(chatting = true, screenControl = false, status = "글을 쓰는 중…", stageMood = Mood.WORKING) }
+                think("하나의 글쓰기 박스로 보여 줄 글 요청으로 판단 → 글쓰기 경로로 실행한다")
+                runWriting(goal, ctx)
             }
             AiRoute.SEARCH -> {
                 if (GemPolicy.allowsWebSearch(activeGem())) {
                     think("최신 정보를 웹에서 찾아야 하는 말로 판단 → 웹 검색으로 근거를 모은다")
                     set { it.copy(chatting = false, status = "웹에서 검색하는 중…", research = true, stageMood = Mood.SCRUTINIZING) }
-                    runWebAnswer(goal, conversation, deep = WebAnswer.autoMode(goal) == Settings.SEARCH_DEEP)
-                } else runChat(goal, conversation)
+                    runWebAnswer(goal, ctx, deep = WebAnswer.autoMode(goal) == Settings.SEARCH_DEEP)
+                } else runChat(goal, ctx)
+            }
+            AiRoute.DEEP_RESEARCH -> {
+                if (GemPolicy.allowsWebSearch(activeGem())) {
+                    think("여러 자료를 깊이 조사해야 하는 말로 판단 → 심층 리서치로 근거를 모은다")
+                    set { it.copy(chatting = false, status = "심층 리서치 준비 중…", research = true, stageMood = Mood.SCRUTINIZING) }
+                    runWebAnswer(goal, ctx, deep = true)
+                } else runChat(goal, ctx)
+            }
+            AiRoute.DEEP_THINK -> {
+                lastWasTask = true
+                set { it.copy(chatting = true, deepThink = true, deepSteps = emptyList(), status = "깊게 생각하기 준비 중…", stageMood = Mood.THINKING) }
+                think("여러 관점으로 깊게 생각해야 하는 질문으로 판단 → 깊게 생각하기로 실행한다")
+                runDeepThink(goal, ctx)
             }
             AiRoute.CODING -> {
                 fastIntent = IntentKind.CODING
                 think("코드를 만들거나 고쳐 달라는 말로 판단 → 코딩 파이프라인으로 실행한다")
                 set { it.copy(coding = true, codingSteps = CodingFlow.productionSteps(), chatting = false, status = "1. 아키텍처 설계 중…", stageMood = Mood.THINKING) }
-                runCoding(goal, conversation)
+                runCoding(goal, ctx)
             }
             AiRoute.FILE -> {
                 // 1.0.81 — 실제 파일(PDF·문서) 생성 의도: 웹 검색·가이드 글로 보내지 않고 파일 생성기로 바로 만든다
@@ -2143,16 +2182,16 @@ class AgentEngine(private val app: NexusApp) {
                     lastWasTask = true
                     think("PDF·문서 같은 실제 파일을 만들어 달라는 말로 판단 → 파일 생성기로 바로 만든다")
                     set { it.copy(chatting = false, status = "문서를 만드는 중…", stageMood = Mood.WORKING) }
-                    runFileExport(goal, plan, conversation)
+                    runFileExport(goal, plan, ctx)
                 } else if (bgTools) {
                     // 1.0.96 — 파일 생성 계획이 없는 외부 파일 조회·다운로드 요청은 파일 경로·잡담으로 보내지 않고 백그라운드 도구 루프로 실행한다
                     lastWasDevice = true
                     think("외부 파일 조회·다운로드 요청 → 백그라운드 도구로 실행한다")
                     set { it.copy(chatting = false, maxSteps = app.settings.maxSteps, screenControl = true, status = "명령을 분석하는 중", stageMood = Mood.THINKING) }
-                    runDevice(goal, conversation, app.settings.maxSteps, backgroundWeb = true)
+                    runDevice(goal, ctx, app.settings.maxSteps, backgroundWeb = true)
                 } else {
                     set { it.copy(chatting = true, status = "생각 중…", stageMood = Mood.THINKING) }
-                    runChat(goal, conversation)
+                    runChat(goal, ctx)
                 }
             }
             AiRoute.SCHEDULE, AiRoute.OPEN, AiRoute.DEVICE, AiRoute.REMOTE -> {
@@ -2187,11 +2226,33 @@ class AgentEngine(private val app: NexusApp) {
                         think("이 기기(태블릿)를 직접 조작하는 명령으로 판단 → 기기 조작 도구를 실행한다")
                         set { it.copy(chatting = false, maxSteps = app.settings.maxSteps, screenControl = true, status = "명령을 분석하는 중", stageMood = Mood.THINKING) }
                         // 1.0.96 — 깃허브/백그라운드 웹 요청은 숨은 웹·GitHub 도구를 쓸 수 있게 backgroundHint 를 켜고 돌린다
-                        runDevice(goal, conversation, app.settings.maxSteps, backgroundWeb = bgTools || BackgroundWebPolicy.shouldUseBackground(goal))
+                        runDevice(goal, ctx, app.settings.maxSteps, backgroundWeb = bgTools || BackgroundWebPolicy.shouldUseBackground(goal))
                     }
                 }
             }
         }
+    }
+
+    /**
+     * 1.0.115 — 통합 FAST 디스패처가 응답 JSON 안에 실어 보낸 quick_ack 을 착수 말풍선으로 띄운다.
+     * 별도 FAST 호출 없이 1회 호출로 끝내고, 글자수 제한 없이 TaskQuickAck.sanitize 가 여러 줄을 그대로 보존한다.
+     */
+    private fun showDispatchQuickAck(decision: DispatchDecision, goal: String) {
+        if (!TaskQuickAck.ENABLED) return
+        if (app.voiceCallActive) return
+        if (currentSession()?.isLocalOnly == true || currentLocalOnly) return
+        if (!TaskQuickAck.shouldAck(goal)) return
+        if (decision.source == DispatchDecision.SOURCE_FALLBACK) {
+            // 오프라인·타임아웃 비상 폴백일 때만 기존 별도 착수 말풍선 경로를 쓴다
+            launchTaskQuickAck(goal)
+            return
+        }
+        val ack = TaskQuickAck.sanitize(decision.quickAck, goal) ?: TaskQuickAck.fallbackAck()
+        val msgs = roomMessages()
+        val lastUserIdx = msgs.indexOfLast { it.role == Role.USER }
+        val answeredSince = lastUserIdx >= 0 && msgs.drop(lastUserIdx + 1).any { it.role == Role.NEXUS && !it.quickAck }
+        if (answeredSince) return
+        addChat(ChatItem(Role.NEXUS, ack, model = TaskQuickAck.MODEL_LABEL, quickAck = true))
     }
 
     /** 글쓰기 버튼 없이도 글쓰기 전용 경로로 보낼 요청인가 */
@@ -2467,8 +2528,8 @@ class AgentEngine(private val app: NexusApp) {
             // 1.0.107 — 로컬 소형 모델 환각·빈 실행 약속 차단 강화
             "이전 대화에 없는 앱·게임·주제를 임의로 지어내거나 기억에서 꺼내지 마라. 바로 앞 AI 발화(질문)에는 그 질문에만 짧게 답하라. " +
             "실행·열기·정리를 '지금 바로 실행해 드리겠습니다'처럼 말로만 약속하지 마라. 도구 없이 할 수 없으면 솔직히 말한다. " +
-            // 1.0.111 — 피클식 나눠 말하기: 길게 설명할 것은 길게 쓰되, 첫 문장(핵심 결론/반응)을 먼저 보여 기다림을 줄이고 2~4줄 버블로 나눠 쓴다
-            "친구처럼 자연스럽게 답하되, 첫 문장에 핵심 결론·반응을 먼저 보여 주고 긴 내용은 2~4줄씩 <bubble>...</bubble> 문단(버블) 단위로 나눠 쓴다. 장황한 서론·호출센터 말투·벽돌 문단은 금지. 길게 설명할 내용은 억지로 줄이지 마라. " +
+            // 1.0.115 — 피클식 자연 버블 분할: 서로 다른 말·리액션만 <bubble> 로 나누고, 이어지는 긴 설명은 쪼개지 말고 통째로 길게 유지
+            "친구처럼 자연스럽게 답하되, 서로 다른 말·리액션만 <bubble>...</bubble> 로 나누고 이어지는 긴 설명은 쪼개지 말고 한 버블에 통째로 길게 쓴다. 장황한 서론·호출센터 말투·벽돌 문단은 금지. 길게 설명할 내용은 억지로 줄이지 마라. " +
             "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem
     }
 
@@ -2644,7 +2705,8 @@ class AgentEngine(private val app: NexusApp) {
         val executedInline = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         val images = attachments.mapNotNull { it.imageJpegB64?.takeIf { s -> s.isNotBlank() } }
         // 1.0.58 — 이전 대화(직전까지의 턴)를 실제 user/assistant 멀티턴 messages 로 보낸다
-        val prior = priorConversationTurns()
+        // 1.0.115 — 통합 FAST 디스패처가 화제 전환(topic_shifted)으로 판정하면 이전 대화 문맥을 과감히 비운다
+        val prior = if (topicShiftedTurn) emptyList() else priorConversationTurns()
         val lastAssistantReply = prior.lastOrNull { it.first != "사용자" }?.second.orEmpty()
         val keepFullContext = Prompt.shouldKeepFullContext(goal, prior.size, lastAssistantReply)
         val historyTurns = ConversationMemory.toHistoryTurns(prior)
@@ -2698,7 +2760,7 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.107 — 로컬도 현재 방의 직전 2~6턴(특히 바로 앞 AI 질문)을 반드시 포함한다
                     val localContext = if (isLocal) SessionIsolation.localContext(prior, goal) else conversation
                     LlmRequest(
-                        system = (if (isLocal) localChatSystem(goal) else if (quick) (if (voice) voiceQuickChatSystem(goal) else quickChatSystem(goal)) + visionNote else chatSystem(voice, goal) + skillNote(goal) + visionNote) + voiceContextNote(),
+                        system = (if (isLocal) localChatSystem(goal) else if (quick) (if (voice) voiceQuickChatSystem(goal) else quickChatSystem(goal)) + visionNote else chatSystem(voice, goal) + skillNote(goal) + visionNote) + voiceContextNote() + FastDispatcher.topicShiftSystemNote(topicShiftedTurn),
                         user = buildChatUser(if (isLocal) goal else aiUserGoal, if (isLocal) localContext else if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
                         onPartial = if (offline) ({ t -> set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
@@ -3069,7 +3131,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), streamed = replyStreamed)
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), streamed = replyStreamed, writingBox = true)
         }
     }
 
@@ -4387,6 +4449,8 @@ class AgentEngine(private val app: NexusApp) {
         streamed: Boolean = false,
         /** 1.0.73 — 통화 중 스트리밍 TTS 세션이 이 답변의 발화를 맡았는지 (이미 말을 시작했으면 say() 를 다시 부르지 않는다) */
         voiceStream: Boolean = false,
+        /** 1.0.115 — 단일 글쓰기 박스(WRITING_BOX) 결과: splitBubbles 를 절대 타지 않고 카드 하나로 보여 준다 */
+        writingBox: Boolean = false,
     ) {
         // 1.0.52 — 답을 받는 도중 인터넷이 끊겨도 보낸 메시지에 [재전송] 을 남긴다
         val lost = lostConnection(status, text)
@@ -4436,14 +4500,15 @@ class AgentEngine(private val app: NexusApp) {
             completeRemote(RemoteOutcome(true, reacts.joinToString(" ")))
         } else {
             // 1.0.36 — 피클식 친구 채팅: <bubble>…</bubble> 또는 --- 로 나뉜 여러 말풍선을 짧은 딜레이 간격으로 순차 전송
-            val bubbles = if (status == "done") Prompt.splitBubbles(display) else listOf(display)
+            // 1.0.115 — 단일 글쓰기 박스(WRITING_BOX)는 splitBubbles 를 절대 타지 않고 통째로 하나의 글쓰기 카드로 보여 준다
+            val bubbles = if (status == "done" && !writingBox) Prompt.splitBubbles(display) else listOf(display)
             val role = if (status == "done") Role.NEXUS else Role.SYSTEM
             if (bubbles.size <= 1) {
-                addChat(withThinking(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != "done")))
+                addChat(withThinking(ChatItem(if (status == "done") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != "done", writingBox = writingBox)))
             } else {
                 bubbles.forEachIndexed { idx, b ->
                     val last = idx == bubbles.lastIndex
-                    val bubble = ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList(), streamed = streamed, thinkingFailed = status != "done")
+                    val bubble = ChatItem(role, Prompt.stripMoodTags(b), model = model, sources = if (last) sources else emptyList(), streamed = streamed, thinkingFailed = status != "done", writingBox = writingBox)
                     // 1.0.89 — '생각 과정 · 완료' 카드가 본론 말풍선마다 똑같이 중복 표시되던 버그 수리:
                     //          thought(thinkingLog) 는 첫 번째 본론 말풍선에만 붙이고, 두 번째 이후 분할 말풍선은 비운다
                     addChat(if (idx == 0) withThinking(bubble) else bubble.copy(thinkingLog = ""))

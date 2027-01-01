@@ -80,7 +80,7 @@ import kotlinx.coroutines.withContext
  *
  * 채팅의 아티팩트 카드·아티팩트 보관함·자동화 협업실에서 [ArtifactSheet.open] 을 부르면
  * 화면 이동 없이 이 전체화면 뷰어가 현재 화면 위에 바로 덮인다.
- * 상단 바: 제목 + 파일 종류 배지 · `미리보기 | 코드` 세그먼트 · 복사 · 보관함 저장 · 새로고침 · 닫기(✕)
+ * 상단 바: 제목 + 파일 종류 배지 · `미리보기 | 코드` 세그먼트 · 복사 · 보관함 저장 · 새로고침 · 닫기()
  */
 enum class ViewerTab { PREVIEW, CODE }
 
@@ -515,7 +515,7 @@ fun WebPreview(html: String, modifier: Modifier = Modifier, refreshKey: Int = 0,
                     )
                     if (onFixError != null) {
                         Text(
-                            "⚡ 탭해서 AI에게 오류 수정 시키기", color = Color(0xFFFFE08A), fontSize = 11.sp,
+                            "탭해서 AI에게 오류 수정 시키기", color = Color(0xFFFFE08A), fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp),
                         )
                     }

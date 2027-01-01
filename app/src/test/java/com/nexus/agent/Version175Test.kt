@@ -487,13 +487,15 @@ class Version175Test {
         assertTrue(Prompt.PROACTIVE_NO_ROLEPLAY_GUIDE.contains("밥 먹기"))
         assertTrue(Prompt.PROACTIVE_SHORT_BUBBLE_GUIDE.contains("bubble"))
         assertTrue(Prompt.multiBubbleInstruction().contains("훈계조·설교조"))
-        assertTrue(Prompt.multiBubbleInstruction().contains("2~4"))
+        assertTrue(Prompt.multiBubbleInstruction().contains("서로 다른 말·리액션만"))
+        assertTrue(Prompt.multiBubbleInstruction().contains("한 버블에 통째로 길게"))
 
         // 말풍선 분할: <bubble> 태그 · 구분선 · 짧은 줄 · 코드 블록은 나누지 않음
         assertEquals(listOf("야", "밥은 먹었어?"), Prompt.splitBubbles("<bubble>야</bubble>\n<bubble>밥은 먹었어?</bubble>"))
         assertEquals(listOf("태그 하나"), Prompt.splitBubbles("<bubble>태그 하나</bubble>"))
         assertEquals(listOf("첫째", "둘째"), Prompt.splitBubbles("첫째\n\n---\n\n둘째"))
-        assertEquals(listOf("수학 문제 생각나?", "잘 안 풀리면 힌트 줘"), Prompt.splitBubbles("수학 문제 생각나?\n잘 안 풀리면 힌트 줘"))
+        // 1.0.115 — 태그·구분선 없는 줄바꿈은 억지로 말풍선을 쪼개지 않는다 (한 덩어리 유지)
+        assertEquals(listOf("수학 문제 생각나?\n잘 안 풀리면 힌트 줘"), Prompt.splitBubbles("수학 문제 생각나?\n잘 안 풀리면 힌트 줘"))
         assertEquals(1, Prompt.splitBubbles("```html\n<html></html>\n```").size)
 
         // 혼잣말 말풍선 다듬기: 최대 3개 · 한 말풍선 60자 · 문장 끝 분할
@@ -589,9 +591,9 @@ class Version175Test {
     @Test
     fun version75AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=114"))
-        assertTrue(props.contains("versionName=1.0.114"))
-        assertEquals(114, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=115"))
+        assertTrue(props.contains("versionName=1.0.115"))
+        assertEquals(115, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.75"))
         assertTrue(readme.contains("Version175Test.kt"))

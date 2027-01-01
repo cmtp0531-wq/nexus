@@ -180,9 +180,9 @@ fun VoiceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
                             .border(0.8.dp, if (current) NexusColors.Text else NexusColors.Hairline, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            if (done) "✓" else "${i + 1}",
-                            color = if (done || current) NexusColors.Bg else NexusColors.Dim,
+                        if (done) GlyphIcon(Glyph.CHECK, NexusColors.Bg, size = 14.dp) else Text(
+                            "${i + 1}",
+                            color = if (current) NexusColors.Bg else NexusColors.Dim,
                             fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
                         )
                     }
@@ -196,7 +196,7 @@ fun VoiceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     FilterChip(
                         selected = step == i,
                         onClick = { if (!recording && !testing) { step = i; notice = "" } },
-                        label = { Text("${i + 1}. ${if (samples[i] != null) "✓ " else ""}${st.hint.take(12)}", fontSize = 11.5.sp) },
+                        label = { Text("${i + 1}. ${if (samples[i] != null) "완료 " else ""}${st.hint.take(12)}", fontSize = 11.5.sp) },
                     )
                 }
             }

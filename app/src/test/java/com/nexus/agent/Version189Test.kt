@@ -514,7 +514,7 @@ class Version189Test {
         assertTrue(loop.contains("val bubble = ChatItem(role, Prompt.stripMoodTags(b), model = model"))
         assertTrue(loop.contains("addChat(if (idx == 0) withThinking(bubble) else bubble.copy(thinkingLog = \"\"))"))
         assertFalse(loop.contains("addChat(withThinking(ChatItem(role, Prompt.stripMoodTags(b)"))
-        assertTrue(eng.contains("addChat(withThinking(ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != \"done\")))"))
+        assertTrue(eng.contains("addChat(withThinking(ChatItem(if (status == \"done\") Role.NEXUS else Role.SYSTEM, display, model = model, sources = sources, streamed = streamed, thinkingFailed = status != \"done\", writingBox = writingBox)))"))
         assertTrue(loop.contains("sources = if (last) sources else emptyList()"))
         assertTrue(eng.contains("val thinkingLog: String = \"\""))
     }
@@ -564,9 +564,9 @@ class Version189Test {
     @Test
     fun versionBumpedTo189() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=114"))
-        assertTrue(props.contains("versionName=1.0.114"))
-        assertEquals(114, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=115"))
+        assertTrue(props.contains("versionName=1.0.115"))
+        assertEquals(115, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

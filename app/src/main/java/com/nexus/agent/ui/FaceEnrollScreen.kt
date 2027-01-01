@@ -188,7 +188,7 @@ fun FaceEnrollScreen(activity: MainActivity, go: (Screen) -> Unit) {
                                 .background(if (done) NexusColors.Green else if (current) NexusColors.Mist else NexusColors.Panel2),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(if (done) "✓" else "${i + 1}", color = if (done || current) NexusColors.Bg else NexusColors.Dim, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            if (done) GlyphIcon(Glyph.CHECK, NexusColors.Bg, size = 13.dp) else Text("${i + 1}", color = if (current) NexusColors.Bg else NexusColors.Dim, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
                         if (i != FACE_ENROLL_POSES.lastIndex) Box(Modifier.width(10.dp).height(1.dp).background(NexusColors.Hairline))
                     }

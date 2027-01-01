@@ -262,7 +262,7 @@ private fun FreeInfoCard() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("무료 AI 한도 요약 (2026년 12월)", color = NexusColors.Accent, fontSize = 15.sp, modifier = Modifier.weight(1f))
-        // 1.0.42 — 접힘 = 아래(▼), 펼침 = 위(▲)
+        // 1.0.42 — 접힘 = 아래(), 펼침 = 위()
         GlyphIcon(Glyph.DOWN, NexusColors.Accent, size = 16.dp, modifier = Modifier.rotate(if (showInfo) 180f else 0f))
     }
     AnimatedVisibility(showInfo) {
@@ -964,7 +964,7 @@ private fun ModelPickerDialog(activity: MainActivity, p: Provider, onDismiss: ()
                                 Text(m.id, fontSize = 12.sp, color = NexusColors.Dim)
                                 if (m.note.isNotBlank()) Text(m.note, fontSize = 11.sp, color = NexusColors.Dim, maxLines = 2)
                                 Text(
-                                    if (m.id in chosen) "✓ 선택됨 — 모델 순서에서 빼려면 모두 해제" else "눌러서 모델 순서에 추가",
+                                    if (m.id in chosen) "선택됨 — 모델 순서에서 빼려면 모두 해제" else "눌러서 모델 순서에 추가",
                                     fontSize = 11.sp, color = if (m.id in chosen) NexusColors.Green else NexusColors.Cyan,
                                 )
                             }

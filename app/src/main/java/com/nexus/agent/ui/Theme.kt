@@ -105,7 +105,7 @@ data class NexusPalette(
 )
 
 /**
- * 1.0.106 — 💧 무채색(Achromatic) Clear Water Glass 다크 팔레트.
+ * 1.0.106 — 무채색(Achromatic) Clear Water Glass 다크 팔레트.
  * 깊은 블랙 캔버스(#050505) · Elevated(#0F0F10) · 실버/화이트/그라파이트 액센트(#E5E5E7) — 파랑·보라·로즈 전면 제거.
  */
 val DarkNexusPalette = NexusPalette(
@@ -560,7 +560,8 @@ fun ClaudeButton(
     Row(
         modifier
             .then(
-                if (backdrop != null) {
+                // 1.0.115 — SURFACE 카드형 버튼은 liquidGlass 가 LocalBackdropBlurState 로 자동 굴절하므로 FLOATING(primary)만 직접 붙인다 (중복 방지)
+                if (backdrop != null && primary) {
                     Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
                         .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = if (compact) 11.dp else 14.dp, ripple = ripple)
                 } else Modifier

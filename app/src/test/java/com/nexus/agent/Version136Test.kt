@@ -784,7 +784,7 @@ class Version136Test {
         val sys = engineSrc()
         assertTrue(sys.contains("Prompt.multiBubbleInstruction()"))
         assertEquals(280L, AgentEngine.BUBBLE_DELAY_MS)
-        val fin = sys.substring(sys.indexOf("private suspend fun finishChat("), sys.indexOf("private suspend fun finishChat(") + 6800)
+        val fin = sys.substring(sys.indexOf("private suspend fun finishChat("), sys.indexOf("private suspend fun finishChat(") + 8200)
         assertTrue(fin.contains("Prompt.splitBubbles(display)"))
         assertTrue(fin.contains("delay(BUBBLE_DELAY_MS)"))
         assertTrue(fin.contains("typing = false"))

@@ -20,6 +20,9 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** 1.0.115 — SF Symbols · Lucide 급 균일한 얇은 선 아이콘 기본 두께 (모든 Glyph 공통 · 광학 밸런스) */
+const val GLYPH_DEFAULT_WEIGHT = 1.6f
+
 /** 외부 아이콘 라이브러리 없이 선으로 그리는 둥근 아이콘들 */
 enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH, WAVE, BOOK, CLOCK, LIST, CLOSE, CHECK, BOLT, PLUS, DOWN, CLOUD, MENU, TRASH, CODE, ARTIFACT, CAMERA, CAMERA_OFF, REMOTE, PHONE, COPY, REFRESH, ATTACH, SEARCH,
     // 1.0.23 — 12대 메뉴·미디어·플러그인용 통일 모노크롬 라인 아이콘
@@ -34,17 +37,19 @@ enum class Glyph { MIC, MIC_OFF, SEND, STOP, BACK, CHEVRON, GEAR, SPARKLE, TOUCH
     BELL,
     // 1.0.43 — 인용 답장 · 이모지 리액션
     REPLY, REACTION,
-    // 1.0.53 — 음성 읽기 ON/OFF 토글 (🔊 / 🔇)
+    // 1.0.53 — 음성 읽기 ON/OFF 토글 (스피커 / 스피커 끄기)
     SOUND, SOUND_OFF }
 
 @Composable
-fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = 2f) {
+fun GlyphIcon(glyph: Glyph, color: Color, modifier: Modifier = Modifier, size: Dp = 22.dp, weight: Float = GLYPH_DEFAULT_WEIGHT) {
+    // 1.0.115 — 모든 아이콘을 균일한 얇은 선(1.6dp 기본) · 둥근 끝/이음으로 일관되게 그린다
     Canvas(modifier.size(size)) { drawGlyph(glyph, color, weight.dp.toPx()) }
 }
 
 fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
     val w = size.width
     val h = size.height
+    // 1.0.115 — Lucide · SF Symbols 처럼 둥근 캡·둥근 이음으로 통일 (광학 보정: 0.08~0.92 안전 여백)
     val st = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
     fun line(x1: Float, y1: Float, x2: Float, y2: Float) =
         drawLine(color, Offset(x1 * w, y1 * h), Offset(x2 * w, y2 * h), sw, StrokeCap.Round)
@@ -90,15 +95,16 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             drawCircle(color, w * 0.10f, c, style = st)
         }
         Glyph.SPARKLE -> {
+            // 1.0.115 — 채우기 대신 균일한 얇은 선 4각 스파클 (SF Symbols sparkle 톤)
             val p = Path()
-            val cx = w * 0.5f; val cy = h * 0.5f; val r = w * 0.42f; val k = w * 0.07f
+            val cx = w * 0.5f; val cy = h * 0.5f; val r = w * 0.38f; val k = w * 0.085f
             p.moveTo(cx, cy - r)
             p.quadraticTo(cx + k, cy - k, cx + r, cy)
             p.quadraticTo(cx + k, cy + k, cx, cy + r)
             p.quadraticTo(cx - k, cy + k, cx - r, cy)
             p.quadraticTo(cx - k, cy - k, cx, cy - r)
             p.close()
-            drawPath(p, color)
+            drawPath(p, color, style = st)
         }
         Glyph.TOUCH -> {
             drawCircle(color, w * 0.12f, Offset(w / 2, h / 2))
@@ -147,13 +153,20 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             p.lineTo(w * 0.76f, h * 0.42f)
             p.lineTo(w * 0.52f, h * 0.42f)
             p.close()
-            drawPath(p, color)
+            drawPath(p, color, style = st)
         }
         Glyph.CLOUD -> {
-            drawCircle(color, w * 0.19f, Offset(w * 0.31f, h * 0.60f))
-            drawCircle(color, w * 0.25f, Offset(w * 0.50f, h * 0.42f))
-            drawCircle(color, w * 0.19f, Offset(w * 0.70f, h * 0.60f))
-            drawRoundRect(color, Offset(w * 0.20f, h * 0.56f), Size(w * 0.62f, h * 0.23f), CornerRadius(h * 0.115f))
+            // 1.0.115 — 채운 원 4개 대신 하나의 둥근 구름 윤곽선 (얇고 균일)
+            val p = Path()
+            p.moveTo(w * 0.30f, h * 0.76f)
+            p.quadraticTo(w * 0.12f, h * 0.76f, w * 0.14f, h * 0.58f)
+            p.quadraticTo(w * 0.15f, h * 0.44f, w * 0.30f, h * 0.44f)
+            p.quadraticTo(w * 0.34f, h * 0.22f, w * 0.54f, h * 0.24f)
+            p.quadraticTo(w * 0.72f, h * 0.25f, w * 0.74f, h * 0.44f)
+            p.quadraticTo(w * 0.88f, h * 0.44f, w * 0.86f, h * 0.61f)
+            p.quadraticTo(w * 0.85f, h * 0.76f, w * 0.70f, h * 0.76f)
+            p.close()
+            drawPath(p, color, style = st)
         }
         Glyph.CODE -> {
             line(0.40f, 0.28f, 0.17f, 0.50f); line(0.17f, 0.50f, 0.40f, 0.72f)
@@ -242,12 +255,13 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             drawRoundRect(color, Offset(w * 0.12f, h * 0.24f), Size(w * 0.76f, h * 0.52f), CornerRadius(w * 0.12f), style = st)
             val p = Path()
             p.moveTo(w * 0.42f, h * 0.38f); p.lineTo(w * 0.64f, h * 0.50f); p.lineTo(w * 0.42f, h * 0.62f); p.close()
-            drawPath(p, color)
+            drawPath(p, color, style = st)
         }
         Glyph.PLAY -> {
+            // 1.0.115 — 채운 삼각형 대신 둥근 얇은 선 삼각형 (Lucide play)
             val p = Path()
-            p.moveTo(w * 0.30f, h * 0.20f); p.lineTo(w * 0.80f, h * 0.50f); p.lineTo(w * 0.30f, h * 0.80f); p.close()
-            drawPath(p, color)
+            p.moveTo(w * 0.32f, h * 0.20f); p.lineTo(w * 0.80f, h * 0.50f); p.lineTo(w * 0.32f, h * 0.80f); p.close()
+            drawPath(p, color, style = st)
         }
         Glyph.SCHEDULE -> {
             drawRoundRect(color, Offset(w * 0.16f, h * 0.26f), Size(w * 0.68f, h * 0.58f), CornerRadius(w * 0.10f), style = st)
@@ -410,7 +424,7 @@ fun DrawScope.drawGlyph(glyph: Glyph, color: Color, sw: Float) {
             drawArc(color, -40f, 80f, false, Offset(w * 0.50f, h * 0.22f), Size(w * 0.44f, h * 0.56f), style = st)
         }
         Glyph.SOUND_OFF -> {
-            // 1.0.53 — 음성 읽기 꺼짐: 스피커 + ✕
+            // 1.0.53 — 음성 읽기 꺼짐: 스피커 + 닫기 선
             val p = Path()
             p.moveTo(w * 0.16f, h * 0.38f); p.lineTo(w * 0.32f, h * 0.38f); p.lineTo(w * 0.54f, h * 0.18f)
             p.lineTo(w * 0.54f, h * 0.82f); p.lineTo(w * 0.32f, h * 0.62f); p.lineTo(w * 0.16f, h * 0.62f); p.close()

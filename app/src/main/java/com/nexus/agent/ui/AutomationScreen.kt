@@ -78,7 +78,7 @@ import java.util.Locale
 /**
  * 1.0.43 — 자동화: 일반 채팅(HomeScreen)과 완전히 같은 AI 단톡방 UI/UX.
  *
- *  - 상단 헤더: ☰ 사이드바 토글 · `자동화 · 팀 선택` 드롭다운(리서치/개발·제작/글쓰기·발표/자유) · ＋ 새 단톡방
+ *  - 상단 헤더: 사이드바 토글 · `자동화 · 팀 선택` 드롭다운(리서치/개발·제작/글쓰기·발표/자유) · ＋ 새 단톡방
  *  - 빈 화면: HomeScreen 의 WelcomeView 와 같은 NoxLogoMark + 인사말 + 팀 프리셋 칩 4개
  *  - 말풍선: 사용자는 HomeScreen 과 똑같은 우측 UserBubble, AI 역할은 NoxTypingLogo + 역할 색 점 + `→ @대상` + 모델명의
  *    좌측 평면 말풍선 + MarkdownMessage(리치 블록·퀴즈·차트·{widget} 포함) + ChatCodeCard(아티팩트 뷰어)
@@ -243,7 +243,7 @@ fun AutomationScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () ->
                             }
                         }
 
-                        // 1.0.43 — 인용 답장 미리보기 바 (입력창 바로 위 · ✕ 로 취소)
+                        // 1.0.43 — 인용 답장 미리보기 바 (입력창 바로 위 · 로 취소)
                         val rep = replyTarget
                         if (rep != null) {
                             Row(
@@ -383,7 +383,7 @@ private object TeamFlowRoles {
     fun defaultRoles(preset: TeamPreset): List<TeamRole> = com.nexus.agent.agent.TeamFlow.defaultRoles(preset)
 }
 
-/** HomeScreen.TopBar 와 같은 48dp 슬림 헤더: ☰ · `자동화 · 팀 선택 ▾` · ＋ 새 단톡방 */
+/** HomeScreen.TopBar 와 같은 48dp 슬림 헤더: · `자동화 · 팀 선택` · ＋ 새 단톡방 */
 @Composable
 private fun AutomationTopBar(
     preset: TeamPreset,

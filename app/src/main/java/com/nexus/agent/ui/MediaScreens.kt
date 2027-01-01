@@ -109,7 +109,7 @@ import java.util.Locale
  * 1.0.36 — 제미나이처럼 생긴 일반 대화형 동영상 화면.
  *  - 상단: 미니멀 헤더(`동영상` + 현재 엔진·길이·비율 칩 + `고급 설정` 접이식)
  *  - 가운데: 일반 채팅과 같은 말풍선 목록(요청 + 동영상 미리보기·다운로드 카드)
- *  - 하단: 일반 채팅과 같은 캡슐 입력 바(+ 첨부 · 입력 · 전송) + 첨부 칩(오른쪽 ✕ 삭제)
+ *  - 하단: 일반 채팅과 같은 캡슐 입력 바(+ 첨부 · 입력 · 전송) + 첨부 칩(오른쪽 삭제)
  * 연속 대화는 [com.nexus.agent.agent.VideoChatStore] 가 [com.nexus.agent.agent.VideoChatRunner] 로 처리하고
  * 대화는 같은 대화 목록에 mode="video" 로 기록된다.
  */
@@ -134,7 +134,7 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
     var advanced by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    // 1.0.36 — 사진·동영상·파일까지 일반 파일 첨부처럼 추가하고, 첨부 칩의 ✕ 로 즉시 삭제한다
+    // 1.0.36 — 사진·동영상·파일까지 일반 파일 첨부처럼 추가하고, 첨부 칩의 로 즉시 삭제한다
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val att = AttachmentReader.read(context, uri)
@@ -221,7 +221,7 @@ fun VideoScreen(activity: MainActivity, go: (Screen) -> Unit) {
             }
         }
 
-        // 1.0.36 — 첨부 파일/사진/동영상 칩: 일반 채팅과 동일한 모양, 오른쪽 ✕ 를 누르면 즉시 제거
+        // 1.0.36 — 첨부 파일/사진/동영상 칩: 일반 채팅과 동일한 모양, 오른쪽 를 누르면 즉시 제거
         AttachmentChipRow(
             attachments = attachments,
             onRemove = { a -> attachments = attachments - a },
@@ -430,7 +430,7 @@ fun ImageScreen(activity: MainActivity, go: (Screen) -> Unit) {
             }
         }
 
-        // 1.0.36 — 첨부 사진 칩을 일반 채팅과 동일한 모양·UX 로 통일 (오른쪽 ✕ 누르면 즉시 제거)
+        // 1.0.36 — 첨부 사진 칩을 일반 채팅과 동일한 모양·UX 로 통일 (오른쪽 누르면 즉시 제거)
         AttachmentChipRow(
             attachments = attachments,
             onRemove = { a -> attachments = attachments - a },

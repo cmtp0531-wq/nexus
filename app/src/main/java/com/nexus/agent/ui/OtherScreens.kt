@@ -558,7 +558,7 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("설정 검색 — 예: 호출어, 얼굴, 음성, API 키, 글씨") },
-                leadingIcon = { Text("🔍", fontSize = 14.sp) },
+                leadingIcon = { GlyphIcon(Glyph.SEARCH, NexusColors.Dim, size = 15.dp) },
                 trailingIcon = {
                     if (groupQuery.isNotBlank()) TextButton(onClick = { groupQuery = "" }) { Text("지우기") }
                 },
@@ -614,9 +614,9 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             ToggleRow("작업이 끝나면 NOX 로 돌아오기", null, s.returnToAppWhenDone) { s.returnToAppWhenDone = it }
             ToggleRow("먼저 말 걸기 (혼잣말)", "앱이 켜져 있고 45~90초 조용하면 대화 맥락을 이어 가볍게 먼저 한마디 걸어요", s.proactiveChat) { s.proactiveChat = it }
             // 1.0.90 — 빠른 첫 반응(2단 응답) 토글 제거: 일반 채팅은 본론 응답만 깔끔하게 보여 준다 (ChatQuickAckPolicy.ENABLED=false)
-            // 1.0.49 — ✨ 프롬프트 보조: 목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강
-            ToggleRow("✨ 프롬프트 보조", "목적에 맞게 요청을 구조화·보강해 AI 에 전달합니다. 화면 말풍선에는 원문 그대로 남아요", s.promptAssistEnabled) { s.promptAssistEnabled = it }
-            // 1.0.57 — ✨ 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
+            // 1.0.49 — 프롬프트 보조: 목적(자료조사·코딩·글쓰기·학습·일반대화)에 맞게 요청을 구조화·보강
+            ToggleRow("프롬프트 보조", "목적에 맞게 요청을 구조화·보강해 AI 에 전달합니다. 화면 말풍선에는 원문 그대로 남아요", s.promptAssistEnabled) { s.promptAssistEnabled = it }
+            // 1.0.57 — 프롬프트 자동수정 토글 제거: 입력창 보내기 버튼 옆 전용 버튼으로 이동
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = { app.agent.clearChat() }) { Text("새 대화 시작") }
         }
@@ -2120,7 +2120,7 @@ private fun SettingsGroupCard(group: SettingsGroup, visible: Boolean, open: Bool
                 Text(group.summary, color = NexusColors.Dim, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
             Spacer(Modifier.width(8.dp))
-            Text(if (open) "접기 ▴" else "${group.count}개 항목 ▾", color = if (open) NexusColors.Mist else NexusColors.Dim, fontSize = 11.5.sp)
+            Text(if (open) "접기" else "${group.count}개 항목", color = if (open) NexusColors.Mist else NexusColors.Dim, fontSize = 11.5.sp)
         }
         AnimatedVisibility(visible = open, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(160))) {
             Column(Modifier.fillMaxWidth().padding(top = 2.dp)) { content() }

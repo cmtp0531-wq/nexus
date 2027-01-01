@@ -7,6 +7,35 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.115 — 🧭 통합 1단계 빠른 AI 라우터(JSON 1회 호출) · 화제 전환 격리 · 단일 글쓰기 박스 · 이모티콘 0개 벡터 아이콘 · 전면 유리 굴절
+
+> 사용자 피드백: **"이렇게 하나씩 하면 안돼니까 ai가 생각할때 빠른 ai로 모든 도구를 설명하고 맞는 도구를 고르라고 하고 대화 ai가 그걸 적용하는거지"** · **"빠른 ai가 말 글자수 누가 제한해 놔서 계속 끊겨. 제한 넣지마. 질문을 다시 되짚는 느낌이잖아"** · **"대화 주제가 너무 많이 연결돼. 사용자가 화제를 바꾸면 그대로 가야하는데 내가 뭔갈 시킬때마다 이 밤에 음악을 듣고 있어? 이런 소리들을 함"** · **"이런 글쓰기는 글쓰기 박스로 줘야하는거 아냐?"** · **"쓸때 없는데서 끊지 마"** · **"긴건 그대로 길게"** · **"피클식으로 쪼개"** · **"검색이나 그런 아이콘 이 앱의 모든 아이콘/이미지를 컨셉에 맞게 … 퀄리티 예쁘고 깔끔하게 다 해줘. 이모티콘 쓰지 말고"** · **"아 앱 아이콘은 안 바꿀래"** · **"그리고 모든거 그 설정 박스나 모든 박스 / 버튼 다 굴절 넣어"**
+> → 라우터(한 단어)·분류(한 글자)·착수 말풍선(최대 3번)으로 쪼개져 있던 FAST 호출을 **FAST 모델 1회 JSON 호출**로 통합해 `route`·`topic_shifted`·`quick_ack` 을 한 번에 정하게 했다. 착수 말풍선의 70자 자르기와 64 토큰·900ms 족쇄를 삭제하고, 글쓰기 결과는 말풍선 여러 개가 아닌 **단일 글쓰기 박스(카드 + 복사 버튼)** 로 보여 주며, `ui/` 의 UI 이모티콘을 모두 벡터 `GlyphIcon` 으로 교체했다. 설정 카드·박스·버튼에는 은은한 무채색 광학 굴절을 통일하고 상단 겹침 여백을 넓혔다. **앱 런처 아이콘은 변경하지 않았다.**
+
+- **① 통합 1단계 빠른 AI 디스패처 (`agent/FastDispatcher.kt` 신규 · `AgentEngine.runAiRoute` · `ai/IntentRouter.kt`)**
+  - **1회 호출 JSON**: `TaskDomain.FAST` 호출 한 번으로 `{"route":"CHAT|WRITING_BOX|CODING|DEVICE|WEB_SEARCH|DEEP_RESEARCH|DEEP_THINK|FILE_EXPORT|SCHEDULE|REMOTE|OPEN","topic_shifted":true|false,"quick_ack":"..."}` 를 받는다. 응답의 `quick_ack` 을 그대로 착수 말풍선으로 띄워(`showDispatchQuickAck`) 별도 FAST 호출을 없앴다.
+  - **전체 도구/모드 카탈로그**: `FastDispatcher.TOOL_CATALOG` 가 NOX 의 모든 도구·모드를 설명하고 예시를 든다 — **"1000자 아무 말"처럼 분량만 말한 요청도 글쓰기(`WRITING_BOX`)로 의도 판별**한다. 시스템 프롬프트가 키워드가 아닌 **사용자 의도**로 고르게 지시한다.
+  - **정규식은 비상 폴백으로만**: `FastDispatcher.fallback` 은 오프라인·타임아웃·깨진 JSON 일 때만 쓰이고(글쓰기·기기·파일 등 규칙은 `looksLikeWritingRequest`·`guardrails` 로 보존), 평소 라우팅 판정은 FAST AI 결과가 우선한다. 과거 오판 사고(파일 정리·후속 재분류·앱 명령 삭제·백그라운드/깃허브·외부 파일 다운로드)는 `guardrails` 가 DEVICE 로 바로잡는다.
+  - **화제 전환(topic_shifted)**: 새 화제/새 요청이면 `true`. 본 AI 에 넘기는 `ctx = FastDispatcher.contextFor(conversation, decision)` 가 이전 대화를 비우고 `TOPIC_SHIFT_INSTRUCTION`("사용자가 화제를 바꿨으면 이전 주제를 억지로 끌어오거나 되짚지 마라. 새 화제에만 집중하라.")만 남기며, `topicShiftedTurn` 이 `runChat` 의 멀티턴 history 와 시스템 프롬프트에도 같은 지침을 적용한다. 이전 대화의 음악·다른 주제를 억지로 끌어오던 문제를 없앴다.
+  - `AiRoute` 에 `WRITING_BOX` · `DEEP_RESEARCH` · `DEEP_THINK` 를 추가하고 각 파이프라인(`runWriting` · `runWebAnswer(deep=true)` · `runDeepThink`)으로 연결한다.
+- **② `TaskQuickAck.kt` 전면 해제**
+  - **`MAX_CHARS`(70자) 자르기/드롭 로직 완전 삭제** — 어떤 길이의 착수 말도 버리지 않는다. **`MAX_TOKENS` 64 → 512**, **`TIMEOUT_MS` 900ms → 3000ms**.
+  - `sanitize()` 는 첫 줄만 남기고 나머지를 버리던 코드를 삭제하고 **여러 줄·빈 줄을 그대로 보존**한다(머리말·따옴표만 정리, URL·코드펜스는 거부, 삭제 약속은 안전 안내로 치환).
+  - 시스템 프롬프트에서 **"20~55자 한 줄" 제한**과 **요청 복창·요약**을 삭제하고, **글자 수·줄 수 제한 없이** 성격·말투·감정에 자연스럽게 먼저 반응해 바로 착수하도록 바꿨다. "ㅇㅇ"·"안녕" 같은 가벼운 인사는 `shouldAck` 로 생략한다.
+- **③ 단일 글쓰기 박스(`WRITING_BOX`) + 피클식 자연 버블 분할 (`Prompt.kt` · `AgentEngine.finishChat` · `HistoryStore` · `HomeScreen.WritingBoxCard`)**
+  - `runWriting` 결과는 `writingBox = true` 로 `finishChat` 에 전달돼 **`Prompt.splitBubbles` 를 절대 타지 않고** 단일 글쓰기 박스 카드(헤더 1번 + 본문 + **복사 버튼**)로 표시한다(`Prompt.bubblesFor`). `ChatItem.writingBox` 는 대화 기록 JSON 에도 저장·복원된다.
+  - `Prompt.splitBubbles`: 태그·구분선 없이 짧은 줄 여러 개를 억지로 쪼개던 1.0.75 규칙을 삭제했다. **`<bubble>` 로 명시한 서로 다른 말·리액션(또는 `---`)만** 나누고, 이어지는 긴 설명·한 덩어리의 글은 한 버블에 통째로 유지한다.
+  - `Prompt.multiBubbleInstruction`: 기존 "2~4줄씩 자연스러운 문단(버블) 단위로 나눠 보낸다" 지침을 삭제하고 **"서로 다른 말·리액션만 `<bubble>`(빈 줄 기준), 긴 설명은 쪼개지 말고 한 버블에 통째로 길게"** 로 교체했다. `localChatSystem` 지침도 같이 정리했다.
+- **④ 이모티콘 0개 · 전체 벡터 아이콘 리메이크 (`ui/Icons.kt` · `ui/*.kt`)**
+  - `GlyphIcon` 기본 선 두께를 **`GLYPH_DEFAULT_WEIGHT = 1.6f`** 로 통일하고 모든 `Glyph` 를 `StrokeCap.Round` · `StrokeJoin.Round` 얇은 선으로 다듬었다. 채워져 있던 `SPARKLE` · `BOLT` · `CLOUD` · `PLAY` · `VIDEO` 도 둥근 얇은 윤곽선으로 바꿔 SF Symbols / Lucide 급 균일함을 맞췄다.
+  - `ui/` 의 모든 UI 이모티콘(✨·🔍·🔊·⚡·✓·☰·✕·🫧·💧 등)을 제거해 텍스트는 `GlyphIcon`(SEARCH·CHECK·SOUND 등)으로 대체했다. 남은 이모지는 사용자가 직접 고르는 **리액션 피커 선택지 데이터(`REACTION_EMOJIS`)** 와 체크박스 입력 파서(`☐|□`)뿐이다.
+  - **앱 런처 아이콘(`res/mipmap-*`, `res/drawable/ic_launcher_*`)은 손대지 않았다** — 파일 해시까지 단위 테스트로 고정한다.
+- **⑤ 설정 박스·카드·모든 버튼 은은한 광학 굴절 통일 + 상단 겹침 수정 (`LiquidGlass.kt` · `Theme.kt` · `MainActivity.kt` · `HomeScreen.kt`)**
+  - `Modifier.liquidGlass` 의 **SURFACE · SHEET** 가 화면 루트가 제공하는 **`LocalBackdropBlurState` 를 자동으로 읽어** `glassBackdropBlur(shape, liquidRefraction = true)` 를 적용한다 — `SectionCard` · `ClaudeCard` · `GroupBox` · 설정Hub 카드 등 모든 카드·설정 박스가 같은 절제된 무채색 굴절(`REFRACTION_STRENGTH = 0.75f` · `CHROMATIC_STRENGTH_PX = 0.85f` · 은은한 림 광택)을 받는다. 미지원 API 는 기존 유리 틴트 폴백, `1.0.113` WCAG AA 4.5:1+ 대비 토큰·`AmbientBackdrop` 알파는 그대로 유지한다.
+  - 홈 외 설정 화면도 `AmbientBackdrop` 을 백드롭 소스로 기록(`pageBackdrop`)하고 `CompositionLocalProvider(LocalBackdropBlurState provides pageBackdrop)` 로 내려 모든 설정 화면의 카드·버튼이 굴절되게 했다(중복 적용 방지를 위해 `ClaudeButton` 은 primary FLOATING 만 직접 굴절).
+  - **상단 겹침 수정**: `ChatTypography.TOP_CONTENT_GAP_DP = 28` 을 두고 `topPad = topInset + topOverlayPx + TOP_CONTENT_GAP_DP` 로 넓혀 `자동 >` 모델 필·상단 오버레이와 `생각 과정 · 완료` 카드가 겹치지 않게 분리했다(상단 배지 오버레이도 +6dp 내림).
+- **검증** — `Version1115Test.kt` 신규: TaskQuickAck 무제한 길이·다중 줄/빈 줄 보존·복창 금지/제한 없는 프롬프트 · 통합 디스패처 카탈로그·JSON 파싱·topic_shifted 문맥 격리·비상 폴백·가드레일 · `WRITING_BOX`/`runWriting` 이 `splitBubbles` 를 타지 않음 · `multiBubbleInstruction` 2~4줄 제거 · ui 이모티콘 0개(허용 2줄 예외) · Icons 기본 두께 1.6f · 굴절 상수·자동 적용·상단 여백 · 런처 아이콘 해시 불변 · 1.0.114 이하 불변식 · 버전 115 / `README.md` 최상단 `## NOX 1.0.115`. 기존 테스트 버전 단언 114→115 및 의도적으로 바뀐 문구·여백 단언만 최소 갱신. 전체 단위 테스트 통과(실패 0).
+
 ## NOX 1.0.114 — 📡 실시간 화면 변화 링 버퍼(0ms 이벤트 저널) · 토스트·버튼 토글·타이머·카메라 셔터 반응을 비전 없이 글로 감지 · 진전 없음 오판 수리
 
 > 사용자 피드백: **"근데 그 화면 조작 인식하는게 진전 없음이 자주 판단되서 잘 안되는데 그러면 이런건 어때? 어떤 저장소에 0.1초 간격으로 계속 화면을 분석 해놓은것을 저장하고 거기서 달라지는 것을 ai에게 알려주는거임 근데 그러면 막 카메라에서 버튼을 누르면 그 변화까지 다 감지할 수 있어야함. 비전 말고 그 글로 하는거"** · **"링 버퍼는 얼마마다 측정하는거임?"** → 안드로이드 이벤트 기반 실시간(0ms, 중복 시 100ms 병합) 링 버퍼 설명 후 승인.

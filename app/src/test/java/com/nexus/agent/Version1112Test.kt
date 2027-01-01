@@ -163,7 +163,7 @@ class Version1112Test {
         assertTrue(sceneEnd in 1 until fadeTop)
 
         // 상·하단 오버레이 UI(배지·카드·컴포저)는 읽기 컬럼과 같은 760dp 중앙 정렬
-        assertTrue(chat.contains("Modifier.widthIn(max = ChatTypography.READING_MAX_WIDTH_DP.dp).fillMaxWidth().align(Alignment.TopCenter).padding(top = topInset)"))
+        assertTrue(chat.contains("Modifier.widthIn(max = ChatTypography.READING_MAX_WIDTH_DP.dp).fillMaxWidth().align(Alignment.TopCenter).padding(top = topInset + 6.dp)"))
         assertTrue(chat.contains("Modifier.widthIn(max = ChatTypography.READING_MAX_WIDTH_DP.dp).fillMaxWidth().align(Alignment.BottomCenter)"))
         // WelcomeView 도 풀폭
         assertTrue(chat.contains("WelcomeView(\n                    Modifier.fillMaxSize().padding(top = topInset),"))
@@ -589,10 +589,10 @@ class Version1112Test {
     fun versionBumpedTo1112AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(114, code)
-        assertTrue(props.contains("versionName=1.0.114"))
-        assertEquals(114, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.114", BuildConfig.VERSION_NAME)
+        assertEquals(115, code)
+        assertTrue(props.contains("versionName=1.0.115"))
+        assertEquals(115, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.112"))
         assertTrue(readme.indexOf("## NOX 1.0.112") < readme.indexOf("## NOX 1.0.111"))

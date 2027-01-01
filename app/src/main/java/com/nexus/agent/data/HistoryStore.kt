@@ -312,6 +312,8 @@ data class ChatSession(
             if (m.refinedPrompt.isNotBlank()) o.put("refinedPrompt", m.refinedPrompt)
             // 1.0.80 — 클로드식 사고 과정 로그 (완료 후에도 접힌 카드로 남긴다)
             if (m.thinkingLog.isNotBlank()) o.put("thinkingLog", m.thinkingLog)
+            // 1.0.115 — 단일 글쓰기 박스(WRITING_BOX) 결과 표시 유지
+            if (m.writingBox) o.put("writingBox", true)
             arr.put(o)
         }
         return JSONObject().put("id", id).put("title", title).put("messages", arr)
@@ -436,6 +438,7 @@ data class ChatSession(
                     sendFailed = m.optBoolean("sendFailed", false),
                     refinedPrompt = m.optString("refinedPrompt"),
                     thinkingLog = m.optString("thinkingLog"),
+                    writingBox = m.optBoolean("writingBox", false),
                 )
             }
             return ChatSession(

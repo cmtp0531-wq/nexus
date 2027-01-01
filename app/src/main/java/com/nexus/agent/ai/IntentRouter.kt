@@ -22,6 +22,12 @@ enum class AiRoute(val label: String) {
     SCHEDULE("예약·일정"),
     /** 1.0.81 — 실제 파일(.pdf/.docx/.txt/.html) 생성·변환 ("11장 pdf 만들어" 등) — 절대 웹 검색으로 보내지 않는다 */
     FILE("파일 생성"),
+    /** 1.0.115 — 통합 FAST 디스패처의 단일 글쓰기 박스 경로 ("1000자 아무 말" → 말풍선 분할 없이 카드 하나) */
+    WRITING_BOX("글쓰기 박스"),
+    /** 1.0.115 — 통합 FAST 디스패처의 심층 리서치 경로 (여러 자료 조사 → 구조화 보고서) */
+    DEEP_RESEARCH("심층 리서치"),
+    /** 1.0.115 — 통합 FAST 디스패처의 깊게 생각하기 경로 (여러 AI 관점 종합) */
+    DEEP_THINK("깊게 생각하기"),
 }
 
 object IntentRouter {
@@ -146,6 +152,9 @@ object IntentRouter {
         if ("REMOTE" in words || "원격" in words || "원격조작" in words) return AiRoute.REMOTE
         if ("FILE" in words || "PDF" in words || "DOCX" in words || "파일" in words || "파일생성" in words) return AiRoute.FILE
         if ("SCHEDULE" in words || "예약" in words || "일정" in words) return AiRoute.SCHEDULE
+        if ("WRITING_BOX" in words || ("WRITING" in words && "BOX" in words)) return AiRoute.WRITING_BOX
+        if ("DEEP_RESEARCH" in words) return AiRoute.DEEP_RESEARCH
+        if ("DEEP_THINK" in words) return AiRoute.DEEP_THINK
         if ("CODING" in words || "CODE" in words || "코딩" in words || "코드" in words) return AiRoute.CODING
         // 1.0.81 — 현재 화면·문서 맥락(화면/SCREEN/현재/문서)은 검색보다 기기 조작 우선
         if ("SCREEN" in words || "화면" in words || "현재" in words || "문서" in words) return AiRoute.DEVICE
@@ -250,6 +259,9 @@ object IntentRouter {
             AiRoute.OPEN -> "특정 앱이나 화면을 열어 달라는 말"
             AiRoute.SCHEDULE -> "예약·일정을 등록해 달라는 말"
             AiRoute.FILE -> "PDF·문서 같은 실제 파일을 만들어 달라는 말"
+            AiRoute.WRITING_BOX -> "하나의 글쓰기 박스로 보여 줄 글을 써 달라는 말"
+            AiRoute.DEEP_RESEARCH -> "여러 자료를 깊이 조사해야 하는 말"
+            AiRoute.DEEP_THINK -> "여러 관점으로 깊게 생각해야 하는 질문"
         }
         return "요청 파악 · $what → ${route.label}"
     }

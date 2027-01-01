@@ -375,11 +375,11 @@ class Version157Test {
         assertTrue(h.contains("app.agent.rewritePromptNow(source)"))
         assertTrue(h.contains("input = refined"))
         assertTrue(h.contains("rewriteInput()"))
-        assertTrue(h.contains("if (rewriting) \"말 다듬는 중…\" else \"✨ 말 다듬기\""))
+        assertTrue(h.contains("if (rewriting) \"말 다듬는 중…\" else \"말 다듬기\""))
         assertTrue(h.contains("if (!rewriting && input.isNotBlank() && !state.running)"))
         // 토글 대신 promptAssist 토글은 그대로 유지
-        assertTrue(h.contains("AbilityToggleRow(Glyph.DEEP, \"✨ 프롬프트 보조\""))
-        assertTrue(otherSrc().contains("ToggleRow(\"✨ 프롬프트 보조\""))
+        assertTrue(h.contains("AbilityToggleRow(Glyph.DEEP, \"프롬프트 보조\""))
+        assertTrue(otherSrc().contains("ToggleRow(\"프롬프트 보조\""))
         // 기존 다듬기 프롬프트 로직은 재사용한다
         assertTrue(promptSrc().contains("fun cleanAutoRewrite(original: String, candidate: String?): String"))
         assertTrue(promptSrc().contains("val PROMPT_AUTO_REWRITE_SYSTEM"))
@@ -391,8 +391,8 @@ class Version157Test {
     @Test fun versionIs157() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=114"))
-        assertTrue(props.contains("versionName=1.0.114"))
+        assertTrue(props.contains("versionCode=115"))
+        assertTrue(props.contains("versionName=1.0.115"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.57"))
         assertTrue(readme.contains("Version157Test.kt"))

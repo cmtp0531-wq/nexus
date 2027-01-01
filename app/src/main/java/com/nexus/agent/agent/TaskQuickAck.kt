@@ -5,25 +5,21 @@ package com.nexus.agent.agent
  *
  *  사용자 요청: "이럴때 빠른 ai로 알았어. 3d씬 만들고 영상녹화해줄게 말하고 피클처럼 무슨 작업 진행중 10:01초 지남 이런거."
  *
- *  1.0.88~90 의 일반 채팅 첫 반응([ChatQuickAckPolicy])과 달리:
- *  - **실제 작업형 경로(CODING · FILE · DEVICE · SEARCH · 백그라운드 웹 등)에서만** 띄운다 (일반 잡담에서는 절대 표시하지 않는다).
- *  1.0.111 — 피클식 2단계 파이프라인: 1단계 빠른 AI가 의도를 파악해 **일반 대화(CHAT)와 화면조작(DEVICE) 모두**에서
- *  즉시 짧은 착수 한 줄을 먼저 띄우고("응, 잠깐만. 바로 해 줄게"), 2단계 대화용/실행 AI가 정확하고 자세한 본 답변을 이어 준다.
- *  단, "ㅇㅇ"·"안녕" 같은 1초 인사([ChatQuickAckPolicy.isLightGreeting])에는 불필요한 착수 버블을 생략한다.
- *  - 초고속 AI([com.nexus.agent.ai.TaskDomain].FAST)가 사용자의 **성격·말투 지침(personalityInstruction())을 반드시 포함한**
- *    시스템 프롬프트로 그 사람 말투의 1줄 착수 인사를 직접 만든다 — 랜덤 고정 문구 금지.
- *  - 성격·말투 지침이 비어 있으면 [buildSystemPrompt] 가 null → 표시하지 않는다.
- *  - 타임아웃 [TIMEOUT_MS] 900ms 안에 못 오거나 규칙에 안 맞으면 **무표시로 본 작업 직행** (본 작업은 절대 기다리지 않는다).
+ *  1.0.115 — 사용자 지시: "빠른 ai가 말 글자수 누가 제한해 놔서 계속 끊겨. 제한 넣지마. 질문을 다시 되짚는 느낌이잖아"
+ *  - **글자 수 상수(70자) 자르기/드롭 로직을 완전히 삭제**했다 — 어떤 길이의 착수 말도 버리지 않는다.
+ *  - **토큰 64 족쇄 삭제** — [MAX_TOKENS] = 512 로 넉넉하게.
+ *  - **타임아웃 900ms → [TIMEOUT_MS] 3000ms** — 말이 중간에 끊기지 않게 여유를 준다.
+ *  - [sanitize] 는 첫 줄만 남기지 않고 **여러 줄·빈 줄을 그대로 보존**한다. 머리말·따옴표만 정리한다.
+ *  - 시스템 프롬프트에서 "20~55자 한 줄" 제한과 **요청 복창·요약**을 삭제하고, 성격·말투·감정에 자연스럽게 먼저 반응한 뒤
+ *    바로 착수하라고 명시한다. 가벼운 인사("ㅇㅇ"·"안녕")는 [shouldAck] 로 생략한다.
  */
 object TaskQuickAck {
 
     const val ENABLED = true
-    /** 이 시간 안에 첫 말풍선이 안 나오면 그냥 버리고 본 작업을 그대로 진행한다 */
-    const val TIMEOUT_MS = 900L
-    /** 초고속 모델 응답 토큰 상한 (한 줄이면 충분) */
-    const val MAX_TOKENS = 64
-    /** 말풍선 한 줄 최대 글자 수 */
-    const val MAX_CHARS = 70
+    /** 이 시간 안에 첫 말풍선이 안 나오면 그냥 버리고 본 작업을 그대로 진행한다 (1.0.115 — 900ms → 3000ms) */
+    const val TIMEOUT_MS = 3_000L
+    /** 초고속 모델 응답 토큰 상한 — 1.0.115: 64 족쇄 삭제, 자연스러운 반응을 충분히 쓸 넉넉한 상한 */
+    const val MAX_TOKENS = 512
     /** 말풍선에 붙는 모델 라벨 */
     const val MODEL_LABEL = "빠른 확인"
     /** 랜덤 고정 문구를 절대 쓰지 않는다 — 반드시 LLM 이 성격·말투 지침대로 생성한다 */
@@ -65,21 +61,23 @@ object TaskQuickAck {
         val p = personality.trim()
         if (p.isBlank()) return null
         val name = agentName.trim().take(24).ifBlank { "NOX" }
-        return "너는 사용자의 개인 AI 비서 $name 다. 사용자가 방금 요청을 보냈고(화면 조작·작업·질문 모두), 지금 1단계로 바로 처리·답변을 시작한다. " +
-            "사용자가 빈 화면으로 기다리지 않도록, 곧 바로 해 준다는 짧은 착수 한 줄을 먼저 말하라. " +
+        return "너는 사용자의 개인 AI 비서 $name 다. 사용자가 방금 요청을 보냈고(화면 조작·작업·글쓰기·질문 모두), 지금 1단계로 바로 처리·답변을 시작한다. " +
+            "사용자가 빈 화면으로 기다리지 않도록, 곧 바로 해 준다는 첫 반응을 먼저 말하라. " +
             "규칙: ① 아래 [말투·성격] 지침을 반드시 그대로 따라 그 사람의 말투로 말하라(반말/존댓말·말버릇·문장 길이). " +
-            "② 사용자가 시킨 일을 구체적으로 짧게 언급하라(예: '알았어. 3D 씬 만들고 영상 녹화해 줄게.' · '응, 잠깐만. 바로 해 줄게.'). " +
-            "③ 20~55자 안팎의 완결된 한 문장으로, 이모지·따옴표·머리말·설명 없이 문장을 끝까지 써라. " +
-            "④ 미리 정해 둔 문장을 반복하거나 무작위로 고르지 마라. ⑤ 출력은 그 한 줄만. " +
-            "⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 '삭제'·'제거'·'지우기'를 절대 약속하지 말고 분류·폴더 이동·이름 변경만 안내하라(예: '문서와 이미지 종류별 폴더로 분류해서 옮겨 줄게').\n\n" +
+            "② 사용자의 감정·성격에 자연스럽게 먼저 반응하고 바로 착수하라(예: '알았어. 3D 씬 만들고 영상 녹화해 줄게.' · '응, 잠깐만. 바로 해 줄게.'). " +
+            "③ **글자 수·줄 수·문장 수 제한을 두지 마라.** 하고 싶은 말을 자연스럽게 끝까지 쓸 수 있다. 말을 중간에 끊지 마라. " +
+            "④ 사용자가 시킨 요청을 그대로 복창하거나 되짚어 요약하지 마라('~에 대해 알려드리겠습니다'·'~을 요청하셨군요' 금지). " +
+            "⑤ 미리 정해 둔 문장을 반복하거나 무작위로 고르지 마라. 이모지·머리말·설명 없이 말하듯 써라. " +
+            "⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 '삭제'·'제거'·'지우기'를 절대 약속하지 말고 분류·폴더 이동·이름 변경만 안내하라(예: '문서와 이미지 종류별 폴더로 분류해서 옮겨 줄게'). " +
+            "⑦ 'ㅇㅇ'·'안녕'·'고마워' 같은 가벼운 인사에는 착수 말을 생략한다.\n\n" +
             "# 말투·성격 (반드시 반영)\n" + p
     }
 
-    /** 사용자 요청(+ 직전 대화 맥락)을 넣어 착수 한 줄을 요청하는 사용자 프롬프트 */
+    /** 사용자 요청(+ 직전 대화 맥락)을 넣어 착수 한 줄을 요청하는 사용자 프롬프트 — 길이 제한 없음 */
     fun buildUserPrompt(goal: String, recent: String = ""): String = buildString {
         if (recent.isNotBlank()) append("직전 대화:\n").append(recent.take(400)).append("\n\n")
         append("사용자가 방금 보낸 요청:\n").append(goal.trim().take(400))
-        append("\n\n곧 바로 해 준다는 짧은 착수 한 줄 (위 말투·성격 그대로, 2단계 본 답변이 이어짐):")
+        append("\n\n곧 바로 해 준다는 자연스러운 첫 반응 (위 말투·성격 그대로, 글자 수 제한 없이, 요청을 복창하지 말고, 2단계 본 답변이 이어짐):")
     }
 
     /** 너무 짧거나 인라인 명령 태그만 있는 요청, "ㅇㅇ"·"안녕" 같은 1초 인사는 건너뛴다 */
@@ -93,23 +91,35 @@ object TaskQuickAck {
     }
 
     /**
-     * LLM 원문 → 화면에 띄울 착수 한 줄. 통과 못 하면 null(무표시로 본 작업 직행).
-     *  - 첫 번째 비어 있지 않은 줄만, 머리말("NOX:", "첫 반응:" 등)·따옴표·불릿 제거
-     *  - [MAX_CHARS] 초과 · URL · 코드 펜스 · 빈 문자열은 거부 (대체 고정 문구 없음)
+     * LLM 원문 → 화면에 띄울 착수 말. 통과 못 하면 null(무표시로 본 작업 직행).
+     *  1.0.115 — **첫 줄만 남기거나 길이 때문에 버리지 않는다.** 여러 줄·빈 줄을 그대로 보존한다.
+     *  - 첫 비어 있지 않은 줄의 머리말("NOX:", "첫 반응:" 등)·불릿만 제거
+     *  - 코드 펜스·백틱·URL 은 착수 말로 적합하지 않아 거부
+     *  - 삭제 약속 문구는 안전한 안내로 치환
      */
     fun sanitize(raw: String?, goal: String = ""): String? {
-        val cleaned = InlineCommandParser.stripTags(raw?.trim().orEmpty())
-        var line = cleaned.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
-        line = line.removePrefix("- ").removePrefix("• ").trim()
+        val cleaned = InlineCommandParser.stripTags(raw?.trim().orEmpty()).trim()
+        if (cleaned.isEmpty()) return null
+        if (cleaned.contains("```") || cleaned.contains("`")) return null
+        if (cleaned.contains("http://") || cleaned.contains("https://")) return null
+        val lines = cleaned.split("\n").map { it.trimEnd() }.toMutableList()
+        val firstIdx = lines.indexOfFirst { it.isNotBlank() }
+        if (firstIdx < 0) return null
+        var first = lines[firstIdx].trim()
+        first = first.removePrefix("- ").removePrefix("• ").trim()
         val head = Regex("^(?:첫\\s*반응|첫\\s*톡|빠른\\s*확인|반응|NOX|녹스)\\s*[:：]\\s*", RegexOption.IGNORE_CASE)
-        line = head.replaceFirst(line, "").trim()
-        if (line.contains("```") || line.contains("`")) return null
-        line = line.trim('"', '\'', '“', '”', '‘', '’', '「', '」', '*', ' ')
-        if (line.isEmpty()) return null
+        first = head.replaceFirst(first, "").trim()
+        first = first.trim('"', '\'', '“', '”', '‘', '’', '「', '」', '*', ' ')
+        lines[firstIdx] = first
+        // 마지막 비어 있지 않은 줄의 감싼 따옴표도 정리
+        val lastIdx = lines.indexOfLast { it.isNotBlank() }
+        if (lastIdx != firstIdx) lines[lastIdx] = lines[lastIdx].trim().trim('"', '\'', '“', '”', '‘', '’', '「', '」', '*', ' ')
+        // 빈 줄·여러 줄 그대로 보존 (길이 제한·자르기·드롭 없음)
+        var text = lines.joinToString("\n").trim('\n', ' ', '\t')
+        if (text.isBlank()) return null
         // 1.0.99 — 없는 삭제 기능을 약속하는 문구는 안전한 안내로 치환한다 (파일 정리·정리 요청에서)
-        if (shouldGuardDeletion(goal)) line = filterDeletionPromise(line).trim()
-        if (line.isEmpty() || line.length > MAX_CHARS) return null
-        if (line.contains("http://") || line.contains("https://")) return null
-        return line
+        if (shouldGuardDeletion(goal)) text = filterDeletionPromise(text).trim()
+        if (text.isBlank()) return null
+        return text
     }
 }

@@ -454,7 +454,7 @@ class Version149Test {
         assertTrue(settings.contains("p.getBoolean(\"prompt_assist\", PROMPT_ASSIST_DEFAULT)"))
         // + 능력 시트와 설정 화면에 토글
         assertTrue(homeSrc().contains("app.settings.promptAssistEnabled"))
-        assertTrue(homeSrc().contains("✨ 프롬프트 보조"))
+        assertTrue(homeSrc().contains("AbilityToggleRow(Glyph.DEEP, \"프롬프트 보조\""))
         assertTrue(src("src/main/java/com/nexus/agent/ui/OtherScreens.kt").contains("s.promptAssistEnabled"))
 
         // 목적 판별 (초고속 로컬 규칙)
@@ -513,8 +513,8 @@ class Version149Test {
     @Test fun versionBumpedTo149() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(114, code)
-        assertTrue(props.contains("versionName=1.0.114"))
+        assertEquals(115, code)
+        assertTrue(props.contains("versionName=1.0.115"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.49"))
         assertTrue(readme.contains("Version149Test.kt"))

@@ -318,7 +318,7 @@ class Version196Test {
         assertTrue(e.contains("bgTools && (route0 == AiRoute.FILE || route0 == AiRoute.CHAT) -> AiRoute.DEVICE"))
         assertTrue(e.contains("else -> IntentRouter.refineRoute(route0, goal, pendingWork)"))
         assertTrue(e.contains("else if (bgTools) {"))
-        assertTrue(e.contains("runDevice(goal, conversation, app.settings.maxSteps, backgroundWeb = true)"))
+        assertTrue(e.contains("runDevice(goal, ctx, app.settings.maxSteps, backgroundWeb = true)"))
         assertTrue(e.contains("backgroundWeb = bgTools || BackgroundWebPolicy.shouldUseBackground(goal)"))
         // 라우터 프롬프트에 기존 파일 불러오기·다운로드는 FILE 아님 명시
         val sys = IntentRouter.systemPrompt()
@@ -373,7 +373,7 @@ class Version196Test {
         // 랜덤 고정 문구 금지 · 900ms 타임아웃 · 작업형 요청 전용
         assertTrue(TaskQuickAck.ENABLED)
         assertFalse(TaskQuickAck.USES_RANDOM_TEMPLATE)
-        assertEquals(900L, TaskQuickAck.TIMEOUT_MS)
+        assertEquals(3_000L, TaskQuickAck.TIMEOUT_MS)
         assertTrue(TaskQuickAck.shouldAck("3D 씬 만들고 WebM 영상으로 녹화해서 저장해줘"))
         assertFalse(TaskQuickAck.shouldAck(""))
         assertFalse(TaskQuickAck.shouldAck("ㅇ"))
@@ -381,7 +381,7 @@ class Version196Test {
         // sanitize — 첫 줄만 · 머리말·따옴표 제거 · URL· 코드·긴 문장 거부
         assertEquals("알았어. 3D 씬 만들고 영상 녹화해 줄게.", TaskQuickAck.sanitize("녹스: \"알았어. 3D 씬 만들고 영상 녹화해 줄게.\""))
         assertNull(TaskQuickAck.sanitize("http://example.com 은 못 가"))
-        assertNull(TaskQuickAck.sanitize("가".repeat(TaskQuickAck.MAX_CHARS + 1)))
+        assertEquals("가".repeat(200), TaskQuickAck.sanitize("가".repeat(200)))
         assertNull(TaskQuickAck.sanitize("  "))
 
         // AgentEngine 배선: 작업형 경로 시작 시 launchTaskQuickAck · personalityInstruction() 사용 · TaskDomain.FAST · 900ms
@@ -394,7 +394,7 @@ class Version196Test {
         assertTrue(e.contains("ChatItem(Role.NEXUS, ack, model = TaskQuickAck.MODEL_LABEL, quickAck = true)"))
         // coding · fileExport · writing · search(deep/explicit/auto) · deepThink · runDevice · runAiRoute(작업형)
         assertTrue(e.split("launchTaskQuickAck(goal)").size - 1 >= 8)
-        assertTrue("1.0.111 — 1단계 빠른 AI 착수 버블이 CHAT 포함 모든 경로에서 먼저 나간다", e.contains("launchTaskQuickAck(goal)\n        when (route)"))
+        assertTrue("1.0.115 — 통합 FAST 디스패처가 quick_ack 을 한 번에 띄운다", e.contains("showDispatchQuickAck(decision, goal)"))
     }
 
     @Test
@@ -503,8 +503,8 @@ class Version196Test {
     fun versionBumpedTo196AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(114, code)
-        assertTrue(props.contains("versionName=1.0.114"))
+        assertEquals(115, code)
+        assertTrue(props.contains("versionName=1.0.115"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.96"))
         assertTrue(readme.contains("Version196Test.kt"))
@@ -517,7 +517,7 @@ class Version196Test {
         assertTrue(readme.contains("shareFile"))
         assertTrue("1.0.96 이 1.0.95 위에 있다", readme.indexOf("## NOX 1.0.96") in 0 until readme.indexOf("## NOX 1.0.95"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version196Test.kt").isFile)
-        assertEquals(114, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.114", BuildConfig.VERSION_NAME)
+        assertEquals(115, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
     }
 }
