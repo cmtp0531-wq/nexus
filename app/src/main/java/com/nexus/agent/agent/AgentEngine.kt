@@ -197,6 +197,10 @@ data class AgentState(
     val screenControl: Boolean = false,
     /** 1.0.99 — 마지막 실패의 실제 원인 한 줄 (예: 오프라인 상태 · 요청 시간 초과 · API 한도 초과(429)) — 실패 표시/재시도 줄에 그대로 보여 준다 */
     val lastFailureCause: String = "",
+    /** 1.0.117 — 4층 뇌 구조 1층: 화면 조작 루프의 단계 체크리스트 (진행 카드에 표시) */
+    val checklist: List<PlanStep> = emptyList(),
+    /** 1.0.117 — 4층 뇌 구조 2층: 지금까지 쌓인 작업 메모(notes) 개수 (진행 카드에 표시) */
+    val notesCount: Int = 0,
 )
 
 /**
@@ -5139,6 +5143,34 @@ class AgentEngine(private val app: NexusApp) {
         "직전 응답은 화면을 조작할 수 없다는 거절이었다. " +
             (if (backgroundHint) BackgroundWebPolicy.REFUSAL_WARNING else Prompt.REFUSAL_WARNING)
 
+    /**
+     * 1.0.117 — 4층 뇌 구조 1층 Planner: 화면 조작(DEVICE) 루프 시작 시 **딱 1회** FAST 모델로
+     * 원문 목표를 단계 체크리스트 JSON 으로 분해한다. 오프라인·타임아웃·파싱 실패면 [ChecklistPlan.fallback]
+     * 단일 단계로 내려 작업이 멈추지 않게 한다.
+     */
+    private suspend fun planChecklist(goal: String): ChecklistPlan {
+        val raw = withTimeoutOrNull(ChecklistPlan.PLAN_TIMEOUT_MS) {
+            runCatching {
+                app.router.complete(
+                    hedgeAfterMs = 300L,
+                    attemptTimeoutMs = ChecklistPlan.PLAN_TIMEOUT_MS,
+                    domain = TaskDomain.FAST,
+                    intent = IntentKind.SMALL_TALK,
+                ) {
+                    LlmRequest(
+                        system = ChecklistPlan.plannerSystem(app.settings.agentNameOr()),
+                        user = ChecklistPlan.plannerUser(goal),
+                        temperature = 0.1,
+                        maxTokens = ChecklistPlan.PLAN_MAX_TOKENS,
+                        json = true,
+                        fast = true,
+                    )
+                }.text
+            }.getOrElse { if (it is CancellationException) throw it; null }
+        }
+        return ChecklistPlan.parse(raw, goal) ?: ChecklistPlan.fallback(goal)
+    }
+
     private suspend fun run(goal: String, conversationContext: String, maxSteps: Int, backgroundHint: Boolean = false) {
         val steps = mutableListOf<StepLog>()
         // 1.0.101 — 이 작업이 파일 정리(후속 재분류·이동 포함)인지 — 완료 보고의 실제 move_file·rename_file 성공 횟수를 검증한다
@@ -5159,6 +5191,8 @@ class AgentEngine(private val app: NexusApp) {
         val startedAt = System.currentTimeMillis()
         // 1.0.96 — 진행 카드 제목: 사용자 친화 작업명 (예: GitHub 최신 APK 확인 · 화면 조작)
         set { it.copy(taskTitle = TaskProgressUi.taskTitle(goal, _state.value.requestSummary, "화면 조작")) }
+        // 1.0.117 — 새 작업 시작: 이전 작업의 체크리스트·메모 표시를 비운다
+        set { it.copy(checklist = emptyList(), notesCount = 0) }
         var preSnap: ScreenSnapshot? = null
         // 한 작업 안에서는 마지막으로 잘 답한 모델을 계속 쓴다 (모델이 자꾸 바뀌며 했던 일을 반복하는 문제 방지)
         var sticky: String? = null
@@ -5187,6 +5221,9 @@ class AgentEngine(private val app: NexusApp) {
         toolGuard.ignoreGuard = ignoreLoopGuard
         val progressTracker = ToolLoopGuard.ProgressTracker().apply { begin(maxSteps) }
         progressTracker.ignoreNonProgress = ignoreLoopGuard
+        // 1.0.117 — 4층 뇌 구조: 작업 메모장(2층)과 직전 0ms 빠른 검증 결과(4층)
+        val notes = AgentNotes()
+        var lastFastVerify: FastActVerify.Result? = null
         var forceVisionNext = false
         /** 1.0.54 — 계획을 세운 화면의 signature ([번호]가 무효해졌는지 판단) */
         var planBaseSig: Int? = null
@@ -5245,6 +5282,13 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 app.router.prewarm()
 
+                // 1.0.117 — 1층 Planner: 화면 조작 루프 시작 시 딱 1회 원문 목표를 체크리스트로 분해한다
+                //           (FAST 모델 1회 JSON 생성 + 오프라인/파싱 실패 시 단일 단계 폴백)
+                val checklist = planChecklist(goal)
+                val phaseGate = PhaseGate(checklist, ignoreGuard = ignoreLoopGuard)
+                set { it.copy(checklist = checklist.steps(), notesCount = 0) }
+                think("체크리스트 ${checklist.steps().size}단계: " + checklist.summaryLines().joinToString(" / "))
+
                 var n = 0
                 while (n < progressTracker.currentLimit()) {
                     n++
@@ -5266,6 +5310,12 @@ class AgentEngine(private val app: NexusApp) {
                         snap == null -> "(화면을 읽지 못함)"
                         else -> snap.text
                     }
+                    // 1.0.117 — 3층 앱 핑퐁 브레이커: 실제로 나타난 앱 전환을 기록하고 A↔B 왕복 반복을 감지한다
+                    val hop = phaseGate.onApp(snap?.packageName.orEmpty())
+                    if (hop.triggered) {
+                        warnings += hop.message
+                        set { it.copy(status = "앱 왕복 반복 감지 · 메모로 정리 전환", stageMood = Mood.CAUTIOUS) }
+                    }
 
                     // 2) 1.0.36 — 접근성 텍스트 트리 우선: 매 스텝 스크린샷을 찍지 않는다.
                     //    클릭/입력 요소 3개 이상 + 일반 화면 + 직전 성공이면 스크린샷 생략(텍스트 트리만 전송).
@@ -5277,6 +5327,8 @@ class AgentEngine(private val app: NexusApp) {
                         role.contains("웹뷰") || role.contains("webview") || role.contains("canvas") || role.contains("surface") || role.contains("게임")
                     }
                     val wantShot = app.settings.sendScreenshot && svc != null && snap != null && !snap.ownAppInFront &&
+                        // 1.0.117 — 직전 동작이 0ms 이벤트로 검증됐으면 불필요한 Vision 스크린샷을 건너뛴다
+                        !FastActVerify.shouldSkipVision(lastFastVerify, forceVisionNext) &&
                         CapturePolicy.shouldCaptureScreenshot(
                             totalElements = snap.elements.size,
                             clickableElements = clickableCount,
@@ -5300,7 +5352,9 @@ class AgentEngine(private val app: NexusApp) {
                         screenText, n, maxSteps, nowText(), warnings, hasImage = false, progress = progress,
                         recentActions = recentActions,
                         conversationContext = conversationContext,
-                    ) + loopGuard.promptBlock() + toolGuard.promptBlock()
+                    ) + loopGuard.promptBlock() + toolGuard.promptBlock() +
+                        // 1.0.117 — 4층 뇌 구조: 현재 체크리스트 단계 · notes 요약 · 핑퐁 경고 · 0ms 빠른 검증 diff
+                        checklist.focusBlock(notes) + notes.promptSummary() + phaseGate.promptBlock() + FastActVerify.promptBlock(lastFastVerify)
                     val shotLock = Mutex()
                     var shot: String? = null
                     var shotTried = false
@@ -5511,6 +5565,7 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.81 — 이번 동작 뒤 화면이 실제로 바뀌었는지 (트리·패키지·포커스·픽셀·국소 변화 종합)
                     var changedAfterAction = false
                     for ((i, action) in actions.withIndex()) {
+                        lastFastVerify = null
                         // 1.0.81 — 불필요한 중복 터치 가드: 직전 탭과 같은 요소/좌표(24px 이내)이고 화면이 그대로면
                         //          (또는 카메라 촬영·전송·확인 같은 1회성 단발 액션이 성공했으면) 같은 터치를 반복하지 않고 다음 단계로 넘어간다
                         if (fromPlan && PlanFirst.blockDuplicateTap(lastTapAction, action, lastTapChanged, curSnap?.screenW ?: 1080, curSnap?.screenH ?: 1920)) {
@@ -5561,6 +5616,10 @@ class AgentEngine(private val app: NexusApp) {
                         if (!loopBlocked && !toolBlocked && prev == null) set { it.copy(status = TaskProgressUi.actionStatus(action.name, action.args)) }
                         // 1.0.114 — 행동 실행 직전 시각: 실행 뒤 실시간 접근성 이벤트(토스트·토글·타이머·카메라 셔터)로 화면 변화를 판정한다
                         val actionStartMs = svc?.journalMarkMs() ?: 0L
+                        // 1.0.117 — 3층 Phase Gate: 현재 단계 미완료 상태에서 다음 단계 앱 열기 · 빈 notes 보고 이동을 실행 전 차단
+                        val phaseBlock = if (!loopBlocked && !toolBlocked && prev == null && action.name in PhaseGate.APP_OPEN_TOOLS) {
+                            phaseGate.checkOpen(action.name, action.args, notes)
+                        } else PhaseGate.Decision(false)
                         var result = if (loopBlocked) {
                             // 1.0.85 — A→B→A 왕복·동일 요소 반복은 실행하지 않고 재클릭 금지 목록에 남긴다
                             forceVisionNext = true
@@ -5572,6 +5631,35 @@ class AgentEngine(private val app: NexusApp) {
                         } else if (prev != null) {
                             if (action.name in readOnlyTools) ExecResult(true, "(단계 ${prev.first} 에서 이미 같은 요청을 했다. 그 결과를 다시 보여 준다 — 반복하지 말고 다음 일로 넘어가라)\n" + prev.second)
                             else ExecResult(true, "단계 ${prev.first} 에서 이미 완료한 일이라 다시 실행하지 않았다. 남은 일을 하거나 done.")
+                        } else if (phaseBlock.blocked) {
+                            // 1.0.117 — 3층 Phase Gate 차단: 다음 앱을 열지 않고 관찰 메시지로 현재 단계 완료를 요구한다
+                            ExecResult(false, phaseBlock.message)
+                        } else if (action.name == "add_note") {
+                            // 1.0.117 — 2층 작업 메모: 앱이 바뀌어도 남는 notes 에 기록한다
+                            val noteText = action.args.optString("text").ifBlank { action.args.optString("note").ifBlank { action.args.optString("content") } }
+                            val noteTag = action.args.optString("tag").ifBlank { AgentNotes.TAG_FACT }
+                            val added = notes.add(noteText, noteTag, logN)
+                            set { it.copy(notesCount = notes.size) }
+                            ExecResult(
+                                added,
+                                when {
+                                    added -> "메모 저장됨 [${AgentNotes.normalizeTag(noteTag)}] ${notes.latest()?.text?.take(200).orEmpty()} (메모 ${notes.size}건)"
+                                    noteText.isBlank() -> "add_note 에는 text 가 필요하다. 발견한 오류·사실·결과를 text 에 적어라."
+                                    else -> "이미 같은 내용의 메모가 있다(메모 ${notes.size}건). 새 내용만 add_note 로 기록하라."
+                                },
+                            )
+                        } else if (action.name == "advance_step") {
+                            // 1.0.117 — 1층 체크리스트: 현재 단계를 DONE 으로 닫고 다음 ACTIVE 단계로 넘어간다
+                            val rawStepId = action.args.optString("step_id").ifBlank { action.args.optString("id") }
+                            val stepId = rawStepId.trim().toDoubleOrNull()?.toInt()
+                            val evidence = action.args.optString("evidence").ifBlank { action.args.optString("result").ifBlank { action.args.optString("note") } }
+                            val advanced = checklist.advance(stepId, evidence, notes)
+                            if (advanced.ok) {
+                                if (evidence.isNotBlank()) notes.add(evidence, AgentNotes.TAG_RESULT, logN)
+                                phaseGate.onStepAdvanced()
+                                set { it.copy(checklist = checklist.steps(), notesCount = notes.size) }
+                            }
+                            ExecResult(advanced.ok, advanced.message)
                         } else if (fromPlan && PlanFirst.staleIdTarget(
                                 action, curSnap?.signature, planBaseSig,
                                 idEditableNow = action.name == "type" && curSnap?.elements?.getOrNull(action.args.optString("id").trim().toDoubleOrNull()?.toInt() ?: -1)?.editable == true,
@@ -5679,6 +5767,10 @@ class AgentEngine(private val app: NexusApp) {
                                         warnings += unverifiedWarning!!
                                     }
                                 }
+                                // 1.0.117 — 4층 Fast Act & Verify: 0ms 이벤트 저널로 직후 변화를 즉시 판정한다
+                                val fast = FastActVerify.verify(svc.screenJournal, actionStartMs, action.name)
+                                lastFastVerify = fast
+                                if (!changedNow && fast.retryHint.isNotBlank()) obs += " · " + fast.retryHint
                                 changedAfterAction = changedNow
                                 if (action.name in PlanFirst.TAP_ACTIONS) {
                                     lastTapAction = action

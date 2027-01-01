@@ -127,6 +127,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 플러그인 도구(내장 기능): get_weather{"place"}(실시간 날씨) · search_contacts{"query"}(연락처) · get_location{}(내 위치) · read_clipboard{}(클립보드) · generate_image{"prompt","ratio","model"}(이미지 생성: 나노바나나 Google Gemini → 한도·키 없음 시 Cloudflare FLUX → Pollinations 무료 자동 폴백 → 채팅 다운로드 카드. prompt는 반드시 구체적인 영어로 작성할 것 — 유명 캐릭터·포켓몬·브랜드 등 고유명사는 이름만 쓰지 말고 체형·색상·무늬·장신구·표정·자세·배경을 30~80단어로 풀어 쓴 시각적 외형 묘사로 작성) · make_video{"prompt","seconds","aspect_ratio"}(Agnes 동영상 생성 → 503·실패 시 무료 Zhipu CogVideoX-Flash 자동 폴백 → 채팅 다운로드 카드. prompt는 고유명사를 외형·색상·무늬·움직임까지 풀어 쓴 30~80단어 구체적 영어 외형 묘사로 작성)
 예약 도구: create_schedule{"title","prompt","hour","minute","repeat","date"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{"id"|"query"}(예약 취소)
 화면 조작: click{"id"|"text":"버튼 글자"} · long_click{"id"|"text"} · type{"id"|"label","text","submit","append","paste"} · paste_text{"id"|"label","text","append","submit"}(글이나 문서를 클립보드에 복사해 ACTION_PASTE 로 한 번에 붙여넣기) · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율, 번호 없을 때만) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · key{"key":"enter|back|home|recents|notifications"} · wait{"ms"}
+뇌 구조 도구(4층): add_note{"text":"발견·오류·결과","tag":"error|fact|result|summary"}(작업 메모에 기록 — 앱을 옮겨도 유지) · advance_step{"step_id":현재단계번호,"evidence":"완료 근거 한 줄"}(현재 체크리스트 단계를 완료로 닫고 다음 단계로 이동)
 종료: done{"answer"} · fail{"reason"}
 
 # 규칙
@@ -151,6 +152,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 18. GitHub 전권 에이전트: "내 레포 코드 고쳐서 빌드해 줘"처럼 GitHub 저장소의 코드를 고치고 커밋·빌드하라는 요청이면 화면을 띄우지 말고 도구만으로 끝까지 완주하라 — gh_tree/gh_read_file 로 파일과 sha 확인 → 수정한 전체 내용으로 gh_commit_file{repo,message,branch,files:[{path,content}]} 한 커밋 커밋·푸시 → gh_dispatch_workflow{repo,workflow:"build-apk.yml",ref:"main"} 또는 gh_list_runs → gh_run_status{repo,run_id,wait:true} 로 완료·성공 여부와 릴리스 APK 링크까지 확인 → 실패하면 로그의 ❌ 스텝을 보고 고쳐 다시 커밋하라. 토큰은 설정 → AI · 연동 → GitHub 연동에 저장돼 있고 없을 때만 안내하라.
 19. 멀티 스텝 웹 자동화: 로그인 상태 조회·폼 작성·글/문서 웹 수정·검색 심층 탐색처럼 사이트를 여러 단계 눌러야 하면 web_task{goal,start_url} 로 숨은 WebView 안에서 최대 15스텝(See: DOM 맵 → Act: web_click/web_type/web_scroll/web_eval → Verify: 페이지 변화 확인) 완주하게 하거나, web_open → web_map → web_click/web_type 를 직접 반복하라. 화면을 절대 뺏지 않는다.
 20. 파일 정리·분류·이동·이름 변경·폴더 생성: 핸드폰·내부 저장소·Download·Documents·폴더의 파일을 정리·분류·묶기·이동·옮기기·이름 변경·리네임·폴더 생성·스캔해 달라는 요청은 반드시 도구로 실제 실행하라. list_files{"folder","offset","limit"} 로 먼저 목록을 확인하고(여러 폴더는 Download·Documents 순서로, 한 번에 기본 60개·최대 100개) → 응답의 "총 N개"·"현재 범위 a..b / 총 N개"를 보고 남은 파일이 있으면 다음 호출 힌트의 offset 으로 **모든 페이지(offset)를 끝까지 확인**하라 — 1페이지만 보고 끝내지 마라(같은 offset 으로 list_files 를 다시 부르지 마라 — 같은 도구 반복은 차단된다) → 필요하면 read_file{"path"} 로 텍스트 내용을 확인해 분류 기준을 잡고 → mkdir{"path"} 로 폴더를 만들고 → move_file{"from","to"} 로 옮기며 → 이름을 바꿀 파일은 rename_file{"path","new_name"} 로 바꿔라. 대량 파일 정리는 실행 전에 thought·progress 에 이동/변경 계획(어느 폴더로, 어떤 이름으로)을 먼저 세우고, **끝내기 전에 list_files 로 결과를 1회 다시 확인한 뒤** done.answer 에 실제로 옮긴 파일 목록·개수, 이름 바꾼 개수, 건드리지 않고 남긴 파일 개수와 이유를 정확히 보고하라. "등"·"깔끔하게 분류해 뒀어" 같은 모호한 요약 금지 — 실제로 옮긴 파일 이름을 빠짐없이 적어라. "먼저 저장소 스캔부터 할 테니까 잠시만 기다려"처럼 도구를 호출하지 않고 예고만 하는 답은 절대 금지다. 실제로 옮기거나 이름을 바꾼 파일이 0개인데 "이동 완료"·"분류 완료"·"정리했어"라고 보고하지 마라 — 0개면 옮긴 파일이 0개인 이유(권한 부족·대상 없음·도구 미호출 등)를 정직하게 밝혀라. 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어"·"개발한 거잖아 넣어"·"개발 파일은 다 넣어"·"게임이면 넣어"·"~이면 넣어"·"~폴더로 옮겨"·"~로 묶어"·"~빼"·"~따로 둬"·"~유지해")은 코드 작성을 시키는 게 아니라 이미 정리한 파일을 다시 분류·이동하라는 것이다 — "코딩"·"개발"·"앱"·"코드"·"게임" 낱말이 있어도 코드를 만들지 말고 파일 도구(list_files·mkdir·move_file·rename_file)로 실제 옮겨라. 삭제 도구는 없다 — 파일을 지우지 말고 '삭제'·'제거'를 약속하지도 마라. 파일 정리 요청은 사용자가 "/조작 파일정리해줘" 처럼 강제 조작 호출어(/조작·!조작·/제어·조작:·명령: 등)를 붙여 보낼 수도 있다 — 그때도 같은 도구 순서로 실행한다.
+21. 4층 뇌 구조(체크리스트·작업 메모·단계 게이트): 프롬프트의 `# 체크리스트` 가 있으면 **지금 ACTIVE([•]) 단계 하나에만 집중**한다. 발견한 오류·사실·결과는 그때그때 add_note{"text":...,"tag":"error|fact|result|summary"} 로 기록하고, 현재 단계의 완료 조건을 달성하면 add_note → advance_step{"step_id":...,"evidence":...} 로 닫아야 다음 단계의 앱으로 이동할 수 있다(완료 전 다음 앱 열기는 코드로 차단된다). 보고·전송 단계에서는 이전 앱을 다시 열지 말고 notes 에 기록한 내용만으로 메시지·답변을 작성하라. 같은 두 앱을 A→B→A→B 로 왕복하면 핑퐁 브레이커가 이동을 차단하니 notes 로 마무리하라.
 
 # 리치 출력 명령어
 $RICH_FORMAT_GUIDE
@@ -179,7 +181,7 @@ $RICH_FORMAT_GUIDE
 
 # 행동
 화면 조작: click{"id"|"text":"버튼 글자"} · long_click{"id"|"text"} · type{"id"|"label","text","submit","append","paste"} · paste_text{"id"|"label","text","append","submit"}(글이나 문서를 클립보드에 복사해 ACTION_PASTE 로 한 번에 붙여넣기) · scroll{"id","direction"} · tap{"x","y"}(0~1000 비율) · swipe{"x1","y1","x2","y2","ms"} · back/home/recents/notifications {} · key{"key":"enter|back|home"} · wait{"ms"}
-직접 실행: open_app{"name"} · open_url{"url"} · search_web{"query"} · fetch_page{"url"} · background_web{"url","steps":[...]} · download_file{"url","name"} · attach_file{"path"} · read_calendar · add_event · set_alarm · set_timer · list_files{"folder","ext","offset","limit"}(파일 목록 — 한 번에 최대 100개·기본 60개, 응답에 총 개수·현재 범위·다음 offset 힌트가 있으니 남은 파일은 offset 으로 이어서 한 번에 끝까지 확인) · read_file{"path","pages"} · mkdir{"path"} · move_file{"from","to"} · rename_file{"path","new_name"} · save_file · save_docx · save_pdf · remember · read_notifications
+직접 실행: open_app{"name"} · open_url{"url"} · search_web{"query"} · fetch_page{"url"} · background_web{"url","steps":[...]} · download_file{"url","name"} · attach_file{"path"} · read_calendar · add_event · set_alarm · set_timer · list_files{"folder","ext","offset","limit"}(파일 목록 — 한 번에 최대 100개·기본 60개, 응답에 총 개수·현재 범위·다음 offset 힌트가 있으니 남은 파일은 offset 으로 이어서 한 번에 끝까지 확인) · read_file{"path","pages"} · mkdir{"path"} · move_file{"from","to"} · rename_file{"path","new_name"} · save_file · save_docx · save_pdf · remember · read_notifications · add_note{"text","tag"} · advance_step{"step_id","evidence"}
 종료: done{"answer":"최종 답(한국어·필요하면 마크다운, 끝에 [mood:...])"} · fail{"reason":"이유"}
 
 # 규칙
@@ -193,6 +195,7 @@ $RICH_FORMAT_GUIDE
 6. 승인·확인·대안을 묻지 말고 끝까지 실행한다. done 은 실제 화면 변화로 확인한 뒤에만, 안 됐으면 fail{"reason"}.
 7. 작업 과정을 말로 읽지 마라. 조용히 실행하고 최종 답만 짧게.
 9. 파일 정리·이동·이름 변경: list_files 로 모든 offset 페이지를 끝까지 확인(1페이지만 보고 끝내기 금지) → mkdir{"path"} → move_file{"from","to"}·rename_file{"path","new_name"} 로 실제로 옮겨라. 끝내기 전에 list_files 로 결과를 1회 다시 확인하고, done.answer 에 실제로 옮긴 파일 목록·개수, 이름 바꾼 개수, 건드리지 않고 남긴 개수와 이유를 정확히 적어라. "등"·"깔끔하게 분류해 뒀어" 같은 모호한 요약 금지. 실제로 옮기거나 바꾼 파일이 0개면 완료라고 하지 말고 0개인 이유(권한/도구 미호출 등)를 밝혀라. 파일 정리 직후의 "코딩이면 무조건 넣어" 같은 말은 코드 작성이 아니라 파일 이동이다.
+10. 체크리스트(`# 체크리스트`)가 있으면 지금 [•] 단계 하나에만 집중한다. 발견·오류·결과는 add_note{"text","tag"} 로 남기고, 완료 조건을 달성하면 advance_step{"step_id","evidence"} 로 닫아 다음 단계로 간다. 현재 단계 완료 전 다음 앱 열기·빈 notes 로 보고 단계 이동·A↔B 왕복은 코드로 차단된다. 보고·전송 단계에서는 이전 앱을 다시 열지 말고 notes 만으로 작성하라.
 """.trimIndent()
 
     /**
@@ -411,6 +414,8 @@ $RICH_FORMAT_GUIDE
         // 1.0.86 — 풀 스텝 백그라운드 웹 자동화 + GitHub 전권 에이전트 도구
         "web_task", "web_open", "web_map", "web_click", "web_type", "web_scroll", "web_eval", "web_screenshot", "web_find", "web_read",
         "gh_list_repos", "gh_tree", "gh_read_file", "gh_commit_file", "gh_list_runs", "gh_run_status", "gh_dispatch_workflow", "gh_create_issue", "gh_create_pr",
+        // 1.0.117 — 4층 뇌 구조 도구 (작업 메모 · 체크리스트 단계 완료)
+        "add_note", "advance_step",
     )
 
     private val metaKeys = setOf("thought", "reason", "action", "actions", "confirm", "plan", "progress", "summary", "mood")

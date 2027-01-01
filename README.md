@@ -7,6 +7,30 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.117 — 🧠 4층 뇌 구조 (체크리스트 계획 · 작업 메모 · 단계 게이트/핑퐁 브레이커 · 0ms 빠른 검증)
+
+> 사용자 피드백: **"아니 녹스앱을 사용하고 오류를 피클에게 보고하랬더니 비로 피클갔다가 녹스갔다 반복함"** · **"걍 화면 조작 뇌 구조 아이디어부터 해봐 제대로 효율적으로 덜아가게"** · **"체크리스트를 만들어서 계획을 세우라고 해"** · **"4층 구조도 넣고"**
+> → 화면 조작(DEVICE) 루프를 **1층 Planner(체크리스트) → 2층 Working Memory(작업 메모) → 3층 Phase Gate + 앱 핑퐁 브레이커 → 4층 Fast Act & Verify(0ms 저널)** 의 4층 뇌 구조로 재구성했다. 현재 ACTIVE 단계 하나에만 집중하게 하고, 단계 완료 전 다음 앱 열기·빈 notes 보고 이동·A↔B 왕복 반복을 코드로 차단한다.
+
+- **① 1층 — Planner (`agent/ChecklistPlan.kt`)**
+  - 화면 조작 루프 시작 시 **딱 1회** FAST 모델로 원문 목표를 단계 체크리스트(`PlanStep(id, title, targetApp, doneWhen, status: PENDING | ACTIVE | DONE | BLOCKED)`)로 분해한다. 예: "녹스앱 사용하고 오류를 피클에게 보고" → `1단계 NOX 기능 사용·오류 확인(오류/결과를 notes에 기록)` → `2단계 피클 앱 열어 기록한 오류 보고 전송(메시지 전송 확인)`.
+  - FAST 모델 1회 JSON 생성(최대 4초·512토큰) + 오프라인/파싱 실패 시 단순 단일 단계 폴백 `ChecklistPlan.fallback(goal)`.
+  - 매 스텝 관찰 프롬프트에 현재 ACTIVE 단계 1개 + 전체 체크리스트 요약(`[✓]/[•]/[ ]` 마커, `ChecklistPlan.focusBlock`)만 강조해 딴짓을 막는다.
+  - 새 도구 `advance_step{"step_id","evidence"}` — evidence 또는 notes 검증 뒤 현재 단계를 DONE 으로 닫고 다음 단계를 ACTIVE 로 올린다.
+- **② 2층 — Working Memory (`agent/AgentNotes.kt`)**
+  - 앱 전환으로 화면이 사라져도 발견 내용을 잃지 않게 루프 단위 문자열 리스트 메모(태그 error·fact·result·summary)를 유지한다. 새 도구 **`add_note{"text","tag"}`**, 공백·대소문자 무시 중복 방지, 최대 24건·텍스트 400자·프롬프트 요약 900자 상한.
+  - 매 스텝 관찰 프롬프트에 notes 요약(최신 항목·개수)을 주입해 **보고 단계에서 이전 앱을 다시 열지 않고 메모만으로 전송/답변**하게 한다.
+- **③ 3층 — Phase Gate + 앱 핑퐁 브레이커 (`agent/PhaseGate.kt`)**
+  - 현재 ACTIVE 단계가 완료되지 않았는데 다음 단계의 `targetApp` 앱을 `open_app` 등으로 열려 하면 실행 전에 코드로 차단하고 **"아직 [N단계: …]가 완료되지 않았다. 먼저 완료 조건을 달성하고 add_note → advance_step 한 뒤 다음 앱으로 이동하라."** 를 관찰로 돌려준다.
+  - `notes` 가 비어 있는데 보고·전송·공유 단계 앱으로 넘어가려는 시도도 차단한다(단일 앱 작업(단계 1개) 또는 `ignoreToolLoopGuard == true` 면 우회).
+  - **앱 핑퐁 브레이커**: 실제 화면 패키지 전환 이력에서 `A → B → A → B` (같은 두 앱 2회 이상 왕복 = 전환 3회)를 감지하면 즉시 경고하고 이후 앱 이동을 차단해 지금까지 모은 notes 로 마무리/다음 단계 전환을 강제한다. `advance_step` 성공 시 새 단계를 위해 기록을 초기화한다.
+- **④ 4층 — Fast Act & Verify (`agent/FastActVerify.kt`)**
+  - 1.0.114 `ScreenEventJournal`(0ms 접근성 이벤트 diff · 최근 200건/10초)을 클릭·입력 직후 판정에 활용한다. 변화가 있으면 다음 스텝 프롬프트에 핵심 diff 요약만 얇게(최대 3줄·220자) 붙이고 **불필요한 Vision 스크린샷 호출을 건너뛴다**(`shouldSkipVision`, 강제 비전은 유지).
+  - 변화 없음이 즉시 감지되면 짧은 재시도 안내(`FastActVerify.RETRY_HINT`)를 관찰에 붙여 같은 대상 재클릭을 막고 시간을 아낀다.
+- **⑤ 진행 카드 UI (`ui/HomeScreen.kt` `TaskProgressCard`)**
+  - 펼침 영역(260dp 스크롤 유지) 상단에 **체크리스트 진행률(완료/전체)**·현재 단계 강조 행·펼침 상태 확인과 **메모 N건** 표시를 추가했다. 이모티콘 0개 규칙 준수 — 마커는 `PlanStep.status.marker` 의 `[✓]/[•]/[ ]`, `noxGlassSurface` 단일 유리 코드·12dp 프로스트 블러·베벨 굴절·`writingBox`·`ignoreToolLoopGuard`·`FastDispatcher`·`topic_shifted`·`TaskQuickAck`·`ScreenEventJournal`·`SessionTombstones`·`CloudSettingsGuard`·`Icons.kt` 1.6f·런처 아이콘은 그대로 보존한다.
+- **검증** — `Version1117Test.kt` 신규: `ChecklistPlan` JSON 파싱·폴백·ACTIVE 단일 포커스 프롬프트·`advance_step` 근거/notes 검증 · `AgentNotes` 누적·중복·토큰 상한·프롬프트 요약 · `PhaseGate` 미완료 단계/빈 notes 차단·`ignoreToolLoopGuard` 우회 · `A→B→A→B` 핑퐁 감지/브레이커 · `ScreenEventJournal` 변화/무변화 verify 요약 연동 · 1.0.116 이하 불변식(단일 유리 코드·`writingBox` 위치·런처 아이콘 해시·UI 이모지 0개) 유지 · 버전 117 / README 최상위 섹션. 실기기 없이 단위 테스트·빌드만 검증하며 라이브 LLM 계획 생성 품질·실제 녹스↔피클 시나리오 주행은 미확인이다.
+
 ## NOX 1.0.116 — 🧊 전 박스·채팅바 단일 유리 코드 통일 · 화이트 모드 수리 · 프로스트 블러 12dp · 글쓰기 박스 수리 · 반복 차단 무시 · 생각 과정 스크롤
 
 > 사용자 피드백: **"그리고 화이트 모드했을 때 이상하고 모든 박스 채팅바랑 똑같은코드로 넣으라고"** · **"그리고 투명한건데 뒤에는 뿌옅게 보여해야함"** · **"같은도구 사용무시하는것도 만들어. 자꾸 화면 조적하다가 멈춰버려"** · **"그리고 생각과정 스크롤가능하게해라"**

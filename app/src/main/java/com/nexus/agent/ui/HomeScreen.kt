@@ -147,9 +147,11 @@ import com.nexus.agent.agent.DeepThink
 import com.nexus.agent.agent.DeviceTools
 import com.nexus.agent.agent.GeneratedFileAttachment
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.agent.PlanStep
 import com.nexus.agent.agent.Prompt
 import com.nexus.agent.agent.ReadReceipts
 import com.nexus.agent.agent.Role
+import com.nexus.agent.agent.StepStatus
 import com.nexus.agent.agent.TaskProgressUi
 import com.nexus.agent.agent.ThoughtPolicy
 import com.nexus.agent.agent.VideoEditor
@@ -2456,6 +2458,11 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                     .verticalScroll(logScroll)
                     .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             ) {
+                // 1.0.117 — 4층 뇌 구조: 체크리스트 진행률(완료/전체)과 작업 메모 개수를 펼침 영역 상단에 보여 준다
+                if (state.checklist.isNotEmpty()) {
+                    ChecklistProgressBlock(state.checklist, state.notesCount)
+                    Spacer(Modifier.height(6.dp))
+                }
                 if (deep) {
                     state.deepSteps.forEach { ds -> DeepStepRow(ds) }
                     if (state.running) {
@@ -2522,6 +2529,41 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChecklistProgressBlock(steps: List<PlanStep>, notesCount: Int) {
+    val done = steps.count { it.status == StepStatus.DONE }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "체크리스트 $done/${steps.size}",
+            color = NexusColors.Mist, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        Text("메모 ${notesCount}건", color = NexusColors.Dim, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+    steps.forEach { step ->
+        val active = step.status == StepStatus.ACTIVE
+        val line = buildString {
+            append(step.status.marker).append(' ').append(step.id).append("단계. ").append(step.title)
+            if (active && step.doneWhen.isNotBlank()) append(" · ").append(step.doneWhen)
+        }
+        Text(
+            line,
+            color = when (step.status) {
+                StepStatus.ACTIVE -> NexusColors.Text
+                StepStatus.DONE -> NexusColors.Dim
+                else -> NexusColors.Faint
+            },
+            fontSize = 12.sp, lineHeight = 17.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(vertical = 1.5.dp),
+        )
     }
 }
 
