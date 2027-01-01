@@ -7,6 +7,30 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.114 — 📡 실시간 화면 변화 링 버퍼(0ms 이벤트 저널) · 토스트·버튼 토글·타이머·카메라 셔터 반응을 비전 없이 글로 감지 · 진전 없음 오판 수리
+
+> 사용자 피드백: **"근데 그 화면 조작 인식하는게 진전 없음이 자주 판단되서 잘 안되는데 그러면 이런건 어때? 어떤 저장소에 0.1초 간격으로 계속 화면을 분석 해놓은것을 저장하고 거기서 달라지는 것을 ai에게 알려주는거임 근데 그러면 막 카메라에서 버튼을 누르면 그 변화까지 다 감지할 수 있어야함. 비전 말고 그 글로 하는거"** · **"링 버퍼는 얼마마다 측정하는거임?"** → 안드로이드 이벤트 기반 실시간(0ms, 중복 시 100ms 병합) 링 버퍼 설명 후 승인.
+> → 접근성 서비스가 `onAccessibilityEvent` 로 받는 이벤트를 버리지 않고 **최근 200건 / 10초 링 버퍼**에 0ms 지연(폴링 없음)으로 기록하는 **`ScreenEventJournal`** 을 새로 만들고, 각 UI 액션 직전~직후의 변화(토스트·스낵바·체크/선택 토글 `false→true`·텍스트/타이머 변경·클릭·스크롤·창 전환)를 **비전 없이 글 요약 `[실시간 화면 변화]`** 로 AI 에게 전달한다. 스냅샷이 그대로여도 이 저널에 의미 있는 진전이 있으면 "화면 변화 없음"으로 오판하지 않고 **진전으로 인정**해 자동 중단(“진전 없음”)을 줄였다.
+
+- **① 순수 Kotlin `ScreenEventJournal` 신규 (`agent/ScreenEventJournal.kt`)**
+  - **링 버퍼**: 최근 **`MAX_EVENTS = 200`건 / `RETENTION_MS = 10_000L`(10초)** 만 보관하고 오래된 항목은 자동 정리. 항목은 `Entry(timeMs, pkg, kind, label, detail, count)`.
+  - **이벤트 유형(`Kind`)**: `CLICK` · `SELECT` · `CHECK` · `FOCUS` · `TEXT` · `SCROLL` · `WINDOW` · `CONTENT` · `TOAST` (한국어 라벨 클릭·선택·체크·포커스·텍스트·스크롤·창·내용·알림).
+  - **100ms 중복 병합**: 같은 `(pkg, kind, label, detail)` 가 `DEDUP_WINDOW_MS = 100L` 안에 반복되면 새 줄을 쌓지 않고 `count` 만 올려 `(×N)` 으로 압축한다.
+  - **의미 있는 진전 판정 (`hasMeaningfulProgress(sinceMs)`)**: `CLICK`·`SELECT`·`CHECK`·`TEXT`·`SCROLL`·`WINDOW`·`TOAST`(`MEANINGFUL_KINDS`) 가 1건 이상이면 `true`. `CONTENT`(배경 애니메이션·시계·배터리 등) 나 `FOCUS` 만 단독으로 뜬 것은 노이즈로 보고 `false` — 과대 판정을 막는다.
+  - **AI 전달용 텍스트 요약 (`formatSince(sinceMs, maxLines = 12)`)**: `[+0.08s] 선택 "동영상" (false→true)` · `[+0.15s] 텍스트 "00:00" (text: "00:01"→"00:00")` · `[+0.21s] 알림 "저장됨"` · `[+0.30s] 클릭 "플래시"` 형식. 연속 중복은 `(×N)`, 최대 `maxLines` 줄(초과 시 `… 이전 N건 생략`)과 줄/전체 길이 상한(`MAX_LINE_CHARS=140` · `MAX_TOTAL_CHARS=1500`)으로 프롬프트 폭주를 막는다. 모든 공개 메서드 `@Synchronized` 스레드 안전.
+- **② `NexusAccessibilityService.kt` 실시간 수집 배선**
+  - `onAccessibilityEvent` 가 이벤트를 버리지 않고 자기 앱(`packageName`)만 제외한 뒤 `recordJournalEvent` 로 **0ms 실시간** 기록한다(폴링 없음 · 전체 `runCatching`/`try-catch` 로 접근성 서비스 크래시 금지).
+  - 수집 이벤트: `TYPE_VIEW_CLICKED`(길게 누르기 포함) · `TYPE_VIEW_SELECTED` · `TYPE_VIEW_FOCUSED` · `TYPE_VIEW_TEXT_CHANGED` · `TYPE_VIEW_SCROLLED` · `TYPE_WINDOW_STATE_CHANGED` · `TYPE_WINDOW_CONTENT_CHANGED`(글자·설명·상태 변경 subtype 이고 실제 캐시 diff 가 있을 때만) · `TYPE_NOTIFICATION_STATE_CHANGED`(토스트 문구만).
+  - **직전 상태 캐시 diff**: 노드별 `checked/selected/enabled/text/contentDescription` 를 최대 400개 LRU 캐시에 두고 비교해 `checked: false→true`, `selected: false→true`, `enabled: true→false`, `text: "이전"→"이후"` 같은 diff 를 기록한다(카메라 모드·플래시 토글·탭·타이머). 텍스트 이벤트는 `beforeText` 도 활용.
+  - **노이즈 필터**: `com.android.systemui` 콘텐츠 변화(시계·배터리·애니메이션)와 일반 앱 알림 게시는 버리고, `TYPE_WINDOW_CONTENT_CHANGED` 는 의미 있는 subtype 이 아니면 노드도 읽지 않는다. `event.source` 노드는 API 33 미만에서만 `recycle()` 을 조용히 시도한다.
+  - 공개 헬퍼: `journalMarkMs()` · `journalSince(sinceMs)` · `hasJournalProgressSince(sinceMs)` + `screenJournal`.
+- **③ `AgentEngine.kt` 관찰·진전 판정 통합**
+  - 각 UI 액션 실행 직전에 `val actionStartMs = svc?.journalMarkMs() ?: 0L` 기록.
+  - 액션 뒤 기존 스냅샷 비교(`packageName`·`signature`·픽셀/국소 변화)가 모두 `false` 여도 `svc.hasJournalProgressSince(actionStartMs)` 가 `true` 면 **`changedNow = true` (진전 인정 · ` (실시간 이벤트 변화 감지)`)**.
+  - `obs` 에 **`[실시간 화면 변화]`** 블록(`svc.journalSince(actionStartMs)`)을 붙여 AI 가 방금 일어난 토스트·버튼 토글·타이머·셔터 반응을 글만으로 정확히 읽게 한다. 접근성 이벤트가 0건인 순수 픽셀 변화(뷰파인더 등)는 기존 `16×16` `PixelChange` 보조 감지가 그대로 이어받는다.
+  - 1.0.113 이전 불변식(`SessionTombstones`, `signOut` 백업/보존, `CloudSettingsGuard`, `CloudDocBudget`, WCAG AA 팔레트, `AmbientBackdrop` 알파, `composerBeam` 회전 등) 그대로 유지.
+- **검증** — `Version1114Test.kt` 신규: 링 버퍼 200건·10초 한도와 정리 · 100ms 중복 병합 `(×N)` · 텍스트/토스트/선택·체크/카메라 버튼 `false→true` `formatSince` 포맷 · `maxLines`·길이 상한 · `hasMeaningfulProgress` 노이즈(`CONTENT`·`FOCUS` 단독) vs 실제 변화 구분 · `NexusAccessibilityService`·`AgentEngine` 배선(`onAccessibilityEvent`, `journalMarkMs`, `hasJournalProgressSince`, `journalSince`, `[실시간 화면 변화]`) · 1.0.113/112/111/110/109/107 불변식 · 버전 114 / `README.md` 최상단 `## NOX 1.0.114`. 기존 테스트 버전 단언 113→114 최소 갱신. 전체 단위 테스트 통과(실패 0).
+
 ## NOX 1.0.113 — 🗑️ 대화 삭제 부활 버그 수리(삭제 묘비 Tombstone 클라우드 동기화) · 로그아웃/재로그인 API 키·설정 증발 차단 · 글씨 저대비 가독성 복구
 
 > 사용자 피드백: **"아니 대화를 지웠는데 안지워짐"** · **"아니 지금 또 api키 사라졌잖아"** · **"모든 설정 다 초기화됬다고"** · **"로그아웃하고 같은계정으로 다시 들어가니까 없어졌다고"** · **"그리고 지금 글씨 제대로 안보이는것도 많아"**

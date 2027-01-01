@@ -97,6 +97,31 @@ class NexusAccessibilityService : AccessibilityService() {
 
     fun lastShotGridCopy(): IntArray? = lastShotGrid?.copyOf()
 
+    /** 1.0.114 — 실시간 화면 변화 링 버퍼 (최근 200건 / 10초). onAccessibilityEvent 가 0ms 로 기록한다 */
+    val screenJournal = ScreenEventJournal()
+
+    /** 1.0.114 — 노드별 직전 상태 캐시 (checked/selected/enabled/text/desc) — false→true 같은 변화 diff 용도 (최대 400개 LRU) */
+    private val nodeStates = object : LinkedHashMap<String, NodeState>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NodeState>?): Boolean = size > 400
+    }
+
+    private data class NodeState(
+        val checked: Boolean,
+        val selected: Boolean,
+        val enabled: Boolean,
+        val text: String,
+        val desc: String,
+    )
+
+    /** 1.0.114 — 액션 시작 시각(업타임 ms). 이 시각 이후의 실시간 이벤트를 진전·요약에 쓴다 */
+    fun journalMarkMs(): Long = SystemClock.uptimeMillis()
+
+    /** 1.0.114 — sinceMs 이후의 실시간 화면 변화를 AI 프롬프트용 텍스트로 요약한다 (비전 불필요) */
+    fun journalSince(sinceMs: Long): String = screenJournal.formatSince(sinceMs)
+
+    /** 1.0.114 — sinceMs 이후 실제 진전(토스트·텍스트·체크/선택·클릭·스크롤·창 전환)이 있었는지 */
+    fun hasJournalProgressSince(sinceMs: Long): Boolean = screenJournal.hasMeaningfulProgress(sinceMs)
+
     /** 화면 조작 위치 표시. 다른 앱 위에 표시 권한(Settings.canDrawOverlays)이 있을 때만 띄운다 */
     fun showTapIndicator(x: Float, y: Float, label: String, kind: String, bounds: Rect? = null) {
         if (!runCatching { android.provider.Settings.canDrawOverlays(this) }.getOrDefault(false)) return
@@ -132,6 +157,212 @@ class NexusAccessibilityService : AccessibilityService() {
         if (event == null) return
         if (event.packageName?.toString() == packageName) return
         lastEventAt = SystemClock.uptimeMillis()
+        // 1.0.114 — 이벤트를 버리지 않고 실시간으로 링 버퍼에 기록한다 (폴링 없음 · 전부 runCatching 으로 크래시 금지)
+        runCatching { recordJournalEvent(event) }
+    }
+
+    // ─────────── 1.0.114 — 실시간 화면 변화 링 버퍼 기록 ───────────
+
+    private fun recordJournalEvent(event: AccessibilityEvent) {
+        val now = SystemClock.uptimeMillis()
+        val pkg = event.packageName?.toString().orEmpty()
+        val type = event.eventType
+        val src = runCatching { event.source }.getOrNull()
+        try {
+            when (type) {
+                AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> recordToastEvent(now, pkg, event)
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> recordWindowEvent(now, pkg, event, src)
+                AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ->
+                    recordNodeEvent(now, pkg, event, src, ScreenEventJournal.Kind.CLICK)
+                AccessibilityEvent.TYPE_VIEW_SELECTED ->
+                    recordNodeEvent(now, pkg, event, src, ScreenEventJournal.Kind.SELECT)
+                AccessibilityEvent.TYPE_VIEW_FOCUSED ->
+                    recordNodeEvent(now, pkg, event, src, ScreenEventJournal.Kind.FOCUS)
+                AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> recordTextEvent(now, pkg, event, src)
+                AccessibilityEvent.TYPE_VIEW_SCROLLED -> recordScrollEvent(now, pkg, event, src)
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> recordContentEvent(now, pkg, event, src)
+            }
+        } catch (_: Throwable) {
+            // 접근성 서비스는 어떤 경우에도 여기서 죽으면 안 된다
+        } finally {
+            recycleQuietly(src)
+        }
+    }
+
+    /** 1.0.114 — API 33+ 는 recycle() 가 no-op 이고, 그 이하에서만 안전하게 반납한다 */
+    private fun recycleQuietly(node: AccessibilityNodeInfo?) {
+        if (node == null) return
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            runCatching { @Suppress("DEPRECATION") node.recycle() }
+        }
+    }
+
+    private fun cleanUiText(s: CharSequence?): String =
+        s?.toString().orEmpty().replace(Regex("\\s+"), " ").trim()
+
+    private fun eventTextOf(event: AccessibilityEvent): String =
+        cleanUiText(event.text?.joinToString(" ") { it?.toString().orEmpty() }.orEmpty())
+
+    private fun shortClassOf(cls: CharSequence?): String {
+        val s = cls?.toString().orEmpty()
+        val i = s.lastIndexOf('.')
+        return (if (i >= 0) s.substring(i + 1) else s).take(32)
+    }
+
+    private fun clipUi(s: String, max: Int = 24): String =
+        if (s.length > max) s.take((max - 1).coerceAtLeast(1)) + "…" else s
+
+    private fun readNodeState(n: AccessibilityNodeInfo?): NodeState? {
+        if (n == null) return null
+        return runCatching {
+            NodeState(
+                checked = n.isChecked,
+                selected = n.isSelected,
+                enabled = n.isEnabled,
+                text = cleanUiText(n.text),
+                desc = cleanUiText(n.contentDescription),
+            )
+        }.getOrNull()
+    }
+
+    private fun nodeStateKey(pkg: String, n: AccessibilityNodeInfo?): String? {
+        if (n == null) return null
+        return runCatching {
+            val id = n.viewIdResourceName.orEmpty()
+            val cls = n.className?.toString().orEmpty()
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            "$pkg|$id|$cls|${r.left},${r.top},${r.right},${r.bottom}"
+        }.getOrNull()
+    }
+
+    /** 직전 캐시 상태와 비교해 `false→true`, `"이전"→"이후"` 같은 diff 문자열을 만든다 */
+    private fun diffNodeState(prev: NodeState?, cur: NodeState?): String {
+        if (prev == null || cur == null) return ""
+        val parts = ArrayList<String>(5)
+        if (prev.checked != cur.checked) parts += "checked: ${prev.checked}→${cur.checked}"
+        if (prev.selected != cur.selected) parts += "selected: ${prev.selected}→${cur.selected}"
+        if (prev.enabled != cur.enabled) parts += "enabled: ${prev.enabled}→${cur.enabled}"
+        if (prev.text != cur.text) parts += "text: \"${clipUi(prev.text)}\"→\"${clipUi(cur.text)}\""
+        if (prev.desc != cur.desc) parts += "desc: \"${clipUi(prev.desc)}\"→\"${clipUi(cur.desc)}\""
+        return parts.joinToString(", ")
+    }
+
+    private fun journalLabelOf(node: AccessibilityNodeInfo?, event: AccessibilityEvent?): String {
+        val st = readNodeState(node)
+        val fromNode = st?.let { if (it.text.isNotBlank()) it.text else it.desc }.orEmpty()
+        if (fromNode.isNotBlank()) return fromNode
+        val fromEvent = event?.let { eventTextOf(it) }.orEmpty()
+        if (fromEvent.isNotBlank()) return fromEvent
+        val cls = shortClassOf(node?.className ?: event?.className)
+        return cls.ifBlank { "화면" }
+    }
+
+    private fun recordNodeEvent(
+        now: Long,
+        pkg: String,
+        event: AccessibilityEvent,
+        node: AccessibilityNodeInfo?,
+        kind: ScreenEventJournal.Kind,
+    ) {
+        val cur = readNodeState(node)
+        val key = nodeStateKey(pkg, node)
+        val prev = if (key != null) nodeStates[key] else null
+        var detail = diffNodeState(prev, cur)
+        if (kind == ScreenEventJournal.Kind.SELECT && cur != null) {
+            detail = when {
+                prev != null && prev.selected != cur.selected -> "${prev.selected}→${cur.selected}"
+                prev == null -> "selected→${cur.selected}"
+                else -> detail
+            }
+        }
+        val label = journalLabelOf(node, event)
+        if (key != null && cur != null) nodeStates[key] = cur
+        screenJournal.add(now, pkg, kind, label, detail)
+    }
+
+    private fun recordTextEvent(now: Long, pkg: String, event: AccessibilityEvent, node: AccessibilityNodeInfo?) {
+        val cur = readNodeState(node)
+        val key = nodeStateKey(pkg, node)
+        val prev = if (key != null) nodeStates[key] else null
+        val beforeEv = cleanUiText(event.beforeText)
+        val afterEv = eventTextOf(event)
+        val after = afterEv.ifBlank { cur?.text.orEmpty() }
+        val before = when {
+            beforeEv.isNotEmpty() -> beforeEv
+            prev != null && prev.text != after -> prev.text
+            else -> ""
+        }
+        val detail = if (before.isNotEmpty() || after.isNotEmpty()) {
+            "text: \"${clipUi(before)}\"→\"${clipUi(after)}\""
+        } else diffNodeState(prev, cur)
+        val label = journalLabelOf(node, event)
+        if (key != null) {
+            nodeStates[key] = cur?.copy(text = after, desc = cur.desc.ifBlank { cleanUiText(node?.contentDescription) })
+                ?: NodeState(false, false, true, after, "")
+        }
+        if (after.isNotBlank() || detail.isNotBlank()) {
+            screenJournal.add(now, pkg, ScreenEventJournal.Kind.TEXT, label, detail)
+        }
+    }
+
+    private fun recordScrollEvent(now: Long, pkg: String, event: AccessibilityEvent, node: AccessibilityNodeInfo?) {
+        val label = journalLabelOf(node, event)
+        val dx = runCatching { event.scrollDeltaX }.getOrDefault(0)
+        val dy = runCatching { event.scrollDeltaY }.getOrDefault(0)
+        val detail = if (dx != 0 || dy != 0) "dx=$dx, dy=$dy" else "스크롤 위치 변경"
+        screenJournal.add(now, pkg, ScreenEventJournal.Kind.SCROLL, label, detail)
+    }
+
+    private fun recordWindowEvent(now: Long, pkg: String, event: AccessibilityEvent, node: AccessibilityNodeInfo?) {
+        val cls = shortClassOf(event.className).ifBlank { shortClassOf(node?.className) }
+        val texts = eventTextOf(event)
+        val label = texts.ifBlank {
+            cls.ifBlank { pkg.substringAfterLast('.').ifBlank { "화면" } }
+        }
+        val detail = if (cls.isNotBlank() && texts.isNotBlank()) cls else ""
+        screenJournal.add(now, pkg, ScreenEventJournal.Kind.WINDOW, label, detail)
+    }
+
+    /** 토스트(android.widget.Toast)만 기록한다 — 일반 앱 알림 게시는 화면 변화가 아니라 거른다 */
+    private fun recordToastEvent(now: Long, pkg: String, event: AccessibilityEvent) {
+        val cls = event.className?.toString().orEmpty()
+        val isToast = cls.contains("Toast", ignoreCase = true) || pkg == "android"
+        if (!isToast) return
+        val msg = eventTextOf(event)
+        if (msg.isBlank()) return
+        screenJournal.add(now, pkg, ScreenEventJournal.Kind.TOAST, msg, "")
+    }
+
+    /**
+     * 1.0.114 — TYPE_WINDOW_CONTENT_CHANGED: 글자·설명·상태가 실제로 바뀐 노드만 경량으로 기록한다.
+     * 시스템 UI(시계·배터리·배경 애니메이션)와 단순 서브트리/레이아웃 변화는 진전으로 과대 판정하지 않도록 버린다.
+     */
+    private fun recordContentEvent(now: Long, pkg: String, event: AccessibilityEvent, node: AccessibilityNodeInfo?) {
+        if (pkg == "com.android.systemui") return
+        val types = runCatching { event.contentChangeTypes }.getOrDefault(0)
+        val meaningfulMask = AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT or
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION or
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION or
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE
+        if ((types and meaningfulMask) == 0) return
+        val cur = readNodeState(node) ?: return
+        val key = nodeStateKey(pkg, node) ?: return
+        val prev = nodeStates[key]
+        nodeStates[key] = cur
+        val diff = diffNodeState(prev, cur)
+        if (diff.isBlank()) return
+        val kind = when {
+            diff.contains("checked:") -> ScreenEventJournal.Kind.CHECK
+            diff.contains("selected:") -> ScreenEventJournal.Kind.SELECT
+            diff.contains("text:") -> ScreenEventJournal.Kind.TEXT
+            else -> ScreenEventJournal.Kind.CONTENT
+        }
+        val detail = if (kind == ScreenEventJournal.Kind.SELECT) {
+            Regex("selected: (true|false)→(true|false)").find(diff)
+                ?.let { "${it.groupValues[1]}→${it.groupValues[2]}" } ?: diff
+        } else diff
+        screenJournal.add(now, pkg, kind, journalLabelOf(node, event), detail)
     }
 
     override fun onInterrupt() {}

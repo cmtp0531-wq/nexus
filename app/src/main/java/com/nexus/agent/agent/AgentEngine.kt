@@ -5487,6 +5487,8 @@ class AgentEngine(private val app: NexusApp) {
                         }
                         // 1.0.96 — 피클 스타일 실시간 진행: 지금 실행하는 구체적 행동을 진행 카드에 바로 보여 준다 (예: '편집' 클릭 중…)
                         if (!loopBlocked && !toolBlocked && prev == null) set { it.copy(status = TaskProgressUi.actionStatus(action.name, action.args)) }
+                        // 1.0.114 — 행동 실행 직전 시각: 실행 뒤 실시간 접근성 이벤트(토스트·토글·타이머·카메라 셔터)로 화면 변화를 판정한다
+                        val actionStartMs = svc?.journalMarkMs() ?: 0L
                         var result = if (loopBlocked) {
                             // 1.0.85 — A→B→A 왕복·동일 요소 반복은 실행하지 않고 재클릭 금지 목록에 남긴다
                             forceVisionNext = true
@@ -5570,7 +5572,16 @@ class AgentEngine(private val app: NexusApp) {
                                         obs += " (트리 동일 · 국소 영역 변화 감지)"
                                     }
                                 }
+                                // 1.0.114 — 스냅샷 비교가 같아도 실시간 접근성 이벤트(토스트·체크/선택 토글·텍스트·클릭·스크롤·창 전환)가 있었으면 진전으로 인정한다
+                                val journalProgress = runCatching { svc.hasJournalProgressSince(actionStartMs) }.getOrDefault(false)
+                                if (!changedNow && journalProgress) {
+                                    changedNow = true
+                                    obs += " (실시간 이벤트 변화 감지)"
+                                }
                                 if (!changedNow) obs += " (화면 변화 없음)"
+                                // 1.0.114 — 비전 없이도 방금 화면에서 일어난 변화를 글로 읽을 수 있게 요약 블록을 붙인다
+                                val journalSummary = runCatching { svc.journalSince(actionStartMs) }.getOrDefault("")
+                                if (journalSummary.isNotBlank()) obs += "\n[실시간 화면 변화]\n" + journalSummary
 
                                 // 1.0.84 — 클릭 후 변화 검증: 탭 계열 동작이 화면을 바꾸지 못했으면 '성공'으로 치지 않는다.
                                 //          같은 위치 직접 터치 → 가로/세로 스크롤 순서로 안전한 대안을 시도해 보고,
