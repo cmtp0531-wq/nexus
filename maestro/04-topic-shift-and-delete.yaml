@@ -1,0 +1,64 @@
+appId: com.nexus.agent
+name: "04 · 화제 전환 + 대화방 삭제 확인 팝업 · 재시작 후 부활 확인"
+#  · 새 대화 → 화제① "김치는 어떻게 담가?" 답변 대기 → 화제② (전혀 다른 주제) 답변 대기
+#  · 사이드바 맨 위(가장 최근) 대화방 휴지통 아이콘 탭 → 확인 팝업(대화를 삭제할까요?) → 빨간 [삭제]
+#  · 앱 재시작 후 삭제한 대화방이 되살아나지 않았는지 '최근 대화 · N' 개수로 확인
+#  ※ 대화 제목은 첫 답변 뒤 AI가 자동으로 바꿀 수 있어 제목 문자열에 의존하지 않는다.
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "최근 대화 · .*"
+    timeout: 60000
+# 상단 ＋ 새 대화 (사이드바의 '새 대화'보다 y가 위라 먼저 잡힌다)
+- tapOn: "새 대화"
+- extendedWaitUntil:
+    visible: "말 걸기"
+    timeout: 15000
+# 화제 ①
+- tapOn: "말 걸기"
+- inputText: "김치는 어떻게 담가?"
+- pressKey: enter
+- pressKey: enter
+- runFlow: common/wait_ai_reply.yaml
+- takeScreenshot: "04_topic_1"
+# 화제 ② — 이전 대화와 무관한 새 화제 (topic_shifted 격리 확인용)
+- tapOn: "말 걸기"
+- inputText: "갑자기 다른 얘긴데 파이썬 리스트 뒤집는 법 알려줘"
+- pressKey: enter
+- pressKey: enter
+- runFlow: common/wait_ai_reply.yaml
+- takeScreenshot: "04_topic_shift"
+# 삭제 전 대화방 수 기록 ("최근 대화 · N")
+- copyTextFrom:
+    text: "최근 대화 · .*"
+- evalScript: ${output.beforeCount = parseInt(maestro.copiedText.replace(/[^0-9]/g, ''), 10)}
+- evalScript: ${output.afterCount = String(Math.max(0, output.beforeCount - 1))}
+- assertTrue:
+    condition: ${output.beforeCount >= 1}
+    label: "삭제 전 대화방 수가 1개 이상이어야 한다"
+# 가장 최근 대화방 줄(라벨 바로 아래 · 사이드바 왼쪽)의 휴지통 아이콘을 줄 오른쪽 끝(94%)에서 탭
+- tapOn:
+    below: "최근 대화 · .*"
+    leftOf: "스튜디오"
+    point: "94%,50%"
+- extendedWaitUntil:
+    visible: ".*대화를 삭제할까요.*"
+    timeout: 15000
+- takeScreenshot: "04_delete_confirm"
+- tapOn: "삭제"
+- extendedWaitUntil:
+    notVisible: ".*대화를 삭제할까요.*"
+    timeout: 15000
+# 앱 재시작 (진행 중 작업 없음 · 계정/저장소는 유지) → 클라우드 동기화가 삭제를 되돌리지 않는지 확인
+- launchApp
+- extendedWaitUntil:
+    visible: "최근 대화 · .*"
+    timeout: 60000
+# 동기화 pull 이 끝날 시간을 주는 동안의 대기(짧은 드래그 제스처 = 약 4초)
+- swipe:
+    start: "62%, 45%"
+    end: "62%, 47%"
+    duration: 4000
+- assertVisible: "최근 대화 · ${output.afterCount}"
+- takeScreenshot: "04_after_delete"
+- assertNotVisible: "최근 대화 · ${output.beforeCount}"

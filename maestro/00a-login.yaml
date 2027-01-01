@@ -1,0 +1,23 @@
+appId: com.nexus.agent
+name: "00a · 이메일 로그인 (NOX_QA_EMAIL · NOX_QA_PASSWORD Secret)"
+# 로그아웃 상태의 홈에서 '로그인 · 회원가입' → 구글 계정 화면 → 이메일/비밀번호 로그인
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "최근 대화 · .*"
+    timeout: 60000
+- tapOn: "로그인 · 회원가입"
+- extendedWaitUntil:
+    visible: "계정 · 동기화"
+    timeout: 20000
+- tapOn: "이메일"
+- inputText: ${NOX_QA_EMAIL}
+- hideKeyboard
+- tapOn: '비밀번호 \(6자 이상\)'
+- inputText: ${NOX_QA_PASSWORD}
+- hideKeyboard
+- tapOn: "로그인"
+- extendedWaitUntil:
+    visible: "로그아웃"
+    timeout: 120000
+- takeScreenshot: "00_login_ok"

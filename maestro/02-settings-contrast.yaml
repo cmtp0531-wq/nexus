@@ -1,0 +1,35 @@
+appId: com.nexus.agent
+name: "02 · 설정 화면 대비·레이아웃"
+# 로그인 상태에서 홈 사이드바 → 설정 → 위/중간/아래 섹션을 훑으며 스크린샷으로 대비·겹침을 남긴다
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "최근 대화 · .*"
+    timeout: 60000
+# 넓은 화면(태블릿)은 사이드바가 기본 열림. 세션이 많으면 사이드바를 살짝 스크롤해 '설정'을 보이게
+- runFlow:
+    when:
+      notVisible: "설정"
+    commands:
+      - swipe:
+          start: "8%, 72%"
+          end: "8%, 22%"
+          duration: 400
+- tapOn: "설정"
+- extendedWaitUntil:
+    visible: "계정 및 동기화"
+    timeout: 20000
+- takeScreenshot: "02_settings_top"
+- scrollUntilVisible:
+    element: "화면 및 접근성"
+    direction: DOWN
+    timeout: 45000
+    speed: 60
+- takeScreenshot: "02_settings_cards"
+- scrollUntilVisible:
+    element: "고급 · API 키"
+    direction: DOWN
+    timeout: 45000
+    speed: 60
+- takeScreenshot: "02_settings_advanced"
+- assertVisible: "API 키 · 고급 설정"

@@ -1,0 +1,12 @@
+appId: com.nexus.agent
+name: "01 · 홈 스모크 (첫 실행 · 게스트)"
+# 앱을 완전히 새 상태로 지우고 실행 → 홈(웰컴 + 입력창 + 사이드바)이 크래시 없이 뜨는지 확인
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "말 걸기"
+    timeout: 90000
+- assertVisible: "최근 대화 · .*"
+- assertVisible: "로그인 · 회원가입"
+- takeScreenshot: "01_home"

@@ -1,0 +1,60 @@
+appId: com.nexus.agent
+name: "03 · API 키 주입 + 1000자 아무 말 글쓰기 박스"
+#  · 설정 → 고급 · API 키 → Google Gemini 칸에 NOX_TEST_GEMINI_API_KEY(Secret)를 주입·저장
+#  · 홈으로 돌아가 "1000자 아무 말" 전송 → 스트리밍 완료 대기 → 단일 글쓰기 박스(WritingBoxCard)와 복사 버튼 확인
+#  · 키 값은 password 필드로 들어가고 화면에는 앱이 마스킹한 배지만 보이며, 로그/아티팩트에서는 redact 단계에서 지운다.
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "최근 대화 · .*"
+    timeout: 60000
+- runFlow:
+    when:
+      notVisible: "설정"
+    commands:
+      - swipe:
+          start: "8%, 72%"
+          end: "8%, 22%"
+          duration: 400
+- tapOn: "설정"
+- extendedWaitUntil:
+    visible: "계정 및 동기화"
+    timeout: 20000
+- scrollUntilVisible:
+    element: "고급 · API 키"
+    direction: DOWN
+    timeout: 45000
+    speed: 60
+# 아코디언 열기 (행 전체가 클릭 가능 → 병합된 텍스트라 .* 로 감싼다)
+- tapOn: ".*API 키 · 고급 설정.*"
+- scrollUntilVisible:
+    element: "Google Gemini · API 키.*"
+    direction: DOWN
+    timeout: 60000
+    speed: 50
+    centerElement: true
+- tapOn: "Google Gemini API 키 붙여넣기"
+- inputText: ${NOX_TEST_GEMINI_API_KEY}
+- hideKeyboard
+# 같은 카드 안의 [저장] 버튼 (제목 아래 · 다음 카드 위)
+- tapOn:
+    text: "저장"
+    below: "Google Gemini · API 키.*"
+- extendedWaitUntil:
+    visible: "연결됨.*"
+    timeout: 30000
+# 설정(1차 화면)에서 시스템 뒤로가기 → 홈
+- pressKey: back
+- extendedWaitUntil:
+    visible: "말 걸기"
+    timeout: 20000
+# "1000자 아무 말" 입력 → 앱 규칙(엔터 두 번)으로 전송
+- tapOn: "말 걸기"
+- inputText: "1000자 아무 말"
+- pressKey: enter
+- pressKey: enter
+- runFlow: common/wait_ai_reply.yaml
+- takeScreenshot: "03_writing_box"
+# 기대: 단일 글쓰기 박스 카드 + 복사 버튼 (말풍선 여러 개로 쪼개지지 않음)
+- assertVisible: ".*글쓰기 박스.*"
+- assertVisible: "복사"

@@ -1,0 +1,21 @@
+appId: com.nexus.agent
+name: "공통 · AI 답변 완료 대기 (입력 중 → 스트리밍 ▍ → 완료)"
+# 1.0.115 HomeScreen 의 상태 표시를 그대로 이용한다.
+#  · 답변 준비 중: TypingIndicatorBubble("입력 중…")
+#  · 스트리밍 중: StreamingBubble = 본문 + "▍" (커서)
+#  · 완료: streamText 비움 → "▍" 사라지고 최종 말풍선이 붙는다 (스트리밍 답변은 재타이핑 없음)
+---
+- extendedWaitUntil:
+    visible: "입력 중…"
+    timeout: 30000
+- extendedWaitUntil:
+    visible: ".*▍.*"
+    timeout: 180000
+- extendedWaitUntil:
+    notVisible: ".*▍.*"
+    timeout: 300000
+- extendedWaitUntil:
+    notVisible: "입력 중…"
+    timeout: 60000
+- waitForAnimationToEnd:
+    timeout: 10000
