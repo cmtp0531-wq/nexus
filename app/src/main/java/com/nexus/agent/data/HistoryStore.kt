@@ -605,11 +605,94 @@ object ChatSessionMerge {
 fun visibleSidebarSessions(sessions: List<ChatSession>): List<ChatSession> =
     sessions.filter { it.messages.isNotEmpty() }
 
+/**
+ * 1.0.113 — 삭제된 대화방의 묘비(tombstone): 방 id -> 삭제 시각(ms).
+ *  - 클라우드 대화 기록은 메시지 합집합(union)으로 병합되므로, 삭제 사실을 기록하지 않으면
+ *    방금 지운 방이 클라우드에서 즉시 되살아난다(사용자: "아니 대화를 지웠는데 안지워짐").
+ *  - 묘비는 다른 기기와 방 id 별 **더 최신 삭제 시각(max)** 으로 합쳐지고, 최근 200개 · 90일만 보관한다.
+ *  - 묘비 시각보다 더 나중에 갱신된 세션(updatedAt > deletedAt)이면 같은 id 라도 새 활동으로 보고 살린다.
+ */
+object SessionTombstones {
+    const val MAX_TOMBSTONES = 200
+    const val RETENTION_MS = 90L * 24 * 60 * 60 * 1000
+    const val EMPTY = "{}"
+
+    /** JSON({"방id": 삭제시각}) 을 id->시각 맵으로 읽는다. 깨진 값·0 이하는 버린다 */
+    fun parse(raw: String?): Map<Long, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val o = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+        val out = LinkedHashMap<Long, Long>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val id = k.toLongOrNull() ?: continue
+            val at = o.optLong(k, 0L)
+            if (id > 0L && at > 0L) out[id] = at
+        }
+        return out
+    }
+
+    /** 맵을 JSON({"방id": 삭제시각}) 으로 만든다 (최근 삭제 순) */
+    fun encode(map: Map<Long, Long>): String {
+        val o = JSONObject()
+        map.entries
+            .filter { it.key > 0L && it.value > 0L }
+            .sortedByDescending { it.value }
+            .forEach { (id, at) -> o.put(id.toString(), at) }
+        return o.toString()
+    }
+
+    /** 최근 [MAX_TOMBSTONES] 개 · [RETENTION_MS] 안의 묘비만 남긴다 */
+    fun prune(map: Map<Long, Long>, now: Long): Map<Long, Long> {
+        val cutoff = now - RETENTION_MS
+        return map.entries
+            .filter { it.key > 0L && it.value > 0L && it.value >= cutoff }
+            .sortedByDescending { it.value }
+            .take(MAX_TOMBSTONES)
+            .associate { it.key to it.value }
+    }
+
+    /** 로컬 묘비에 새 삭제를 더하고 정리한 맵 */
+    fun add(map: Map<Long, Long>, id: Long, at: Long): Map<Long, Long> =
+        prune(map + (id to at), now = maxOf(at, map.values.maxOrNull() ?: 0L))
+
+    /** id 별 더 최신 삭제 시각(max) 합집합 (최근 200개 유지) */
+    fun mergeMaps(local: Map<Long, Long>, cloud: Map<Long, Long>): Map<Long, Long> {
+        val byId = LinkedHashMap<Long, Long>()
+        local.forEach { (id, at) -> if (id > 0L && at > 0L) byId[id] = at }
+        cloud.forEach { (id, at) -> if (id > 0L && at > 0L) byId[id] = maxOf(byId[id] ?: at, at) }
+        val anchor = byId.values.maxOrNull() ?: 0L
+        return prune(byId, now = anchor)
+    }
+
+    fun merge(localJson: String?, cloudJson: String?): String =
+        encode(mergeMaps(parse(localJson), parse(cloudJson)))
+
+    /** 묘비에 덮인 세션인가 — 묘비 시각 이후에 새로 갱신된 세션이면 살린다 */
+    fun isDeleted(map: Map<Long, Long>, sessionId: Long, updatedAt: Long): Boolean {
+        val at = map[sessionId] ?: return false
+        return updatedAt <= at
+    }
+
+    /** 로컬 묘비 중 클라우드에 아직 없거나 더 최신인 것이 있는가 (되돌려 올리기 필요 판별) */
+    fun hasLocalOnly(localJson: String?, cloudJson: String?): Boolean {
+        val cloud = parse(cloudJson)
+        for ((id, at) in parse(localJson)) {
+            if (at > (cloud[id] ?: 0L)) return true
+        }
+        return false
+    }
+}
+
 class ChatSessionStore(context: Context) {
     private val file = File(context.filesDir, "chat_sessions.json")
     private val activeFile = File(context.filesDir, "chat_active.txt")
+    /** 1.0.113 — 삭제 묘비 저장 파일 (방 id -> 삭제 시각 JSON) */
+    private val deletedFile = File(context.filesDir, "chat_deleted.json")
     private val _sessions = MutableStateFlow(load())
     val sessions: StateFlow<List<ChatSession>> = _sessions
+    /** 1.0.113 — 삭제 묘비 맵 (메모리 캐시 · 파일에 영구 저장) */
+    private var deleted: Map<Long, Long> = loadDeleted()
 
     init {
         // 1.0.46 — 불러온 기존 대화방의 최대 id 보다 새 id 가 반드시 커지게 보정해 중복 id 를 막는다
@@ -622,15 +705,70 @@ class ChatSessionStore(context: Context) {
     var onChange: (() -> Unit)? = null
     private var suppressOnChange = false
 
+    private fun loadDeleted(): Map<Long, Long> = try {
+        if (!deletedFile.exists()) emptyMap() else SessionTombstones.parse(deletedFile.readText())
+    } catch (e: Exception) {
+        emptyMap()
+    }
+
+    private fun saveDeleted() {
+        runCatching { deletedFile.writeText(SessionTombstones.encode(deleted)) }
+    }
+
+    /** 1.0.113 — 클라우드로 올릴 삭제 묘비 JSON ({} 또는 {"방id":삭제시각,...}) */
+    fun deletedSessionsJson(): String = SessionTombstones.encode(deleted)
+
+    /** 1.0.113 — 테스트·진단용: 현재 저장된 삭제 묘비 맵 */
+    fun deletedSessionsMap(): Map<Long, Long> = deleted
+
+    /**
+     * 1.0.113 — 다른 기기에서 내려온 삭제 묘비를 로컬에 합치고, 묘비에 덮인 로컬 대화방을 지운다.
+     * 바뀐 것이 있으면 true. (onChange 로 다시 업로드하지 않는다 — FirebaseSync 가 필요 시 pushBack)
+     */
+    @Synchronized
+    fun applyTombstones(mergedJson: String): Boolean {
+        val merged = SessionTombstones.parse(mergedJson)
+        val now = maxOf(System.currentTimeMillis(), merged.values.maxOrNull() ?: 0L)
+        val nextDeleted = SessionTombstones.prune(merged, now)
+        val tombChanged = nextDeleted != deleted
+        val before = _sessions.value
+        val kept = before.filterNot { SessionTombstones.isDeleted(nextDeleted, it.id, it.updatedAt) }
+        val sessionsChanged = kept.size != before.size
+        if (!tombChanged && !sessionsChanged) return false
+        deleted = nextDeleted
+        suppressOnChange = true
+        try {
+            if (sessionsChanged) {
+                _sessions.value = kept
+                if (activeId != null && kept.none { it.id == activeId }) {
+                    activeId = null
+                    saveActive()
+                }
+                save()
+            }
+            saveDeleted()
+        } finally {
+            suppressOnChange = false
+        }
+        return true
+    }
+
     /** 1.0.112 — 클라우드 대화방을 방 id 별로 **메시지 합집합(union)** 병합한다. 바뀐 것이 있으면 true */
     @Synchronized
-    fun mergeFromCloud(cloudJson: String): Boolean {
+    fun mergeFromCloud(cloudJson: String): Boolean = mergeFromCloud(cloudJson, deleted)
+
+    /**
+     * 1.0.113 — 삭제 묘비([deletedMap])에 덮인 세션(updatedAt <= deletedAt)은 클라우드에 있어도 되살리지 않는다.
+     * 나머지 방은 1.0.112 처럼 메시지 합집합(union)으로 병합한다.
+     */
+    @Synchronized
+    fun mergeFromCloud(cloudJson: String, deletedMap: Map<Long, Long>): Boolean {
         val cloud = runCatching { SessionCodec.decode(cloudJson) }.getOrDefault(emptyList())
-        if (cloud.isEmpty()) return false
+        val visibleCloud = cloud.filterNot { c -> SessionTombstones.isDeleted(deletedMap, c.id, c.updatedAt) }
         val byId = LinkedHashMap<Long, ChatSession>()
-        _sessions.value.forEach { byId[it.id] = it }
-        var changed = false
-        cloud.forEach { c ->
+        _sessions.value.forEach { s -> if (!SessionTombstones.isDeleted(deletedMap, s.id, s.updatedAt)) byId[s.id] = s }
+        var changed = byId.size != _sessions.value.size
+        visibleCloud.forEach { c ->
             val cur = byId[c.id]
             // 1.0.112 — updatedAt 승자 선택만 하면 다른 기기의 새 메시지가 통째로 무시된다 → 같은 방은 메시지 합집합으로 병합
             val merged = if (cur == null) c else ChatSessionMerge.merge(cur, c)
@@ -659,13 +797,18 @@ class ChatSessionStore(context: Context) {
      * 용량 초과로 설정 문서 전체 쓰기가 실패해 "다른 기기와 채팅이 안 이어지던" 문제를 막는다.
      */
     fun exportJsonForCloud(maxBytes: Int = CLOUD_HISTORY_MAX_BYTES): String {
+        // 1.0.113 — 문서 전체(enc_payload + enc_extras) 1MiB 보호: 설정·API 키가 실패하지 않도록
+        //          기록 상한을 문서 예산 안(CloudDocBudget.defaultHistoryBytes)으로 한 번 더 제한한다
+        val limit = minOf(maxBytes, CloudDocBudget.defaultHistoryBytes())
         val arr = JSONArray()
         var used = 2
-        for (s in _sessions.value.sortedWith(SessionCodec.ORDER)) {
+        // 1.0.113 — 묘비에 덮인 방은 실수로라도 클라우드에 싣지 않는다
+        val alive = _sessions.value.filterNot { SessionTombstones.isDeleted(deleted, it.id, it.updatedAt) }
+        for (s in alive.sortedWith(SessionCodec.ORDER)) {
             val o = s.toJson()
             val full = o.toString()
             val fullBytes = full.toByteArray(Charsets.UTF_8).size
-            if (used + fullBytes + 1 <= maxBytes) {
+            if (used + fullBytes + 1 <= limit) {
                 arr.put(o)
                 used += fullBytes + 1
                 continue
@@ -680,7 +823,7 @@ class ChatSessionStore(context: Context) {
                 probe.put("messages", tail)
                 val ps = probe.toString()
                 val psBytes = ps.toByteArray(Charsets.UTF_8).size
-                if (used + psBytes + 1 <= maxBytes) {
+                if (used + psBytes + 1 <= limit) {
                     arr.put(JSONObject(probe.toString()))
                     used += psBytes + 1
                     fit = true
@@ -783,6 +926,10 @@ class ChatSessionStore(context: Context) {
 
     @Synchronized
     fun delete(id: Long) {
+        // 1.0.113 — 삭제 사실을 묘비로 영구 기록해 클라우드 합집합 병합에서 되살아나지 않게 한다
+        val now = System.currentTimeMillis()
+        deleted = SessionTombstones.add(deleted, id, now)
+        saveDeleted()
         _sessions.value = _sessions.value.filterNot { it.id == id }
         if (activeId == id) activeId = null
         save()
@@ -793,6 +940,8 @@ class ChatSessionStore(context: Context) {
     fun clear() {
         _sessions.value = emptyList()
         activeId = null
+        deleted = emptyMap()
+        runCatching { deletedFile.delete() }
         save()
         saveActive()
     }

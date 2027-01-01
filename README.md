@@ -7,6 +7,26 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.113 — 🗑️ 대화 삭제 부활 버그 수리(삭제 묘비 Tombstone 클라우드 동기화) · 로그아웃/재로그인 API 키·설정 증발 차단 · 글씨 저대비 가독성 복구
+
+> 사용자 피드백: **"아니 대화를 지웠는데 안지워짐"** · **"아니 지금 또 api키 사라졌잖아"** · **"모든 설정 다 초기화됬다고"** · **"로그아웃하고 같은계정으로 다시 들어가니까 없어졌다고"** · **"그리고 지금 글씨 제대로 안보이는것도 많아"**
+> → 지운 대화방이 클라우드 합집합(union) 동기화로 0.5초 만에 되살아나던 치명 버그를 **삭제 묘비(deletedSessionIds Tombstone)** 로 근본 수리했고, 로그아웃 시 로컬을 지우던 `purgeLocalAccountData()` 를 없애고 **로그아웃 전 클라우드 강제 백업 + 로컬 보존**으로 바꿔 같은 계정 재로그인에서 API 키·모든 설정이 사라지던 사고를 막았다. 복호화 실패한 클라우드 문서를 빈 로컬로 덮어쓰지 않는 가드와 **Firestore 1MiB 문서 예산(대화 기록 자동 절단)** 으로 설정·API 키 업로드 실패도 원천 차단했으며, 설정 화면의 회색 위 회색 글씨가 안 보이던 저대비 문제를 다크/라이트 팔레트·AmbientBackdrop 광원 축소로 복구했다.
+
+- **① 대화 삭제 부활 버그 근본 수리 — 삭제 묘비(Tombstone) 동기화 (`data/HistoryStore.kt` `SessionTombstones`/`ChatSessionStore` · `data/CloudLogic.kt` `ExtrasSync`/`CloudExtras` · `sync/FirebaseSync.kt` · `agent/AgentEngine.kt`)**
+  - **묘비 영구 기록**: `ChatSessionStore.delete(id)` 가 로컬에서 방을 지우는 동시에 **`chat_deleted.json` 에 `id → 삭제 시각(ms)` 묘비를 저장**(최근 200개 · 90일 보관, `SessionTombstones`)한다. `exportJsonForCloud()` 도 묘비에 덮인 방을 싣지 않는다.
+  - **부활 차단 병합**: `ChatSessionStore.mergeFromCloud(cloudJson, deletedMap)` 와 `ExtrasSync.mergeHistory(localJson, cloudJson, maxSessions, deletedSessions)` 가 묘비에 덮인 세션(**`session.updatedAt <= deletedAt`**)을 클라우드에 있어도 **절대 되살리지 않는다**. 같은 id 라도 묘비 시각보다 더 나중에 갱신된 새 활동(`updatedAt > deletedAt`)만 살린다.
+  - **다른 기기 삭제 전파**: `CloudExtras` 에 `deletedSessionsJson`·`deletedSessionsAt` 추가(E2E 암호화 문서 `enc_extras` 에 함께 저장 · 예전 문서에 필드가 없어도 `"{}"` 기본 호환). `ExtrasSync.mergeDeletedSessions` 는 id 별 **더 최신 삭제 시각(max)** 합집합, `applyExtrasFromCloud` 는 다른 기기 묘비를 `ChatSessionStore.applyTombstones` 로 로컬에 반영해 그 방을 지우고, `hasLocalOnlyDeletedSessions` 면 클라우드로 즉시 되돌려 올린다.
+  - **`AgentEngine.deleteSession(id)` 수리**: 맨 위 `if (_state.value.running) return false` 가 **다른 방이 돌고 있으면 모든 방 삭제를 막던** 버그를 고쳐, 실제로 삭제하려는 **그 방(`sessionJobs[id]?.isActive`)이 실행 중일 때만** 막는다. 삭제 직후 `app.sync.onHistoryDeleted()` 로 삭제 묘비를 **디바운스 없이 즉시 클라우드 업로드**해, 이어지는 `switchSession → onChatVisible()` pull 과 경합해도 부활하지 않는다.
+- **② 로그아웃 후 같은 계정 재로그인 API 키·모든 설정 증발 차단 (`sync/FirebaseSync.kt` · `data/CloudLogic.kt` `CloudSettingsGuard`/`CloudDocBudget`)**
+  - **로그아웃이 로컬을 지우지 않는다**: `signOut()` 이 `purgeLocalAccountData()` 를 호출하던 것을 제거. 대신 **아직 `auth.signOut()` 전(계정 uid 가 있을 때) `pushSettings(localSnapshot())` 으로 설정+API 키+extras 를 클라우드에 강제 백업**(타임아웃 `SIGNOUT_BACKUP_TIMEOUT_MS`, 실패 시 `로그아웃 백업 실패 — 로컬 설정 보존됨` 표시)하고 **로컬 데이터는 그대로 보존**한다. 같은 계정 재로그인은 로컬·클라우드를 그대로 병합 복원하고, **다른 계정** 로그인 때만 `prepareLocalForSignIn` 의 `PURGE_PREVIOUS` 가 이전 계정 데이터를 정리한다.
+  - **복호화 실패 문서를 빈 로컬로 덮어쓰지 않음**: `pullAndMerge()`/`syncNow()` 가 `CloudSettingsGuard.classify(exists, hasEncPayload, hasPlainSettings, cloudDecoded)` 로 문서 상태를 판정 — 문서에 `enc_payload`/`settings` 가 있는데 복호화·파싱이 실패(`UNREADABLE`)하면 `pushSettings(local)` 로 덮어쓰지 않고 `클라우드 복호화 실패 — 기존 데이터 보존됨` 으로 중단한다. 빈 새 계정(`EMPTY`)일 때만 로컬을 올린다.
+  - **Firestore 1MiB 문서 예산**: `pushSettings()` 가 `enc_payload`(설정+API 키) 암호문 길이를 먼저 재고 `CloudDocBudget` 으로 남은 예산 안에서 `enc_extras`(대화 기록·금고·기억 등)를 계산해 **`exportJsonForCloud(histBudget)` 로 대화 기록을 잘라 올린다**(실측 초과 시 절반씩 추가 축소, 그래도 넘치면 `클라우드 문서 용량 초과` 로 실패를 드러내고 빈 데이터로 덮지 않음). `exportJsonForCloud()` 기본 상한도 같은 문서 예산으로 한 번 더 제한해, 대화 기록이 커져 문서 쓰기가 통째로 실패하며 설정·API 키까지 사라지던 원인을 막았다(`CLOUD_HISTORY_MAX_BYTES = 700_000` 유지).
+- **③ 글씨 저대비 가독성 복구 (`ui/LiquidGlass.kt` `LiquidGlassTokens`/`AmbientBackdrop` · `ui/Theme.kt`)**
+  - **다크**: 캔버스 `#141416` · 카드 `#1F1F23` · 본문 `#ECECF0` · 보조 `#C8C8D0` · muted `#BEBEC8` · 캡션 `#9C9CA6` — `#1F1F23` 카드 위에서도 WCAG AA 4.5:1 이상(캡션 ~6:1). 유리 위 보조 텍스트 알파도 `0.86 / 0.72 / 0.58` 로 올려 회색 위 회색 글씨를 없앴다.
+  - **라이트**: 배경 `#F4F4F6` · 카드 `#FFFFFF` · 본문 `#1C1C1E` · 보조 `#4A4A52` · muted `#55555D` · 캡션 `#686870`.
+  - **AmbientBackdrop 광원 축소**: 다크 `0.62/0.54/0.36 → 0.22/0.16/0.12`, 라이트 `0.34/0.30/0.26 → 0.12/0.08/0.06` — 특히 우하단 밝은 회색 글로우를 대폭 낮춰 설정 화면 본문 영역이 중간 회색으로 들뜨지 않는다.
+- **검증** — `Version1113Test.kt` 신규: 묘비로 클라우드 합집합 부활 차단(`updatedAt <= deletedAt`) · 다른 기기 묘비 전파·`CloudExtras` 직렬화 왕복 · 비삭제 세션 union 보존 · 묘비 200개/90일 정리 · `AgentEngine.deleteSession` 다른 방 삭제 허용·즉시 업로드 배선 · `CloudSettingsGuard` 복호화 실패 보호 · `signOut` 백업 후 로컬 보존·재로그인 병합 · `CloudDocBudget` 1MiB 예산·기록 절단 · 다크/라이트 텍스트 대비(WCAG AA) · AmbientBackdrop 알파 축소 · 1.0.112/111/110/109/107 불변식 · 버전 113 / `README.md` 최상단 `## NOX 1.0.113`. 기존 테스트 버전 단언 112→113 및 의도적으로 바뀐 색·signOut 구현 단언만 최소 갱신. 전체 단위 테스트 통과(실패 0).
+
 ## NOX 1.0.112 — ✨ ChatGPT·Claude·Gemini식 채팅 배치 개편 · 멀티기기 인터넷 채팅 동기화 · 말 중간 끼어들기(Barge-in) · TTS 목소리 끊김 수리 · 풀폭 페이드/물리 색분산
 
 > 사용자 피드백: **"지금 뭐 바뀐게 없어 배치가. 더 깔끔하고 알기 쉽고 … 제미나이 클로드 챗지피티 등 다른 ai 앱들은 어떤 uxui로 되어있는지 파악해서 어떻게 해야 사용이 가장 쉽고 조작이 가장 쉬울까"** · **"채팅이 같은 계정으로 했는데 다른기기에서 하면 로컬이 아니라 인터넷 채팅도 연동이 안될때가 있음"** · **"녹스가 말하는 중에는 내가 말을 못하던데"** · **"지금 목소리 자꾸 끊겨"** · **"채팅창 옆에가 이렇게 각지게 끊겨 있잖아"** · **"왜곡될때 무지개 프리즘 효과 있다는 거지 무지개 색깔로 넣으라는게 아니잖아"**

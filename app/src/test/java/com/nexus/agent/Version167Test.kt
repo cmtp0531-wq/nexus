@@ -89,7 +89,9 @@ class Version167Test {
         val signOutIdx = sync.indexOf("suspend fun signOut()")
         val purgeIdx = sync.indexOf("private fun purgeLocalAccountData()")
         assertTrue(signOutIdx in 1 until purgeIdx)
-        assertTrue(sync.substring(signOutIdx, purgeIdx).contains("purgeLocalAccountData()"))
+        // 1.0.113 — signOut 은 로컬을 지우지 않고 클라우드 백업 후 보존한다
+        assertTrue(sync.substring(signOutIdx, purgeIdx).contains("pushSettings(localSnapshot())"))
+        assertFalse(sync.substring(signOutIdx, purgeIdx).contains("purgeLocalAccountData()"))
         // GuestIsolation 정책 문서화 주석
         val cloud = dataSrc("CloudLogic.kt")
         assertTrue(cloud.contains("fun signInAction(lastAccountUid: String?, newAccountUid: String, cloudEmpty: Boolean): SignInLocalAction"))
@@ -507,8 +509,8 @@ class Version167Test {
 
     @Test fun versionBumpedTo167() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=112"))
-        assertTrue(props.contains("versionName=1.0.112"))
+        assertTrue(props.contains("versionCode=113"))
+        assertTrue(props.contains("versionName=1.0.113"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.67"))
         assertTrue(readme.contains("## NOX 1.0.66"))

@@ -171,7 +171,8 @@ class Version1104Test {
         assertTrue(backdrop.contains("palette.rose"))
         assertTrue(backdrop.contains("AMBIENT_DRIFT_FAST_MS"))
         assertTrue(backdrop.contains("ambientBrightness(reduce, glow)"))
-        assertTrue(backdrop.contains("if (dark) 0.62f else 0.34f"))
+        // 1.0.113 — 글씨 저대비 복구로 AmbientBackdrop 광원 알파 축소 (0.62/0.34 → 0.22/0.12)
+        assertTrue(backdrop.contains("if (dark) 0.22f else 0.12f"))
         // 무채색 확인 — 수면 광원에 쓰이는 5개 토큰 모두 R=G=B
         for (c in listOf(
             LiquidGlassTokens.AMBIENT_VIOLET, LiquidGlassTokens.APPLE_BLUE, LiquidGlassTokens.CYAN,
@@ -374,8 +375,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(112, code)
-        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(113, code)
+        assertTrue(props.contains("versionName=1.0.113"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -388,7 +389,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(112, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
+        assertEquals(113, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.113", BuildConfig.VERSION_NAME)
     }
 }

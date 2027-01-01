@@ -1219,6 +1219,7 @@ class AgentEngine(private val app: NexusApp) {
         _chat.value = s.messages
         app.sessionStore.setActive(id)
         // 1.0.112 — 다른 기기에서 이어 쓴 새 메시지를 세션 전환 즉시 증분 pull 로 당겨온다
+        // 1.0.113 — 방금 삭제한 방의 묘비가 로컬에 저장되어 있어 pull 이 와도 부활하지 않는다
         runCatching { app.sync.onChatVisible() }
         // 1.0.49 — 이 방이 아직 배경에서 작업 중이면 그 방의 진행 상태를 이어 보여 준다
         val stillRunning = sessionJobs[id]?.isActive == true
@@ -1228,11 +1229,20 @@ class AgentEngine(private val app: NexusApp) {
         return true
     }
 
-    /** 대화방을 삭제한다. 보고 있던 방이면 다음 방(없으면 새 방)으로 넘어간다. */
+    /**
+     * 1.0.113 — 대화방을 삭제한다. 보고 있던 방이면 다음 방(없으면 새 방)으로 넘어간다.
+     *  - 실제로 삭제하려는 **그 방**이 실행 중일 때만 막는다 (다른 방이 돌고 있다고 보고 있지도 않은 방 삭제까지
+     *    막히던 버그 수리).
+     *  - 삭제 묘비를 기록한 직후 클라우드에 즉시 업로드해, 세션 전환의 onChatVisible pull 이
+     *    방금 지운 방을 되살리지 못하게 한다.
+     */
     fun deleteSession(id: Long): Boolean {
-        if (_state.value.running) return false
         val wasActive = _activeSessionId.value == id
+        val targetRunning = sessionJobs[id]?.isActive == true || (wasActive && _state.value.running)
+        if (targetRunning) return false
         app.sessionStore.delete(id)
+        // 1.0.113 — 삭제 묘비를 클라우드에 즉시 올려 다른 기기·되돌아오는 pull 에서 부활하지 않게 한다
+        runCatching { app.sync.onHistoryDeleted() }
         if (wasActive) {
             val next = app.sessionStore.sessions.value.firstOrNull()
             if (next != null) switchSession(next.id) else newSession()

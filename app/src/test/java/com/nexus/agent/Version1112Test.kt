@@ -485,8 +485,8 @@ class Version1112Test {
         // 1.0.111 — 피클식 ScrollEdgeFade 토큰 · Apple 저대비 팔레트
         assertEquals(116.dp, LiquidGlassTokens.SCROLL_EDGE_FADE_TOP)
         assertEquals(172.dp, LiquidGlassTokens.SCROLL_EDGE_FADE_BOTTOM)
-        assertEquals(Color(0xFF121215), LiquidGlassTokens.DARK_CANVAS)
-        assertEquals(Color(0xFFE2E2E7), LiquidGlassTokens.TEXT_PRIMARY)
+        assertEquals(Color(0xFF141416), LiquidGlassTokens.DARK_CANVAS)
+        assertEquals(Color(0xFFECECF0), LiquidGlassTokens.TEXT_PRIMARY)
         // 1.0.110 — 두꺼운 베벨 굴절 · 대각선 이원 림 · 라이트 컨택트 음영
         assertTrue(LIQUID_GLASS_AGSL.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
         assertTrue(LIQUID_GLASS_AGSL.contains("float lensCurve = edgeCurve * refractionStrength;"))
@@ -589,10 +589,10 @@ class Version1112Test {
     fun versionBumpedTo1112AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(112, code)
-        assertTrue(props.contains("versionName=1.0.112"))
-        assertEquals(112, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
+        assertEquals(113, code)
+        assertTrue(props.contains("versionName=1.0.113"))
+        assertEquals(113, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.113", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.112"))
         assertTrue(readme.indexOf("## NOX 1.0.112") < readme.indexOf("## NOX 1.0.111"))

@@ -61,14 +61,14 @@ class Version1106Test {
     @Test
     fun achromaticTokensAndUltraTransparentGlassFor1106() {
         // 다크 캔버스 · 초투명 유리 틴트 (White 기반 0.06~0.11)
-        assertEquals(Color(0xFF121215), LiquidGlassTokens.DARK_CANVAS)
-        assertEquals(Color(0xFF1C1C1F), LiquidGlassTokens.DARK_ELEVATED)
+        assertEquals(Color(0xFF141416), LiquidGlassTokens.DARK_CANVAS)
+        assertEquals(Color(0xFF1F1F23), LiquidGlassTokens.DARK_ELEVATED)
         assertEquals(Color(0xFFFFFFFF), LiquidGlassTokens.DARK_GLASS_BASE)
         assertTrue(LiquidGlassTokens.DARK_GLASS_TINT_ALPHA in 0.06f..0.11f)
         assertTrue(LiquidGlassTokens.DARK_GLASS_FLOATING_ALPHA in 0.04f..0.08f)
         assertTrue(LiquidGlassTokens.LIGHT_GLASS_ALPHA in 0.28f..0.42f)
         assertTrue(LiquidGlassTokens.LIGHT_GLASS_FLOATING_ALPHA in 0.08f..0.16f)
-        assertEquals(Color(0xFFF2F2F7), LiquidGlassTokens.LIGHT_CANVAS)
+        assertEquals(Color(0xFFF4F4F6), LiquidGlassTokens.LIGHT_CANVAS)
         assertEquals(Color.White, LiquidGlassTokens.LIGHT_GLASS_WHITE)
 
         // 유구 컬러 토큰 전부 무채색 (이름만 하위호환 유지)
@@ -452,8 +452,8 @@ class Version1106Test {
     fun versionBumpedTo1106AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(112, code)
-        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(113, code)
+        assertTrue(props.contains("versionName=1.0.113"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.106"))
         assertTrue(readme.contains("Version1106Test.kt"))
@@ -467,7 +467,7 @@ class Version1106Test {
         }
         assertTrue("1.0.106 이 1.0.105 위에 있다", readme.indexOf("## NOX 1.0.106") in 0 until readme.indexOf("## NOX 1.0.105"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1106Test.kt").isFile)
-        assertEquals(112, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
+        assertEquals(113, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.113", BuildConfig.VERSION_NAME)
     }
 }

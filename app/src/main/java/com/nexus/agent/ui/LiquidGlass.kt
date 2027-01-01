@@ -105,9 +105,9 @@ import kotlin.math.sin
  */
 object LiquidGlassTokens {
     // ── 1.0.106 — 무채색(Achromatic) 캔버스: 오직 흑·백·그레이·실버 ──
-    /** 1.0.111 — 눈 편한 Apple톤 저대비: 생까망 대신 깊은 차콜/그래파이트 캔버스(#121215 · #1C1C1F) */
-    val DARK_CANVAS = Color(0xFF121215)
-    val DARK_ELEVATED = Color(0xFF1C1C1F)
+    /** 1.0.113 — 가독성 복구: 깊은 차콜 캔버스(#141416) · 카드(#1F1F23). 배경을 낮춰 글자 대비를 확보한다 */
+    val DARK_CANVAS = Color(0xFF141416)
+    val DARK_ELEVATED = Color(0xFF1F1F23)
     /** 1.0.106 — 초투명 유리 틴트의 베이스는 순수 화이트(알파로만 농도를 낸다) */
     val DARK_GLASS_BASE = Color(0xFFFFFFFF)
     const val DARK_GLASS_TINT_ALPHA = 0.10f
@@ -118,14 +118,18 @@ object LiquidGlassTokens {
     const val DARK_GLASS_BUBBLE_ALPHA = 0.06f
 
     // ── Text ──
-    /** 1.0.111 — 쨍한 순백(#FFFFFF) 대신 눈 편한 소프트 화이트(#E2E2E7) + 차분한 보조/미세 회색 */
-    val TEXT_PRIMARY = Color(0xFFE2E2E7)
-    val DARK_TEXT_SECONDARY = Color(0xFF9A9AA1)
-    val DARK_TEXT_DIM = Color(0xFF6E6E74)
-    val DARK_TEXT_FAINT = Color(0xFF4F4F55)
-    const val TEXT_SECONDARY_ALPHA = 0.62f
-    const val TEXT_DIM_ALPHA = 0.40f
-    const val TEXT_FAINT_ALPHA = 0.28f
+    /**
+     * 1.0.113 — 글씨가 배경에 묻히던 저대비 회색 수리 (사용자: "글씨 제대로 안보이는것도 많아"):
+     *  본문 #ECECF0 · 보조 #C8C8D0 · muted #BEBEC8 · 캡션 #9C9CA6 — 모두 #1F1F23 카드 위 WCAG AA 4.5:1 이상
+     */
+    val TEXT_PRIMARY = Color(0xFFECECF0)
+    val DARK_TEXT_SECONDARY = Color(0xFFC8C8D0)
+    val DARK_TEXT_DIM = Color(0xFFBEBEC8)
+    val DARK_TEXT_FAINT = Color(0xFF9C9CA6)
+    /** 1.0.113 — 유리 표면 위 보조 텍스트도 읽히도록 최소 0.70 이상 유지 */
+    const val TEXT_SECONDARY_ALPHA = 0.86f
+    const val TEXT_DIM_ALPHA = 0.72f
+    const val TEXT_FAINT_ALPHA = 0.58f
     /** 1.0.111 — 과한 흰 구분선(0.11) 대신 은은한 헤어라인 White 0.08 */
     const val HAIRLINE_ALPHA = 0.08f
     val HAIRLINE = Color.White.copy(alpha = HAIRLINE_ALPHA)
@@ -138,12 +142,12 @@ object LiquidGlassTokens {
     val ROSE = Color(0xFFD1D1D6)
 
     // ── Light mode (clean studio) ──
-    /** 1.0.111 — 부드러운 iOS 오프화이트(#F2F2F7) 캔버스 · 본문 #1C1C1E · 보조 #6E6E73 */
-    val LIGHT_CANVAS = Color(0xFFF2F2F7)
+    /** 1.0.113 — 라이트 모드 선명한 대비: 배경 #F4F4F6 · 카드 #FFFFFF · 본문 #1C1C1E · 보조 #4A4A52 · 캡션 #686870 */
+    val LIGHT_CANVAS = Color(0xFFF4F4F6)
     val LIGHT_TEXT = Color(0xFF1C1C1E)
-    val LIGHT_TEXT_SECONDARY = Color(0xFF6E6E73)
-    val LIGHT_TEXT_DIM = Color(0xFF8E8E93)
-    val LIGHT_TEXT_FAINT = Color(0xFFA1A1A6)
+    val LIGHT_TEXT_SECONDARY = Color(0xFF4A4A52)
+    val LIGHT_TEXT_DIM = Color(0xFF55555D)
+    val LIGHT_TEXT_FAINT = Color(0xFF686870)
     const val LIGHT_HAIRLINE_ALPHA = 0.08f
     val LIGHT_HAIRLINE = Color.Black.copy(alpha = LIGHT_HAIRLINE_ALPHA)
     val LIGHT_GLASS_WHITE = Color.White
@@ -633,9 +637,10 @@ fun AmbientBackdrop(busy: Boolean, modifier: Modifier = Modifier) {
         val span = maxOf(w, h)
 
         // 1) 좌상단 — Ambient Violet → Apple Blue
+        //    1.0.113 — 설정·본문 영역이 밝은 회색으로 들떠 글씨가 묻히지 않도록 광원 알파를 대폭 낮췄다
         val c1 = Offset(w * (0.18f + 0.10f * sin(angle)), h * (0.16f + 0.07f * cos(angle)))
         val r1 = span * 0.70f
-        val a1 = (if (dark) 0.62f else 0.34f) * bright
+        val a1 = (if (dark) 0.22f else 0.12f) * bright
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
@@ -653,7 +658,8 @@ fun AmbientBackdrop(busy: Boolean, modifier: Modifier = Modifier) {
         // 2) 우하단 — Apple Blue → Cyan
         val c2 = Offset(w * (0.86f - 0.10f * sin(angle + 1.3f)), h * (0.82f - 0.06f * cos(angle + 0.7f)))
         val r2 = span * 0.64f
-        val a2 = (if (dark) 0.54f else 0.30f) * bright
+        // 1.0.113 — 우하단 밝은 회색 글로우 대폭 축소 (설정 화면 본문 영역 가독성 보호)
+        val a2 = (if (dark) 0.16f else 0.08f) * bright
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
@@ -671,7 +677,7 @@ fun AmbientBackdrop(busy: Boolean, modifier: Modifier = Modifier) {
         // 3) 우상단 — Soft Rose → Ambient Violet
         val c3 = Offset(w * (0.80f + 0.08f * sin(angle + 2.4f)), h * (0.30f + 0.08f * cos(angle + 1.9f)))
         val r3 = span * 0.52f
-        val a3 = (if (dark) 0.36f else 0.26f) * bright
+        val a3 = (if (dark) 0.12f else 0.06f) * bright
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(

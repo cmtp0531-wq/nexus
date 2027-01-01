@@ -673,6 +673,96 @@ object RemoteRouter {
     }
 }
 
+// ─────────────────────────── 3-B. 1.0.113 — 클라우드 문서 크기 예산 / 복호화 실패 보호 (순수 로직) ───────────────────────────
+
+/**
+ * 1.0.113 — Firestore 문서(1MiB) 한도 안에서 `enc_payload`(설정+API 키)와 `enc_extras`(대화 기록·금고·기억 등)를
+ * 함께 보관하기 위한 크기 예산.
+ *  - 대화 기록이 커져 문서 전체가 1MiB 를 넘으면 **설정·API 키까지 통째로 업로드 실패**해
+ *    로그아웃 후 재로그인 때 API 키·모든 설정이 사라지는 사고가 났다(사용자: "또 api키 사라졌잖아").
+ *  - 그래서 enc_payload 길이를 먼저 재고, 남은 예산 안에서 대화 기록(history)을 잘라 올린다.
+ */
+object CloudDocBudget {
+    /** Firestore 문서 하드 한도 */
+    const val FIRESTORE_DOC_LIMIT = 1_048_576
+    /** 필드명·메타·문서 오버헤드를 뺀 암호문 합계 안전 한도 */
+    const val SAFE_DOC_CHARS = 940_000
+    /** 설정+API 키(enc_payload)가 쓸 수 있는 기본 예약 크기 */
+    const val SETTINGS_RESERVE_CHARS = 200_000
+    /** 대화 기록 외 extras(금고·기억·프로필·플러그인)가 쓸 기본 예약 바이트 */
+    const val DEFAULT_EXTRA_BASE_BYTES = 80_000
+    /** 1.0.112 의 기록 상한 (하드 상한으로 유지) */
+    const val MAX_HISTORY_BYTES = 700_000
+
+    /** CloudCrypto.encrypt 결과("v1:" + Base64(12 IV + ct + 16 tag)) 길이 */
+    fun encryptedChars(plainBytes: Int): Int {
+        val raw = plainBytes + 12 + 16
+        return 3 + ((raw + 2) / 3) * 4
+    }
+
+    /** enc_payload 길이를 뺀 나머지로 enc_extras 에 허용되는 최대 암호문 길이 */
+    fun extrasBudgetChars(encPayloadChars: Int): Int = (SAFE_DOC_CHARS - encPayloadChars).coerceAtLeast(0)
+
+    /** enc_extras 평문 JSON(UTF-8)의 최대 바이트 — Base64 팽창(4/3 · IV+tag 28B)을 역산 */
+    fun extrasPlainBytes(budgetChars: Int): Int {
+        if (budgetChars <= 3) return 0
+        val raw = ((budgetChars - 3) / 4) * 3 - 28
+        return raw.coerceAtLeast(0)
+    }
+
+    /** history JSON 문자열이 extras JSON 안에 들어가며 따옴표 이스케이프로 늘어나는 비율(약 1.2×) 반영 */
+    fun escapedBytes(jsonBytes: Int): Int = if (jsonBytes <= 0) 2 else jsonBytes + jsonBytes / 5 + 2
+
+    /**
+     * enc_extras 평문에서 history="[]" 기준 [baseBytes] 를 뺀 나머지에 들어가는 history JSON 최대 UTF-8 바이트.
+     * 0 이면 기록을 못 싣는다.
+     */
+    fun historyBytesBudget(baseBytes: Int, plainBudget: Int): Int {
+        val remain = plainBudget - baseBytes
+        if (remain <= 10) return 0
+        val maxEscaped = remain - 3
+        if (maxEscaped <= 0) return 0
+        return ((maxEscaped * 5) / 6).coerceIn(0, MAX_HISTORY_BYTES)
+    }
+
+    /** 설정 예약분 + 기본 extras 를 빼고 남는 기본 history 바이트 상한 (HistoryStore 기본값) */
+    fun defaultHistoryBytes(): Int {
+        val plain = extrasPlainBytes(SAFE_DOC_CHARS - SETTINGS_RESERVE_CHARS)
+        return historyBytesBudget(DEFAULT_EXTRA_BASE_BYTES, plain)
+    }
+
+    /** enc_payload + enc_extras 가 안전 한도 안인가 */
+    fun fits(encPayloadChars: Int, encExtrasChars: Int): Boolean =
+        encPayloadChars + encExtrasChars <= SAFE_DOC_CHARS
+}
+
+/**
+ * 1.0.113 — 클라우드 설정 문서를 읽었을 때의 상태.
+ *  - EMPTY: 문서가 없거나 암호문·평문 설정이 전혀 없다 (새 계정 → 로컬을 올려도 안전)
+ *  - VALID: 복호화·파싱 성공
+ *  - UNREADABLE: enc_payload/settings 가 있는데 복호화·파싱 실패 — **절대 빈 로컬로 덮어쓰면 안 된다**
+ */
+object CloudSettingsGuard {
+    enum class CloudDocKind { EMPTY, VALID, UNREADABLE }
+
+    const val UNREADABLE_MESSAGE = "클라우드 복호화 실패 — 기존 데이터 보존됨"
+
+    fun classify(exists: Boolean, hasEncPayload: Boolean, hasPlainSettings: Boolean, cloudDecoded: Boolean): CloudDocKind = when {
+        !exists -> CloudDocKind.EMPTY
+        !hasEncPayload && !hasPlainSettings -> CloudDocKind.EMPTY
+        cloudDecoded -> CloudDocKind.VALID
+        else -> CloudDocKind.UNREADABLE
+    }
+
+    /** 빈 새 계정일 때만 로컬 스냅샷을 올린다 */
+    fun shouldPushLocal(kind: CloudDocKind): Boolean = kind == CloudDocKind.EMPTY
+
+    /** 복호화 성공한 문서만 병합·적용한다 */
+    fun shouldApplyCloud(kind: CloudDocKind): Boolean = kind == CloudDocKind.VALID
+
+    fun isUnreadable(kind: CloudDocKind): Boolean = kind == CloudDocKind.UNREADABLE
+}
+
 // ─────────────────────────── 4. 1.0.56 — 같은 계정 전체 동기화용 추가 데이터 (E2E 암호화 대상) ───────────────────────────
 
 /**
@@ -704,6 +794,9 @@ data class CloudExtras(
     /** 1.0.65 — 내 목소리 프로필(voice_profile.json) · 마지막 변경 시각 */
     val voiceProfileJson: String = "",
     val voiceProfileAt: Long = 0L,
+    /** 1.0.113 — 삭제된 대화방 묘비(방 id -> 삭제 시각 ms) JSON · 마지막 삭제 시각 */
+    val deletedSessionsJson: String = SessionTombstones.EMPTY,
+    val deletedSessionsAt: Long = 0L,
 ) {
     fun toJson(): String {
         val p = JSONObject()
@@ -724,6 +817,8 @@ data class CloudExtras(
             .put("faceProfileAt", faceProfileAt)
             .put("voiceProfile", voiceProfileJson)
             .put("voiceProfileAt", voiceProfileAt)
+            .put("deletedSessions", deletedSessionsJson)
+            .put("deletedSessionsAt", deletedSessionsAt)
             .toString()
     }
 
@@ -749,6 +844,9 @@ data class CloudExtras(
                 faceProfileAt = o.optLong("faceProfileAt", 0L),
                 voiceProfileJson = o.optString("voiceProfile", ""),
                 voiceProfileAt = o.optLong("voiceProfileAt", 0L),
+                // 1.0.113 — 예전 클라우드 문서에 필드가 없어도 기본 "{}" 로 호환한다
+                deletedSessionsJson = o.optString("deletedSessions", SessionTombstones.EMPTY).ifBlank { SessionTombstones.EMPTY },
+                deletedSessionsAt = o.optLong("deletedSessionsAt", 0L),
             )
         }
     }
@@ -829,13 +927,23 @@ object ExtrasSync {
     fun mergeVault(localJson: String, localAt: Long, cloudJson: String, cloudAt: Long): Pair<String, Long> =
         if (cloudJson.isNotBlank() && cloudAt > localAt) cloudJson to cloudAt else localJson to localAt
 
+    /** 1.0.113 — 삭제 묘비를 방 id 별 더 최신 삭제 시각(max) 합집합으로 합친다 */
+    fun mergeDeletedSessions(localJson: String?, cloudJson: String?): String =
+        SessionTombstones.merge(localJson, cloudJson)
+
+    /** 1.0.113 — 로컬에만 있거나 클라우드보다 더 최신인 삭제 묘비가 있는가 (되돌려 올리기 필요) */
+    fun hasLocalOnlyDeletedSessions(localJson: String?, cloudJson: String?): Boolean =
+        SessionTombstones.hasLocalOnly(localJson, cloudJson)
+
     /**
      * 대화방은 방 id 별로 합친다.
      * 1.0.112 — 같은 방을 두 기기에서 번갈아 이어 써도 메시지가 하나도 사라지지 않도록
      *   같은 방은 updatedAt 승자 선택이 아니라 **메시지 id 합집합(union)** 으로 병합한다 (SessionJsonMerge).
      *   최신순 정렬 후 최대 [maxSessions] 개만 유지한다.
+     * 1.0.113 — [deletedSessions] 묘비에 덮이고(updatedAt <= deletedAt) 세션은 병합 후 완전히 제외해
+     *   지운 대화방이 클라우드 합집합으로 되살아나지 않게 한다.
      */
-    fun mergeHistory(localJson: String, cloudJson: String, maxSessions: Int = 50): String {
+    fun mergeHistory(localJson: String, cloudJson: String, maxSessions: Int = 50, deletedSessions: Map<Long, Long> = emptyMap()): String {
         fun parseById(raw: String?): LinkedHashMap<Long, JSONObject> {
             val out = LinkedHashMap<Long, JSONObject>()
             if (raw.isNullOrBlank()) return out
@@ -862,7 +970,11 @@ object ExtrasSync {
             }
         }
         for ((id, c) in cloudById) if (id !in byId) byId[id] = c
-        val list = byId.values.sortedWith(
+        // 1.0.113 — 묘비에 덮인 방은 양쪽에 있어도 되살리지 않는다 (updatedAt > deletedAt 인 새 활동만 살림)
+        val alive = byId.filterValues { o ->
+            !SessionTombstones.isDeleted(deletedSessions, o.optLong("id", 0L), o.optLong("updatedAt", 0L))
+        }
+        val list = alive.values.sortedWith(
             compareByDescending<JSONObject> { it.optLong("updatedAt", 0L) }
                 .thenByDescending { it.optLong("createdAt", 0L) }
                 .thenByDescending { it.optLong("id", 0L) }
@@ -915,7 +1027,10 @@ object ExtrasSync {
         val plugins = mergePlugins(local.plugins, local.pluginsAt, cloud.plugins, cloud.pluginsAt)
         val pluginsAt = maxOf(local.pluginsAt, cloud.pluginsAt)
         val (vaultJson, vaultAt) = mergeVault(local.vaultJson, local.vaultAt, cloud.vaultJson, cloud.vaultAt)
-        val historyJson = mergeHistory(local.historyJson, cloud.historyJson)
+        // 1.0.113 — 삭제 묘비를 먼저 합쳐, 그 묘비에 덮인 방은 대화 기록 합집합에서도 제외한다
+        val deletedSessionsJson = mergeDeletedSessions(local.deletedSessionsJson, cloud.deletedSessionsJson)
+        val deletedSessionsAt = maxOf(local.deletedSessionsAt, cloud.deletedSessionsAt)
+        val historyJson = mergeHistory(local.historyJson, cloud.historyJson, deletedSessions = SessionTombstones.parse(deletedSessionsJson))
         val historyAt = maxOf(local.historyAt, cloud.historyAt)
         // 1.0.57 — 기억은 더 최근에 바뀐 쪽을 쓰고, 범위 설정도 더 최근에 바꾼 쪽이 이긴다
         val (memoryJson, memoryAt) = mergeMemory(local.memoryJson, local.memoryAt, cloud.memoryJson, cloud.memoryAt)
@@ -930,6 +1045,7 @@ object ExtrasSync {
             plugins, pluginsAt, vaultJson, vaultAt, historyJson, historyAt,
             memoryJson, memoryAt, memoryScope, memoryScopeAt, crossChatMemory,
             faceProfileJson, faceProfileAt, voiceProfileJson, voiceProfileAt,
+            deletedSessionsJson = deletedSessionsJson, deletedSessionsAt = deletedSessionsAt,
         )
     }
 

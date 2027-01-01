@@ -50,8 +50,8 @@ class Version1103Test {
     @Test
     fun liquidGlassTokensMatchAppleLiquidGlassPalette() {
         // Dark canvas · Elevated · Glass tint — 1.0.106 초투명 무채색: #050505 · #0F0F10 · White alpha 0.10
-        assertEquals(Color(0xFF121215), LiquidGlassTokens.DARK_CANVAS)
-        assertEquals(Color(0xFF1C1C1F), LiquidGlassTokens.DARK_ELEVATED)
+        assertEquals(Color(0xFF141416), LiquidGlassTokens.DARK_CANVAS)
+        assertEquals(Color(0xFF1F1F23), LiquidGlassTokens.DARK_ELEVATED)
         assertEquals(Color(0xFFFFFFFF), LiquidGlassTokens.DARK_GLASS_BASE)
         close(LiquidGlassTokens.DARK_GLASS_TINT_ALPHA, 0.10f)
         close(LiquidGlassTokens.DARK_GLASS_TINT.alpha, 0.10f)
@@ -60,9 +60,9 @@ class Version1103Test {
         ))
 
         // Text · hairline
-        assertEquals(Color(0xFFE2E2E7), LiquidGlassTokens.TEXT_PRIMARY)
-        close(LiquidGlassTokens.TEXT_SECONDARY_ALPHA, 0.62f)
-        close(LiquidGlassTokens.TEXT_DIM_ALPHA, 0.40f)
+        assertEquals(Color(0xFFECECF0), LiquidGlassTokens.TEXT_PRIMARY)
+        close(LiquidGlassTokens.TEXT_SECONDARY_ALPHA, 0.86f)
+        close(LiquidGlassTokens.TEXT_DIM_ALPHA, 0.72f)
         close(LiquidGlassTokens.HAIRLINE_ALPHA, 0.08f)
         assertEquals(Color.White, Color(LiquidGlassTokens.HAIRLINE.red, LiquidGlassTokens.HAIRLINE.green, LiquidGlassTokens.HAIRLINE.blue))
         close(LiquidGlassTokens.HAIRLINE.alpha, 0.08f)
@@ -75,7 +75,7 @@ class Version1103Test {
         assertEquals(Color(0xFFD1D1D6), LiquidGlassTokens.ROSE)
 
         // Light mode clean studio — #F6F6F6 · #1C1C1E · 초투명 white alpha 0.30
-        assertEquals(Color(0xFFF2F2F7), LiquidGlassTokens.LIGHT_CANVAS)
+        assertEquals(Color(0xFFF4F4F6), LiquidGlassTokens.LIGHT_CANVAS)
         assertEquals(Color(0xFF1C1C1E), LiquidGlassTokens.LIGHT_TEXT)
         assertEquals(Color.White, LiquidGlassTokens.LIGHT_GLASS_WHITE)
         close(LiquidGlassTokens.LIGHT_GLASS_ALPHA, 0.30f)
@@ -437,8 +437,8 @@ class Version1103Test {
     fun versionBumpedTo1103AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(112, code)
-        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(113, code)
+        assertTrue(props.contains("versionName=1.0.113"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.103"))
         assertTrue(readme.contains("Version1103Test.kt"))
@@ -452,7 +452,7 @@ class Version1103Test {
         assertTrue("1.0.103 이 1.0.102 위에 있다", readme.indexOf("## NOX 1.0.103") in 0 until readme.indexOf("## NOX 1.0.102"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1103Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(112, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
+        assertEquals(113, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.113", BuildConfig.VERSION_NAME)
     }
 }

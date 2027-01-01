@@ -314,8 +314,8 @@ class Version1107Test {
     @Test
     fun v1106AchromaticWaterDropDesignContractPreserved() {
         // 무채색 초투명 물방울 토큰
-        assertEquals(Color(0xFF121215), LiquidGlassTokens.DARK_CANVAS)
-        assertEquals(Color(0xFFF2F2F7), LiquidGlassTokens.LIGHT_CANVAS)
+        assertEquals(Color(0xFF141416), LiquidGlassTokens.DARK_CANVAS)
+        assertEquals(Color(0xFFF4F4F6), LiquidGlassTokens.LIGHT_CANVAS)
         assertTrue(LiquidGlassTokens.DARK_GLASS_TINT_ALPHA in 0.06f..0.11f)
         val g = mainSrc("ui/LiquidGlass.kt")
         for (marker in listOf("fun Modifier.liquidPress(", "fun Modifier.messageEnterMotion(", "LIQUID_GLASS_AGSL")) {
@@ -338,8 +338,8 @@ class Version1107Test {
     fun versionBumpedTo1107AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(112, code)
-        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(113, code)
+        assertTrue(props.contains("versionName=1.0.113"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.107"))
         assertTrue(readme.contains("Version1107Test.kt"))
@@ -352,7 +352,7 @@ class Version1107Test {
         }
         assertTrue("1.0.107 이 1.0.106 위에 있다", readme.indexOf("## NOX 1.0.107") in 0 until readme.indexOf("## NOX 1.0.106"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1107Test.kt").isFile)
-        assertEquals(112, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
+        assertEquals(113, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.113", BuildConfig.VERSION_NAME)
     }
 }

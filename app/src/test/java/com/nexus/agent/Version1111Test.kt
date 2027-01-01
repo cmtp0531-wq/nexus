@@ -117,14 +117,14 @@ class Version1111Test {
 
     @Test
     fun appleToneLowContrastTokensFor1111() {
-        assertEquals(Color(0xFF121215), LiquidGlassTokens.DARK_CANVAS)
-        assertEquals(Color(0xFF1C1C1F), LiquidGlassTokens.DARK_ELEVATED)
-        assertEquals(Color(0xFFE2E2E7), LiquidGlassTokens.TEXT_PRIMARY)
-        assertEquals(Color(0xFF9A9AA1), LiquidGlassTokens.DARK_TEXT_SECONDARY)
-        assertEquals(Color(0xFF6E6E74), LiquidGlassTokens.DARK_TEXT_DIM)
-        assertEquals(Color(0xFFF2F2F7), LiquidGlassTokens.LIGHT_CANVAS)
+        assertEquals(Color(0xFF141416), LiquidGlassTokens.DARK_CANVAS)
+        assertEquals(Color(0xFF1F1F23), LiquidGlassTokens.DARK_ELEVATED)
+        assertEquals(Color(0xFFECECF0), LiquidGlassTokens.TEXT_PRIMARY)
+        assertEquals(Color(0xFFC8C8D0), LiquidGlassTokens.DARK_TEXT_SECONDARY)
+        assertEquals(Color(0xFFBEBEC8), LiquidGlassTokens.DARK_TEXT_DIM)
+        assertEquals(Color(0xFFF4F4F6), LiquidGlassTokens.LIGHT_CANVAS)
         assertEquals(Color(0xFF1C1C1E), LiquidGlassTokens.LIGHT_TEXT)
-        assertEquals(Color(0xFF6E6E73), LiquidGlassTokens.LIGHT_TEXT_SECONDARY)
+        assertEquals(Color(0xFF4A4A52), LiquidGlassTokens.LIGHT_TEXT_SECONDARY)
         close(LiquidGlassTokens.HAIRLINE_ALPHA, 0.08f)
         close(LiquidGlassTokens.LIGHT_HAIRLINE_ALPHA, 0.08f)
         assertEquals(LiquidGlassTokens.HAIRLINE, LiquidGlassDark.hairline)
@@ -513,10 +513,10 @@ class Version1111Test {
     fun versionBumpedTo1111AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(112, code)
-        assertTrue(props.contains("versionName=1.0.112"))
-        assertEquals(112, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
+        assertEquals(113, code)
+        assertTrue(props.contains("versionName=1.0.113"))
+        assertEquals(113, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.113", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.startsWith("# NOX"))
         assertTrue(readme.contains("## NOX 1.0.111"))

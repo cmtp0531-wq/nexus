@@ -58,9 +58,9 @@ class Version177Test {
         assertFalse("세션 만료 순간에 purgeLocalAccountData() 를 호출하면 안 된다", listenerBlock.contains("purgeLocalAccountData()"))
         assertFalse("세션 만료 순간에 resetToDefaults() 를 호출하면 안 된다", listenerBlock.contains("resetToDefaults()"))
 
-        // purgeLocalAccountData 호출은 오직 ① 다른 계정 로그인 PURGE_PREVIOUS ② 명시적 signOut 뿐 (정의 포함 3회)
+        // 1.0.113 — purgeLocalAccountData 호출은 오직 다른 계정 로그인 PURGE_PREVIOUS 하나뿐 (정의 포함 2회)
         val callCount = Regex("purgeLocalAccountData\\(\\)").findAll(sync).count()
-        assertEquals("purgeLocalAccountData() 정의 + 2개 호출(PURGE_PREVIOUS · signOut)만 허용", 3, callCount)
+        assertEquals("purgeLocalAccountData() 정의 + PURGE_PREVIOUS 1개 호출만 허용", 2, callCount)
 
         val prepareIdx = sync.indexOf("private suspend fun prepareLocalForSignIn(acc: AccountInfo)")
         assertTrue(prepareIdx > 0)
@@ -73,7 +73,8 @@ class Version177Test {
         val purgeIdx = sync.indexOf("private fun purgeLocalAccountData()")
         assertTrue(signOutIdx in 1 until purgeIdx)
         val signOutBlock = sync.substring(signOutIdx, purgeIdx)
-        assertTrue("명시적 signOut 은 로컬 데이터를 정리한다", signOutBlock.contains("purgeLocalAccountData()"))
+        assertTrue("1.0.113 signOut 은 로그아웃 전에 클라우드로 백업한다", signOutBlock.contains("pushSettings(localSnapshot())"))
+        assertFalse("1.0.113 signOut 은 로컬 데이터를 지우지 않는다", signOutBlock.contains("purgeLocalAccountData()"))
         // purge 후 localUpdatedAt 을 0 으로 되돌려 빈 로컬이 다른 계정 클라우드를 덮지 않게 한다
         val purgeBlock = sync.substring(purgeIdx, (purgeIdx + 2400).coerceAtMost(sync.length))
         assertTrue(purgeBlock.contains("app.settings.localUpdatedAt = 0L"))
@@ -206,8 +207,8 @@ class Version177Test {
 
     @Test fun versionBumpedTo177() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=112"))
-        assertTrue(props.contains("versionName=1.0.112"))
+        assertTrue(props.contains("versionCode=113"))
+        assertTrue(props.contains("versionName=1.0.113"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.77"))
         assertTrue(readme.contains("Version177Test.kt"))

@@ -60,7 +60,9 @@ class Version166Test {
         val signOutIdx = sync.indexOf("suspend fun signOut()")
         val purgeIdx = sync.indexOf("private fun purgeLocalAccountData()")
         assertTrue(signOutIdx in 1 until purgeIdx)
-        assertTrue("명시적 signOut 에서만 purgeLocalAccountData 를 호출한다", sync.substring(signOutIdx, purgeIdx).contains("purgeLocalAccountData()"))
+        // 1.0.113 — signOut 은 로컬을 지우지 않고 클라우드 백업 후 보존한다
+        assertTrue("signOut 은 로그아웃 전에 클라우드로 백업한다", sync.substring(signOutIdx, purgeIdx).contains("pushSettings(localSnapshot())"))
+        assertFalse("signOut 은 로컬 데이터를 지우지 않는다", sync.substring(signOutIdx, purgeIdx).contains("purgeLocalAccountData()"))
 
         // 정리 대상: API 키 · 설정 · 금고 · 기억 · 대화방 · 얼굴/목소리 프로필 · 플러그인 · 에이전트 채팅
         val purgeBlock = sync.substring(purgeIdx, (purgeIdx + 2400).coerceAtMost(sync.length))
@@ -342,8 +344,8 @@ class Version166Test {
 
     @Test fun versionBumpedTo166() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=112"))
-        assertTrue(props.contains("versionName=1.0.112"))
+        assertTrue(props.contains("versionCode=113"))
+        assertTrue(props.contains("versionName=1.0.113"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.66"))
         assertTrue(readme.contains("## NOX 1.0.65"))

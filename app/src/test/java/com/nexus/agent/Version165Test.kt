@@ -461,12 +461,14 @@ class Version165Test {
         assertTrue(AccountAccess.LOGIN_REQUIRED_MESSAGE.contains("계정별"))
         assertTrue(AccountAccess.featureLabel(AccountAccess.API_KEYS).contains("API 키"))
 
-        // signOut → clearUserState → purgeLocalAccountData 로컬 데이터 전부 삭제
+        // 1.0.113 — signOut 은 로컬을 지우기 전에 클라우드로 백업하고 로컬 데이터를 보존한다 (API 키 증발 방지)
         val sync = syncSrc()
         val signOutIdx = sync.indexOf("suspend fun signOut()")
         val purgeIdx = sync.indexOf("private fun purgeLocalAccountData()")
         assertTrue(signOutIdx > 0 && purgeIdx > signOutIdx)
-        assertTrue(sync.substring(signOutIdx, purgeIdx).contains("purgeLocalAccountData()"))
+        val signOutBlock = sync.substring(signOutIdx, purgeIdx)
+        assertTrue(signOutBlock.contains("pushSettings(localSnapshot())"))
+        assertFalse(signOutBlock.contains("purgeLocalAccountData()"))
         val purgeBlock = sync.substring(purgeIdx, (purgeIdx + 1200).coerceAtMost(sync.length))
         for (call in listOf(
             "app.secure.clearAll()", "app.settings.resetToDefaults()", "app.sessionStore.clear()",
@@ -509,8 +511,8 @@ class Version165Test {
 
     @Test fun versionBumpedTo165() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=112"))
-        assertTrue(props.contains("versionName=1.0.112"))
+        assertTrue(props.contains("versionCode=113"))
+        assertTrue(props.contains("versionName=1.0.113"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.65"))
         assertTrue(readme.contains("## NOX 1.0.64"))

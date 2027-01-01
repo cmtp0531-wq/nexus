@@ -269,7 +269,7 @@ class Version1110Test {
     fun lightModeGlassVisibilityAndReadabilityContrastFor1110() {
         // 라이트 글자 #111114 · 다크 글자 #F5F5F7
         assertEquals(Color(0xFF1C1C1E), LiquidGlassTokens.LIGHT_TEXT)
-        assertEquals(Color(0xFFE2E2E7), LiquidGlassTokens.TEXT_PRIMARY)
+        assertEquals(Color(0xFFECECF0), LiquidGlassTokens.TEXT_PRIMARY)
         // 유리 위 글자 보호 스크림: 다크 Black 0.22~0.30 · 라이트 White 0.35~0.45
         assertTrue(LiquidGlassTokens.GLASS_TEXT_SCRIM_DARK_ALPHA in 0.22f..0.30f)
         assertTrue(LiquidGlassTokens.GLASS_TEXT_SCRIM_LIGHT_ALPHA in 0.35f..0.45f)
@@ -391,10 +391,10 @@ class Version1110Test {
     fun versionBumpedTo1110AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(112, code)
-        assertTrue(props.contains("versionName=1.0.112"))
-        assertEquals(112, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
+        assertEquals(113, code)
+        assertTrue(props.contains("versionName=1.0.113"))
+        assertEquals(113, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.113", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.110"))
         assertTrue(readme.startsWith("# NOX"))

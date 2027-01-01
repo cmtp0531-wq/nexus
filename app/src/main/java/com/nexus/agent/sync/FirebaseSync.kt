@@ -19,7 +19,9 @@ import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.Role
 import com.nexus.agent.data.AuthCodeUtil
 import com.nexus.agent.data.CloudCrypto
+import com.nexus.agent.data.CloudDocBudget
 import com.nexus.agent.data.CloudExtras
+import com.nexus.agent.data.CloudSettingsGuard
 import com.nexus.agent.data.DeviceInfo
 import com.nexus.agent.data.EmailAuthPolicy
 import com.nexus.agent.data.ExtrasSync
@@ -360,9 +362,22 @@ class FirebaseSync(private val app: NexusApp) {
         }
     }
 
+    /**
+     * 1.0.113 — 로그아웃해도 로컬 설정·API 키·금고·기억·대화 기록을 지우지 않는다.
+     *  - 예전에는 signOut 즉시 로컬 계정 데이터를 전부 삭제해서, 아직 업로드되지 않은 최신 API 키·설정이
+     *    같은 계정으로 다시 로그인했을 때 통째로 사라졌다(사용자: "또 api키 사라졌잖아" · "모든 설정 다 초기화됐다고").
+     *  - 로그아웃 전(아직 auth.signOut() 전) 현재 로컬을 클라우드에 강제 백업해 다른 기기·재로그인에서 복원되게 하고,
+     *    로컬 데이터는 그대로 보존한다. **다른 계정**으로 로그인할 때 prepareLocalForSignIn 의 PURGE_PREVIOUS 가 정리한다.
+     */
     suspend fun signOut() {
         val uid = _account.value?.uid
         if (uid != null) {
+            // 1.0.113 — 로그아웃 전에 현재 로컬 스냅샷(설정+API 키+extras)을 클라우드에 강제 백업
+            val backedUp = runCatching {
+                withTimeoutOrNull(SIGNOUT_BACKUP_TIMEOUT_MS) { pushSettings(localSnapshot()) } ?: error("로그아웃 백업 시간 초과")
+                true
+            }.getOrDefault(false)
+            if (!backedUp) _syncStatus.value = "로그아웃 백업 실패 — 로컬 설정 보존됨"
             runCatching {
                 db.collection("nexus_devices").document("${uid}_$deviceId")
                     .set(mapOf("online" to false, "lastSeen" to System.currentTimeMillis()), SetOptions.merge()).await()
@@ -370,9 +385,7 @@ class FirebaseSync(private val app: NexusApp) {
         }
         runCatching { auth.signOut() }
         clearUserState()
-        // 1.0.65/1.0.66 — 이 계정에 속한 로컬 API 키 · 금고 · 대화방 · 기억 · 플러그인 · 목소리 · 얼굴 · 설정을 모두 비우고
-        //                게스트 상태(초기 상태)로 돌린다
-        purgeLocalAccountData()
+        // 1.0.113 — signOut 에서는 로컬 데이터를 지우지 않는다 (같은 계정 재로그인 시 그대로 병합 복원 · 다른 계정이면 signIn 때 PURGE_PREVIOUS)
     }
 
     /**
@@ -400,6 +413,7 @@ class FirebaseSync(private val app: NexusApp) {
         prefs.edit()
             .remove("oauth_expiry").remove("google_plugins_linked").remove("google_plugins_email")
             .remove("plugins_at").remove("vault_at").remove("history_at")
+            .remove("deleted_sessions_at")
             .remove("memory_at").remove("memory_scope_at")
             .remove("face_profile_at").remove("voice_profile_at")
             .remove("last_sync_at")
@@ -496,6 +510,18 @@ class FirebaseSync(private val app: NexusApp) {
     }
 
     /**
+     * 1.0.113 — 대화방 삭제 직후: 삭제 묘비(deletedSessions)를 클라우드에 즉시 올린다.
+     *  - 세션 전환의 onChatVisible pull 보다 삭제 기록이 먼저/함께 반영되도록 디바운스 없이 flush 한다.
+     */
+    fun onHistoryDeleted() {
+        if (applyingRemote || _account.value == null) return
+        val now = System.currentTimeMillis()
+        prefs.edit().putLong("history_at", now).putLong("deleted_sessions_at", now).apply()
+        scheduleUpload()
+        flushPendingUpload()
+    }
+
+    /**
      * 1.0.112 — 한 턴(답변)이 끝나자마자 대화 기록을 디바운스에 기대지 않고 즉시 올린다.
      *  - 디바운스 타이머가 다음 변경으로 계속 취소되거나 앱이 종료되며 마지막 턴이 유실되는 문제 수리.
      */
@@ -580,6 +606,9 @@ class FirebaseSync(private val app: NexusApp) {
         faceProfileAt = prefs.getLong("face_profile_at", 0L),
         voiceProfileJson = app.voiceProfile.exportJson(),
         voiceProfileAt = prefs.getLong("voice_profile_at", 0L),
+        // 1.0.113 — 삭제 묘비도 같은 계정으로 동기화해 다른 기기에서도 삭제된 대화가 사라지게 한다
+        deletedSessionsJson = app.sessionStore.deletedSessionsJson(),
+        deletedSessionsAt = prefs.getLong("deleted_sessions_at", 0L),
     )
 
     /** 클라우드의 enc_extras(복호화됨)를 현재 기기 상태와 병합해 적용한다 */
@@ -592,9 +621,13 @@ class FirebaseSync(private val app: NexusApp) {
         try {
             if (merged.plugins != local.plugins) app.plugins.applyStates(merged.plugins)
             if (cloud.vaultAt > local.vaultAt && merged.vaultJson != local.vaultJson) app.vault.applyJson(merged.vaultJson)
+            // 1.0.113 — 다른 기기의 삭제 묘비를 로컬에 먼저 반영한 뒤 대화 기록을 합집합 병합한다
+            app.sessionStore.applyTombstones(merged.deletedSessionsJson)
             if (merged.historyJson != local.historyJson) app.sessionStore.mergeFromCloud(merged.historyJson)
             // 1.0.112 — 내 기기에만 있던 메시지·최신 변경을 클라우드로 다시 올려야 다른 기기에도 보인다
             if (ExtrasSync.hasLocalOnlyHistory(app.sessionStore.exportJsonForCloud(), cloud.historyJson)) pushBack = true
+            // 1.0.113 — 내 기기의 삭제 묘비가 클라우드보다 최신/누락이면 즉시 되돌려 올린다
+            if (ExtrasSync.hasLocalOnlyDeletedSessions(local.deletedSessionsJson, cloud.deletedSessionsJson)) pushBack = true
             // 1.0.57 — 기억은 글자 기준으로 합쳐 두 기기에서 추가한 항목이 서로 사라지지 않게 한다
             if (cloud.memoryJson.isNotBlank() && cloud.memoryJson != "[]") app.memory.mergeFromCloud(cloud.memoryJson)
             // 1.0.57 — 기억 범위는 더 최근에 바꾼 기기 설정을 따른다
@@ -614,6 +647,7 @@ class FirebaseSync(private val app: NexusApp) {
             .putLong("plugins_at", merged.pluginsAt)
             .putLong("vault_at", maxOf(merged.vaultAt, local.vaultAt))
             .putLong("history_at", merged.historyAt)
+            .putLong("deleted_sessions_at", maxOf(merged.deletedSessionsAt, local.deletedSessionsAt))
             .putLong("memory_at", maxOf(merged.memoryAt, local.memoryAt))
             .putLong("memory_scope_at", maxOf(merged.memoryScopeAt, local.memoryScopeAt))
             .putLong("face_profile_at", maxOf(merged.faceProfileAt, local.faceProfileAt))
@@ -691,8 +725,26 @@ class FirebaseSync(private val app: NexusApp) {
         snap.keys.forEach { (k, v) -> keyMap.put(k, v) }
         val packed = JSONObject().put("settings", snap.settingsJson()).put("keys", keyMap).toString()
         val encPayload = CloudCrypto.encryptForUid(packed, acc.uid)
-        val extras = localExtras()
-        val encExtras = CloudCrypto.encryptForUid(extras.toJson(), acc.uid)
+        // 1.0.113 — 문서 전체(1MiB) 예산 안에서 대화 기록을 잘라 올린다.
+        //          대화 기록이 커져 문서 쓰기가 통째로 실패하면 설정·API 키까지 사라지던 치명 버그 방지.
+        val extrasBudget = CloudDocBudget.extrasBudgetChars(encPayload.length)
+        val baseExtras = localExtras().copy(historyJson = "[]")
+        val baseBytes = baseExtras.toJson().toByteArray(Charsets.UTF_8).size
+        val plainBudget = CloudDocBudget.extrasPlainBytes(extrasBudget)
+        var histBudget = CloudDocBudget.historyBytesBudget(baseBytes, plainBudget)
+        var extras = baseExtras.copy(historyJson = app.sessionStore.exportJsonForCloud(histBudget))
+        var encExtras = CloudCrypto.encryptForUid(extras.toJson(), acc.uid)
+        var shrink = 0
+        while (!CloudDocBudget.fits(encPayload.length, encExtras.length) && histBudget > 0 && shrink < 8) {
+            histBudget /= 2
+            extras = baseExtras.copy(historyJson = app.sessionStore.exportJsonForCloud(histBudget))
+            encExtras = CloudCrypto.encryptForUid(extras.toJson(), acc.uid)
+            shrink++
+        }
+        if (!CloudDocBudget.fits(encPayload.length, encExtras.length)) {
+            // 1.0.113 — 기록을 비워도 넘치면 빈 로컬로 덮어쓰지 않고 실패를 그대로 드러낸다
+            throw IllegalStateException("클라우드 문서 용량 초과 (${encPayload.length + encExtras.length}자)")
+        }
         db.collection("nexus_settings").document(acc.uid).set(
             mapOf(
                 "uid" to acc.uid,
@@ -767,6 +819,17 @@ class FirebaseSync(private val app: NexusApp) {
         try {
             val doc = db.collection("nexus_settings").document(acc.uid).get().await()
             val cloud = cloudSnapshotOf(doc)
+            // 1.0.113 — 문서에 enc_payload 가 있는데 복호화·파싱 실패면 빈 로컬로 덮어쓰지 않는다
+            val cloudKind = CloudSettingsGuard.classify(
+                exists = doc.exists(),
+                hasEncPayload = !doc.getString("enc_payload").isNullOrBlank(),
+                hasPlainSettings = !doc.getString("settings").isNullOrBlank(),
+                cloudDecoded = cloud != null,
+            )
+            if (CloudSettingsGuard.isUnreadable(cloudKind)) {
+                _syncStatus.value = CloudSettingsGuard.UNREADABLE_MESSAGE
+                return
+            }
             val cloudAt = cloudUpdatedAt(doc)
             val local = localSnapshot()
             val localAt = app.settings.localUpdatedAt
@@ -802,6 +865,17 @@ class FirebaseSync(private val app: NexusApp) {
         try {
             val doc = db.collection("nexus_settings").document(acc.uid).get().await()
             val cloud = cloudSnapshotOf(doc)
+            // 1.0.113 — 복호화 실패한 클라우드 문서를 빈 로컬로 덮어쓰지 않는다
+            val cloudKind = CloudSettingsGuard.classify(
+                exists = doc.exists(),
+                hasEncPayload = !doc.getString("enc_payload").isNullOrBlank(),
+                hasPlainSettings = !doc.getString("settings").isNullOrBlank(),
+                cloudDecoded = cloud != null,
+            )
+            if (CloudSettingsGuard.isUnreadable(cloudKind)) {
+                _syncStatus.value = CloudSettingsGuard.UNREADABLE_MESSAGE
+                return
+            }
             val cloudAt = cloudUpdatedAt(doc)
             val local = localSnapshot()
             val localAt = app.settings.localUpdatedAt
@@ -1271,6 +1345,9 @@ class FirebaseSync(private val app: NexusApp) {
 
         /** 1.0.77 — 설정·API 키 변경 업로드 디바운스 (1.2초 → 250ms) */
         const val UPLOAD_DEBOUNCE_MS = 250L
+
+        /** 1.0.113 — 로그아웃 전 로컬→클라우드 강제 백업 최대 대기 시간 */
+        const val SIGNOUT_BACKUP_TIMEOUT_MS = 8_000L
 
         /**
          * 1.0.65 — 구글 로그인에 붙는 추가 OAuth 파라미터.
