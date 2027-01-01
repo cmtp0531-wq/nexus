@@ -12,6 +12,8 @@ LOGCAT="$OUT/logcat.txt"
 DEVICE="$OUT/device.txt"
 RESULTS="$OUT/results.tsv"
 
+mkdir -p "$OUT"
+
 if [ -f "$ROOT/scripts/redact_secrets.py" ]; then
   python3 "$ROOT/scripts/redact_secrets.py" "$OUT" >/dev/null 2>&1 || true
 fi
