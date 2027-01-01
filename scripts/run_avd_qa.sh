@@ -93,8 +93,9 @@ run_flow() {   # id  file  label
   local t0 t1 rc secs
   say "▶ ${id} · ${label}"
   t0=$(date +%s)
+  # 플로우마다 별도 출력 폴더 (Maestro 가 실행 시작 시 폴더를 비울 수 있어 서로 덮어쓰지 않게)
   "$MAESTRO" test \
-    --test-output-dir "$OUT/maestro" \
+    --test-output-dir "$OUT/maestro/${id}" \
     --format junit --output "$junit" \
     -e NOX_TEST_GEMINI_API_KEY="${NOX_TEST_GEMINI_API_KEY:-}" \
     -e NOX_QA_EMAIL="$QA_EMAIL" \
@@ -156,7 +157,7 @@ fi
 kill "$LOGCAT_PID" >/dev/null 2>&1 || true
 wait "$LOGCAT_PID" 2>/dev/null || true
 
-# takeScreenshot 결과 모으기: Maestro 는 <test-output-dir>/<세션>/<플로우>/takeScreenshot/*.png 에 저장한다
+# takeScreenshot 결과 모으기: Maestro 는 <test-output-dir>/... 의 takeScreenshot 폴더에 <이름>.png 로 저장한다
 find "$OUT/maestro" -type f -name '*.png' 2>/dev/null | while IFS= read -r f; do
   cp "$f" "$OUT/screenshots/$(basename "$f")" 2>/dev/null || true
 done
