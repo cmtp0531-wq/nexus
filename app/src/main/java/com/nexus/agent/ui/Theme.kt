@@ -428,12 +428,22 @@ fun CircleButton(
     enabled: Boolean = true,
 ) {
     val pressSrc = remember { MutableInteractionSource() }
+    // 1.0.108 — 화면 루트가 제공하는 백드롭 소스가 있으면 이 버튼도 뒤 장면을 실제로 굴절(AGSL)시키는 물방울 렌즈가 된다.
+    //          ghost(투명 배경) 버튼은 유리 서피스가 없으므로 굴절 레이어를 만들지 않는다(과도한 중첩 방지).
+    val backdrop = LocalBackdropBlurState.current
+    val reduceMotion = rememberReduceMotion()
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
     val ghost = bg.alpha <= 0.05f
     val glowAlpha = if (!ghost && enabled) 0.10f else 0f
+    val lens = if (backdrop != null && !ghost) {
+        Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
+            .glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)
+    } else Modifier
     val glassSurface = if (ghost) {
         Modifier.clip(CircleShape).background(bg)
     } else {
-        Modifier.liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, tint = bg)
+        lens.then(Modifier.liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, tint = bg))
     }
     Box(
         modifier.size(size)
@@ -457,8 +467,21 @@ fun PillButton(
     enabled: Boolean = true,
 ) {
     val pressSrc = remember { MutableInteractionSource() }
+    // 1.0.108 — 화면 루트 백드롭 소스가 있으면 알약 버튼도 실제 굴절되는 물방울 렌즈
+    val backdrop = LocalBackdropBlurState.current
+    val reduceMotion = rememberReduceMotion()
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
+    val pillShape = RoundedCornerShape(50)
     Box(
-        modifier.heightIn(min = 50.dp).liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.FLOATING, tint = if (enabled) bg else bg.copy(alpha = 0.3f))
+        modifier.heightIn(min = 50.dp)
+            .then(
+                if (backdrop != null) {
+                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
+                        .glassBackdropBlur(backdrop, pillShape, liquidRefraction = true, cornerRadius = 25.dp, ripple = ripple)
+                } else Modifier
+            )
+            .liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.FLOATING, tint = if (enabled) bg else bg.copy(alpha = 0.3f))
             .liquidPress(pressSrc, enabled = enabled, onClick = onClick).padding(horizontal = 22.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
@@ -514,8 +537,19 @@ fun ClaudeButton(
     val bg = if (primary) NexusColors.Mist else NexusColors.Panel2
     val fg = if (primary) NexusColors.OnMist else NexusColors.Text
     val pressSrc = remember { MutableInteractionSource() }
+    // 1.0.108 — 화면 루트 백드롭 소스가 있으면 공용 액션 버튼도 실제 굴절되는 물방울 렌즈
+    val backdrop = LocalBackdropBlurState.current
+    val reduceMotion = rememberReduceMotion()
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
     Row(
         modifier
+            .then(
+                if (backdrop != null) {
+                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
+                        .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = if (compact) 11.dp else 14.dp, ripple = ripple)
+                } else Modifier
+            )
             .liquidGlass(
                 shape = shape,
                 variant = if (primary) LiquidGlassVariant.FLOATING else LiquidGlassVariant.SURFACE,

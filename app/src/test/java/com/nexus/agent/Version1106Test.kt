@@ -9,9 +9,7 @@ import com.nexus.agent.ui.LiquidGlassDark
 import com.nexus.agent.ui.LiquidGlassLight
 import com.nexus.agent.ui.LiquidGlassTokens
 import com.nexus.agent.ui.LiquidGlassVariant
-import com.nexus.agent.ui.SCREEN_DEW_DROPS
 import com.nexus.agent.ui.composerBeamColors
-import com.nexus.agent.ui.dewDropPhase
 import com.nexus.agent.ui.glassSurfaceColor
 import com.nexus.agent.ui.orbRippleRingAlpha
 import com.nexus.agent.ui.orbRippleRingScale
@@ -160,7 +158,7 @@ class Version1106Test {
         close(LiquidGlassTokens.BOTTOM_RIM_ALPHA, 0.28f)
         // 색수차 0 · 굴절 강조 1.05 · 밴드 24dp · 코스틱 링 0.85
         assertEquals(0f, LiquidGlassTokens.CHROMATIC_STRENGTH_PX)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.05f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.75f)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
         close(LiquidGlassTokens.CAUSTIC_RING_STRENGTH, 0.85f)
 
@@ -188,7 +186,7 @@ class Version1106Test {
         assertFalse(s.contains("addLight * 0.99"))
         assertFalse(s.contains("addLight * 0.97"))
         // 지오메트리 계약 유지 — SDF·굴절·clamp·premultiplied alpha
-        assertTrue(s.contains("float2 offset = normal * edgeLens * band * 0.46;"))
+        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.65;"))
         assertTrue(s.contains("float chroma = chromaticStrength"))
         assertTrue(s.contains("float a = float(sG.a);"))
         val code = s.lineSequence().filterNot { it.trim().startsWith("//") }.joinToString("\n")
@@ -231,7 +229,7 @@ class Version1106Test {
         assertTrue(orbRippleRingAlpha(0.6f) < orbRippleRingAlpha(0.2f))
 
         val g = mainSrc("ui/LiquidGlass.kt")
-        val orb = g.substring(g.indexOf("fun LiquidResonanceOrb("), g.indexOf("fun ScreenDewDrops("))
+        val orb = g.substring(g.indexOf("fun LiquidResonanceOrb("), g.indexOf("fun userBubbleGradientBrush("))
         assertTrue(orb.contains("val dropPath = Path()"))
         assertTrue(orb.contains("waterDropRadiusScale(ang, t, 1f, reduce)"))
         assertTrue(orb.contains("drawPath("))
@@ -254,50 +252,19 @@ class Version1106Test {
         assertEquals(2, LiquidGlassTokens.ORB_RIPPLE_RINGS)
     }
 
-    // ─────────── ④ 화면에 맺힌 이슬 물방울 ScreenDewDrops ───────────
+    // ─────────── ④ 화면 장식 물방울 그림 제거 (1.0.108 — 사용자 피드백으로 완전 삭제) ───────────
 
     @Test
-    fun screenDewDropsDetailsFor1106() {
-        // 7~9개 · 4dp~20dp · 비대칭 · 중앙 텍스트 영역 비움(가장자리/여백 위주)
-        assertTrue(SCREEN_DEW_DROPS.size in 7..9)
-        assertEquals(LiquidGlassTokens.DEW_DROP_COUNT, SCREEN_DEW_DROPS.size)
-        assertTrue(SCREEN_DEW_DROPS.all { it.sizeDp in 4f..20f })
-        assertEquals("물방울 크기는 다양하게", true, SCREEN_DEW_DROPS.map { it.sizeDp }.distinct().size >= 5)
-        assertEquals("위치가 서로 겹치지 않게 비대칭", SCREEN_DEW_DROPS.size, SCREEN_DEW_DROPS.map { it.xFraction to it.yFraction }.distinct().size)
-        assertTrue("가장자리·여백 위주", SCREEN_DEW_DROPS.count { it.xFraction <= 0.2f || it.xFraction >= 0.8f || it.yFraction <= 0.1f || it.yFraction >= 0.9f } >= 7)
-        assertFalse("중앙 텍스트 영역에는 두지 않는다", SCREEN_DEW_DROPS.any { it.xFraction in 0.25f..0.75f && it.yFraction in 0.25f..0.75f })
-        assertTrue("비대칭 물방울 윤곽(늘어짐/눌림)", SCREEN_DEW_DROPS.any { it.stretch > 1.05f } && SCREEN_DEW_DROPS.any { it.stretch < 0.99f })
-        assertTrue(SCREEN_DEW_DROPS.any { it.tiltDeg > 0f } && SCREEN_DEW_DROPS.any { it.tiltDeg < 0f })
-
-        // 이슬 호흡 위상 — Reduce Motion 이면 0, 스크롤 boost 에 따라 미세하게 달라진다
-        assertEquals(0f, dewDropPhase(true, 0.4f, 0.8f, 0.3f), 0.0001f)
-        assertNotEquals(dewDropPhase(false, 0.4f, 0f, 0.3f), dewDropPhase(false, 0.4f, 0.9f, 0.3f), 0.0001f)
-        assertNotEquals(dewDropPhase(false, 0.4f, 0f, 0.3f), dewDropPhase(false, 0.4f, 0f, 0.63f), 0.0001f)
-
+    fun screenDewDropDecorationRemovedIn1108() {
         val g = mainSrc("ui/LiquidGlass.kt")
-        val dew = g.substring(g.indexOf("fun ScreenDewDrops("), g.indexOf("fun userBubbleGradientBrush("))
-        assertTrue(dew.contains("scrollVelocity: Float = 0f"))
-        assertTrue(dew.contains("SCREEN_DEW_DROPS.forEachIndexed { i, d ->"))
-        assertTrue(dew.contains("scrollReactiveBoost(scrollVelocity)"))
-        assertTrue(dew.contains("dewDropPhase(reduce, d.phase, boost, time)"))
-        // ① 접촉 그림자 — 부드러운 하단 오프셋 그림자
-        assertTrue(dew.contains("Color.Black.copy(alpha = if (dark) 0.34f else 0.12f)"))
-        assertTrue(dew.contains("cy - rr * 0.82f + rr * 0.30f"))
-        // ④ 비대칭 물방울 윤곽 — rotate + stretch 기반 가로/세로 비대칭
-        assertTrue(dew.contains("rotate(degrees = d.tiltDeg, pivot = Offset(cx, cy))"))
-        assertTrue(dew.contains("val dropW = rr * 1.72f * (2f - d.stretch.coerceAtMost(1.2f))"))
-        assertTrue(dew.contains("val dropH = rr * 1.72f * d.stretch"))
-        // ② 거의 완전 투명한 내부 + 하단 내측 반사광(caustic crescent)
-        assertTrue(dew.contains("Color.White.copy(alpha = if (dark) 0.03f else 0.20f)"))
-        assertTrue(dew.contains("startAngle = 28f"))
-        assertTrue(dew.contains("sweepAngle = 124f"))
-        // ③ 좌상단 날카로운 흰색 반사점(specular dot) — 호흡 반짝임
-        assertTrue(dew.contains("radius = rr * (0.20f + 0.04f * shimmer)"))
-        assertTrue(dew.contains("center = Offset(cx - dropW * 0.22f, cy - dropH * 0.26f)"))
-        // 홈 화면 배선 — AmbientBackdrop 옆, 채팅/웰컴 뒤에 깔린다
         val h = mainSrc("ui/HomeScreen.kt")
-        assertTrue(h.contains("ScreenDewDrops(Modifier.fillMaxSize(), scrollVelocity = scrollVelocity.velocity)"))
-        assertTrue(h.indexOf("AmbientBackdrop(busy = state.running || state.chatting") < h.indexOf("ScreenDewDrops(Modifier.fillMaxSize()"))
+        // 가짜 물방울 그림을 그리던 ScreenDewDrops · SCREEN_DEW_DROPS · dewDropPhase 완전 제거
+        assertFalse(g.contains("fun ScreenDewDrops("))
+        assertFalse(g.contains("SCREEN_DEW_DROPS"))
+        assertFalse(g.contains("dewDropPhase("))
+        assertFalse(h.contains("ScreenDewDrops"))
+        // 대신 원래 NOX 로고를 홈 중앙에 복원
+        assertTrue(h.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
     }
 
     // ─────────── ⑤ 강화 모션 — 스쿼시 · 액체 등장 · 순차 진입 · 스크롤 반응 · 사이드바 깊이감 ───────────
@@ -487,8 +454,8 @@ class Version1106Test {
     fun versionBumpedTo1106AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(107, code)
-        assertTrue(props.contains("versionName=1.0.107"))
+        assertEquals(108, code)
+        assertTrue(props.contains("versionName=1.0.108"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.106"))
         assertTrue(readme.contains("Version1106Test.kt"))
@@ -502,7 +469,7 @@ class Version1106Test {
         }
         assertTrue("1.0.106 이 1.0.105 위에 있다", readme.indexOf("## NOX 1.0.106") in 0 until readme.indexOf("## NOX 1.0.105"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1106Test.kt").isFile)
-        assertEquals(107, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.107", BuildConfig.VERSION_NAME)
+        assertEquals(108, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.108", BuildConfig.VERSION_NAME)
     }
 }

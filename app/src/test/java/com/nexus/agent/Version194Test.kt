@@ -612,8 +612,8 @@ class Version194Test {
     fun versionBumpedTo195AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(107, code)
-        assertTrue(props.contains("versionName=1.0.107"))
+        assertEquals(108, code)
+        assertTrue(props.contains("versionName=1.0.108"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.95"))
         assertTrue("1.0.95 가 1.0.94 보다 위에 있다", readme.indexOf("## NOX 1.0.95") in 0 until readme.indexOf("## NOX 1.0.94"))
@@ -624,6 +624,6 @@ class Version194Test {
         assertTrue(readme.contains("performTouchpadScroll"))
         assertTrue(readme.contains("PLAUSIBLE_PALM_3D_MIN"))
         assertTrue(readme.contains("REQUIRED_FRAMES = 2"))
-        assertEquals(107, BuildConfig.VERSION_CODE)
+        assertEquals(108, BuildConfig.VERSION_CODE)
     }
 }

@@ -5,7 +5,6 @@ import com.nexus.agent.agent.EmptyPromiseGuard
 import com.nexus.agent.agent.SessionIsolation
 import com.nexus.agent.data.MemoryScope
 import com.nexus.agent.ui.LiquidGlassTokens
-import com.nexus.agent.ui.SCREEN_DEW_DROPS
 import com.nexus.agent.ui.composerBeamColors
 import com.nexus.agent.ui.LiquidGlassDark
 import java.io.File
@@ -318,11 +317,13 @@ class Version1107Test {
         assertEquals(Color(0xFF050505), LiquidGlassTokens.DARK_CANVAS)
         assertEquals(Color(0xFFF6F6F6), LiquidGlassTokens.LIGHT_CANVAS)
         assertTrue(LiquidGlassTokens.DARK_GLASS_TINT_ALPHA in 0.06f..0.11f)
-        assertEquals(8, SCREEN_DEW_DROPS.size)
         val g = mainSrc("ui/LiquidGlass.kt")
-        for (marker in listOf("SCREEN_DEW_DROPS", "fun ScreenDewDrops(", "fun Modifier.liquidPress(", "fun Modifier.messageEnterMotion(", "LIQUID_GLASS_AGSL")) {
+        for (marker in listOf("fun Modifier.liquidPress(", "fun Modifier.messageEnterMotion(", "LIQUID_GLASS_AGSL")) {
             assertTrue("1.0.106 계약 $marker", g.contains(marker))
         }
+        // 1.0.108 — 화면에 그리던 가짜 물방울 그림 제거
+        assertFalse(g.contains("SCREEN_DEW_DROPS"))
+        assertFalse(g.contains("fun ScreenDewDrops("))
         assertTrue(g.contains("CHROMATIC_STRENGTH_PX = 0.0f"))
         // TopBar 해체 계약 유지
         val h = mainSrc("ui/HomeScreen.kt")
@@ -337,8 +338,8 @@ class Version1107Test {
     fun versionBumpedTo1107AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(107, code)
-        assertTrue(props.contains("versionName=1.0.107"))
+        assertEquals(108, code)
+        assertTrue(props.contains("versionName=1.0.108"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.107"))
         assertTrue(readme.contains("Version1107Test.kt"))
@@ -351,7 +352,7 @@ class Version1107Test {
         }
         assertTrue("1.0.107 이 1.0.106 위에 있다", readme.indexOf("## NOX 1.0.107") in 0 until readme.indexOf("## NOX 1.0.106"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1107Test.kt").isFile)
-        assertEquals(107, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.107", BuildConfig.VERSION_NAME)
+        assertEquals(108, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.108", BuildConfig.VERSION_NAME)
     }
 }

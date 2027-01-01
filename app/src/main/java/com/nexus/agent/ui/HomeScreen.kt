@@ -14,7 +14,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.MutableTransitionState
@@ -84,6 +86,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -512,15 +515,15 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
         app.agent.continueCurrentChatWithLocal()
     }
 
-    // 1.0.103 — Apple Liquid Glass: 배경 뒤에 Violet/Blue/Cyan 앰비언트 오로라
-    // 1.0.104 — ✨ 진짜 실시간 백드롭 블러: 스크롤되는 채팅 컨텐츠를 화면 전체의 소스 레이어로 기록하고,
-    //           상단 유리 바와 하단 유리 컴포저가 그 레이어를 블러해 자기 모양대로 잘라 그린다(메시지가 바 뒤로 흐르며 흐려진다).
+    // 1.0.103 — Apple Liquid Glass: 배경 뒤에 무채색 앰비언트 광원
+    // 1.0.104 — ✨ 진짜 실시간 백드롭 블러: 장면(AmbientBackdrop + 스크롤/웰컴 콘텐츠)을 소스 레이어로 기록하고,
+    //           유리 버튼·컴포저가 그 레이어를 자기 모양대로 굴절·블러해 그린다.
+    // 1.0.108 — 화면 가장자리의 가짜 물방울 그림은 완전히 제거하고, 화면 루트에서
+    //           LocalBackdropBlurState 를 제공해 모든 버튼이 파라미터 없이도 실제 굴절 물방울 렌즈가 되게 한다.
+    val scrollVelocity = rememberScrollVelocityState()
+    val backdrop = rememberBackdropBlurState()
+    CompositionLocalProvider(LocalBackdropBlurState provides backdrop) {
     Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
-        AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())
-        val scrollVelocity = rememberScrollVelocityState()
-        val backdrop = rememberBackdropBlurState()
-        // 1.0.106 — 화면 가장자리·여백 위에 맺힌 이슬 물방울 (스크롤 속도에 미세하게 흔들림 · 중앙 텍스트 가독성 방해 금지)
-        ScreenDewDrops(Modifier.fillMaxSize(), scrollVelocity = scrollVelocity.velocity)
         Box(Modifier.fillMaxSize()) {
             // ① 채팅 컬럼 — 그 안에서 스크롤 컨텐츠만 백드롭 소스로 기록되고, 유리 바·컴포저는 그 바깥에서 블러로 비춘다
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -656,6 +659,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
 
         // ── 전체 화면 라이브 음성 통화는 1.0.73부터 [NexusRoot] 가 사이드바까지 덮는 루트 최상단에 그린다 ──
     }
+    }
 }
 
 /**
@@ -784,8 +788,19 @@ private fun GlassIconButton(
 @Composable
 private fun GuestLoginChip(onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
+    // 1.0.108 — 화면 루트 백드롭 소스로 실제 굴절되는 물방울 렌즈 버튼
+    val backdrop = LocalBackdropBlurState.current
+    val reduceMotion = rememberReduceMotion()
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
     Box(
         Modifier.size(44.dp).minimumInteractiveComponentSize()
+            .then(
+                if (backdrop != null) {
+                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
+                        .glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 22.dp, ripple = ripple)
+                } else Modifier
+            )
             .liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
             .semantics { contentDescription = "로그인 · 회원가입" }
             .liquidPress(src, enabled = true, onClick = onClick),
@@ -892,13 +907,16 @@ private fun ChatColumn(
 
     // 1.0.104 — 전체 화면 Box: ① 스크롤 컨텐츠(전체 화면 · 백드롭 소스) ② 상단 배지 오버레이 ③ 하단 유리 컴포저 오버레이
     Box(Modifier.fillMaxSize()) {
-        // ① 스크롤 컨텐츠 — 이 부분만 백드롭 레이어로 기록된다. 상단 유리 바·하단 유리 컴포저 뒤로 지나가며 실제로 블러된다
+        // ① 장면 레이어 — AmbientBackdrop + 웰컴/스크롤 콘텐츠를 통째로 백드롭 소스로 기록한다.
+        //    1.0.108: 배경(AmbientBackdrop)까지 소스에 포함해야 채팅이 없는 홈 첫 화면이나 버튼 위에서도
+        //    버튼 가장자리 렌즈가 뒤 배경·로고·글자를 실제로 휘어 보인다. 소스 내부는 재귀 기록을 막기 위해 null 제공.
         if (!started) {
-            Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {
-                // 1.0.106 — 홈 첫 화면: 긴 문장 제안 카드 제거 → 물방울 오브 주변 물방울 아이콘 버튼 5개
+            // 1.0.108 — WelcomeView 가 [장면 소스(AmbientBackdrop + NOX 로고·인사말)] 와 [그 위 굴절 버튼 레이어] 를 직접 배치한다
                 WelcomeView(
                     Modifier.fillMaxSize().padding(top = topInset),
                     listening = listening,
+                    busy = state.running || state.chatting,
+                    backdrop = backdrop,
                     onAction = { action ->
                         when {
                             action.glyph == Glyph.MIC -> if (listening) activity.stopListening() else activity.startListening()
@@ -907,13 +925,15 @@ private fun ChatColumn(
                         }
                     },
                 )
-            }
         } else {
-            // 1.0.41 — LazyColumn 전체를 세션 ID 로 key 처리해 이전 채팅방의 animateItem·타이핑(typedChars)·스크롤이 절대 겹치지 않게 한다
-            androidx.compose.runtime.key("chat-$sessionId") {
+            Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {
+                CompositionLocalProvider(LocalBackdropBlurState provides null) {
+                AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())
+                // 1.0.41 — LazyColumn 전체를 세션 ID 로 key 처리해 이전 채팅방의 animateItem·타이핑(typedChars)·스크롤이 절대 겹치지 않게 한다
+                androidx.compose.runtime.key("chat-$sessionId") {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPad, bottom = bottomPad),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
@@ -960,6 +980,8 @@ private fun ChatColumn(
                     if (showTyping) {
                         item(key = "typing-bubble-$sessionId") { TypingIndicatorBubble() }
                     }
+                }
+                }
                 }
             }
         }
@@ -1355,23 +1377,25 @@ private fun GemHeaderRow(
 }
 
 /**
- * 1.0.106 — 💧 글 최소화 · 아이콘 중심 친화적 빈 채팅 화면 (유기적 고정 틀 해체).
- *  - 중앙: 살아 움직이는 투명 물방울 오브 [LiquidResonanceOrb] (터치하면 출렁)
- *  - 주변: 자연스럽게 떠 있는 원형 물방울 아이콘 버튼 5개 ([HOME_DEW_ACTIONS] — 음성 · 그림 · 검색 · 코드 · 파일)
- *  - 2×2 긴 문장 제안 카드 / 긴 타이포 인사말 제거 → 짧고 친화적인 한 마디("안녕" / "듣고 있어")
- *  - 순차 물결 진입: 오브(0.85→1 + -16dp→0) → 제목(70ms 딜레이 · 20dp→0) → 물방울 버튼(60ms 간격 · 18dp→0)
+ * 1.0.108 — 🫧 홈 첫 화면: 출렁이는 장식 물방울 오브를 걷어내고 **원래 NOX 로고**를 홈 중앙에 크게 복원.
+ *  - ① 장면 레이어(backdropSource) — 전체 화면 AmbientBackdrop + 투명 유리 원형 렌즈 프레임 안의 선명한 NOX 로고([NoxLogoMark]) + 짧은 한 마디("안녕" / "듣고 있어")
+ *  - ② 버튼 레이어 — 장면 소스 바깥에서 [DewActionButton] 5개가 로고 주변에 떠 있고, 각자 뒤 장면을 실제로 굴절(AGSL)시킨다
+ *  - 화면 가장자리에 그리던 가짜 물방울 그림은 1.0.108에서 완전히 제거했다.
+ *  - 순차 물결 진입: 로고(0.85→1 + -16dp→0) → 제목(70ms 딜레이 · 20dp→0) → 물방울 버튼(60ms 간격 · 18dp→0)
  */
 @Composable
 private fun WelcomeView(
     modifier: Modifier = Modifier,
     listening: Boolean = false,
+    busy: Boolean = false,
+    backdrop: BackdropBlurState? = null,
     onAction: (HomeDewAction) -> Unit = {},
 ) {
     val palette = liquidGlassPalette(NexusColors.isDark)
     val reduce = rememberReduceMotion()
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
-    // 1.0.106 — 오브 스프링 드롭인: 0.85→1.0 + -16dp→0 + 페이드
+    // 1.0.108 — 로고 스프링 드롭인: 0.85→1.0 + -16dp→0 + 페이드
     val orbScale by animateFloatAsState(
         if (entered) 1f else 0.85f,
         NexusMotion.springBouncy(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow),
@@ -1383,6 +1407,15 @@ private fun WelcomeView(
         label = "orbEnterDrop",
     )
     val orbAlpha by animateFloatAsState(if (entered) 1f else 0f, tween(420, easing = NexusMotion.EaseOut), label = "orbEnterAlpha")
+    // 1.0.108 — 은은한 호흡 스케일: 로고가 살아 있는 듯 1.0 ↔ 1.03 으로 부드럽게 숨 쉰다 (Reduce Motion 이면 정지)
+    val breath = rememberInfiniteTransition(label = "logoBreath")
+    val breathT by breath.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "logoBreathT",
+    )
+    val breathe = if (reduce) 1f else 1f + 0.03f * breathT
     // 1.0.106 — 제목: 아주 짧고 친화적인 한 마디만 (70ms 딜레이 · 페이드 + 20dp→0)
     var titleShown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -1394,61 +1427,91 @@ private fun WelcomeView(
         spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "titleEnterLift",
     )
-    Column(
-        modifier.padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(Modifier.size(300.dp), contentAlignment = Alignment.Center) {
-            // 1) 투명 물방울 오브
-            LiquidResonanceOrb(
-                size = LiquidGlassTokens.ORB_SIZE,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = orbScale
-                    scaleY = orbScale
-                    translationY = orbDrop.dp.toPx()
-                    alpha = orbAlpha
-                },
-            )
-            // 2) 오브 주변을 자연스럽게 떠 있는 물방울 아이콘 버튼 5개 (순차 등장)
-            HOME_DEW_ACTIONS.forEachIndexed { index, action ->
-                DewActionButton(
-                    action = action,
-                    index = index,
-                    onAction = onAction,
-                    modifier = Modifier.align(
-                        when (index % 5) {
-                            0 -> Alignment.TopStart
-                            1 -> Alignment.TopEnd
-                            2 -> Alignment.CenterStart
-                            3 -> Alignment.CenterEnd
-                            else -> Alignment.BottomCenter
+    Box(Modifier.fillMaxSize()) {
+        // ① 장면 레이어 — AmbientBackdrop + NOX 로고 + 인사말을 통째로 백드롭 소스로 기록한다.
+        //    기록 중인 장면 안의 버튼은 자기 자신을 굴절시킬 수 없으므로 LocalBackdropBlurState 를 null 로 덮는다.
+        Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {
+            CompositionLocalProvider(LocalBackdropBlurState provides null) {
+                AmbientBackdrop(busy = busy, modifier = Modifier.fillMaxSize())
+                Column(
+                    modifier.padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    // 1) 투명 유리 원형 렌즈 프레임 안의 선명한 NOX 로고 (출렁이는 장식 물방울 오브 대체)
+                    Box(Modifier.size(300.dp), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.size(188.dp).graphicsLayer {
+                                scaleX = orbScale * breathe
+                                scaleY = orbScale * breathe
+                                translationY = orbDrop.dp.toPx()
+                                alpha = orbAlpha
+                            }.liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, borderAlpha = 1.2f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)
                         }
-                    ).offset(
-                        x = when (index % 5) { 0 -> 8.dp; 1 -> (-4).dp; 2 -> 2.dp; 3 -> (-2).dp; else -> 0.dp },
-                        y = when (index % 5) { 0 -> 22.dp; 1 -> 6.dp; 2 -> 0.dp; 3 -> 26.dp; else -> (-2).dp },
-                    ),
-                )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    // 2) 짧고 친화적인 한 마디 — 무거운 긴 문장/타자 모션 제거
+                    Text(
+                        if (listening) "듣고 있어" else "안녕",
+                        color = palette.textSecondary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        letterSpacing = (-0.3).sp,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = titleAlpha
+                            translationY = titleLift.dp.toPx()
+                        },
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        // 3) 짧고 친화적인 한 마디 — 무거운 긴 문장/타자 모션 제거
-        Text(
-            if (listening) "듣고 있어" else "안녕",
-            color = palette.textSecondary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            letterSpacing = (-0.3).sp,
-            modifier = Modifier.graphicsLayer {
-                alpha = titleAlpha
-                translationY = titleLift.dp.toPx()
-            },
-        )
+        // ② 버튼 레이어 — 장면 소스 바깥이라 각 버튼이 뒤 장면을 실제로 굴절(AGSL)시킨다
+        Column(
+            modifier.padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(Modifier.size(300.dp), contentAlignment = Alignment.Center) {
+                // 1.0.106 — 로고 주변을 자연스럽게 떠 있는 물방울 아이콘 버튼 5개 (순차 등장)
+                HOME_DEW_ACTIONS.forEachIndexed { index, action ->
+                    DewActionButton(
+                        action = action,
+                        index = index,
+                        onAction = onAction,
+                        modifier = Modifier.align(
+                            when (index % 5) {
+                                0 -> Alignment.TopStart
+                                1 -> Alignment.TopEnd
+                                2 -> Alignment.CenterStart
+                                3 -> Alignment.CenterEnd
+                                else -> Alignment.BottomCenter
+                            }
+                        ).offset(
+                            x = when (index % 5) { 0 -> 8.dp; 1 -> (-4).dp; 2 -> 2.dp; 3 -> (-2).dp; else -> 0.dp },
+                            y = when (index % 5) { 0 -> 22.dp; 1 -> 6.dp; 2 -> 0.dp; 3 -> 26.dp; else -> (-2).dp },
+                        ),
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            // 장면 레이어의 인사말과 같은 높이를 차지해 버튼 위치를 정확히 맞추는 투명 자리표시
+            Text(
+                if (listening) "듣고 있어" else "안녕",
+                color = Color.Transparent,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                letterSpacing = (-0.3).sp,
+            )
+        }
     }
 }
 
-/** 1.0.106 — 홈 물방울 아이콘 버튼: 큰 벡터 아이콘 중심 + 아주 짧은 보조 라벨(2자) + 순차 등장 (140ms + 60ms×index, 18dp→0) */
+/** 1.0.108 — 홈 물방울 아이콘 버튼: 뒤 장면(AmbientBackdrop+NOX 로고+글자)을 자기 원형 모양대로 실제 굴절(AGSL)시키는 투명 물방울 렌즈 + 큰 벡터 아이콘 + 2자 라벨 */
 @Composable
 private fun DewActionButton(
     action: HomeDewAction,
@@ -1457,6 +1520,10 @@ private fun DewActionButton(
     modifier: Modifier = Modifier,
 ) {
     val reduce = rememberReduceMotion()
+    // 1.0.108 — 화면 루트가 제공하는 백드롭 소스로 이 버튼도 실제 굴절되는 물방울 렌즈가 된다
+    val backdrop = LocalBackdropBlurState.current
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (reduce) shown = true else {
@@ -1480,6 +1547,12 @@ private fun DewActionButton(
     ) {
         Box(
             Modifier.size(52.dp)
+                .then(
+                    if (backdrop != null) {
+                        Modifier.liquidTouchRipple(ripple, enabled = !reduce)
+                            .glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 26.dp, ripple = ripple)
+                    } else Modifier
+                )
                 .liquidGlass(CircleShape, variant = LiquidGlassVariant.FLOATING)
                 .liquidPress(src, enabled = true, onClick = { onAction(action) }),
             contentAlignment = Alignment.Center,
@@ -3141,10 +3214,21 @@ fun ModelChip(activity: MainActivity) {
         chain.firstOrNull { it.key == singleKey }?.let { app.catalog.labelFor(it) } ?: "모델 선택"
     } else "자동"
     // 1.0.106 — 글 최소화: 모델명 텍스트 제거 → 투명 물방울 원형 아이콘 (탭하면 모델 선택 메뉴가 열린다)
+    // 1.0.108 — 화면 루트 백드롭 소스로 실제 굴절되는 물방울 렌즈 버튼
     val chipSrc = remember { MutableInteractionSource() }
+    val backdrop = LocalBackdropBlurState.current
+    val reduceMotion = rememberReduceMotion()
+    val ripple = rememberLiquidRippleState()
+    LiquidRippleAnimator(ripple)
     Box {
         Box(
             Modifier.size(44.dp).minimumInteractiveComponentSize()
+                .then(
+                    if (backdrop != null) {
+                        Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
+                            .glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 22.dp, ripple = ripple)
+                    } else Modifier
+                )
                 .liquidGlass(CircleShape, variant = LiquidGlassVariant.FLOATING)
                 .semantics { contentDescription = if (routingMode == "single") "모델 선택 · $current" else "모델 선택 · 자동" }
                 .liquidPress(chipSrc, enabled = true) { open = true },

@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,7 +62,6 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -182,12 +182,15 @@ object LiquidGlassTokens {
     const val ORB_RIPPLE_RINGS = 2
     /** 1.0.106 — 물방울 오브 호흡 스케일 (1.0 ↔ 1.05) */
     const val ORB_PULSE_AMOUNT = 0.05f
-    /** 실시간 백드롭 블러 반경 */
+    /** 실시간 백드롭 블러 반경 (1.0.108부터 AGSL 굴절 모드에는 쓰지 않고 API 31~32 폴백에만 쓰는 값) */
     val GLASS_BLUR_RADIUS = 28.dp
+    /** 1.0.108 — AGSL 굴절 모드의 가벼운 렌즈 블러 반경(6dp ≤ 8dp): 뒤 글자·로고·말풍선이 뭉개지지 않고 선명하게 휘어 보인다 */
+    val REFRACTION_BLUR_RADIUS = 6.dp
+    const val REFRACTION_BLUR_DP = 6f
     /** 1.0.106 — AGSL 광학 액체 굴절: 테두리 렌즈 밴드 두께 (24dp) */
     val REFRACTION_BAND = 24.dp
-    /** 1.0.106 — 굴절 강도 (물방울처럼 맑게 휘어 보이게 1.05) */
-    const val REFRACTION_STRENGTH = 1.05f
+    /** 1.0.108 — 굴절 강도 상향(1.05 → 1.75): 볼록 유리 물방울처럼 배경이 확 휘어 보이게 */
+    const val REFRACTION_STRENGTH = 1.75f
     /** 1.0.106 — 색수차 0px (완전 무채색 순수 물 굴절 — 무지개 번짐 제로) */
     const val CHROMATIC_STRENGTH_PX = 0.0f
     /** 스펙큘러 프레넬 림 강도 */
@@ -210,8 +213,6 @@ object LiquidGlassTokens {
     /** 1.0.106 — 사이드바 깊이감 모션: 메인 화면 축소 0.94 · 블러 8dp */
     const val SIDEBAR_DEPTH_SCALE = 0.94f
     const val SIDEBAR_DEPTH_BLUR_DP = 8f
-    /** 1.0.106 — 화면에 맺힌 이슬 물방울 개수 (7~9개) */
-    const val DEW_DROP_COUNT = 8
 }
 
 /** Liquid Glass 팔레트 — 다크/라이트 한 벌씩 */
@@ -389,32 +390,6 @@ fun sidebarDepthScale(open: Float): Float =
 /** 1.0.106 — 사이드바 깊이감 모션: 메인 화면 블러(dp) (open 0→1 : 0 → 8dp) */
 fun sidebarDepthBlurDp(open: Float): Float =
     LiquidGlassTokens.SIDEBAR_DEPTH_BLUR_DP * open.coerceIn(0f, 1f)
-
-/** 1.0.106 — 화면 이슬 물방울 하나의 배치·모양 명세 */
-data class DewDropSpec(
-    val xFraction: Float,
-    val yFraction: Float,
-    val sizeDp: Float,
-    val stretch: Float,
-    val tiltDeg: Float,
-    val phase: Float,
-)
-
-/** 1.0.106 — 화면에 맺힌 이슬 물방울 8개 (4dp~20dp · 비대칭 가장자리/여백 위주 · 중앙 텍스트 방해 금지) */
-val SCREEN_DEW_DROPS: List<DewDropSpec> = listOf(
-    DewDropSpec(0.07f, 0.16f, 16f, 1.18f, 18f, 0.0f),
-    DewDropSpec(0.91f, 0.11f, 9f, 0.94f, -12f, 0.37f),
-    DewDropSpec(0.16f, 0.62f, 6f, 1.06f, 26f, 0.71f),
-    DewDropSpec(0.88f, 0.44f, 20f, 1.22f, -8f, 0.52f),
-    DewDropSpec(0.94f, 0.74f, 7f, 0.92f, 14f, 0.19f),
-    DewDropSpec(0.06f, 0.86f, 11f, 1.12f, -20f, 0.83f),
-    DewDropSpec(0.74f, 0.06f, 5f, 1.0f, 8f, 0.44f),
-    DewDropSpec(0.30f, 0.93f, 8f, 0.96f, -16f, 0.64f),
-)
-
-/** 1.0.106 — 이슬 물방울 호흡 위상(스크롤 boost 로 미세하게 흔들림 · Reduce Motion 이면 0) */
-fun dewDropPhase(reduceMotion: Boolean, basePhase: Float, scrollBoost: Float, time: Float): Float =
-    if (reduceMotion) 0f else basePhase + time + scrollBoost * 0.35f * sin((basePhase + time) * 2f * PI.toFloat())
 
 @Composable
 fun rememberReduceMotion(): Boolean {
@@ -673,6 +648,14 @@ class BackdropBlurState internal constructor(
     internal var origin: Offset = Offset.Zero
 }
 
+/**
+ * 1.0.108 — 화면 루트가 제공하는 백드롭 소스 상태.
+ * 어떤 버튼 컴포저블이든 상태를 파라미터로 받지 않고도 이 로컬을 읽어
+ * 자기 모양(원·캡슐)대로 뒤 배경을 실제 광학 굴절(AGSL)시키는 물방울 렌즈가 된다.
+ * 기록 중인 장면(backdropSource) 내부에서는 반드시 null 로 덮어써 자기 자신을 굴절시키는 재귀를 막는다.
+ */
+val LocalBackdropBlurState = compositionLocalOf<BackdropBlurState?> { null }
+
 @Composable
 fun rememberBackdropBlurState(): BackdropBlurState {
     val layer = rememberGraphicsLayer()
@@ -741,10 +724,11 @@ half4 main(float2 fragCoord) {
     float edgeDist = max(-d, 0.0);
     float band = max(refractionBand, 1.0);
     float edgeT = 1.0 - smoothstep(0.0, band, edgeDist);
-    float edgeLens = edgeT * edgeT * refractionStrength;
+    // 1.0.108 — 볼록 유리 물방울 렌즈 곡률: 테두리로 갈수록 기울기가 급해져 배경을 안쪽으로 강하게 당긴다
+    float lensCurve = edgeT * edgeT * refractionStrength;
 
-    // 1) 광학 굴절 — 테두리 렌즈가 바깥쪽 법선 방향으로 배경 픽셀을 휘어 샘플링
-    float2 offset = normal * edgeLens * band * 0.46;
+    // 1) 광학 굴절 — 테두리 렌즈가 바깥쪽 법선 방향으로 배경 픽셀을 강하게 당겨 꺾어 샘플링 (배경이 확 휘어 보인다)
+    float2 offset = normal * lensCurve * band * 0.65;
 
     // 2) 터치 물결 리플 — 터치 지점에서 동심원 굴절 파동이 퍼졌다 가라앉는다 (progress 0..1)
     float ripple = 0.0;
@@ -779,6 +763,11 @@ half4 main(float2 fragCoord) {
     float rimLit = clamp(dot(normal, normalize(LIGHT_DIR)), 0.0, 1.0);
     float spec = pow(rimLit, 3.0) * edgeT;
     float sheen = edgeT * edgeT * 0.06;
+    // 4b) 1.0.108 — 볼록 렌즈 안쪽에 빛이 모이는 밝은 코스틱 반사(초승달 하이라이트) + 강한 프레넬 림 글로우:
+    //     굴절된 배경 위에 흰빛이 맺혀 "진짜 투명 물방울 렌즈"로 단번에 보이게 한다 (무채색 화이트)
+    float innerLit = clamp(dot(-normal, normalize(LIGHT_DIR)), 0.0, 1.0);
+    float innerCaustic = pow(innerLit, 2.0) * edgeT * (0.55 + 0.45 * lensCurve);
+    float rimGlow = pow(rimLit, 6.0) * edgeT;
 
     // 5) 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 (white caustic ring):
     //    물결이 퍼지는 좁은 띠에 하얀 빛이 뚝게 번쩍이며 물방울이 일렁이는 느낌을 준다.
@@ -795,6 +784,8 @@ half4 main(float2 fragCoord) {
 
     // 6) 무채색 가산광 — 림·코스틱 모두 흰빛만 더한다 (R=G=B)
     float addLight = (spec * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;
+    // 1.0.108 — 내부 코스틱 반사 + 프레넬 림 글로우 (무채색 화이트 가산)
+    addLight += innerCaustic * 0.38 + rimGlow * 0.30;
     float outA = clamp(a + caustic * 0.45 + spec * specularStrength * 0.22, 0.0, 1.0);
     return half4(
         clamp(r + addLight, 0.0, outA),
@@ -945,6 +936,9 @@ fun Modifier.glassBackdropBlur(
     var effectOrigin by remember { mutableStateOf(Offset.Zero) }
     val density = LocalDensity.current
     val radiusPx = with(density) { blurRadius.toPx() }
+    // 1.0.108 — AGSL 굴절 모드는 가벼운 렌즈 블러(REFRACTION_BLUR_RADIUS = 6dp)만 쓴다.
+    //          기존엔 28dp 로 완전히 뭉갠 배경을 굴절시켜 회색 덩어리만 보였고, 굴절이 눈에 전혀 안 보였다.
+    val refractionBlurPx = with(density) { LiquidGlassTokens.REFRACTION_BLUR_RADIUS.toPx() }
     val cornerPx = with(density) { (cornerRadius ?: 0.dp).toPx() }
     val bandPx = with(density) { LiquidGlassTokens.REFRACTION_BAND.toPx() }
     val blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -966,7 +960,7 @@ fun Modifier.glassBackdropBlur(
                 // 2) Android 13+(API 33+) — 블러 + AGSL 액체 굴절 체인 (실패하면 null → 아래 BlurEffect 폴백)
                 val liquidEffect = if (liquidRefraction) {
                     shaderCache.effect(
-                        blurRadiusPx = radiusPx,
+                        blurRadiusPx = refractionBlurPx,
                         widthPx = size.width,
                         heightPx = size.height,
                         cornerRadiusPx = if (cornerRadius != null) cornerPx else size.minDimension * 0.5f,
@@ -1137,94 +1131,6 @@ fun LiquidResonanceOrb(
             size = Size(dropR * 1.56f, dropR * 1.56f),
             style = Stroke(width = r * 0.045f),
         )
-    }
-}
-
-/**
- * 1.0.106 — 화면에 맺힌(묻은) 듯한 실제 이슬 물방울 디테일.
- * AmbientBackdrop 위·콘텐츠 뒤 가장자리에 크기 다른 투명 물방울 8개([SCREEN_DEW_DROPS])를 비대칭으로 흩뿌린다.
- *  ① 부드러운 하단 접촉 그림자 ② 거의 완전 투명한 내부 + 하단 내측 반사광(caustic crescent)
- *  ③ 좌상단 날카로운 흰색 반사점(specular dot) ④ 살짝 눌리거나 중력 방향으로 늘어진 비대칭 물방울 윤곽
- * 스크롤 속도(boost)에 미세하게 흔들리고 하이라이트가 반짝인다 — Reduce Motion 이면 정적.
- */
-@Composable
-fun ScreenDewDrops(
-    modifier: Modifier = Modifier,
-    scrollVelocity: Float = 0f,
-) {
-    val dark = NexusColors.isDark
-    val reduce = rememberReduceMotion()
-    val shift by animateFloatAsState(
-        targetValue = if (reduce) 0f else scrollBarParallaxDp(scrollVelocity) * 1.2f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "dewShift",
-    )
-    val glow = rememberInfiniteTransition(label = "dewGlow")
-    val time by glow.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing)),
-        label = "dewTime",
-    )
-    Canvas(modifier.fillMaxSize()) {
-        val boost = scrollReactiveBoost(scrollVelocity)
-        SCREEN_DEW_DROPS.forEachIndexed { i, d ->
-            val baseSize = with(density) { d.sizeDp.dp.toPx() }
-            val cx = size.width * d.xFraction
-            val cy = size.height * d.yFraction + shift.dp.toPx() * (0.5f + 0.12f * i)
-            val phase = dewDropPhase(reduce, d.phase, boost, time)
-            val shimmer = if (reduce) 0.5f else 0.5f + 0.5f * sin(phase * 2f * PI.toFloat())
-            val rr = baseSize * 0.5f
-            // ① 부드러운 하단 접촉 그림자 — 물방울이 유리 위에 볼록하게 얹혀 있는 입체감
-            drawOval(
-                color = Color.Black.copy(alpha = if (dark) 0.34f else 0.12f),
-                topLeft = Offset(cx - rr * 0.94f, cy - rr * 0.82f + rr * 0.30f),
-                size = Size(rr * 1.88f, rr * 1.72f * d.stretch),
-            )
-            // ④ 비대칭 물방울 윤곽 — 살짝 눌리거나 중력 방향으로 늘어진 자연스러운 방울 형태
-            rotate(degrees = d.tiltDeg, pivot = Offset(cx, cy)) {
-                val dropW = rr * 1.72f * (2f - d.stretch.coerceAtMost(1.2f))
-                val dropH = rr * 1.72f * d.stretch
-                // ② 내부 — 거의 완전 투명, 가장자리로 갈수록 아주 옅은 유리 굴절
-                drawOval(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0f to Color.White.copy(alpha = if (dark) 0.03f else 0.20f),
-                            0.62f to Color.White.copy(alpha = if (dark) 0.06f else 0.28f),
-                            0.90f to Color.White.copy(alpha = if (dark) 0.22f else 0.55f),
-                            1f to Color.White.copy(alpha = if (dark) 0.38f else 0.72f),
-                        ),
-                        center = Offset(cx - dropW * 0.10f, cy - dropH * 0.10f),
-                        radius = maxOf(dropW, dropH) * 0.72f,
-                    ),
-                    topLeft = Offset(cx - dropW * 0.5f, cy - dropH * 0.5f),
-                    size = Size(dropW, dropH),
-                )
-                // ② 하단 내측 반사광(caustic crescent) — 물방울 아래 안쪽에 빚이 고인다
-                drawArc(
-                    color = Color.White.copy(alpha = if (dark) 0.42f else 0.85f),
-                    startAngle = 28f,
-                    sweepAngle = 124f,
-                    useCenter = false,
-                    topLeft = Offset(cx - dropW * 0.38f, cy - dropH * 0.38f),
-                    size = Size(dropW * 0.76f, dropH * 0.76f),
-                    style = Stroke(width = rr * 0.22f),
-                )
-                // ③ 좌상단 날카로운 흰색 반사점(specular dot) — 숨 쉬듯 미세하게 반짝인다
-                drawCircle(
-                    color = Color.White.copy(alpha = if (dark) 0.55f + 0.35f * shimmer else 0.70f + 0.25f * shimmer),
-                    radius = rr * (0.20f + 0.04f * shimmer),
-                    center = Offset(cx - dropW * 0.22f, cy - dropH * 0.26f),
-                )
-                // 미세한 표면 장력 림
-                drawOval(
-                    color = Color.White.copy(alpha = if (dark) 0.28f else 0.55f),
-                    topLeft = Offset(cx - dropW * 0.5f, cy - dropH * 0.5f),
-                    size = Size(dropW, dropH),
-                    style = Stroke(width = rr * 0.09f),
-                )
-            }
-        }
     }
 }
 

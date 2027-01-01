@@ -7,6 +7,28 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.108 — 🫧 가짜 물방울 그림 제거 · 원래 NOX 로고 복원 · 모든 버튼 실제 광학 굴절
+
+> 사용자 피드백: **"아니 물방울로 바꾸라는게 아니잖아 로고 다 돌려놓고 물방울을 그리라는것도 아니고 그리고 그 굴절되는게 하나도 없냐 모둔 버튼을 물방울이라고 생각하고 굴절되게 하라는거잖아"**
+> → 화면에 그려 넣었던 장식용 물방울 그림(`ScreenDewDrops`)을 **완전히 삭제**하고 원래 NOX 로고(`NoxLogoMark`)를 홈 중앙에 되돌렸다. 굴절이 안 보이던 진짜 원인 2가지(28dp로 뭉갠 배경을 굴절 · 대부분 버튼이 굴절 미연결)를 고쳐, **화면 안 모든 버튼이 뒤 장면을 실제로 휘게 하는 물방울 렌즈**가 되었다.
+
+- **① 가짜 물방울 그림 삭제 + 원래 NOX 로고 복원 (`ui/HomeScreen.kt` · `ui/LiquidGlass.kt`)**
+  - `ScreenDewDrops(...)` 호출을 `HomeScreen.kt`에서 **완전 제거**(호출 0개). `ScreenDewDrops` 컴포저블 · `SCREEN_DEW_DROPS` · `DewDropSpec` · `dewDropPhase` · `DEW_DROP_COUNT` 장식 코드도 삭제.
+  - `WelcomeView` — 출렁이는 장식 물방울 덩어리(`LiquidResonanceOrb`) 대신 **원래 NOX 로고 `NoxLogoMark`**(132dp · `ic_launcher_foreground`)를 홈 중앙에 크게 복원. 투명 유리 원형 렌즈 프레임(`liquidGlass(CircleShape, FLOATING)` 188dp) 안에 넣고 은은한 호흡 스케일(1.0 ↔ 1.03, Reduce Motion 정지)과 기존 스프링 드롭인(0.85→1 · -16dp→0)을 유지해 로고가 100% 선명하다.
+  - `ModelChip` · `GuestLoginChip` · 홈 액션 버튼(`DewActionButton` 5개)의 아이콘·라벨·접근성 설명은 그대로 유지.
+  - TopBar는 고정 바 없는 모서리 플로팅 버튼 유지(모든 버튼이 아래 장면을 실제 굴절).
+- **② 진짜 보이는 AGSL 광학 렌즈 굴절 (`ui/LiquidGlass.kt`)**
+  - **굴절이 안 보이던 원인 수정** — 기존에는 `GLASS_BLUR_RADIUS = 28.dp` 로 완전히 뭉갠 회색 덩어리를 셰이더에 넣어 굴절시켰다. 이제 AGSL 굴절 모드(`liquidRefraction = true`)는 **가벼운 렌즈 블러 `REFRACTION_BLUR_RADIUS = 6.dp`(≤ 8dp)** 만 `createChainEffect(shaderEffect, blur)` 안쪽에 넣어, 뒤의 글자·말풍선·로고·배경이 선명하게 휘어 보인다.
+  - `LIQUID_GLASS_AGSL` — 볼록 유리 물방울 곡률 `lensCurve = edgeT * edgeT * refractionStrength` · **`REFRACTION_STRENGTH = 1.75f`**(1.05 → 1.75) · **`offset = normal * lensCurve * band * 0.65`**(0.46 → 0.65)로 테두리에서 배경 픽셀을 강하게 당겨 꺾는다. 무채색 유지(`CHROMATIC_STRENGTH_PX = 0.0f`) · 강한 프레넬 스펙큘러 림(`pow(rimLit, 6.0)` `rimGlow`) + **내부 밝은 코스틱 반사 `innerCaustic`**(초승달 하이라이트)로 진짜 투명 물방울 렌즈로 보이게 했다.
+  - `REFRACTION_BAND = 24.dp` · `CAUSTIC_RING_STRENGTH = 0.85f` · 터치 물결 리플 유지. API 31~32는 기존 `BlurEffect(radiusPx, radiusPx, Clamp)` 폴백, API 30 이하는 유리 틴트 폴백, Reduce Motion이면 리플만 정지.
+  - **`backdropSource` 에 `AmbientBackdrop` + 스크롤/웰컴 콘텐츠를 둘 다 포함** — 장면 레이어가 화면 전체를 불투명하게 채우므로 채팅이 없는 홈 첫 화면이나 버튼 위에서도 배경 그라데이션·NOX 로고·글자가 버튼 가장자리에서 실제로 굴절된다. 기록 중인 장면 내부에는 `LocalBackdropBlurState provides null` 을 제공해 자기 자신을 굴절시키는 재귀 기록을 막는다.
+- **③ 모든 버튼을 실제 굴절 물방울 렌즈로 연결 (`LocalBackdropBlurState`)**
+  - `LiquidGlass.kt` 에 `val LocalBackdropBlurState = compositionLocalOf<BackdropBlurState?> { null }` 추가. `HomeScreen` 루트가 `CompositionLocalProvider(LocalBackdropBlurState provides backdrop)` 로 화면 전체를 감싼다.
+  - `GlassIconButton`(메뉴 · 음성 읽기 · 새 대화) · `ModelChip` · `GuestLoginChip` · `DewActionButton`(홈 5개) · `InputBar`(입력 캡슐 + 내부 전송/음성 `CircleButton`) 모두 `glassBackdropBlur(..., liquidRefraction = true)` + `liquidTouchRipple` 연결.
+  - `Theme.kt` 공용 버튼 `CircleButton` · `PillButton` · `ClaudeButton` 도 `LocalBackdropBlurState.current` 가 null 이 아니면 자동으로 `glassBackdropBlur(..., liquidRefraction = true)` + `liquidTouchRipple` 를 적용(ghost 버튼·중첩 장면 내부는 제외).
+- **보존** — 1.0.107 3대 불변식(`SessionIsolation` 채팅방 격리 · `EmptyPromiseGuard` 전 모델 빈 약속 차단 · `composerBeam` 테두리 고정 Shader 행렬 회전) 100% 유지. 라우팅·도구·음성·얼굴인식·손제스처·파일정리·설정 저장 로직 무변경.
+- **검증** — `Version1108Test.kt` 신규 · 기존 테스트 버전 단언 107→108 일괄 갱신 + 의도적으로 바뀐 단언(ScreenDewDrops 제거 · NOX 로고 복원 · 굴절 강도/오프셋/블러 반경)만 최소 갱신 · 전체 단위 테스트 통과(실패 0).
+
 ## NOX 1.0.107 — 🔒 채팅방 완전 격리 · 전 모델 빈 약속 차단 · composerBeam 테두리 고정
 
 > 사용자 피드백: **"지금 채팅이 다 연결돼서 다른 채팅걸 자꾸 마음대로 물어보는데 일반 개별화되어있고 필요할때만 확인할수있게 해"** · **"인터넷 복귀하니까 '어' 한마디에 갑자기 엉뚱한 걸 실행하겠다고 하잖아"** · **"빔이 자꾸 동그랗게 돌면서 틀 밖으로 나간다"**

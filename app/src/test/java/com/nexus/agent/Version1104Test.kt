@@ -138,7 +138,7 @@ class Version1104Test {
     fun liquidResonanceOrbAndThreeOrbAmbientBackdrop() {
         val g = mainSrc("ui/LiquidGlass.kt")
         // 1.0.106 — 4색 회전 리본 전면 제거 → 무채색 투명 물방울 (유기적 외곽선 · 동심원 파동 · 터치 스쿼시)
-        val orb = g.substring(g.indexOf("fun LiquidResonanceOrb("), g.indexOf("fun ScreenDewDrops("))
+        val orb = g.substring(g.indexOf("fun LiquidResonanceOrb("), g.indexOf("fun userBubbleGradientBrush("))
         assertTrue(orb.contains("Canvas("))
         assertTrue(orb.contains("rememberInfiniteTransition(label = \"orbDrift\")"))
         assertFalse("4색 회전 리본 제거", orb.contains("forEachIndexed { i, col ->") || orb.contains("orbRibbonColors(palette)"))
@@ -290,9 +290,10 @@ class Version1104Test {
         assertTrue(h.contains("GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp"))
         assertTrue(h.contains(".liquidGlass(\n                shape = shape,\n                variant = LiquidGlassVariant.FLOATING,"))
 
-        // ② 빈 화면 교체 — 1.0.106: 물방울 오브 + 물방울 아이콘 버튼 5개 (긴 문장 제안 카드/타이포 제거)
-        assertTrue(h.contains("LiquidResonanceOrb("))
-        assertTrue(h.contains("size = LiquidGlassTokens.ORB_SIZE"))
+        // ② 빈 화면 — 1.0.106 물방울 아이콘 버튼 5개 유지 + 1.0.108: 장식 물방울 오브 대신 원래 NOX 로고 복원
+        assertTrue(h.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
+        assertTrue(h.contains("CompositionLocalProvider(LocalBackdropBlurState provides backdrop)"))
+        assertFalse(h.contains("LiquidResonanceOrb("))
         assertTrue(h.contains("internal val HOME_DEW_ACTIONS: List<HomeDewAction>"))
         assertTrue(h.contains("private fun DewActionButton("))
         assertTrue(h.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
@@ -373,8 +374,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(107, code)
-        assertTrue(props.contains("versionName=1.0.107"))
+        assertEquals(108, code)
+        assertTrue(props.contains("versionName=1.0.108"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -387,7 +388,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(107, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.107", BuildConfig.VERSION_NAME)
+        assertEquals(108, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.108", BuildConfig.VERSION_NAME)
     }
 }

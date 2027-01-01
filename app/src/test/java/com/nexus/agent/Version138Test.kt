@@ -97,7 +97,7 @@ class Version138Test {
         assertTrue(home.contains("painterResource(R.drawable.ic_launcher_foreground)"))
         // 1.0.104 — 빈 화면 로고는 LiquidResonanceOrb + 스프링 진입 스케일로 교체
         assertTrue(home.contains("scaleX = orbScale"))
-        assertTrue(home.contains("LiquidResonanceOrb("))
+        assertTrue(home.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
         assertTrue(home.contains("Spring.DampingRatioMediumBouncy"))
         assertTrue(home.contains("if (listening) \"듣고 있어\" else \"안녕\""))
         // AI 답변 2000타 타이핑 + 회전 로고 (최신 응답에만)
