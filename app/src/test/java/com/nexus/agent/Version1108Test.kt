@@ -70,9 +70,9 @@ class Version1108Test {
         assertTrue(h.contains("NoxTypingLogo(typing = true, size = 15.dp)"))
         assertTrue(h.contains("fun NoxTypingLogo(typing: Boolean, modifier: Modifier = Modifier, size: Dp = 16.dp)"))
         assertTrue(h.contains("fun NoxLogoMark(modifier: Modifier = Modifier, tint: Color = NexusColors.Mist)"))
-        // 홈 액션 버튼 5개·짧은 인사·접근성 설명 유지
-        assertTrue(welcome.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
-        assertTrue(welcome.contains("if (listening) \"듣고 있어\" else \"안녕\""))
+        // 1.0.109 — 기능 버튼 오버레이 제거 · 고정 "안녕" 대신 원래 시간대별 인사말 복원
+        assertFalse(welcome.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
+        assertTrue(welcome.contains("Greetings.pickRandom(hour)"))
         assertTrue(h.contains("internal val HOME_DEW_ACTIONS: List<HomeDewAction>"))
     }
 
@@ -80,26 +80,28 @@ class Version1108Test {
 
     @Test
     fun refractionUsesLightBlurAndStrongerLensCurveFor1108() {
-        // 28dp 로 뭉갠 배경 대신 가벼운 렌즈 블러(≤ 8dp) — 뒤 글자·로고·말풍선이 선명하게 휘어 보인다
+        // 1.0.109 — 2dp 맑은 렌즈 블러 · 깔끔하고 부드러운 굴절 강도(1.45)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 8.dp)
-        assertEquals(6.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
-        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 6f)
+        assertEquals(2.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
+        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 2f)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
-        // 굴절 강도 상향 (1.65 ~ 1.9) · 밴드 24dp · 색수차 0 유지(무채색)
-        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.65f..1.9f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.75f)
+        // 굴절 강도 (1.35 ~ 1.55) · 밴드 24dp · 색수차 0 유지(무채색)
+        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.35f..1.55f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.45f)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
         assertEquals(0f, LiquidGlassTokens.CHROMATIC_STRENGTH_PX)
 
         val s = LIQUID_GLASS_AGSL
-        // 볼록 렌즈 곡률 + 강한 가장자리 굴절
-        assertTrue(s.contains("float lensCurve = edgeT * edgeT * refractionStrength;"))
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.65;"))
+        // 1.0.109 — 매끄러운 smoothstep 볼록 렌즈 곡률 + 부드러운 굴절
+        assertTrue(s.contains("float domeSpan = max(band * 1.75, 1.0);"))
+        assertTrue(s.contains("float lensT = clamp(0.55 * edgeT + 0.45 * domeT, 0.0, 1.0);"))
+        assertTrue(s.contains("float lensCurve = lensT * lensT * (3.0 - 2.0 * lensT) * refractionStrength;"))
+        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.52;"))
         assertFalse(s.contains("band * 0.46"))
-        // 강한 프레넬 스펙큘러 림 + 내부 밝은 코스틱 반사 (무채색 화이트)
-        assertTrue(s.contains("float innerCaustic = pow(innerLit, 2.0) * edgeT * (0.55 + 0.45 * lensCurve);"))
-        assertTrue(s.contains("float rimGlow = pow(rimLit, 6.0) * edgeT;"))
-        assertTrue(s.contains("addLight += innerCaustic * 0.38 + rimGlow * 0.30;"))
+        // 은은한 프레넬 스펙큘러 림 + 내부 코스틱 반사 (무채색 화이트 · NaN 보호 pow(max(x, 0.0001)))
+        assertTrue(s.contains("float innerCaustic = pow(max(innerLit, 0.0001), 2.0) * edgeT * (0.55 + 0.45 * lensCurve);"))
+        assertTrue(s.contains("float rimGlow = pow(max(rimLit, 0.0001), 6.0) * edgeT;"))
+        assertTrue(s.contains("addLight += innerCaustic * 0.22 + rimGlow * 0.18;"))
         assertTrue(s.contains("clamp(r + addLight, 0.0, outA)"))
         assertTrue(s.contains("clamp(g + addLight, 0.0, outA)"))
         assertTrue(s.contains("clamp(b + addLight, 0.0, outA)"))
@@ -200,8 +202,8 @@ class Version1108Test {
         assertTrue(welcome.contains("AmbientBackdrop(busy = busy, modifier = Modifier.fillMaxSize())"))
         assertTrue(welcome.indexOf("backdropSource(backdrop)") < welcome.indexOf("AmbientBackdrop(busy = busy"))
         assertTrue(welcome.indexOf("AmbientBackdrop(busy = busy") < welcome.indexOf("NoxLogoMark("))
-        // 버튼 레이어는 장면 소스 바깥(두 번째 Column)에 있다
-        assertTrue(welcome.lastIndexOf("HOME_DEW_ACTIONS.forEachIndexed") > welcome.indexOf("NoxLogoMark("))
+        // 1.0.109 — 기능 버튼 오버레이 제거: WelcomeView 에는 더 이상 버튼 레이어가 없다
+        assertFalse(welcome.contains("HOME_DEW_ACTIONS.forEachIndexed"))
         // 채팅 장면 레이어: backdropSource Box 안에 AmbientBackdrop + LazyColumn
         val chat = h.substring(h.indexOf("fun ChatColumn("), h.indexOf("private fun GemHeaderRow(").let { if (it > 0) it else h.length })
         val branch = chat.substring(chat.indexOf("Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {\n                CompositionLocalProvider"))
@@ -244,10 +246,10 @@ class Version1108Test {
     fun versionBumpedTo1108AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(108, code)
-        assertTrue(props.contains("versionName=1.0.108"))
-        assertEquals(108, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.108", BuildConfig.VERSION_NAME)
+        assertEquals(109, code)
+        assertTrue(props.contains("versionName=1.0.109"))
+        assertEquals(109, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.108"))
         assertTrue(readme.startsWith("# NOX"))

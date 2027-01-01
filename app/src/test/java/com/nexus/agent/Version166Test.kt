@@ -342,8 +342,8 @@ class Version166Test {
 
     @Test fun versionBumpedTo166() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=108"))
-        assertTrue(props.contains("versionName=1.0.108"))
+        assertTrue(props.contains("versionCode=109"))
+        assertTrue(props.contains("versionName=1.0.109"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.66"))
         assertTrue(readme.contains("## NOX 1.0.65"))

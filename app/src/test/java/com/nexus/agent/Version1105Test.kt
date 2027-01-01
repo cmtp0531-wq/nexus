@@ -42,7 +42,7 @@ class Version1105Test {
         // 1.0.106 — 테두리 렌즈 밴드 24dp · 굴절 1.05 · 색수차 0px(무채색) · 스펙큘러 림 · 터치 리플 520ms
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
         assertTrue(LiquidGlassTokens.REFRACTION_BAND.value in 18f..26f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.75f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.45f)
         // 미세 색수차 0 — 완전 무채색 순수 물 굴절
         close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.0f)
         close(LiquidGlassTokens.SPECULAR_RIM_STRENGTH, 0.55f)
@@ -76,7 +76,7 @@ class Version1105Test {
         // 렌즈 굴절 — SDF 법선 방향 offset + 밴드 가중치
         assertTrue(s.contains("normalize(float2(nx, ny)"))
         assertTrue(s.contains("smoothstep(0.0, band, edgeDist)"))
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.65;"))
+        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.52;"))
         // 미세 색수차 — R/G/B 채널을 ±chromaticStrength 로 어긋나게 샘플링
         assertTrue(s.contains("float chroma = chromaticStrength"))
         assertTrue(s.contains("content.eval(uvR)"))
@@ -87,15 +87,15 @@ class Version1105Test {
         // 스펙큘러 프레넬 림 — 좌상단 광원(-0.5, -0.85)
         assertTrue(s.contains("float2(-0.5, -0.85)"))
         assertTrue(s.contains("rimLit"))
-        assertTrue(s.contains("pow(rimLit, 3.0)"))
+        assertTrue(s.contains("pow(max(rimLit, 0.0001), 3.0)"))
         // 터치 물결 리플 — progress 0..1 구간에서만, 터치 지점 중심 동심원
         assertTrue(s.contains("rippleProgress > 0.0 && rippleProgress < 1.0"))
         assertTrue(s.contains("fragCoord - touchPos"))
         assertTrue(s.contains("waveRadius"))
         // 화면 밖 검은 테두리 번짐 방지 — 샘플링 좌표 clamp(uv, 0, resolution)
-        assertTrue(s.contains("clamp(uv + dir * chroma, float2(0.0), res)"))
-        assertTrue(s.contains("clamp(uv, float2(0.0), res)"))
-        assertTrue(s.contains("clamp(uv - dir * chroma, float2(0.0), res)"))
+        assertTrue(s.contains("clamp(uv + dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)))"))
+        assertTrue(s.contains("clamp(uv, float2(0.5), max(res - float2(0.5), float2(0.5)))"))
+        assertTrue(s.contains("clamp(uv - dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)))"))
         // 프리미티드 알파 보존 (배경이 비어 있는 곳은 투명 유지)
         assertTrue(s.contains("float a = float(sG.a);"))
         // 중괄호·괄호 균형 (AGSL 문법 기본 검증 — 주석 줄 제외)
@@ -136,8 +136,9 @@ class Version1105Test {
         assertTrue(cache.contains("setFloatUniform(\"chromaticStrength\""))
         // runCatching 안전 폴백 — 실패하면 failed = true → null → BlurEffect (크래시 금지)
         assertTrue(cache.contains("runCatching {"))
-        assertTrue(cache.contains(".onFailure { failed = true }"))
-        assertTrue(cache.contains(".getOrElse {"))
+        assertTrue(cache.contains(".onFailure {"))
+        assertTrue(cache.contains("android.util.Log.w(\"LiquidGlass\", \"AGSL compile/apply failed\", it)"))
+        assertTrue(cache.contains(".getOrNull()"))
         assertTrue(cache.contains("failed = true"))
         assertTrue(fn.contains("if (liquidEffect != null)"))
         // API 31~32(Android 12) · 셰이더 실패 → 기존 28dp BlurEffect 폴백
@@ -243,8 +244,8 @@ class Version1105Test {
     fun versionBumpedTo1105AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(108, code)
-        assertTrue(props.contains("versionName=1.0.108"))
+        assertEquals(109, code)
+        assertTrue(props.contains("versionName=1.0.109"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.105"))
         assertTrue(readme.contains("Version1105Test.kt"))
@@ -257,7 +258,7 @@ class Version1105Test {
         }
         assertTrue("1.0.105 가 1.0.104 위에 있다", readme.indexOf("## NOX 1.0.105") in 0 until readme.indexOf("## NOX 1.0.104"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1105Test.kt").isFile)
-        assertEquals(108, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.108", BuildConfig.VERSION_NAME)
+        assertEquals(109, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
     }
 }

@@ -296,8 +296,8 @@ class Version1104Test {
         assertFalse(h.contains("LiquidResonanceOrb("))
         assertTrue(h.contains("internal val HOME_DEW_ACTIONS: List<HomeDewAction>"))
         assertTrue(h.contains("private fun DewActionButton("))
-        assertTrue(h.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
-        assertTrue(h.contains("\"안녕\""))
+        assertFalse(h.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
+        assertTrue(h.contains("Greetings.pickRandom(hour)"))
         assertTrue(h.contains("WelcomeView(\n                    Modifier.fillMaxSize().padding(top = topInset),"))
         assertFalse("1.0.106 긴 문장 제안 카드 제거", h.contains("HOME_SUGGESTIONS") || h.contains("SuggestionCapsule"))
 
@@ -374,8 +374,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(108, code)
-        assertTrue(props.contains("versionName=1.0.108"))
+        assertEquals(109, code)
+        assertTrue(props.contains("versionName=1.0.109"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -388,7 +388,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(108, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.108", BuildConfig.VERSION_NAME)
+        assertEquals(109, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
     }
 }

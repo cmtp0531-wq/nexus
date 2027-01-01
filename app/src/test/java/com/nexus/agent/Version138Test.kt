@@ -99,7 +99,7 @@ class Version138Test {
         assertTrue(home.contains("scaleX = orbScale"))
         assertTrue(home.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
         assertTrue(home.contains("Spring.DampingRatioMediumBouncy"))
-        assertTrue(home.contains("if (listening) \"듣고 있어\" else \"안녕\""))
+        assertTrue(home.contains("if (listening) \"듣고 있어\" else greeting.take(typed)"))
         // AI 답변 2000타 타이핑 + 회전 로고 (최신 응답에만)
         assertTrue(home.contains("allowTyping: Boolean = true"))
         assertTrue(home.contains("Greetings.REPLY_TYPING_INTERVAL_MS"))

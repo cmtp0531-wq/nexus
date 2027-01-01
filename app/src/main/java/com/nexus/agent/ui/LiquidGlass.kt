@@ -184,13 +184,13 @@ object LiquidGlassTokens {
     const val ORB_PULSE_AMOUNT = 0.05f
     /** 실시간 백드롭 블러 반경 (1.0.108부터 AGSL 굴절 모드에는 쓰지 않고 API 31~32 폴백에만 쓰는 값) */
     val GLASS_BLUR_RADIUS = 28.dp
-    /** 1.0.108 — AGSL 굴절 모드의 가벼운 렌즈 블러 반경(6dp ≤ 8dp): 뒤 글자·로고·말풍선이 뭉개지지 않고 선명하게 휘어 보인다 */
-    val REFRACTION_BLUR_RADIUS = 6.dp
-    const val REFRACTION_BLUR_DP = 6f
+    /** 1.0.109 — 맑은 2dp 렌즈 블러: 뒤 글자·선·배경이 뭉개지지 않고 물방울 렌즈를 통과하며 선명하게 휘어 보인다 */
+    val REFRACTION_BLUR_RADIUS = 2.dp
+    const val REFRACTION_BLUR_DP = 2f
     /** 1.0.106 — AGSL 광학 액체 굴절: 테두리 렌즈 밴드 두께 (24dp) */
     val REFRACTION_BAND = 24.dp
-    /** 1.0.108 — 굴절 강도 상향(1.05 → 1.75): 볼록 유리 물방울처럼 배경이 확 휘어 보이게 */
-    const val REFRACTION_STRENGTH = 1.75f
+    /** 1.0.109 — 깔끔하고 부드러운 굴절 강도(1.45): 눈에 분명히 보이되 글자가 찢어지지 않게 매끄럽게 휘는 볼록 렌즈 */
+    const val REFRACTION_STRENGTH = 1.45f
     /** 1.0.106 — 색수차 0px (완전 무채색 순수 물 굴절 — 무지개 번짐 제로) */
     const val CHROMATIC_STRENGTH_PX = 0.0f
     /** 스펙큘러 프레넬 림 강도 */
@@ -698,8 +698,6 @@ uniform float chromaticStrength;
 uniform float specularStrength;
 uniform float causticStrength;
 
-const float2 LIGHT_DIR = float2(-0.5, -0.85);
-
 // SDF — 둥근 박스까지의 부호 거리 (안쪽 음수, 테두리 0)
 float sdRoundedBox(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + float2(r);
@@ -708,6 +706,7 @@ float sdRoundedBox(float2 p, float2 b, float r) {
 
 half4 main(float2 fragCoord) {
     float2 res = max(resolution, float2(1.0));
+    float2 lightDir = normalize(float2(-0.5, -0.85));
     float2 halfBox = res * 0.5;
     float2 p = fragCoord - halfBox;
     float radius = clamp(cornerRadius, 0.0, min(halfBox.x, halfBox.y));
@@ -724,11 +723,16 @@ half4 main(float2 fragCoord) {
     float edgeDist = max(-d, 0.0);
     float band = max(refractionBand, 1.0);
     float edgeT = 1.0 - smoothstep(0.0, band, edgeDist);
-    // 1.0.108 — 볼록 유리 물방울 렌즈 곡률: 테두리로 갈수록 기울기가 급해져 배경을 안쪽으로 강하게 당긴다
-    float lensCurve = edgeT * edgeT * refractionStrength;
+    // 1.0.109 — 깔끔하고 부드러운 볼록 물방울 돔 곡률:
+    //   테두리(edgeT)뿐 아니라 반경 안쪽(domeT)까지 smoothstep 곡선이 끊김 없이 이어져,
+    //   글자가 찢어지거나 거칠게 일그러지지 않고 구면 렌즈처럼 매끄럽게 휘고 확대된다.
+    float domeSpan = max(band * 1.75, 1.0);
+    float domeT = 1.0 - smoothstep(0.0, domeSpan, edgeDist);
+    float lensT = clamp(0.55 * edgeT + 0.45 * domeT, 0.0, 1.0);
+    float lensCurve = lensT * lensT * (3.0 - 2.0 * lensT) * refractionStrength;
 
-    // 1) 광학 굴절 — 테두리 렌즈가 바깥쪽 법선 방향으로 배경 픽셀을 강하게 당겨 꺾어 샘플링 (배경이 확 휘어 보인다)
-    float2 offset = normal * lensCurve * band * 0.65;
+    // 1) 광학 굴절 — 매끄러운 볼록 렌즈 커브가 바깥쪽 법선 방향으로 배경 픽셀을 부드럽게 당겨 꺾어 샘플링
+    float2 offset = normal * lensCurve * band * 0.52;
 
     // 2) 터치 물결 리플 — 터치 지점에서 동심원 굴절 파동이 퍼졌다 가라앉는다 (progress 0..1)
     float ripple = 0.0;
@@ -736,21 +740,22 @@ half4 main(float2 fragCoord) {
         float2 rp = fragCoord - touchPos;
         float dist = length(rp);
         float waveRadius = rippleProgress * max(res.x, res.y) * 0.95;
-        float waveWidth = 46.0 + 44.0 * rippleProgress;
+        float waveWidth = 58.0 + 52.0 * rippleProgress;
         float ring = 1.0 - smoothstep(0.0, waveWidth, abs(dist - waveRadius));
         float fade = 1.0 - rippleProgress;
-        ripple = ring * fade * fade;
+        ripple = ring * fade * fade * fade;
         float2 rippleDir = rp / max(dist, 0.001);
-        offset += rippleDir * ripple * 18.0 * cos((dist - waveRadius) * 0.05);
+        // 1.0.109 — 잔잔하게 퍼지다 사라지는 부드러운 물결(18.0 → 9.0)
+        offset += rippleDir * ripple * 9.0 * cos((dist - waveRadius) * 0.05);
     }
 
     // 3) 미세 색수차 — 1.0.106: chromaticStrength = 0.0 이라 완전 무채색 순수 물 굴절(무지개 번짐 제로)
     float2 uv = fragCoord + offset;
     float2 dir = normalize(offset + float2(0.00001, 0.00001));
     float chroma = chromaticStrength * max(edgeT, ripple * 0.6);
-    float2 uvR = clamp(uv + dir * chroma, float2(0.0), res);
-    float2 uvG = clamp(uv, float2(0.0), res);
-    float2 uvB = clamp(uv - dir * chroma, float2(0.0), res);
+    float2 uvR = clamp(uv + dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)));
+    float2 uvG = clamp(uv, float2(0.5), max(res - float2(0.5), float2(0.5)));
+    float2 uvB = clamp(uv - dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)));
     half4 sR = content.eval(uvR);
     half4 sG = content.eval(uvG);
     half4 sB = content.eval(uvB);
@@ -760,14 +765,13 @@ half4 main(float2 fragCoord) {
     float a = float(sG.a);
 
     // 4) 스펙큘러 프레넬 림 — 좌상단 광원(-0.5, -0.85) 쪽 테두리에 빛이 맺힌다 (무채색 화이트)
-    float rimLit = clamp(dot(normal, normalize(LIGHT_DIR)), 0.0, 1.0);
-    float spec = pow(rimLit, 3.0) * edgeT;
+    float rimLit = clamp(dot(normal, lightDir), 0.0, 1.0);
+    float spec = pow(max(rimLit, 0.0001), 3.0) * edgeT;
     float sheen = edgeT * edgeT * 0.06;
-    // 4b) 1.0.108 — 볼록 렌즈 안쪽에 빛이 모이는 밝은 코스틱 반사(초승달 하이라이트) + 강한 프레넬 림 글로우:
-    //     굴절된 배경 위에 흰빛이 맺혀 "진짜 투명 물방울 렌즈"로 단번에 보이게 한다 (무채색 화이트)
-    float innerLit = clamp(dot(-normal, normalize(LIGHT_DIR)), 0.0, 1.0);
-    float innerCaustic = pow(innerLit, 2.0) * edgeT * (0.55 + 0.45 * lensCurve);
-    float rimGlow = pow(rimLit, 6.0) * edgeT;
+    // 4b) 1.0.109 — 볼록 렌즈 안쪽에 빛이 모이는 은은한 코스틱 반사 + 매끈한 프레넬 림 글로우 (무채색 화이트)
+    float innerLit = clamp(dot(-normal, lightDir), 0.0, 1.0);
+    float innerCaustic = pow(max(innerLit, 0.0001), 2.0) * edgeT * (0.55 + 0.45 * lensCurve);
+    float rimGlow = pow(max(rimLit, 0.0001), 6.0) * edgeT;
 
     // 5) 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 (white caustic ring):
     //    물결이 퍼지는 좁은 띠에 하얀 빛이 뚝게 번쩍이며 물방울이 일렁이는 느낌을 준다.
@@ -784,8 +788,8 @@ half4 main(float2 fragCoord) {
 
     // 6) 무채색 가산광 — 림·코스틱 모두 흰빛만 더한다 (R=G=B)
     float addLight = (spec * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;
-    // 1.0.108 — 내부 코스틱 반사 + 프레넬 림 글로우 (무채색 화이트 가산)
-    addLight += innerCaustic * 0.38 + rimGlow * 0.30;
+    // 1.0.109 — 내부 코스틱 반사 + 프레넬 림 글로우를 눈부시지 않게 은은하고 매끈한 유리 광택으로 조절 (무채색 화이트 가산)
+    addLight += innerCaustic * 0.22 + rimGlow * 0.18;
     float outA = clamp(a + caustic * 0.45 + spec * specularStrength * 0.22, 0.0, 1.0);
     return half4(
         clamp(r + addLight, 0.0, outA),
@@ -862,25 +866,26 @@ fun Modifier.liquidTouchRipple(state: LiquidRippleState, enabled: Boolean = true
  *   RuntimeShader 생성·컴파일·적용 실패는 runCatching 으로 흡수해 null → 호출부가 기존 BlurEffect 로 안전 폴백(크래시 금지).
  */
 class LiquidGlassShaderCache internal constructor() {
+    /** 1.0.109 — 직전 호출과 굴절에 영향을 주는 모든 입력이 같으면 캐시를 재사용한다 (정적 버튼 0 오버헤드) */
+    private data class LensKey(
+        val blurRadiusPx: Float,
+        val widthPx: Float,
+        val heightPx: Float,
+        val cornerRadiusPx: Float,
+        val touchX: Float,
+        val touchY: Float,
+        val rippleProgress: Float,
+        val refractionBandPx: Float,
+        val chromaticPx: Float,
+    )
+
     private var shader: RuntimeShader? = null
     private var chain: androidx.compose.ui.graphics.RenderEffect? = null
+    private var lastKey: LensKey? = null
     private var failed = false
-
-    private fun ensure(blurRadiusPx: Float): Boolean {
-        if (chain != null) return true
-        if (failed || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-        runCatching {
-            val s = RuntimeShader(LIQUID_GLASS_AGSL)
-            val blur = android.graphics.RenderEffect.createBlurEffect(
-                blurRadiusPx, blurRadiusPx, android.graphics.Shader.TileMode.CLAMP,
-            )
-            val shaderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(s, "content")
-            val chained = android.graphics.RenderEffect.createChainEffect(shaderEffect, blur)
-            shader = s
-            chain = chained.asComposeRenderEffect()
-        }.onFailure { failed = true }
-        return chain != null
-    }
+    /** 1.0.109 — RenderEffect 를 실제로 새로 만든 횟수 (같은 키면 재생성하지 않는다) */
+    internal var rebuildCount: Int = 0
+        private set
 
     fun effect(
         blurRadiusPx: Float,
@@ -893,23 +898,54 @@ class LiquidGlassShaderCache internal constructor() {
         refractionBandPx: Float,
         chromaticPx: Float,
     ): androidx.compose.ui.graphics.RenderEffect? {
-        if (!ensure(blurRadiusPx)) return null
+        if (failed || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val key = LensKey(
+            blurRadiusPx = blurRadiusPx,
+            widthPx = widthPx.coerceAtLeast(1f),
+            heightPx = heightPx.coerceAtLeast(1f),
+            cornerRadiusPx = cornerRadiusPx.coerceAtLeast(0f),
+            touchX = touchX,
+            touchY = touchY,
+            rippleProgress = rippleProgress.coerceIn(0f, 1f),
+            refractionBandPx = refractionBandPx,
+            chromaticPx = chromaticPx,
+        )
+        // 1.0.109 — 캐시 키 검증: 모든 입력이 직전과 똑같으면 이미 만든 RenderEffect 를 그대로 반환.
+        //   정적 버튼은 크기가 확정된 뒤 딱 1회만 재생성해 0 오버헤드, 리플 애니메이션 중엔 매 프레임 갱신된다.
+        val cached = chain
+        if (cached != null && key == lastKey) return cached
         return runCatching {
-            val s = shader!!
-            s.setFloatUniform("resolution", widthPx.coerceAtLeast(1f), heightPx.coerceAtLeast(1f))
-            s.setFloatUniform("touchPos", touchX, touchY)
-            s.setFloatUniform("rippleProgress", rippleProgress.coerceIn(0f, 1f))
-            s.setFloatUniform("cornerRadius", cornerRadiusPx.coerceAtLeast(0f))
-            s.setFloatUniform("refractionBand", refractionBandPx)
+            val s = shader ?: RuntimeShader(LIQUID_GLASS_AGSL).also { shader = it }
+            // ★ 1.0.109 치명 버그 수정 — createRuntimeShaderEffect(shader, "content") 는 **호출 시점의 uniform 값을 스냅샷**한다.
+            //   그래서 반드시 모든 setFloatUniform 을 먼저 호출하고, 그 다음에 createRuntimeShaderEffect / createChainEffect 를 만든다.
+            //   (1.0.108 까지는 RenderEffect 를 먼저 만든 뒤 uniform 을 넣어 전부 0 인 채로 굴절이 0% 작동했다)
+            s.setFloatUniform("resolution", key.widthPx, key.heightPx)
+            s.setFloatUniform("touchPos", key.touchX, key.touchY)
+            s.setFloatUniform("rippleProgress", key.rippleProgress)
+            s.setFloatUniform("cornerRadius", key.cornerRadiusPx)
+            s.setFloatUniform("refractionBand", key.refractionBandPx)
             s.setFloatUniform("refractionStrength", LiquidGlassTokens.REFRACTION_STRENGTH)
-            s.setFloatUniform("chromaticStrength", chromaticPx)
+            s.setFloatUniform("chromaticStrength", key.chromaticPx)
             s.setFloatUniform("specularStrength", LiquidGlassTokens.SPECULAR_RIM_STRENGTH)
             s.setFloatUniform("causticStrength", LiquidGlassTokens.CAUSTIC_RING_STRENGTH)
-            chain
-        }.getOrElse {
+            // 모든 uniform 설정이 끝난 뒤에야 RenderEffect 스냅샷을 만든다!
+            val shaderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(s, "content")
+            // 1.0.109 — blurRadiusPx <= 0.5f 이면 블러 없이 순수 셰이더 효과만, > 0.5f 이면 BlurEffect 체인으로 적용
+            val effect = if (key.blurRadiusPx > 0.5f) {
+                val blur = android.graphics.RenderEffect.createBlurEffect(
+                    key.blurRadiusPx, key.blurRadiusPx, android.graphics.Shader.TileMode.CLAMP,
+                )
+                android.graphics.RenderEffect.createChainEffect(shaderEffect, blur)
+            } else shaderEffect
+            val composed = effect.asComposeRenderEffect()
+            chain = composed
+            lastKey = key
+            rebuildCount++
+            composed
+        }.onFailure {
+            android.util.Log.w("LiquidGlass", "AGSL compile/apply failed", it)
             failed = true
-            null
-        }
+        }.getOrNull()
     }
 }
 

@@ -7,6 +7,26 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.109 — 🔧 AGSL 굴절 uniform 스냅샷 버그 수정 · 2dp 맑은 렌즈 굴절 · 깔끔한 첫 화면
+
+> 사용자 피드백: **"그리고 왜 아직도 굴절이 안됨?"** · **"그리고 그 새 채팅할떄 이상한 그 기능들 펼친거 지워. 별로야"** · **"효과는 깔끔하고 부드럽게"** · **"안녕도 지워 원래 그거 시간이나 그런거에 맞춰서 말하는거잖아"**
+> → AGSL 굴절이 **0% 작동하던 치명적 원인**을 잡았다. `RenderEffect.createRuntimeShaderEffect()` 는 **호출 시점의 uniform 을 스냅샷**하는데, 1.0.108까지는 RenderEffect 를 먼저 만든 뒤 `setFloatUniform` 을 호출해 모든 uniform(resolution·refractionStrength·rippleProgress…)이 **0으로 고정**된 채 반환되고 있었다. 이제 **모든 uniform 을 먼저 설정한 뒤 RenderEffect 를 생성**하고, 입력이 바뀔 때만 재생성한다. 첫 화면의 기능 버튼 오버레이를 지우고 원래 시간대별 인사말을 복원했다.
+
+- **① `LiquidGlassShaderCache` 치명 버그 완전 수정 (`ui/LiquidGlass.kt`)**
+  - `RuntimeShader` 의 **모든 `setFloatUniform("resolution", …)` · `touchPos` · `rippleProgress` · `cornerRadius` · `refractionBand` · `refractionStrength` · `chromaticStrength` · `specularStrength` · `causticStrength` 를 먼저 호출한 뒤**, 그 다음에 `createRuntimeShaderEffect(s, "content")` 와 `createChainEffect(shaderEffect, blur)` 를 생성한다. (uniform 스냅샷 버그 재발 불가)
+  - **캐시 키 검증(`LensKey`)** — `(widthPx, heightPx, blurRadiusPx, cornerRadiusPx, touchX, touchY, rippleProgress, refractionBandPx, chromaticPx)` 가 직전 호출과 다를 때마다 `RenderEffect` 를 새로 만든다. 정적 버튼은 크기 확정 후 **딱 1회만** 재생성(0 오버헤드), 리플 애니메이션 중에는 매 프레임 갱신되어 물결이 실제로 출렁인다. `rebuildCount` 로 재생성 횟수를 확인한다.
+  - **AGSL 문법 안전성** — `const float2 LIGHT_DIR` 를 없애고 `main()` 안의 `float2 lightDir = normalize(float2(-0.5, -0.85));` 로 옮겼으며, 모든 `pow` 를 `pow(max(x, 0.0001), y)` 로 보호하고, `content.eval` 좌표를 `clamp(uv, float2(0.5), max(res - float2(0.5), float2(0.5)))` 로 안전하게 잘라 테두리 블랙 에지를 막았다.
+  - **실패 무음 삼킴 방지** — `.onFailure { android.util.Log.w("LiquidGlass", "AGSL compile/apply failed", it); failed = true }` 로 실기기에서 `adb logcat -s LiquidGlass` 즉시 원인 확인 가능.
+- **② 맑고 깔끔한 2dp 렌즈 굴절 (`REFRACTION_BLUR_RADIUS = 2.dp` · `REFRACTION_BLUR_DP = 2f`)**
+  - `blurRadiusPx <= 0.5f` 이면 블러 체인 없이 순수 `shaderEffect` 만, `> 0.5f` 이면 `createChainEffect(shaderEffect, blur)` 로 적용한다.
+  - **부드러운 smoothstep 볼록 렌즈 커브** — `float domeSpan = max(band * 1.75, 1.0);` · `float domeT = 1.0 - smoothstep(0.0, domeSpan, edgeDist);` · `float lensT = clamp(0.55 * edgeT + 0.45 * domeT, 0.0, 1.0);` · `float lensCurve = lensT * lensT * (3.0 - 2.0 * lensT) * refractionStrength;` · `float2 offset = normal * lensCurve * band * 0.52;`
+  - **`REFRACTION_STRENGTH = 1.45f`** (1.35~1.55) — 눈에 분명히 보이되 글자가 찢어지거나 거칠게 일그러지지 않는 매끄러운 볼록 물방울 렌즈. 내부 코스틱 반사 `innerCaustic * 0.22` · 프레넬 림 `rimGlow * 0.18` 로 은은하고 매끈한 유리 광택. 터치 물결 리플도 `9.0` 진폭 · `fade * fade * fade` 로 잔잔하게 퍼지다 사라진다(EaseOut). 무채색 `CHROMATIC_STRENGTH_PX = 0.0f` 유지.
+- **③ 새 채팅 첫 화면 정리 (`ui/HomeScreen.kt` `WelcomeView`)**
+  - 로고 주변에 펼쳐 놓았던 **5개 원형 기능 버튼 오버레이(`DewActionButton` / `HOME_DEW_ACTIONS`) 제거** — 2번째 버튼 오버레이 레이어와 자리표시 텍스트도 삭제하고, 투명 유리 원형 렌즈 프레임 안의 선명한 **NOX 로고(`NoxLogoMark`)** 와 인사말만 남겼다.
+  - 고정 `"안녕"` 삭제 — 1.0.106 이전의 원래 **시간대별 인사말 로직 복원** (`Greetings.pickRandom(hour)` · `Greetings.TYPEWRITER_INTERVAL_MS` 타자 모션 · `listening` 중에는 `"듣고 있어"`). 로고 복원·모든 버튼 `LocalBackdropBlurState` 연결·`backdropSource` 장면은 그대로 유지.
+- **보존** — 1.0.107 3대 불변식(`SessionIsolation` 채팅방 격리 · `EmptyPromiseGuard` 전 모델 빈 약속 차단 · `composerBeam` 테두리 고정 Shader 행렬 회전) 100% 유지. 1.0.108의 `ScreenDewDrops` 제거 · `NoxLogoMark` 복원 · `LocalBackdropBlurState` 연결 유지.
+- **검증** — `Version1109Test.kt` 신규(uniform 선행 호출 순서 · 캐시 키 재생성 · AGSL 안전성 · 2dp/1.45 부드러운 굴절 · `WelcomeView` 버튼 제거 · 시간대 인사말 복원 · 1.0.107 불변식 · 버전 109). 기존 테스트 버전 단언 108→109 일괄 갱신 + 의도적으로 바뀐 단언만 최소 갱신 · 전체 단위 테스트 통과(실패 0).
+
 ## NOX 1.0.108 — 🫧 가짜 물방울 그림 제거 · 원래 NOX 로고 복원 · 모든 버튼 실제 광학 굴절
 
 > 사용자 피드백: **"아니 물방울로 바꾸라는게 아니잖아 로고 다 돌려놓고 물방울을 그리라는것도 아니고 그리고 그 굴절되는게 하나도 없냐 모둔 버튼을 물방울이라고 생각하고 굴절되게 하라는거잖아"**

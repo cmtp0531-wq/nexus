@@ -911,19 +911,12 @@ private fun ChatColumn(
         //    1.0.108: 배경(AmbientBackdrop)까지 소스에 포함해야 채팅이 없는 홈 첫 화면이나 버튼 위에서도
         //    버튼 가장자리 렌즈가 뒤 배경·로고·글자를 실제로 휘어 보인다. 소스 내부는 재귀 기록을 막기 위해 null 제공.
         if (!started) {
-            // 1.0.108 — WelcomeView 가 [장면 소스(AmbientBackdrop + NOX 로고·인사말)] 와 [그 위 굴절 버튼 레이어] 를 직접 배치한다
+            // 1.0.109 — WelcomeView: 장면 소스(AmbientBackdrop + NOX 로고·시간대 인사말)만 깔끔하게. 로고 주변 기능 버튼 오버레이 제거
                 WelcomeView(
                     Modifier.fillMaxSize().padding(top = topInset),
                     listening = listening,
                     busy = state.running || state.chatting,
                     backdrop = backdrop,
-                    onAction = { action ->
-                        when {
-                            action.glyph == Glyph.MIC -> if (listening) activity.stopListening() else activity.startListening()
-                            action.glyph == Glyph.ATTACH -> onPickAttachment()
-                            else -> onInput(action.prompt)
-                        }
-                    },
                 )
         } else {
             Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {
@@ -1377,11 +1370,11 @@ private fun GemHeaderRow(
 }
 
 /**
- * 1.0.108 — 🫧 홈 첫 화면: 출렁이는 장식 물방울 오브를 걷어내고 **원래 NOX 로고**를 홈 중앙에 크게 복원.
- *  - ① 장면 레이어(backdropSource) — 전체 화면 AmbientBackdrop + 투명 유리 원형 렌즈 프레임 안의 선명한 NOX 로고([NoxLogoMark]) + 짧은 한 마디("안녕" / "듣고 있어")
- *  - ② 버튼 레이어 — 장면 소스 바깥에서 [DewActionButton] 5개가 로고 주변에 떠 있고, 각자 뒤 장면을 실제로 굴절(AGSL)시킨다
+ * 1.0.109 — 🫧 홈 첫 화면: 투명 유리 원형 렌즈 프레임 안의 선명한 NOX 로고 + 원래 시간대별 인사말.
+ *  - ① 장면 레이어(backdropSource) — 전체 화면 AmbientBackdrop + 투명 유리 원형 렌즈 프레임 안의 선명한 NOX 로고([NoxLogoMark]) + 시간대별 인사말([Greetings.pickRandom] · 타자 모션 · 듣는 중에는 "듣고 있어")
+ *  - ② 로고 주변에 펼쳐 놓았던 기능 버튼 오버레이([DewActionButton] 5개)는 1.0.109에서 완전히 제거해 깔끔하고 고급스러운 첫 화면만 남긴다.
  *  - 화면 가장자리에 그리던 가짜 물방울 그림은 1.0.108에서 완전히 제거했다.
- *  - 순차 물결 진입: 로고(0.85→1 + -16dp→0) → 제목(70ms 딜레이 · 20dp→0) → 물방울 버튼(60ms 간격 · 18dp→0)
+ *  - 순차 물결 진입: 로고(0.85→1 + -16dp→0) → 인사말(70ms 딜레이 · 20dp→0)
  */
 @Composable
 private fun WelcomeView(
@@ -1389,7 +1382,6 @@ private fun WelcomeView(
     listening: Boolean = false,
     busy: Boolean = false,
     backdrop: BackdropBlurState? = null,
-    onAction: (HomeDewAction) -> Unit = {},
 ) {
     val palette = liquidGlassPalette(NexusColors.isDark)
     val reduce = rememberReduceMotion()
@@ -1416,7 +1408,24 @@ private fun WelcomeView(
         label = "logoBreathT",
     )
     val breathe = if (reduce) 1f else 1f + 0.03f * breathT
-    // 1.0.106 — 제목: 아주 짧고 친화적인 한 마디만 (70ms 딜레이 · 페이드 + 20dp→0)
+    // 1.0.109 — 고정 인사말을 삭제하고 1.0.106 이전(1.0.105)의 원래 시간대별 인사말 로직을 그대로 복원한다.
+    //   hour 에 맞춰 Greetings.pickRandom 이 늦은 밤/아침/낮/저녁 풀에서 매번 다른 인사말을 고르고 타자 모션으로 나타난다.
+    val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+    val greeting = remember(hour) { Greetings.pickRandom(hour) }
+    var typed by remember(greeting) { mutableIntStateOf(0) }
+    LaunchedEffect(greeting, reduce) {
+        typed = 0
+        if (reduce) {
+            typed = greeting.length
+            return@LaunchedEffect
+        }
+        delay(240)
+        while (typed < greeting.length) {
+            typed++
+            delay(Greetings.TYPEWRITER_INTERVAL_MS)
+        }
+    }
+    // 1.0.106 — 인사말 등장: 70ms 딜레이 · 페이드 + 20dp→0
     var titleShown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (reduce) titleShown = true else { delay(LiquidGlassTokens.HOME_TITLE_DELAY_MS); titleShown = true }
@@ -1453,60 +1462,23 @@ private fun WelcomeView(
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    // 2) 짧고 친화적인 한 마디 — 무거운 긴 문장/타자 모션 제거
+                    // 2) 1.0.109 — 원래 시간대별 인사말(타자 모션) 복원 · 듣는 중에는 "듣고 있어"
+                    val greetingLine = if (listening) "듣고 있어" else greeting.take(typed) + if (typed < greeting.length) "▍" else ""
                     Text(
-                        if (listening) "듣고 있어" else "안녕",
+                        greetingLine,
                         color = palette.textSecondary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Normal,
                         textAlign = TextAlign.Center,
-                        letterSpacing = (-0.3).sp,
-                        modifier = Modifier.graphicsLayer {
+                        letterSpacing = (-0.2).sp,
+                        lineHeight = 24.sp,
+                        modifier = Modifier.widthIn(max = 320.dp).graphicsLayer {
                             alpha = titleAlpha
                             translationY = titleLift.dp.toPx()
                         },
                     )
                 }
             }
-        }
-        // ② 버튼 레이어 — 장면 소스 바깥이라 각 버튼이 뒤 장면을 실제로 굴절(AGSL)시킨다
-        Column(
-            modifier.padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Box(Modifier.size(300.dp), contentAlignment = Alignment.Center) {
-                // 1.0.106 — 로고 주변을 자연스럽게 떠 있는 물방울 아이콘 버튼 5개 (순차 등장)
-                HOME_DEW_ACTIONS.forEachIndexed { index, action ->
-                    DewActionButton(
-                        action = action,
-                        index = index,
-                        onAction = onAction,
-                        modifier = Modifier.align(
-                            when (index % 5) {
-                                0 -> Alignment.TopStart
-                                1 -> Alignment.TopEnd
-                                2 -> Alignment.CenterStart
-                                3 -> Alignment.CenterEnd
-                                else -> Alignment.BottomCenter
-                            }
-                        ).offset(
-                            x = when (index % 5) { 0 -> 8.dp; 1 -> (-4).dp; 2 -> 2.dp; 3 -> (-2).dp; else -> 0.dp },
-                            y = when (index % 5) { 0 -> 22.dp; 1 -> 6.dp; 2 -> 0.dp; 3 -> 26.dp; else -> (-2).dp },
-                        ),
-                    )
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            // 장면 레이어의 인사말과 같은 높이를 차지해 버튼 위치를 정확히 맞추는 투명 자리표시
-            Text(
-                if (listening) "듣고 있어" else "안녕",
-                color = Color.Transparent,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                letterSpacing = (-0.3).sp,
-            )
         }
     }
 }

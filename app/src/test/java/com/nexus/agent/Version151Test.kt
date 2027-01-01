@@ -119,7 +119,7 @@ class Version151Test {
         // 1.0.106 — 글 최소화: 물방울 아이콘 버튼 5개 + 짧은 한 마디("안녕"/"듣고 있어")
         assertTrue(h.contains("if (!started) {"))
         assertTrue(h.contains("WelcomeView(\n                    Modifier.fillMaxSize().padding(top = topInset),"))
-        assertTrue(h.contains("if (listening) \"듣고 있어\" else \"안녕\""))
+        assertTrue(h.contains("if (listening) \"듣고 있어\" else greeting.take(typed)"))
         assertTrue(h.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
         assertFalse(h.contains("listOf(greeting"))
     }
@@ -140,8 +140,8 @@ class Version151Test {
     @Test fun versionBumpedTo151() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(108, code)
-        assertTrue(props.contains("versionName=1.0.108"))
+        assertEquals(109, code)
+        assertTrue(props.contains("versionName=1.0.109"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.51"))
         assertTrue(readme.contains("Version151Test.kt"))

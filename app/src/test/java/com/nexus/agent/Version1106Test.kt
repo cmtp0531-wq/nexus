@@ -158,7 +158,7 @@ class Version1106Test {
         close(LiquidGlassTokens.BOTTOM_RIM_ALPHA, 0.28f)
         // 색수차 0 · 굴절 강조 1.05 · 밴드 24dp · 코스틱 링 0.85
         assertEquals(0f, LiquidGlassTokens.CHROMATIC_STRENGTH_PX)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.75f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 1.45f)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
         close(LiquidGlassTokens.CAUSTIC_RING_STRENGTH, 0.85f)
 
@@ -186,7 +186,7 @@ class Version1106Test {
         assertFalse(s.contains("addLight * 0.99"))
         assertFalse(s.contains("addLight * 0.97"))
         // 지오메트리 계약 유지 — SDF·굴절·clamp·premultiplied alpha
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.65;"))
+        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.52;"))
         assertTrue(s.contains("float chroma = chromaticStrength"))
         assertTrue(s.contains("float a = float(sG.a);"))
         val code = s.lineSequence().filterNot { it.trim().startsWith("//") }.joinToString("\n")
@@ -387,7 +387,7 @@ class Version1106Test {
 
         val welcome = h.substring(h.indexOf("private fun WelcomeView("), h.indexOf("fun NoxLogoMark("))
         assertTrue(h.contains("internal val HOME_DEW_ACTIONS: List<HomeDewAction>"))
-        assertTrue(welcome.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
+        assertFalse(welcome.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
         assertTrue(welcome.contains("private fun DewActionButton("))
         assertTrue(welcome.contains(".liquidGlass(CircleShape, variant = LiquidGlassVariant.FLOATING)"))
         assertTrue(welcome.contains(".semantics { contentDescription = action.description }"))
@@ -398,11 +398,11 @@ class Version1106Test {
         assertFalse(welcome.contains("SuggestionCapsule"))
         assertFalse(h.contains("무엇을 도와드릴까요"))
         assertFalse(h.contains("오늘 할 일 정리해줘"))
-        assertTrue(welcome.contains("if (listening) \"듣고 있어\" else \"안녕\""))
-        // 동작 배선 — 음성 듣기 시작/중지 · 파일 첨부 · 입력창에 프롬프트 삽입
-        assertTrue(h.contains("action.glyph == Glyph.MIC -> if (listening) activity.stopListening() else activity.startListening()"))
-        assertTrue(h.contains("action.glyph == Glyph.ATTACH -> onPickAttachment()"))
-        assertTrue(h.contains("else -> onInput(action.prompt)"))
+        assertTrue(welcome.contains("Greetings.pickRandom(hour)"))
+        // 1.0.109 — 기능 버튼 오버레이 제거로 동작 배선도 사라졌다
+        assertFalse(h.contains("action.glyph == Glyph.MIC -> if (listening) activity.stopListening() else activity.startListening()"))
+        assertFalse(h.contains("action.glyph == Glyph.ATTACH -> onPickAttachment()"))
+        assertFalse(h.contains("else -> onInput(action.prompt)"))
 
         // TopBar — 고정 상단 바 해체: 양쪽 모서리에 독립 투명 물방울 버튼 (가운데 뻥 뚫림)
         val top = h.substring(h.indexOf("private fun TopBar("), h.indexOf("private fun GlassIconButton("))
@@ -454,8 +454,8 @@ class Version1106Test {
     fun versionBumpedTo1106AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(108, code)
-        assertTrue(props.contains("versionName=1.0.108"))
+        assertEquals(109, code)
+        assertTrue(props.contains("versionName=1.0.109"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.106"))
         assertTrue(readme.contains("Version1106Test.kt"))
@@ -469,7 +469,7 @@ class Version1106Test {
         }
         assertTrue("1.0.106 이 1.0.105 위에 있다", readme.indexOf("## NOX 1.0.106") in 0 until readme.indexOf("## NOX 1.0.105"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1106Test.kt").isFile)
-        assertEquals(108, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.108", BuildConfig.VERSION_NAME)
+        assertEquals(109, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.109", BuildConfig.VERSION_NAME)
     }
 }
