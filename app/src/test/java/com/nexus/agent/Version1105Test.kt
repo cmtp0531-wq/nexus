@@ -42,10 +42,10 @@ class Version1105Test {
         // 1.0.106 — 테두리 렌즈 밴드 24dp · 굴절 1.05 · 색수차 0px(무채색) · 스펙큘러 림 · 터치 리플 520ms
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
         assertTrue(LiquidGlassTokens.REFRACTION_BAND.value in 18f..26f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 2.0f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.75f)
         // 1.0.110 — 외곽 베벨 한정 미세 프리즘 색수차(2px)
-        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 2.0f)
-        close(LiquidGlassTokens.SPECULAR_RIM_STRENGTH, 0.55f)
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
+        close(LiquidGlassTokens.SPECULAR_RIM_STRENGTH, 0.28f)
         assertEquals(520, LiquidGlassTokens.RIPPLE_MS)
         // 기존 1.0.104 토큰 유지
         assertEquals(28.dp, LiquidGlassTokens.GLASS_BLUR_RADIUS)
@@ -244,8 +244,8 @@ class Version1105Test {
     fun versionBumpedTo1105AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.105"))
         assertTrue(readme.contains("Version1105Test.kt"))
@@ -258,7 +258,7 @@ class Version1105Test {
         }
         assertTrue("1.0.105 가 1.0.104 위에 있다", readme.indexOf("## NOX 1.0.105") in 0 until readme.indexOf("## NOX 1.0.104"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1105Test.kt").isFile)
-        assertEquals(111, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
+        assertEquals(112, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
     }
 }

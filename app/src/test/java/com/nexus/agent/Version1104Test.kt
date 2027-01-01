@@ -279,7 +279,7 @@ class Version1104Test {
         assertTrue(h.contains("Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)"))
         assertTrue(h.contains("Modifier.fillMaxSize().padding(top = topInset)"))
         // contentPadding 으로 첫/끝 메시지가 바에 가리지 않는다
-        assertTrue(h.contains("contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPad, bottom = bottomPad)"))
+        assertTrue(h.contains("contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = topPad, bottom = bottomPad)"))
         assertTrue(h.contains("val topPad = topInset + with(density) { topOverlayPx.toDp() } + 10.dp"))
         assertTrue(h.contains("val bottomPad = with(density) { bottomOverlayPx.toDp() } + 14.dp"))
         assertTrue(h.contains("onSizeChanged { topOverlayPx = it.height }"))
@@ -374,8 +374,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -388,7 +388,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(111, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
+        assertEquals(112, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
     }
 }

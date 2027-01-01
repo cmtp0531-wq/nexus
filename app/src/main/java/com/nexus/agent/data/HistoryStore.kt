@@ -551,6 +551,54 @@ object SessionCodec {
 
 /** 대화방 목록을 앱 내부 저장소(chat_sessions.json)에 보관한다. */
 /**
+ * 1.0.112 — 멀티기기 인터넷 채팅 동기화: 같은 대화방의 두 사본을 메시지 합집합(union)으로 병합한다 (순수 Kotlin · 단위 테스트 대상).
+ *  - 어느 한쪽에만 있는 메시지도 절대 사라지지 않는다 (두 기기에서 번갈아 대화해도 메시지 유실 0).
+ *  - 같은 메시지 id 는 updatedAt 이 더 최신인 세션 쪽 내용을 남긴다.
+ *  - 순서는 time → id 오름차순.
+ *  - 제목은 최신 쪽을 따르되 한쪽에서 사용자가 직접 바꾼 제목(autoTitle=false)을 존중한다.
+ */
+object ChatSessionMerge {
+    /** 메시지 식별 키: id 가 있으면 id, 없으면 (role·time·text) 조합 */
+    fun messageKey(m: com.nexus.agent.agent.ChatItem): String =
+        if (m.id > 0L) "id:${m.id}" else "k:${m.role.name}|${m.time}|${m.text.hashCode()}"
+
+    fun merge(local: ChatSession, cloud: ChatSession): ChatSession {
+        if (local.id != cloud.id) return if (cloud.updatedAt > local.updatedAt) cloud else local
+        val cloudNewer = cloud.updatedAt > local.updatedAt
+        val newer = if (cloudNewer) cloud else local
+        val older = if (cloudNewer) local else cloud
+        val byKey = LinkedHashMap<String, com.nexus.agent.agent.ChatItem>()
+        older.messages.forEach { byKey[messageKey(it)] = it }
+        newer.messages.forEach { byKey[messageKey(it)] = it }
+        val mergedMsgs = byKey.values.sortedWith(
+            compareBy<com.nexus.agent.agent.ChatItem>({ it.time }, { it.id })
+        ).takeLast(200)
+        val newerAuto = newer.autoTitle
+        val olderAuto = older.autoTitle
+        val useOlderTitle = newerAuto && !olderAuto
+        val title = if (useOlderTitle) older.title else newer.title
+        val autoTitle = if (useOlderTitle) false else newerAuto
+        val (summary, summarized) = if (local.summarizedCount >= cloud.summarizedCount) {
+            local.rollingSummary to local.summarizedCount
+        } else {
+            cloud.rollingSummary to cloud.summarizedCount
+        }
+        val created = listOf(local.createdAt, cloud.createdAt).filter { it > 0L }.minOrNull() ?: newer.createdAt
+        return newer.copy(
+            title = title,
+            messages = mergedMsgs,
+            createdAt = created,
+            updatedAt = maxOf(local.updatedAt, cloud.updatedAt),
+            rollingSummary = summary,
+            summarizedCount = summarized,
+            autoTitle = autoTitle,
+            projectId = newer.projectId ?: older.projectId,
+            gemId = newer.gemId ?: older.gemId,
+        )
+    }
+}
+
+/**
  * 1.0.111 — 사이드바 최근 대화 목록 필터: 메시지가 0개인 빈 "새 대화" 세션은 첫 메시지를 보내기 전까지 목록에 보이지 않는다.
  * (새 대화를 눌렀다는 이유만으로 사이드바에 빈 방이 바로 추가되던 문제 수리)
  */
@@ -574,7 +622,7 @@ class ChatSessionStore(context: Context) {
     var onChange: (() -> Unit)? = null
     private var suppressOnChange = false
 
-    /** 1.0.56 — 클라우드 대화방을 방 id 별 최신 updatedAt 기준으로 병합한다. 바뀐 것이 있으면 true */
+    /** 1.0.112 — 클라우드 대화방을 방 id 별로 **메시지 합집합(union)** 병합한다. 바뀐 것이 있으면 true */
     @Synchronized
     fun mergeFromCloud(cloudJson: String): Boolean {
         val cloud = runCatching { SessionCodec.decode(cloudJson) }.getOrDefault(emptyList())
@@ -584,8 +632,10 @@ class ChatSessionStore(context: Context) {
         var changed = false
         cloud.forEach { c ->
             val cur = byId[c.id]
-            if (cur == null || c.updatedAt > cur.updatedAt) {
-                byId[c.id] = c
+            // 1.0.112 — updatedAt 승자 선택만 하면 다른 기기의 새 메시지가 통째로 무시된다 → 같은 방은 메시지 합집합으로 병합
+            val merged = if (cur == null) c else ChatSessionMerge.merge(cur, c)
+            if (cur == null || merged != cur) {
+                byId[c.id] = merged
                 changed = true
             }
         }
@@ -602,6 +652,50 @@ class ChatSessionStore(context: Context) {
     }
 
     fun exportJson(): String = SessionCodec.encode(_sessions.value)
+
+    /**
+     * 1.0.112 — 클라우드 업로드용 대화 기록 JSON (Firestore 문서 1MiB 한도 보호).
+     * 최근 갱신 순으로 [maxBytes] 안에 들어가는 만큼만 담고, 마지막 방은 최신 메시지부터 잘라 맞춘다.
+     * 용량 초과로 설정 문서 전체 쓰기가 실패해 "다른 기기와 채팅이 안 이어지던" 문제를 막는다.
+     */
+    fun exportJsonForCloud(maxBytes: Int = CLOUD_HISTORY_MAX_BYTES): String {
+        val arr = JSONArray()
+        var used = 2
+        for (s in _sessions.value.sortedWith(SessionCodec.ORDER)) {
+            val o = s.toJson()
+            val full = o.toString()
+            val fullBytes = full.toByteArray(Charsets.UTF_8).size
+            if (used + fullBytes + 1 <= maxBytes) {
+                arr.put(o)
+                used += fullBytes + 1
+                continue
+            }
+            // 통째로 안 들어가면 메시지를 뒤(최신)에서부터 잘라 넣어 본다
+            val msgs = o.optJSONArray("messages") ?: JSONArray()
+            val probe = JSONObject(o.toString())
+            var fit = false
+            for (cut in 1..msgs.length()) {
+                val tail = JSONArray()
+                for (j in (msgs.length() - cut) until msgs.length()) msgs.optJSONObject(j)?.let { tail.put(it) }
+                probe.put("messages", tail)
+                val ps = probe.toString()
+                val psBytes = ps.toByteArray(Charsets.UTF_8).size
+                if (used + psBytes + 1 <= maxBytes) {
+                    arr.put(JSONObject(probe.toString()))
+                    used += psBytes + 1
+                    fit = true
+                    break
+                }
+            }
+            if (!fit && arr.length() == 0) {
+                // 최근 방 하나조차 한도를 넘으면 메시지 없이라도 제목·메타는 올린다
+                probe.put("messages", JSONArray())
+                arr.put(probe)
+            }
+            break
+        }
+        return arr.toString()
+    }
 
     private fun load(): List<ChatSession> = try {
         if (!file.exists()) emptyList() else SessionCodec.decode(file.readText())
@@ -717,5 +811,10 @@ class ChatSessionStore(context: Context) {
         runCatching {
             if (activeId == null) activeFile.delete() else activeFile.writeText(activeId.toString())
         }
+    }
+
+    companion object {
+        /** 1.0.112 — Firestore 문서 한도(1MiB) 안에서 대화 기록에 쓸 최대 바이트 (UTF-8 저장 기준 여유 30%) */
+        const val CLOUD_HISTORY_MAX_BYTES = 700_000
     }
 }

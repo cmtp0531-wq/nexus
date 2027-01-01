@@ -291,6 +291,74 @@ object VoiceTuning {
         return fast.ifEmpty { splitForTts(t, maxChars) }
     }
 
+    // ─────────── 1.0.112 — TTS 목소리 끊김 수리: 문장 단위 병합·연속 재생 ───────────
+
+    /** 1.0.112 — 이보다 짧은 조각(문장 중간에서 잘린 첫 20자 조각·짧은 어절)은 다음 조각과 합쳐 문장 단위로 읽는다 */
+    const val NATURAL_MIN_CHARS = 40
+    /** 1.0.112 — 문장 경계 병합 최대 길이 (글자) */
+    const val NATURAL_MAX_CHARS = 350
+    /** 1.0.112 — 문장 종결 부호 */
+    val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '。', '！', '？', '…', '\n')
+
+    /** 1.0.112 — 문장이 종결 부호로 끝나는가 */
+    fun endsSentence(text: String): Boolean {
+        val t = text.trimEnd()
+        return t.isNotEmpty() && t.last() in SENTENCE_END_CHARS
+    }
+
+    /**
+     * 1.0.112 — TTS 목소리 끊김(뚝뚝) 수리 (순수 Kotlin · 단위 테스트 대상).
+     *  - 문장 중간에서 잘린 짧은 조각(예: 20자 첫 조각·쉼표 조각)은 다음 조각과 합쳐 [minChars] 이상의 문장 단위로 만든다.
+     *  - [maxChars] 를 넘지 않는 선에서 최대한 문장 경계(. ? ! 줄바꿈)에서 끊는다.
+     *  - 조각 내용(글자)은 하나도 버리지 않는다 (조각 경계에는 공백 하나를 넣어 이어 붙인다).
+     */
+    fun naturalSpeechChunks(
+        chunks: List<String>,
+        minChars: Int = NATURAL_MIN_CHARS,
+        maxChars: Int = NATURAL_MAX_CHARS,
+    ): List<String> {
+        val parts = chunks.map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size <= 1) return parts
+        val out = ArrayList<String>()
+        val cur = StringBuilder()
+        fun flush() {
+            val t = cur.toString().trim()
+            if (t.isNotEmpty()) out += t
+            cur.clear()
+        }
+        for (p in parts) {
+            var rest = p
+            while (rest.isNotEmpty()) {
+                val gap = if (cur.isEmpty()) 0 else 1
+                val room = maxChars - cur.length - gap
+                if (room <= 0) {
+                    flush()
+                    continue
+                }
+                if (rest.length <= room) {
+                    if (cur.isNotEmpty()) cur.append(' ')
+                    cur.append(rest)
+                    rest = ""
+                } else {
+                    // 이 조각 전체를 넣으면 최대 길이를 넘는다: 지금 버퍼가 충분히 길고 문장이 끝났으면 먼저 끊는다
+                    if (cur.length >= minChars && endsSentence(cur.toString())) {
+                        flush()
+                        continue
+                    }
+                    val piece = rest.take(room)
+                    if (cur.isNotEmpty()) cur.append(' ')
+                    cur.append(piece)
+                    rest = rest.substring(room).trimStart()
+                    flush()
+                }
+            }
+            // 버퍼가 충분히 길고 문장이 끝났을 때만 끊는다 → 짧은 조각은 다음 조각과 합쳐진다
+            if (cur.length >= minChars && endsSentence(cur.toString())) flush()
+        }
+        flush()
+        return out
+    }
+
     /** [cut] 이 `[laughs]` 같은 오디오 태그 내부면 태그 경계로 옮긴다 (태그가 반토막 나지 않게) */
     private fun adjustCutForAudioTag(text: String, cut0: Int, max: Int): Int {
         var cut = cut0
@@ -1005,6 +1073,15 @@ class Speaker(private val app: NexusApp) {
     private var cloudJob: Job? = null
     /** 1.0.88 — 지금 재생 중인 PCM AudioTrack (stop() 시 즉시 정지 · 메모리 직접 재생) */
     @Volatile private var pcmTrack: AudioTrack? = null
+    /** 1.0.112 — 한 발화 세션(답변 하나) 동안 AudioTrack 하나를 재사용해 조각 사이 무음 갭을 없앤다 */
+    @Volatile private var pcmSessionTrack: AudioTrack? = null
+    private var pcmSessionRate: Int = 0
+    private var pcmSessionSpeed: Float = 1f
+    @Volatile private var pcmSessionFrames: Long = 0L
+    @Volatile private var pcmSessionChars: Int = 0
+    private var pcmTick: Runnable? = null
+    /** 1.0.112 — 발화 세션당 오디오 포커스 1회 획득 유지 (조각마다 요청/해제 반복 금지) */
+    @Volatile private var audioFocusHeld: Boolean = false
     /** 1.0.88 — 지금 진행 중인 ElevenLabs PCM 스트림 요청 (stop() 시 취소) */
     @Volatile private var pcmCall: okhttp3.Call? = null
     /** 1.0.88 — 짧은 반복 인사/응답(≤25자) 인메모리 PCM 캐시 (네트워크 없이 0ms 재생) */
@@ -1196,9 +1273,11 @@ class Speaker(private val app: NexusApp) {
 
     fun requestListen() { _listen.tryEmit(Unit) }
 
-    /** 1.0.36 — AudioManager.requestAudioFocus (API 26+ AudioFocusRequest, 하위 호환) */
+    /** 1.0.36 — AudioManager.requestAudioFocus (API 26+ AudioFocusRequest, 하위 호환)
+     *  1.0.112 — 발화 세션당 1회만 획득한다 (이미 잡고 있으면 반복 요청하지 않는다) */
     private fun requestAudioFocus() {
         val block = Runnable {
+            if (audioFocusHeld) return@Runnable
             runCatching {
                 val am = (app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return@Runnable
                 audioManager = am
@@ -1218,13 +1297,15 @@ class Speaker(private val app: NexusApp) {
                     @Suppress("DEPRECATION")
                     am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 }
+                audioFocusHeld = true
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) block.run() else main.post(block)
     }
 
-    /** 말하기 완료·stop() 시 오디오 포커스 해제 */
+    /** 말하기 완료·stop() 시 오디오 포커스 해제 (발화 세션 전체가 끝날 때 1회) */
     private fun abandonAudioFocus() {
+        audioFocusHeld = false
         runCatching {
             val am = audioManager ?: (app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1568,10 +1649,12 @@ class Speaker(private val app: NexusApp) {
     private fun speakNeuralChunks(chunks: List<String>, onDone: (() -> Unit)?) {
         // 1.0.88 — 첫 문장 앞부분 짧은 구절([FIRST_FAST_MAX_CHARS]=20자)만 먼저 합성해 즉시 소리 출력,
         //           나머지는 220~350자 단위로 묶어 뒤에서 백그라운드 합성한다.
-        val sub = chunks.filter { it.isNotBlank() }.flatMap { c ->
+        val rawParts = chunks.filter { it.isNotBlank() }.flatMap { c ->
             val parts = if (c.length > VoiceTuning.FIRST_FAST_MAX_CHARS) VoiceTuning.splitCloudFast(c) else listOf(c)
             parts.ifEmpty { listOf(c) }.flatMap { p -> if (p.length > 3500) p.chunked(3500) else listOf(p) }
         }
+        // 1.0.112 — 문장 중간의 짧은 조각을 다음 조각과 합쳐 문장 경계 단위로 합성·재생한다 (뚝뚝 끊김 제거)
+        val sub = VoiceTuning.naturalSpeechChunks(rawParts)
         if (sub.isEmpty()) { onDone?.invoke(); return }
         val speakerId = app.settings.offlineSpeakerId
         val speed = app.settings.speechRate
@@ -1604,26 +1687,25 @@ class Speaker(private val app: NexusApp) {
                         // 1.0.88 — WAV 파일 쓰기·MediaPlayer 없이 PCM short 배열을 AudioTrack 으로 메모리 직접 재생
                         val pcm = OfflineNeuralTts.toPcmShorts(audio.samples)
                         // 합성 단계에서 speed 를 이미 반영했으므로 재생 배속은 1배속으로 둔다 (이중 가속 방지)
+                        // 1.0.112 — 조각마다 AudioTrack 을 새로 만들지 않고 발화 세션 트랙 하나에 이어 쓴다
                         playPcmShorts(
                             pcm, audio.sampleRate,
                             isLast = i == sub.lastIndex,
                             chunkChars = sub[i].length, baseChars = completedChars,
+                            session = true,
                         )
                         completedChars += sub[i].length
                     }
                     if (played == 0) throw IllegalStateException("오프라인 신경망 TTS 빈 응답")
-                    if (lastPlayed != sub.lastIndex) {
-                        delay(VoiceTuning.TAIL_DELAY_MS)
-                        _speaking.value = false
-                        resetSpeechProgress()
-                        abandonAudioFocus()
-                    }
+                    // 1.0.112 — 세션 트랙 버퍼가 다 나간 뒤 한 번만 정리·포커스 해제
+                    finishPcmSession()
                 }
                 _lastError.value = ""
                 withContext(Dispatchers.Main) { onDone?.invoke() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                releasePcmSession()
                 _lastError.value = "오프라인 신경망 TTS 실패 → 기기 음성으로 대신 읽음: ${e.message}"
                 withContext(Dispatchers.Main) { speakDeviceChunks(chunks, onDone) }
             }
@@ -1872,10 +1954,11 @@ class Speaker(private val app: NexusApp) {
      *          → 반드시 track.play() 를 먼저 켜고, 전체 데이터가 100% 써질 때까지 while 루프로 반복 write 한다.
      *            (코루틴 취소·track.playState != PLAYSTATE_PLAYING 이면 즉시 중단)
      */
-    private suspend fun playPcmShorts(shorts: ShortArray, sampleRate: Int, isLast: Boolean, chunkChars: Int = 0, baseChars: Int = 0) {
+    private suspend fun playPcmShorts(shorts: ShortArray, sampleRate: Int, isLast: Boolean, chunkChars: Int = 0, baseChars: Int = 0, session: Boolean = false) {
         val sr = sampleRate.coerceAtLeast(8000)
-        val track = runCatching { newPcmTrack(sr, 1f) }.getOrNull() ?: return
-        pcmTrack = track
+        // 1.0.112 — session=true 면 발화 세션 트랙 하나를 재사용한다 (조각 사이 stop/release/drain 없음)
+        val track = (if (session) ensurePcmSessionTrack(sr, 1f) else runCatching { newPcmTrack(sr, 1f) }.getOrNull()) ?: return
+        if (!session) pcmTrack = track
         try {
             runCatching { track.play() }
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) return
@@ -1891,6 +1974,12 @@ class Speaker(private val app: NexusApp) {
                 totalWrittenFrames += written
             }
             if (totalWrittenFrames <= 0) return
+            if (session) {
+                // 세션 모드: 버퍼에 이어 쓰기만 하고 drain/stop/release 는 발화가 끝날 때 finishPcmSession 이 1회 한다
+                pcmSessionFrames += totalWrittenFrames.toLong()
+                pcmSessionChars += chunkChars
+                return
+            }
             drainPcmTrack(track, totalWrittenFrames.toLong(), sr, 1f, chunkChars, baseChars)
             if (chunkChars > 0 && baseChars + chunkChars > _spokenChars.value) _spokenChars.value = baseChars + chunkChars
             if (isLast) {
@@ -1900,9 +1989,11 @@ class Speaker(private val app: NexusApp) {
                 abandonAudioFocus()
             }
         } finally {
-            runCatching { track.stop() }
-            runCatching { track.release() }
-            if (pcmTrack === track) pcmTrack = null
+            if (!session) {
+                runCatching { track.stop() }
+                runCatching { track.release() }
+                if (pcmTrack === track) pcmTrack = null
+            }
         }
     }
 
@@ -1910,10 +2001,11 @@ class Speaker(private val app: NexusApp) {
      * 1.0.88 — 이미 받아 둔 PCM 바이트(ElevenLabs pcm_24000 · 캐시 히트/프리패치)를 AudioTrack 으로 바로 재생
      * 1.0.89 — playPcmShorts 와 같은 수리: play() 를 먼저 켜고 전체 바이트를 while 루프로 끝까지 쓴다 (단일 write 잘림 방지).
      */
-    private suspend fun playPcmBytes(bytes: ByteArray, sampleRate: Int, speed: Float, chunkChars: Int, baseChars: Int) {
+    private suspend fun playPcmBytes(bytes: ByteArray, sampleRate: Int, speed: Float, chunkChars: Int, baseChars: Int, session: Boolean = false) {
         val sr = sampleRate.coerceAtLeast(8000)
-        val track = runCatching { newPcmTrack(sr, speed) }.getOrNull() ?: return
-        pcmTrack = track
+        // 1.0.112 — session=true 면 발화 세션 트랙 하나를 재사용한다 (조각 사이 stop/release/drain 없음)
+        val track = (if (session) ensurePcmSessionTrack(sr, speed) else runCatching { newPcmTrack(sr, speed) }.getOrNull()) ?: return
+        if (!session) pcmTrack = track
         try {
             runCatching { track.play() }
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) return
@@ -1930,13 +2022,21 @@ class Speaker(private val app: NexusApp) {
                 totalWrittenBytes += written
             }
             if (totalWrittenBytes <= 0) return
+            if (session) {
+                // 세션 모드: 버퍼에 이어 쓰기만 하고 drain/stop/release 는 발화가 끝날 때 finishPcmSession 이 1회 한다
+                pcmSessionFrames += (totalWrittenBytes / 2).toLong()
+                pcmSessionChars += chunkChars
+                return
+            }
             // 16-bit mono → 프레임 수 = 쓴 바이트 / 2
             drainPcmTrack(track, (totalWrittenBytes / 2).toLong(), sr, speed, chunkChars, baseChars)
             if (chunkChars > 0 && baseChars + chunkChars > _spokenChars.value) _spokenChars.value = baseChars + chunkChars
         } finally {
-            runCatching { track.stop() }
-            runCatching { track.release() }
-            if (pcmTrack === track) pcmTrack = null
+            if (!session) {
+                runCatching { track.stop() }
+                runCatching { track.release() }
+                if (pcmTrack === track) pcmTrack = null
+            }
         }
     }
 
@@ -1968,7 +2068,8 @@ class Speaker(private val app: NexusApp) {
         val cacheable = VoiceTuning.isShortReplyCacheable(text)
         val cached = if (cacheable) pcmCache[cacheKey] else null
         if (cached != null && cached.isNotEmpty()) {
-            playPcmBytes(cached, VoiceTuning.PCM_SAMPLE_RATE, speed, chunkChars, baseChars)
+            // 1.0.112 — 캐시 조각도 세션 트랙에 이어 쓴다
+            playPcmBytes(cached, VoiceTuning.PCM_SAMPLE_RATE, speed, chunkChars, baseChars, session = true)
             return@coroutineScope true
         }
         val firstReady = CompletableDeferred<Unit>()
@@ -1989,49 +2090,46 @@ class Speaker(private val app: NexusApp) {
                 call.execute().use { r ->
                     if (!r.isSuccessful) throw IllegalStateException("ElevenLabs HTTP ${r.code}: ${r.body?.string()?.take(200)}")
                     val src = r.body?.source() ?: throw IllegalStateException("ElevenLabs 빈 응답")
-                    val track = newPcmTrack(VoiceTuning.PCM_SAMPLE_RATE, speed)
-                    pcmTrack = track
+                    // 1.0.112 — 조각마다 AudioTrack 을 새로 만들지 않고 발화 세션 트랙 하나에 이어 쓴다 (조각 사이 무음 갭 제거)
+                    val track = ensurePcmSessionTrack(VoiceTuning.PCM_SAMPLE_RATE, speed)
+                        ?: throw IllegalStateException("ElevenLabs AudioTrack 생성 실패")
                     var started = false
                     var frames = 0L
                     var carryByte = -1
-                    try {
-                        // 1.0.90 — track.play() 를 첫 데이터 직전에 먼저 켜고, 홀수 잔여 1바이트는 carryByte 로 이어 붙이며,
-                        //          while (off < usable) 로 100% 끝까지 track.write 한다 (버퍼가 차도 잔여 바이트를 버리지 않는다)
-                        if (abs(speed - 1f) > 0.01f) runCatching { track.playbackParams = track.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
-                        runCatching { track.play() }
-                        val buf = ByteArray(4096)
-                        val out = ByteArray(4097)
-                        while (true) {
-                            val n = src.read(buf)
-                            if (n <= 0) break
-                            var len = 0
-                            if (carryByte >= 0) { out[0] = carryByte.toByte(); carryByte = -1; len = 1 }
-                            System.arraycopy(buf, 0, out, len, n)
-                            len += n
-                            val usable = len - (len % 2)
-                            if (len % 2 == 1) carryByte = out[usable].toInt() and 0xFF
-                            if (usable <= 0) continue
-                            if (!started) {
-                                started = true
-                                _speaking.value = true
-                                markSpeechStarted()
-                                firstReady.complete(Unit)
-                            }
-                            var off = 0
-                            while (off < usable) {
-                                val written = track.write(out, off, usable - off)
-                                if (written <= 0) break
-                                off += written
-                                frames += written / 2
-                                collected?.write(out, off - written, written)
-                            }
+                    // 1.0.90 — track.play() 를 첫 데이터 직전에 먼저 켜고, 홀수 잔여 1바이트는 carryByte 로 이어 붙이며,
+                    //          while (off < usable) 로 100% 끝까지 track.write 한다 (버퍼가 차도 잔여 바이트를 버리지 않는다)
+                    if (abs(speed - 1f) > 0.01f) runCatching { track.playbackParams = track.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
+                    runCatching { track.play() }
+                    val buf = ByteArray(4096)
+                    val out = ByteArray(4097)
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n <= 0) break
+                        var len = 0
+                        if (carryByte >= 0) { out[0] = carryByte.toByte(); carryByte = -1; len = 1 }
+                        System.arraycopy(buf, 0, out, len, n)
+                        len += n
+                        val usable = len - (len % 2)
+                        if (len % 2 == 1) carryByte = out[usable].toInt() and 0xFF
+                        if (usable <= 0) continue
+                        if (!started) {
+                            started = true
+                            _speaking.value = true
+                            markSpeechStarted()
+                            firstReady.complete(Unit)
                         }
-                        drainPcmTrack(track, frames, VoiceTuning.PCM_SAMPLE_RATE, speed, chunkChars, baseChars)
-                    } finally {
-                        runCatching { track.stop() }
-                        runCatching { track.release() }
-                        if (pcmTrack === track) pcmTrack = null
+                        var off = 0
+                        while (off < usable) {
+                            val written = track.write(out, off, usable - off)
+                            if (written <= 0) break
+                            off += written
+                            frames += written / 2
+                            collected?.write(out, off - written, written)
+                        }
                     }
+                    // 1.0.112 — 조각이 끝나도 drain/stop/release 하지 않고 같은 세션 트랙에 다음 조각을 이어 쓴다
+                    pcmSessionFrames += frames
+                    pcmSessionChars += chunkChars
                 }
             } finally {
                 if (pcmCall === call) pcmCall = null
@@ -2051,31 +2149,69 @@ class Speaker(private val app: NexusApp) {
     }
 
     /**
+     * 1.0.112 — 발화 세션이 끝날 때 단 1회: 세션 트랙 버퍼가 스피커에서 다 나갈 때까지 기다린 뒤 정리한다.
+     *  (조각마다 drain/stop/release 하던 1.0.88~111 방식은 조각 사이 0.1~0.3초 무음 갭과 "목소리 뚝뚝 끊김"을 만들었다)
+     */
+    private suspend fun finishPcmSession() {
+        val track = pcmSessionTrack
+        if (track != null) {
+            val frames = pcmSessionFrames
+            val speed = pcmSessionSpeed
+            val chunkChars = 0
+            val baseChars = 0
+            if (frames > 0L && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                if (pcmSessionRate == VoiceTuning.PCM_SAMPLE_RATE) {
+                    drainPcmTrack(track, frames, VoiceTuning.PCM_SAMPLE_RATE, speed, chunkChars, baseChars)
+                } else {
+                    drainPcmTrack(track, frames, pcmSessionRate, speed, chunkChars, baseChars)
+                }
+            }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+            if (pcmTrack === track) pcmTrack = null
+        }
+        pcmSessionTrack = null
+        pcmSessionFrames = 0L
+        pcmSessionChars = 0
+        stopPcmTick()
+        if (_speechTotalChars.value > 0) _spokenChars.value = _speechTotalChars.value
+        delay(VoiceTuning.TAIL_DELAY_MS)
+        _speaking.value = false
+        resetSpeechProgress()
+        abandonAudioFocus()
+    }
+
+    /**
      * 1.0.88 — ElevenLabs 고속 파이프라인: 첫 문장은 PCM 실시간 스트림(800ms 첫 조각 타임아웃),
      * 다음 문장은 지금 문장을 재생하는 동안 백그라운드로 미리 받아 두고(프리패치) 0ms 로 이어 재생한다.
      * 짧은 반복 인사/응답(≤25자)은 인메모리 캐시로 네트워크 없이 바로 재생. 실패하면 즉시 오프라인/기기 TTS 로 폴백.
      */
     private fun speakElevenPcm(chunks: List<String>, key: String, voiceId: String, modelId: String, onDone: (() -> Unit)?) {
+        // 1.0.112 — TTS 목소리 끊김 수리: 20자 첫 조각·짧은 조각을 문장 경계 기준으로 합쳐 한 문장씩 끊김 없이 읽는다
+        val pieces = VoiceTuning.naturalSpeechChunks(chunks).ifEmpty { chunks }
         cloudJob = app.appScope.launch {
             try {
                 requestAudioFocus()
-                _speechTotalChars.value = chunks.sumOf { it.length }
+                _speechTotalChars.value = pieces.sumOf { it.length }
                 _spokenChars.value = 0
+                pcmSessionFrames = 0L
+                pcmSessionChars = 0
                 val speed = VoiceTuning.clampSpeed(app.settings.speechRate)
                 var completedChars = 0
                 var played = 0
                 coroutineScope {
-                    val prefetch = arrayOfNulls<Deferred<ByteArray?>>(chunks.size)
+                    val prefetch = arrayOfNulls<Deferred<ByteArray?>>(pieces.size)
                     fun startPrefetch(i: Int) {
-                        if (i !in chunks.indices || prefetch[i] != null) return
-                        val t = chunks[i]
+                        if (i !in pieces.indices || prefetch[i] != null) return
+                        val t = pieces[i]
                         if (VoiceTuning.isShortReplyCacheable(t) && pcmCache.containsKey(pcmCacheKey(t, voiceId, modelId))) return
                         prefetch[i] = async(Dispatchers.IO) { runCatching { fetchElevenPcm(t, key, voiceId, modelId) }.getOrNull() }
                     }
-                    for (i in chunks.indices) {
-                        val text = chunks[i]
-                        // 다음 문장은 지금 문장을 재생하는 동안 백그라운드로 미리 받아 둔다
-                        if (i + 1 <= chunks.lastIndex) startPrefetch(i + 1)
+                    for (i in pieces.indices) {
+                        val text = pieces[i]
+                        // 다음 두 문장은 지금 문장을 재생하는 동안 백그라운드로 미리 받아 둔다
+                        if (i + 1 <= pieces.lastIndex) startPrefetch(i + 1)
+                        if (i + 2 <= pieces.lastIndex) startPrefetch(i + 2)
                         playChunkChars = text.length
                         playBaseChars = completedChars
                         val ok = if (i == 0) {
@@ -2084,7 +2220,8 @@ class Speaker(private val app: NexusApp) {
                             val bytes = prefetch[i]?.await()
                             if (bytes != null && bytes.isNotEmpty()) {
                                 if (VoiceTuning.isShortReplyCacheable(text)) rememberPcmCache(pcmCacheKey(text, voiceId, modelId), bytes)
-                                playPcmBytes(bytes, VoiceTuning.PCM_SAMPLE_RATE, speed, text.length, completedChars)
+                                // 1.0.112 — 세션 트랙에 이어 쓰기 (playPcmBytes session 모드)
+                                playPcmBytes(bytes, VoiceTuning.PCM_SAMPLE_RATE, speed, text.length, completedChars, session = true)
                                 true
                             } else {
                                 playElevenPcm(text, key, voiceId, modelId, speed, text.length, completedChars)
@@ -2096,21 +2233,102 @@ class Speaker(private val app: NexusApp) {
                     }
                 }
                 if (played == 0) throw IllegalStateException("ElevenLabs 빈 응답")
-                delay(VoiceTuning.TAIL_DELAY_MS)
-                _speaking.value = false
-                resetSpeechProgress()
-                abandonAudioFocus()
+                // 1.0.112 — 큐 전체가 끝났을 때만 1회 drain·정리·오디오 포커스 해제
+                finishPcmSession()
                 resetCloudFailure()
                 _lastError.value = ""
                 withContext(Dispatchers.Main) { onDone?.invoke() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                releasePcmSession()
                 recordCloudFailure()
                 _lastError.value = "ElevenLabs 실패 → 기기 음성으로 대신 읽음: ${e.message}"
                 withContext(Dispatchers.Main) { speakSystemChunks(VoiceTuning.stripForSystemTts(chunks), onDone) }
             }
         }
+    }
+
+    // ─────────── 1.0.112 — 발화 세션용 연속 AudioTrack (조각 사이 무음 갭 제거) ───────────
+
+    /** 1.0.112 — 발화 세션 AudioTrack 을 (없으면) 만들어 재생을 시작한다. 세션 동안 하나를 재사용한다 */
+    @Synchronized
+    private fun ensurePcmSessionTrack(sampleRate: Int, speed: Float): AudioTrack? {
+        val cur = pcmSessionTrack
+        if (cur != null && pcmSessionRate == sampleRate && cur.playState == AudioTrack.PLAYSTATE_PLAYING) return cur
+        runCatching { cur?.stop() }
+        runCatching { cur?.release() }
+        pcmSessionTrack = null
+        val t = runCatching { newPcmTrack(sampleRate, speed) }.getOrNull() ?: return null
+        if (abs(speed - 1f) > 0.01f) runCatching { t.playbackParams = t.playbackParams.setSpeed(VoiceTuning.clampSpeed(speed)) }
+        runCatching { t.play() }
+        if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+            runCatching { t.release() }
+            return null
+        }
+        pcmSessionTrack = t
+        pcmTrack = t
+        pcmSessionRate = sampleRate
+        pcmSessionSpeed = speed
+        pcmSessionFrames = 0L
+        pcmSessionChars = 0
+        startPcmTick()
+        return t
+    }
+
+    /** 1.0.112 — 세션 트랙 재생 위치(playbackHeadPosition)로 말한 글자 수를 갱신한다 */
+    private fun startPcmTick() {
+        stopPcmTick()
+        val r = object : Runnable {
+            override fun run() {
+                val track = pcmSessionTrack ?: run { pcmTick = null; return }
+                val frames = pcmSessionFrames
+                val writtenChars = pcmSessionChars
+                val totalChars = _speechTotalChars.value
+                if (frames > 0L) {
+                    val head = runCatching { track.playbackHeadPosition }.getOrDefault(0).toLong().coerceIn(0L, frames)
+                    val target = if (writtenChars > 0) {
+                        (writtenChars * (head.toFloat() / frames.toFloat())).toInt()
+                    } else if (totalChars > 0) {
+                        (totalChars * (head.toFloat() / frames.toFloat())).toInt()
+                    } else 0
+                    if (target > _spokenChars.value) _spokenChars.value = target.coerceAtMost(if (totalChars > 0) totalChars else Int.MAX_VALUE)
+                }
+                main.postDelayed(this, 50L)
+            }
+        }
+        pcmTick = r
+        main.postDelayed(r, 50L)
+    }
+
+    private fun stopPcmTick() {
+        pcmTick?.let { main.removeCallbacks(it) }
+        pcmTick = null
+    }
+
+    /** 1.0.112 — 세션 트랙을 기다리지 않고 즉시 정리한다 (실패·폴백·stop 용) */
+    private fun releasePcmSession() {
+        val track = pcmSessionTrack
+        pcmSessionTrack = null
+        if (track != null) {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+            if (pcmTrack === track) pcmTrack = null
+        }
+        pcmSessionFrames = 0L
+        pcmSessionChars = 0
+        stopPcmTick()
+    }
+
+    /** 1.0.112 — 라이브 스트리밍 마지막 조각 뒤: 세션 트랙에 남은 소리가 다 나간 뒤 정리한다 */
+    private suspend fun drainAndReleasePcmSession() {
+        val track = pcmSessionTrack ?: return
+        val frames = pcmSessionFrames
+        if (frames > 0L && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+            drainPcmTrack(track, frames, pcmSessionRate, pcmSessionSpeed, 0, 0)
+        }
+        releasePcmSession()
+        if (_speechTotalChars.value > 0) _spokenChars.value = _speechTotalChars.value
     }
 
     // ─────────── 1.0.25 — Typecast TTS (X-API-KEY, POST /v1/text-to-speech) ───────────
@@ -2137,7 +2355,8 @@ class Speaker(private val app: NexusApp) {
     /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장들을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
     private fun speakTypecast(chunksIn: List<String>, key: String, onDone: (() -> Unit)?) {
         // 1.0.49 — 잘게 쪼개지 않고 통째로(1,500자 이하 1청크) 보낸다
-        val chunks = chunksIn.filter { it.isNotBlank() }
+        // 1.0.112 — 짧은 조각은 문장 단위로 합쳐 조각 사이 끊김을 줄인다
+        val chunks = VoiceTuning.naturalSpeechChunks(chunksIn.filter { it.isNotBlank() })
         val s = app.settings
         val voiceId = s.typecastVoiceId
         val model = s.typecastModel
@@ -2178,7 +2397,8 @@ class Speaker(private val app: NexusApp) {
     /** 문장별로 첫 조각을 받자마자 재생하고, 재생 중에 다음 문장들을 미리 내려받는다. 실패하면 기기 TTS 로 폴백. */
     private fun speakFish(chunksIn: List<String>, key: String, voiceId: String, model: String, onDone: (() -> Unit)?) {
         // 1.0.49 — 잘게 쪼개지 않고 통째로(1,500자 이하 1청크) 보낸다
-        val chunks = chunksIn.filter { it.isNotBlank() }
+        // 1.0.112 — 짧은 조각은 문장 단위로 합쳐 조각 사이 끊김을 줄인다
+        val chunks = VoiceTuning.naturalSpeechChunks(chunksIn.filter { it.isNotBlank() })
         speakCloudPipeline(
             engine = "Fish Audio",
             chunks = chunks,
@@ -2510,6 +2730,8 @@ class Speaker(private val app: NexusApp) {
 
     /** 1.0.48 — 발화 세션 종료: 재생·프리패치 큐가 모두 비었을 때 말하기 상태와 발화 기준 시각을 정리한다 */
     private fun finishLiveSession() {
+        // 1.0.112 — 남아 있는 PCM 세션 트랙이 있으면 정리한다 (보통 drainAndReleasePcmSession 이 먼저 비운다)
+        if (pcmSessionTrack != null) releasePcmSession()
         _speaking.value = false
         liveDoneChars = 0
         resetSpeechProgress()
@@ -2550,7 +2772,8 @@ class Speaker(private val app: NexusApp) {
                         merge = keepAudioTags,
                     ).ifEmpty { listOf(t) }
                 }
-                val fast = if (chunks.isEmpty()) emptyList() else VoiceTuning.splitFirstFast(chunks).filter { it.isNotBlank() }
+                // 1.0.112 — 20자 첫 조각·짧은 문장을 문장 경계 기준으로 합쳐 끊김 없는 PCM 조각으로 만든다
+                val fast = if (chunks.isEmpty()) emptyList() else VoiceTuning.naturalSpeechChunks(VoiceTuning.splitFirstFast(chunks).filter { it.isNotBlank() })
                 if (engine == null || fast.isEmpty()) {
                     markReady()
                 } else if (engine == "elevenlabs") {
@@ -2643,7 +2866,11 @@ class Speaker(private val app: NexusApp) {
             if (item == null) {
                 if (play.isClosedForReceive) break
                 // 조각 사이 전송을 기다리는 구간: 남은 조각이 없을 때만 발화 종료로 정리
-                if (play.isEmpty && livePending.get() <= 0) finishLiveSession()
+                if (play.isEmpty && livePending.get() <= 0) {
+                    // 1.0.112 — 세션 트랙에 남은 마지막 소리가 스피커에서 다 나간 뒤 발화 종료
+                    drainAndReleasePcmSession()
+                    finishLiveSession()
+                }
                 continue
             }
             val f = item.file
@@ -2670,7 +2897,11 @@ class Speaker(private val app: NexusApp) {
                 continue
             }
             if (f == null) {
-                if (livePending.decrementAndGet() <= 0 && play.isEmpty) finishLiveSession()
+                if (livePending.decrementAndGet() <= 0 && play.isEmpty) {
+                    // 1.0.112 — 마지막 PCM 조각도 세션 트랙 버퍼가 다 빠진 뒤 정리한다
+                    drainAndReleasePcmSession()
+                    finishLiveSession()
+                }
                 continue
             }
             // 1.0.78 — 지연 필러(추임새)가 아직 재생 중이면 끝날 때까지만 기다렸다가, 끝나자마자 0ms 에 가깝게 본 답변을 이어 읽는다
@@ -2717,6 +2948,7 @@ class Speaker(private val app: NexusApp) {
     fun stop() {
         cloudJob?.cancel()
         cloudJob = null
+        audioFocusHeld = false
         stopLivePipeline()
         // 1.0.73 — 통화 스트리밍 발화 세션도 함께 정리
         voiceStreamOn = false
@@ -2732,6 +2964,9 @@ class Speaker(private val app: NexusApp) {
         playChunkChars = 0
         playBaseChars = 0
         liveDoneChars = 0
+        // 1.0.112 — 발화 세션 트랙·진행률 추적도 즉시 정리한다
+        pcmSessionFrames = 0L
+        pcmSessionChars = 0
         // 1.0.88 — 진행 중인 PCM 스트림 요청과 AudioTrack 재생을 즉시 정지한다
         runCatching { pcmCall?.cancel() }
         pcmCall = null
@@ -2740,12 +2975,15 @@ class Speaker(private val app: NexusApp) {
             player?.release(); player = null
             pcmTrack?.let { runCatching { it.stop() }; runCatching { it.release() } }
             pcmTrack = null
+            pcmSessionTrack = null
+            stopPcmTick()
             tts?.stop()
             callbacks.clear()
             pending.clear()
             queued = 0
             _speaking.value = false
-            abandonAudioFocus()
+            // 1.0.112 — 그 사이 새 발화가 포커스를 다시 잡았으면 해제하지 않는다
+            if (!audioFocusHeld) abandonAudioFocus()
         }
     }
 

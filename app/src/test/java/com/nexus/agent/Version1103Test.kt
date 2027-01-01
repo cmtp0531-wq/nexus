@@ -90,9 +90,9 @@ class Version1103Test {
         assertEquals(28.dp, LiquidGlassTokens.COMPOSER_RADIUS)
         assertEquals(900, LiquidGlassTokens.BUSY_ANIM_MS)
         // 1.0.106 물 표면 장력 림(meniscus): 0.48 → 0.10 → 0.28
-        close(LiquidGlassTokens.SPECULAR_TOP_ALPHA, 0.48f)
+        close(LiquidGlassTokens.SPECULAR_TOP_ALPHA, 0.26f)
         close(LiquidGlassTokens.SPECULAR_MID_ALPHA, 0.10f)
-        close(LiquidGlassTokens.BOTTOM_RIM_ALPHA, 0.28f)
+        close(LiquidGlassTokens.BOTTOM_RIM_ALPHA, 0.16f)
 
         // 팔레트 두 벌 — 다크/라이트
         assertTrue(LiquidGlassDark.dark)
@@ -329,8 +329,10 @@ class Version1103Test {
         assertTrue(top.contains("GlassIconButton(Glyph.PLUS"))
         assertTrue(top.contains(".align(Alignment.CenterStart)"))
         assertTrue(top.contains(".align(Alignment.CenterEnd)"))
-        assertTrue(top.contains("Glyph.SOUND") && top.contains("Glyph.SOUND_OFF"))
-        assertTrue(top.contains("VoiceFeedbackToggle.next(app.settings.voiceFeedback)"))
+        // 1.0.112 — 음성 읽기 토글은 52dp 3슬롯 헤더에서 빼서 입력창 `+` 메뉴 안으로 옮겼다 (기능 유지)
+        assertTrue(top.contains("Box(Modifier.align(Alignment.Center))"))
+        assertTrue(h.contains("Glyph.SOUND") && h.contains("Glyph.SOUND_OFF"))
+        assertTrue(h.contains("VoiceFeedbackToggle.next(app.settings.voiceFeedback)"))
         assertTrue(top.contains("if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)"))
         val glassIcon = h.substring(h.indexOf("private fun GlassIconButton("), h.indexOf("private fun GuestLoginChip("))
         assertTrue(glassIcon.contains(".liquidGlass("))
@@ -370,9 +372,9 @@ class Version1103Test {
         assertTrue(inputBar.contains("CircleButton(Glyph.SEND, onSend"))
         assertTrue(inputBar.contains("CircleButton(Glyph.STOP, onStop"))
         assertTrue(inputBar.contains("CircleButton(Glyph.PHONE, onCall"))
-        assertTrue(inputBar.contains("val canRewrite = input.isNotBlank() && !running && !rewriting"))
-        assertTrue(inputBar.contains("Glyph.PENCIL, onRewrite, size = 34.dp"))
+        // 1.0.112 — ✨ 말 다듬기 버튼은 `+` 메뉴로 수납되어 InputBar 에서 제거 (주 버튼 1개 유지)
         assertTrue(inputBar.contains("CircleButton(Glyph.PLUS, onTools"))
+        assertTrue(inputBar.contains("CircleButton(Glyph.PLUS, onTools, size = 34.dp"))
         // 기존 동작 보존
         assertTrue(h.contains("ComposerHelper.shouldSendOnDoubleEnter(input, next)"))
         assertTrue(h.contains("KeyboardOptions(imeAction = ImeAction.Send)"))
@@ -435,8 +437,8 @@ class Version1103Test {
     fun versionBumpedTo1103AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.103"))
         assertTrue(readme.contains("Version1103Test.kt"))
@@ -450,7 +452,7 @@ class Version1103Test {
         assertTrue("1.0.103 이 1.0.102 위에 있다", readme.indexOf("## NOX 1.0.103") in 0 until readme.indexOf("## NOX 1.0.102"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1103Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(111, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
+        assertEquals(112, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
     }
 }

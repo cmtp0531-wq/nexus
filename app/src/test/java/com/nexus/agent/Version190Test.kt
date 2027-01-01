@@ -821,14 +821,14 @@ class Version190Test {
 
     @Test
     fun bargeInGatePreventsEchoSelfInterruption() {
-        assertEquals(450L, BargeInGate.START_GRACE_MS)
+        assertEquals(300L, BargeInGate.START_GRACE_MS) // 1.0.112 — 끼어들기 유예 450→300ms
         assertEquals(4, BargeInGate.REQUIRED_FRAMES_NO_PROFILE)
         assertEquals(4, BargeInGate.REQUIRED_FRAMES_PROFILE)
         assertEquals(10.0, BargeInGate.SPEAKER_NOISE_OFFSET, 0.001)
         assertEquals(62.0, BargeInGate.SPEAKER_PEAK_MIN_DB, 0.001)
         assertEquals(75.0, BargeInGate.IMMEDIATE_DB, 0.001)
         // 에코 안정화 유예 450ms 전에는 절대 끊지 않는다
-        assertFalse(BargeInGate.shouldInterrupt(10, 80.0, 50.0, false, null, elapsedMs = 449L))
+        assertFalse(BargeInGate.shouldInterrupt(10, 80.0, 50.0, false, null, elapsedMs = 299L))
         // 4프레임 미만은 끊지 않는다 (2프레임 자가 끊김 방지)
         assertFalse(BargeInGate.shouldInterrupt(3, 65.0, 50.0, false, null))
         assertTrue(BargeInGate.shouldInterrupt(4, 65.0, 50.0, false, null))
@@ -896,9 +896,9 @@ class Version190Test {
     @Test
     fun versionBumpedTo190() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=111"))
-        assertTrue(props.contains("versionName=1.0.111"))
-        assertEquals(111, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=112"))
+        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(112, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

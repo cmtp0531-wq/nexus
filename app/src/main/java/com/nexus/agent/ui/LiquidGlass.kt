@@ -49,7 +49,9 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -152,12 +154,12 @@ object LiquidGlassTokens {
     const val LIGHT_GLASS_BUBBLE_ALPHA = 0.30f
 
     /** 1.0.106 — 물 표면 장력 림(meniscus): 상단 White 0.48 → 중간 0.10 → 하단 0.28 */
-    const val SPECULAR_TOP_ALPHA = 0.48f
+    const val SPECULAR_TOP_ALPHA = 0.26f
     const val SPECULAR_MID_ALPHA = 0.10f
     /** 하단 물 표면 장력 림 */
-    const val BOTTOM_RIM_ALPHA = 0.28f
+    const val BOTTOM_RIM_ALPHA = 0.16f
     /** 1.0.106 — 안쪽 아주 얇은 유리 광택 하이라이트 */
-    const val INNER_GLOSS_ALPHA = 0.14f
+    const val INNER_GLOSS_ALPHA = 0.08f
     /** 1.0.106 — 컴포저 Conic 빔 굵기 (2.2dp 화이트-실버 광택 빔) */
     val BEAM_STROKE = 2.2.dp
     /** 빔 바깥 글로우 알파 */
@@ -210,25 +212,33 @@ object LiquidGlassTokens {
     val REFRACTION_BAND_MIN = 16.dp
     const val REFRACTION_BAND_RATIO = 0.22f
     const val REFRACTION_BAND_MAX_RATIO = 0.42f
-    /** 1.0.110 — Snell 스타일 두꺼운 베벨 굴절 강도(2.0): 바깥 베벨에서만 배경이 반경 방향으로 확 꺾인다 */
-    const val REFRACTION_STRENGTH = 2.0f
-    /** 1.0.110 — 외곽 베벨(edgeCurve > 0.15)에서만 은은하게 맺히는 프리즘 색수차(px) — 중앙은 0 */
-    const val CHROMATIC_STRENGTH_PX = 2.0f
+    /**
+     * 1.0.112 — 사용자 최종 톤: "인 듯 만 듯 그 정도만, 깔끔하게, 너무 과장스럽다".
+     *  Snell 굴절 강도를 2.0 → 0.75 로 낮춰 바깥 베벨에서만 은은하게 휘는 듯 마는 듯하게 보인다.
+     */
+    const val REFRACTION_STRENGTH = 0.75f
+    /**
+     * 1.0.112 — 진짜 물리적 색분산(R/G/B 채널 픽셀 오프셋) 강도(px) · 0.85px 로 아주 살짝만.
+     *  외곽 베벨(edgeCurve > 0.12)에서만 R/G/B 를 서로 다른 위치에서 샘플링한다 (중앙은 0).
+     *  인위적인 무지개 색칠이 아니라서 배경이 무채색이면 맑은 투명 유리로만 보이고,
+     *  밝은 글자·컬러가 굴절 베벨을 지나갈 때만 자연스러운 색수차 번짐이 생긴다.
+     */
+    const val CHROMATIC_STRENGTH_PX = 0.85f
     /** 1.0.110 — 중앙 맑은 렌즈의 미세 확대율 (0.96~0.98) */
     const val CENTER_ZOOM_MIN = 0.96f
     const val CENTER_ZOOM_MAX = 0.98f
     /** 스펙큘러 프레넬 림 강도 */
-    const val SPECULAR_RIM_STRENGTH = 0.55f
+    const val SPECULAR_RIM_STRENGTH = 0.28f
     /** 1.0.110 — 대각선 이원 프레넬 림: 좌상단 주 광택 · 우하단 반사 바운스 · 1.2dp 스트로크 */
     /** 1.0.111 — 눈부신 순백 번쩍임 대신 차분한 실버 광택(0.58 · 0.36) */
-    const val SPECULAR_DIAGONAL_TOP_ALPHA = 0.58f
-    const val SPECULAR_DIAGONAL_BOTTOM_ALPHA = 0.36f
+    const val SPECULAR_DIAGONAL_TOP_ALPHA = 0.30f
+    const val SPECULAR_DIAGONAL_BOTTOM_ALPHA = 0.18f
     val DIAGONAL_RIM_STROKE = 1.2.dp
     /** 1.0.110 — 라이트 모드 유리 경계 가시성: 밝은 흰색 외곽 스펙큘러(0.85~0.95) + 어두운 안쪽 컨택트 음영(0.10~0.16) */
     /** 1.0.111 — 라이트 모드 차분한 림: 컨택트 음영 0.12 + 외곽 스펙큘러 0.78 */
-    const val LIGHT_RIM_SPECULAR_ALPHA = 0.78f
-    const val LIGHT_RIM_INNER_SHADOW_ALPHA = 0.12f
-    /** 1.0.111 — 유리 외곽 베벨 프리즘 무지개 분산 강도 (중심부 0%) */
+    const val LIGHT_RIM_SPECULAR_ALPHA = 0.46f
+    const val LIGHT_RIM_INNER_SHADOW_ALPHA = 0.10f
+    /** 1.0.111 레거시 호환 토큰 — 1.0.112 부터 인위적 무지개 가산 색칠을 제거해 셰이더에서 쓰지 않는다 (실제 색분산은 CHROMATIC_STRENGTH_PX) */
     const val PRISM_INTENSITY = 1.0f
     /** 1.0.110 — 유리 위 글자 가독성 보호: 중심부에만 얇게 까는 투명 스크림 (다크 Black 0.24 · 라이트 White 0.40) */
     const val GLASS_TEXT_SCRIM_DARK_ALPHA = 0.24f
@@ -241,7 +251,7 @@ object LiquidGlassTokens {
     /** 터치 물결 리플 1회 지속 시간(ms, EaseOut) */
     const val RIPPLE_MS = 520
     /** 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 강도 */
-    const val CAUSTIC_RING_STRENGTH = 0.85f
+    const val CAUSTIC_RING_STRENGTH = 0.42f
     /** 1.0.106 — 스크롤 속도 반응 유리 바: 최대 반응 속도(px/ms) · 최대 이동(±3dp) · 최소 스케일
      *  1.0.110 — 스크롤 시 버튼·입력창이 움직이거나 줄어드는 효과는 제거됨(토큰·순수 함수는 하위호환용으로 유지) */
     const val SCROLL_BOOST_MAX_VELOCITY = 4f
@@ -266,6 +276,14 @@ object LiquidGlassTokens {
     const val SCROLL_EDGE_TOP_ALPHA_LIGHT = 0.88f
     const val SCROLL_EDGE_TOP_MID_ALPHA = 0.45f
     const val SCROLL_EDGE_BOTTOM_ALPHA = 0.78f
+    /**
+     * 1.0.112 — 사용자 지시: 상·하단은 검은색으로 가리는 벽이 아니라 **진짜 뿌옇게 흐려지는 블러**여야 한다.
+     *  - 실제 backdrop GraphicsLayer 에 [SCROLL_EDGE_BLUR_RADIUS] BlurEffect 를 먹이고 수직 알파 마스크(DstIn)로 끝단을 1.0 → 0.0 으로 풀어 준다.
+     *  - 가독성 보조로는 아주 얇은 배경색 틴트 [SCROLL_EDGE_TINT_ALPHA] 만 깐다 (절대 0.78~0.88 검은 벽 금지).
+     */
+    val SCROLL_EDGE_BLUR_RADIUS = 20.dp
+    const val SCROLL_EDGE_BLUR_RADIUS_DP = 20f
+    const val SCROLL_EDGE_TINT_ALPHA = 0.20f
 }
 
 /** Liquid Glass 팔레트 — 다크/라이트 한 벌씩 */
@@ -421,9 +439,24 @@ fun scrollEdgeBottomStops(): List<Pair<Float, Float>> = listOf(
 enum class ScrollEdge { TOP, BOTTOM }
 
 /**
- * 1.0.111 — 피클(iOS)식 Scroll Edge Blur Fade 레이어.
- * 배경색(NexusColors.Bg) 기반의 부드러운 수직 그라데이션으로, 스크롤 글자가 화면 위·아래 유리 버튼 뒤로 자연스럽게 녹아든다.
- * pointerInput/clickable 을 붙이지 않아 터치가 그대로 아래 스크롤 영역으로 통과한다.
+ * 1.0.112 — 상·하단 블러 페이드의 **수직 알파 마스크** 스톱 (position 0..1 → mask alpha).
+ *  - TOP: 위 끝단 alpha 1.0(가장 진하게 뿌옇게) → 0.45 → 0.0(아래로 갈수록 원래 선명한 화면)
+ *  - BOTTOM: 위 0.0 → ... → 아래 끝단 alpha 1.0
+ *  모드(다크/라이트)와 무관하게 같은 마스크를 쓴다 — 색을 칠하는 게 아니라 블러를 드러내고 감추는 마스크다.
+ */
+fun scrollEdgeMaskStops(edge: ScrollEdge): List<Pair<Float, Float>> = when (edge) {
+    ScrollEdge.TOP -> listOf(0f to 1f, 0.30f to 0.78f, 0.58f to 0.42f, 0.82f to 0.16f, 1f to 0f)
+    ScrollEdge.BOTTOM -> listOf(0f to 0f, 0.30f to 0.16f, 0.58f to 0.42f, 0.82f to 0.78f, 1f to 1f)
+}
+
+/**
+ * 1.0.111 — Scroll Edge Fade.
+ * 1.0.112 — 피클식 **진짜 블러 페이드**: 검은/배경색 단색으로 덮어 가리는 그라데이션이 아니라,
+ *   실제 backdrop [GraphicsLayer] 를 BlurEffect([LiquidGlassTokens.SCROLL_EDGE_BLUR_RADIUS])로 뿌옇게 흐린 뒤
+ *   `CompositingStrategy.Offscreen` + `BlendMode.DstIn` 수직 알파 마스크로 끝단을 1.0 → 0.0 으로 서서히 풀어 준다.
+ *   가독성 보조로 아주 얇은 배경색 틴트(0.20)만 보조로 깔린다 — 0.78~0.88 검은 벽을 치지 않는다.
+ *   API 30 이하(BlurEffect 미지원)에서만 기존 반투명 그라데이션 폴백을 그린다.
+ *   pointerInput/clickable 을 붙이지 않아 터치가 그대로 아래 스크롤 영역으로 통과한다.
  */
 @Composable
 fun ScrollEdgeFade(edge: ScrollEdge, modifier: Modifier = Modifier) {
@@ -432,16 +465,65 @@ fun ScrollEdgeFade(edge: ScrollEdge, modifier: Modifier = Modifier) {
         ScrollEdge.TOP -> scrollEdgeTopStops(NexusColors.isDark)
         ScrollEdge.BOTTOM -> scrollEdgeBottomStops()
     }
+    // 1.0.112 — API 31+ 에서는 실제 백드롭 블러 + 수직 알파 마스크로 "뿌옇게" 페이드한다
+    val backdrop = LocalBackdropBlurState.current
+    val blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdrop != null
+    if (!blurEnabled) {
+        // API 30 이하(블러 미지원) 폴백 — 기존 반투명 그라데이션
+        Box(
+            modifier.drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colorStops = stops.map { (pos, alpha) -> pos to bg.copy(alpha = alpha) }.toTypedArray(),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
+                )
+            }
+        )
+        return
+    }
+    val density = LocalDensity.current
+    val blurPx = with(density) { LiquidGlassTokens.SCROLL_EDGE_BLUR_RADIUS.toPx() }
+    val tintStops = when (edge) {
+        ScrollEdge.TOP -> arrayOf(0f to LiquidGlassTokens.SCROLL_EDGE_TINT_ALPHA, 0.55f to LiquidGlassTokens.SCROLL_EDGE_TINT_ALPHA * 0.4f, 1f to 0f)
+        ScrollEdge.BOTTOM -> arrayOf(0f to 0f, 0.45f to LiquidGlassTokens.SCROLL_EDGE_TINT_ALPHA * 0.4f, 1f to LiquidGlassTokens.SCROLL_EDGE_TINT_ALPHA)
+    }
+    val maskStops = scrollEdgeMaskStops(edge)
+    val blurLayer = rememberGraphicsLayer()
+    var origin by remember { mutableStateOf(Offset.Zero) }
     Box(
-        modifier.drawBehind {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = stops.map { (pos, alpha) -> pos to bg.copy(alpha = alpha) }.toTypedArray(),
-                    startY = 0f,
-                    endY = size.height,
-                ),
-            )
-        }
+        modifier
+            .onGloballyPositioned { origin = it.positionInRoot() }
+            // DstIn 알파 마스크가 이 레이어 안에서만 먹도록 오프스크린 합성
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawBehind {
+                // ① 배경 소스 레이어를 같은 화면 위치에 기록하고 BlurEffect 로 뿌옇게 흐린다
+                val dx = backdrop.origin.x - origin.x
+                val dy = backdrop.origin.y - origin.y
+                blurLayer.record {
+                    translate(left = dx, top = dy) { drawLayer(backdrop.layer) }
+                }
+                blurLayer.renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                drawLayer(blurLayer)
+                // ② 아주 얇은 배경색 틴트(가독성 보조 · 0.20)만 살짝 더한다 — 검은 벽 아님
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colorStops = tintStops.map { (pos, alpha) -> pos to bg.copy(alpha = alpha) }.toTypedArray(),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
+                )
+                // ③ DstIn 수직 알파 마스크 — 끝단 alpha 1.0(블러 유지) → 0.0(원래 선명한 화면) 으로 서서히 풀어 준다
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colorStops = maskStops.map { (pos, alpha) -> pos to Color.Black.copy(alpha = alpha) }.toTypedArray(),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
     )
 }
 
@@ -854,7 +936,6 @@ uniform float refractionStrength;
 uniform float chromaticStrength;
 uniform float specularStrength;
 uniform float causticStrength;
-uniform float prismIntensity;
 // 1.0.111 — 라이트 모드(1.0)에서는 흰 가산광 대신 어두운 컨택트 음영으로 유리를 또렷이 보이게 한다
 uniform float lightMode;
 
@@ -909,13 +990,15 @@ half4 main(float2 fragCoord) {
         offset += rippleDir * ripple * 9.0 * cos((dist - waveRadius) * 0.05);
     }
 
-    // 3) 은은한 베벨 프리즘 색수차 (Edge-only Dispersion)
-    //    중앙은 0 — 굽힘이 가장 큰 외곽 베벨(edgeCurve > 0.15)에서만 R/G/B 를 ±chroma * edgeCurve 만큼
-    //    살짝 분리해 Apple 사진의 얇은 시안/핑크 프리즘 림만 맺는다.
+    // 3) 1.0.112 — 진짜 물리적 색분산(R/G/B 채널 픽셀 오프셋 · Edge-only Chromatic Dispersion)
+    //    인위적으로 무지개 색을 칠하던 가산 프리즘(cos(angle + …))을 완전히 제거했다.
+    //    굽힘이 가장 큰 외곽 베벨(edgeCurve > 0.12)에서만 R/G/B 채널을 굴절 방향으로 ±chroma 픽셀
+    //    서로 다른 위치에서 실제로 샘플링한다 → 배경이 어둡고 무채색이면 순수하고 맑은 투명 유리로 보이고,
+    //    밝은 글자·컬러가 굴절 베벨을 지나갈 때만 진짜 유리 렌즈처럼 자연스러운 색수차 번짐이 생긴다.
     float2 uv = halfBox + p * zoom + offset;
     float2 dir = normalize(offset + float2(0.00001, 0.00001));
-    float edgeChroma = smoothstep(0.15, 0.75, edgeCurve);
-    float chroma = chromaticStrength * max(edgeChroma, ripple * 0.6);
+    float edgeChroma = smoothstep(0.12, 0.75, edgeCurve);
+    float chroma = chromaticStrength * edgeChroma;
     float2 uvR = clamp(uv + dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)));
     float2 uvG = clamp(uv, float2(0.5), max(res - float2(0.5), float2(0.5)));
     float2 uvB = clamp(uv - dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)));
@@ -927,22 +1010,13 @@ half4 main(float2 fragCoord) {
     float b = float(sB.b);
     float a = float(sG.a);
 
-    // 3b) 1.0.111 — 유리 외곽 프리즘 무지개 분산 (Prism Rainbow Dispersion)
-    //     굽힘이 가장 큰 얇은 베벨 테두리(edgeCurve)에서만 6색(R/Y/G/C/B/V) 무지개 빛이 맑게 번뜩인다.
-    //     버튼 중심부(글자·아이콘 자리)는 edgeCurve·prismBand 가 0 이라 0% — 가독성을 완벽히 보호한다.
-    float prismAngle = atan(normal.y, normal.x);
-    float prismBand = smoothstep(0.12, 0.55, edgeCurve);
-    float3 prismRainbow = 0.5 + 0.5 * cos(prismAngle + float3(0.0, 2.094, 4.189));
-    // 1.0.111 — 라이트 모드에서는 프리즘 무지개를 조금 더 선명하게(×1.9) 보여 흰 배경에서도 유리 굴절이 보인다
-    float prism = prismIntensity * edgeCurve * 0.28 * prismBand * (1.0 + lightMode * 0.9);
-
     // 4) 대각선 이원 프레넬 스펙큘러 림 (Dual-Corner Specular)
     //    좌상단 주 광원(-0.6,-0.8)의 얇고 선명한 흰색 유리 엣지 + 우하단 반사 바운스(0.6,0.8) 림
     float rimLit = clamp(dot(normal, lightDir), 0.0, 1.0);
     float bounceLit = clamp(dot(normal, bounceDir), 0.0, 1.0);
     float spec = pow(max(rimLit, 0.0001), 5.0) * edgeT;
     float bounceSpec = pow(max(bounceLit, 0.0001), 5.0) * edgeT * 0.55;
-    float sheen = edgeT * edgeT * 0.05;
+    float sheen = edgeT * edgeT * 0.025;
     // 4b) 테두리 바로 안쪽 미세 깊이 음영 (refraction thickness shadow) — 두꺼운 유리 덩어리가 공중에 붕 뜬 입체감
     float rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist);
     float glassShade = 1.0 - rimShadow * 0.30;
@@ -966,16 +1040,13 @@ half4 main(float2 fragCoord) {
     // 6) 무채색 가산광 — 림(좌상단 + 우하단 바운스)·코스틱 모두 흰빛만 더한다 (R=G=B)
     float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;
     float outA = clamp(a + caustic * 0.45 + (spec + bounceSpec) * specularStrength * 0.22, 0.0, 1.0);
-    // 1.0.111 — 외곽 베벨 프리즘 무지개 광택을 R/G/B 에 얇게 얹는다 (중심부는 prism=0)
-    float prismR = prism * float(prismRainbow.r);
-    float prismG = prism * float(prismRainbow.g);
-    float prismB = prism * float(prismRainbow.b);
-    // 1.0.111 — 라이트 모드에서는 흰색 가산광을 거의 끄고(흰 배경에서 안 보임) 어두운 컨택트 음영·프리즘·굴절이 유리를 보여 준다
+    // 1.0.112 — 인위적 무지개 가산광 없음: 굴절된 실제 R/G/B 샘플 + 무채색 림광만으로 합성한다
+    // 라이트 모드에서는 흰색 가산광을 거의 끄고(흰 배경에서 안 보임) 어두운 컨택트 음영·굴절이 유리를 보여 준다
     float lightOut = addLight * (1.0 - lightMode * 0.85);
     return half4(
-        clamp(r * glassShade + lightOut + prismR, 0.0, outA),
-        clamp(g * glassShade + lightOut + prismG, 0.0, outA),
-        clamp(b * glassShade + lightOut + prismB, 0.0, outA),
+        clamp(r * glassShade + lightOut, 0.0, outA),
+        clamp(g * glassShade + lightOut, 0.0, outA),
+        clamp(b * glassShade + lightOut, 0.0, outA),
         outA
     );
 }
@@ -1113,9 +1184,8 @@ class LiquidGlassShaderCache internal constructor() {
             s.setFloatUniform("chromaticStrength", key.chromaticPx)
             s.setFloatUniform("specularStrength", LiquidGlassTokens.SPECULAR_RIM_STRENGTH)
             s.setFloatUniform("causticStrength", LiquidGlassTokens.CAUSTIC_RING_STRENGTH)
-            // 1.0.111 — 유리 외곽 프리즘 무지개 분산 강도 (중심부 0%)
-            s.setFloatUniform("prismIntensity", LiquidGlassTokens.PRISM_INTENSITY)
-            // 1.0.111 — 라이트 모드 유리 가시성 (흰 가산광 끄고 어두운 컨택트 음영 + 선명한 프리즘)
+            // 1.0.112 — 인위적 무지개 프리즘 uniform 제거: 실제 R/G/B 픽셀 오프셋 색분산(chromaticStrength)만 사용
+            // 라이트 모드 유리 가시성 (흰 가산광 끄고 어두운 컨택트 음영)
             s.setFloatUniform("lightMode", key.lightMode)
             // 모든 uniform 설정이 끝난 뒤에야 RenderEffect 스냅샷을 만든다!
             val shaderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(s, "content")

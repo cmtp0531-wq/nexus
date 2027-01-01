@@ -514,14 +514,35 @@ class MainActivity : FragmentActivity() {
     /** 1.0.80 — AI 가 말하는 동안 마이크를 계속 열어 두고 사용자 발화(Barge-in)를 감지한다 */
     private fun startBargeInMonitor() {
         if (!callActive.value || callMuted.value) return
-        if (speech.isListeningOrStarting || listening.value) return
         if (bargeInMonitor?.isRunning == true) return
+        // 1.0.112 — 말이 시작됐는데 인식기가 아직 마이크를 쥐고 있으면 먼저 놓게 해서 끼어들기 감지기가 마이크를 잡게 한다
+        if (speech.isListeningOrStarting || listening.value) {
+            runCatching { speech.cancel() }
+            listening.value = false
+            listeningActive = false
+            partial.value = ""
+        }
         val m = bargeInMonitor ?: com.nexus.agent.voice.BargeInMonitor(this, app.voiceProfile).also { bargeInMonitor = it }
         m.start(gateScope) {
             // 말 중간 끊기: AI 발화 즉시 정지 + 대본 타이핑 멈춤 → 지연·재시도 없이 바로 사용자 말을 듣는다
             runCatching { app.speaker.stop() }
             cancelRestartListen()
             callNotice.value = ""
+            mainHandler.post {
+                if (callActive.value && !callMuted.value && !speech.isListeningOrStarting) startListening()
+            }
+        }
+    }
+
+    /**
+     * 1.0.112 — 말하는 중 음성 화면(대본·말풍선·버튼)을 한 번 탭하면 즉시 발화를 멈추고 듣기로 전환한다 (지연 0ms).
+     */
+    fun interruptSpeakingAndListen() {
+        runCatching { app.speaker.stop() }
+        cancelRestartListen()
+        cancelGate()
+        callNotice.value = ""
+        if (callActive.value && !callMuted.value) {
             mainHandler.post {
                 if (callActive.value && !callMuted.value && !speech.isListeningOrStarting) startListening()
             }

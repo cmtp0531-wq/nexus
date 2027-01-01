@@ -265,7 +265,7 @@ class Version130Test {
 
     @Test fun chatBubbleUsesMarkdownMessageInsteadOfRawText() {
         val home = File("src/main/java/com/nexus/agent/ui/HomeScreen.kt").readText()
-        assertTrue(home.contains("MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f))"))
+        assertTrue(home.contains("MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f), fontSize = ChatTypography.BODY_SP.sp, lineHeight = ChatTypography.LINE_HEIGHT_SP.sp)"))
         assertFalse(home.contains("Text(t, color = NexusColors.Text.copy(alpha = 0.95f), fontSize = 14.sp, lineHeight = 21.5.sp"))
         // SelectionContainer 안에서 그려 텍스트 복사를 유지한다
         assertTrue(home.contains("MarkdownMessage("))

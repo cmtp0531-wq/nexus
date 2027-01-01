@@ -495,7 +495,9 @@ class Version148Test {
         assertTrue(sp.contains("val speechStartedAt: StateFlow<Long> = _speechStartedAt"))
         assertTrue(sp.contains("if (_speechStartedAt.value <= 0L) _speechStartedAt.value = System.currentTimeMillis()"))
         assertTrue(sp.contains("private fun finishLiveSession()"))
-        assertTrue(sp.contains("if (livePending.decrementAndGet() <= 0 && play.isEmpty) finishLiveSession()"))
+        assertTrue(sp.contains("livePending.decrementAndGet() <= 0 && play.isEmpty)"))
+        assertTrue(sp.contains("drainAndReleasePcmSession()"))
+        assertTrue(sp.contains("finishLiveSession()"))
         val stopBody = sp.substring(sp.indexOf("fun stop()"), sp.indexOf("fun stop()") + 400)
         assertTrue(stopBody.contains("_speechStartedAt.value = 0L"))
 
@@ -614,8 +616,8 @@ class Version148Test {
     @Test fun versionBumpedTo148() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.48"))
         assertTrue(readme.contains("## NOX 1.0.49"))

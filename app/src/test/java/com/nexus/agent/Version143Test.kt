@@ -113,7 +113,7 @@ class Version143Test {
         assertTrue(h.contains("fun TypingIndicatorBubble(label: String)"))
         assertTrue(h.contains("입력 중…"))
         assertTrue(h.contains("NoxTypingLogo(typing = typingActive"))
-        assertTrue(h.contains("MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f))"))
+        assertTrue(h.contains("MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f), fontSize = ChatTypography.BODY_SP.sp, lineHeight = ChatTypography.LINE_HEIGHT_SP.sp)"))
     }
 
     // ─────────── 2. 말풍선 전송 시각 ───────────

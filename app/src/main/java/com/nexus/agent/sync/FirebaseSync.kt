@@ -146,6 +146,10 @@ class FirebaseSync(private val app: NexusApp) {
     @Volatile private var suppressAuthListener = false
     /** 1.0.66 — 로그인 직후 첫 클라우드 동기화 Job (signIn/signUp 이 완료를 기다려 요약을 즉시 갱신한다) */
     private var initialSyncJob: Job? = null
+    /** 1.0.112 — 다른 기기가 마지막으로 쓴 클라우드 문서 시각 (시계 오차와 무관하게 새 문서인지 판별) */
+    @Volatile private var lastCloudDocAt: Long = 0L
+    /** 1.0.112 — 채팅 화면 복귀 시 증분 pull 중복 방지 */
+    private val pullInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // ─────────────────────────── 시작 ───────────────────────────
 
@@ -220,6 +224,7 @@ class FirebaseSync(private val app: NexusApp) {
         _syncing.value = false
         _syncStatus.value = ""
         _lastSyncAt.value = 0L
+        lastCloudDocAt = 0L
         // 1.0.66 — 게스트 상태에서는 저장 확인 요약도 비운다
         _syncSummary.value = SyncSummary()
         _remoteTrusted.value = app.settings.remoteTrusted
@@ -490,6 +495,47 @@ class FirebaseSync(private val app: NexusApp) {
         scheduleUpload()
     }
 
+    /**
+     * 1.0.112 — 한 턴(답변)이 끝나자마자 대화 기록을 디바운스에 기대지 않고 즉시 올린다.
+     *  - 디바운스 타이머가 다음 변경으로 계속 취소되거나 앱이 종료되며 마지막 턴이 유실되는 문제 수리.
+     */
+    fun onTurnFinished() {
+        if (applyingRemote || _account.value == null) return
+        prefs.edit().putLong("history_at", System.currentTimeMillis()).apply()
+        scheduleUpload()
+        flushPendingUpload()
+    }
+
+    /**
+     * 1.0.112 — 세션 전환·채팅 화면 복귀 시 최신 클라우드 문서를 바로 한 번 당겨 대화 기록을 증분 pull 한다.
+     *  (실시간 리스너는 앱이 살아있을 때만 강제되므로, 화면이 다시 보일 때 한 번 더 확인한다)
+     */
+    fun onChatVisible() {
+        val uid = _account.value?.uid ?: return
+        if (!pullInFlight.compareAndSet(false, true)) return
+        ui.launch {
+            try {
+                runCatching {
+                    val doc = db.collection("nexus_settings").document(uid).get().await()
+                    if (!doc.exists()) return@runCatching
+                    val cloudAt = cloudUpdatedAt(doc)
+                    lastCloudDocAt = maxOf(lastCloudDocAt, cloudAt)
+                    val cloudExtras = cloudExtrasOf(doc)
+                    applyExtrasFromCloud(cloudExtras)
+                    val cloud = cloudSnapshotOf(doc)
+                    if (cloud != null && cloudAt > app.settings.localUpdatedAt) {
+                        val merged = SettingsSync.merge(localSnapshot(), app.settings.localUpdatedAt, cloud, cloudAt)
+                        applyMerged(merged, cloudAt)
+                        markSynced(cloudAt)
+                        publishSummary(merged, ExtrasSync.merge(localExtras(), cloudExtras), cloudAt)
+                    }
+                }
+            } finally {
+                pullInFlight.set(false)
+            }
+        }
+    }
+
     /** 1.0.57 — 사용자 기억이 바뀌면 (기본·취향·맥락·직접 추가·삭제) 같은 계정으로 E2E 암호화 동기화 */
     fun onMemoryChanged() {
         if (applyingRemote || _account.value == null) return
@@ -523,7 +569,7 @@ class FirebaseSync(private val app: NexusApp) {
         pluginsAt = prefs.getLong("plugins_at", 0L),
         vaultJson = app.vault.exportJson(),
         vaultAt = prefs.getLong("vault_at", 0L),
-        historyJson = app.sessionStore.exportJson(),
+        historyJson = app.sessionStore.exportJsonForCloud(),
         historyAt = prefs.getLong("history_at", 0L),
         memoryJson = app.memory.exportJson(),
         memoryAt = prefs.getLong("memory_at", 0L),
@@ -539,6 +585,7 @@ class FirebaseSync(private val app: NexusApp) {
     /** 클라우드의 enc_extras(복호화됨)를 현재 기기 상태와 병합해 적용한다 */
     private fun applyExtrasFromCloud(cloud: CloudExtras?) {
         if (cloud == null) return
+        var pushBack = false
         val local = localExtras()
         val merged = ExtrasSync.merge(local, cloud)
         applyingRemote = true
@@ -546,6 +593,8 @@ class FirebaseSync(private val app: NexusApp) {
             if (merged.plugins != local.plugins) app.plugins.applyStates(merged.plugins)
             if (cloud.vaultAt > local.vaultAt && merged.vaultJson != local.vaultJson) app.vault.applyJson(merged.vaultJson)
             if (merged.historyJson != local.historyJson) app.sessionStore.mergeFromCloud(merged.historyJson)
+            // 1.0.112 — 내 기기에만 있던 메시지·최신 변경을 클라우드로 다시 올려야 다른 기기에도 보인다
+            if (ExtrasSync.hasLocalOnlyHistory(app.sessionStore.exportJsonForCloud(), cloud.historyJson)) pushBack = true
             // 1.0.57 — 기억은 글자 기준으로 합쳐 두 기기에서 추가한 항목이 서로 사라지지 않게 한다
             if (cloud.memoryJson.isNotBlank() && cloud.memoryJson != "[]") app.memory.mergeFromCloud(cloud.memoryJson)
             // 1.0.57 — 기억 범위는 더 최근에 바꾼 기기 설정을 따른다
@@ -570,6 +619,11 @@ class FirebaseSync(private val app: NexusApp) {
             .putLong("face_profile_at", maxOf(merged.faceProfileAt, local.faceProfileAt))
             .putLong("voice_profile_at", maxOf(merged.voiceProfileAt, local.voiceProfileAt))
             .apply()
+        // 1.0.112 — 로컬에만 있는 대화 메시지가 있으면 병합 결과를 클라우드에 되돌려 올린다
+        if (pushBack && !applyingRemote) {
+            prefs.edit().putLong("history_at", System.currentTimeMillis()).apply()
+            scheduleUpload()
+        }
     }
 
     private fun cloudExtrasOf(doc: DocumentSnapshot): CloudExtras? {
@@ -763,6 +817,8 @@ class FirebaseSync(private val app: NexusApp) {
     /** 앱이 앞으로 나올 때: 마지막 접속 갱신 + 클라우드가 더 최신이면 당겨온다 */
     fun onForeground() {
         val uid = _account.value?.uid ?: return
+        // 1.0.112 — 백그라운드에서 못 올린 변경이 있으면 복귀하자마자 다시 올린다
+        if (pendingUpload) flushPendingUpload()
         ui.launch {
             runCatching {
                 db.collection("nexus_devices").document("${uid}_$deviceId")
@@ -771,6 +827,8 @@ class FirebaseSync(private val app: NexusApp) {
             runCatching {
                 val doc = db.collection("nexus_settings").document(uid).get().await()
                 val cloudExtras = cloudExtrasOf(doc)
+                // 1.0.112 — 대화 기록(extras)은 시계 오차와 무관하게 항상 최신 문서와 합집합 병합한다
+                lastCloudDocAt = maxOf(lastCloudDocAt, cloudUpdatedAt(doc))
                 applyExtrasFromCloud(cloudExtras)
                 val cloud = cloudSnapshotOf(doc) ?: return@runCatching
                 val cloudAt = cloudUpdatedAt(doc)
@@ -792,17 +850,21 @@ class FirebaseSync(private val app: NexusApp) {
                 if (err != null || doc == null || !doc.exists()) return@addSnapshotListener
                 if (doc.metadata.hasPendingWrites()) return@addSnapshotListener
                 if (doc.getString("updatedByDevice") == deviceId) return@addSnapshotListener
-                val cloud = cloudSnapshotOf(doc) ?: return@addSnapshotListener
                 val cloudAt = cloudUpdatedAt(doc)
-                if (cloudAt <= app.settings.localUpdatedAt) return@addSnapshotListener
+                // 1.0.112 — 다른 기기의 새 쓰기이면 내 localUpdatedAt·시계와 비교하지 않고 항상 대화 기록을 합쳐 당긴다
+                if (cloudAt <= lastCloudDocAt) return@addSnapshotListener
+                lastCloudDocAt = cloudAt
                 ui.launch {
                     runCatching {
                         val cloudExtras = cloudExtrasOf(doc)
                         applyExtrasFromCloud(cloudExtras)
-                        val merged = SettingsSync.merge(localSnapshot(), app.settings.localUpdatedAt, cloud, cloudAt)
-                        applyMerged(merged, cloudAt)
-                        markSynced(cloudAt)
-                        publishSummary(merged, ExtrasSync.merge(localExtras(), cloudExtras), cloudAt)
+                        val cloud = cloudSnapshotOf(doc)
+                        if (cloud != null && cloudAt > app.settings.localUpdatedAt) {
+                            val merged = SettingsSync.merge(localSnapshot(), app.settings.localUpdatedAt, cloud, cloudAt)
+                            applyMerged(merged, cloudAt)
+                            markSynced(cloudAt)
+                            publishSummary(merged, ExtrasSync.merge(localExtras(), cloudExtras), cloudAt)
+                        }
                     }.onFailure { _syncStatus.value = "동기화 실패: ${it.message?.take(120)}" }
                 }
             }

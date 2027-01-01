@@ -153,14 +153,14 @@ class Version1106Test {
     @Test
     fun meniscusBorderAndAchromaticAglWithWhiteCausticRingFor1106() {
         // 물 표면 장력 림: 상단 White 0.48 → 중간 0.10 → 하단 0.28
-        close(LiquidGlassTokens.SPECULAR_TOP_ALPHA, 0.48f)
+        close(LiquidGlassTokens.SPECULAR_TOP_ALPHA, 0.26f)
         close(LiquidGlassTokens.SPECULAR_MID_ALPHA, 0.10f)
-        close(LiquidGlassTokens.BOTTOM_RIM_ALPHA, 0.28f)
+        close(LiquidGlassTokens.BOTTOM_RIM_ALPHA, 0.16f)
         // 1.0.110 — 외곽 베벨 한정 색수차 2px · 두꺼운 베벨 굴절 2.0 · 밴드 24dp · 코스틱 링 0.85
-        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 2.0f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 2.0f)
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.75f)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
-        close(LiquidGlassTokens.CAUSTIC_RING_STRENGTH, 0.85f)
+        close(LiquidGlassTokens.CAUSTIC_RING_STRENGTH, 0.42f)
 
         val g = mainSrc("ui/LiquidGlass.kt")
         val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
@@ -180,9 +180,10 @@ class Version1106Test {
         assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
         assertTrue(s.contains("float outA = clamp(a + caustic * 0.45 + (spec + bounceSpec) * specularStrength * 0.22, 0.0, 1.0);"))
         // 무채색 가산광 — R=G=B (기존 0.99 / 0.97 채널 틴트 제거)
-        assertTrue(s.contains("clamp(r * glassShade + lightOut + prismR, 0.0, outA)"))
-        assertTrue(s.contains("clamp(g * glassShade + lightOut + prismG, 0.0, outA)"))
-        assertTrue(s.contains("clamp(b * glassShade + lightOut + prismB, 0.0, outA)"))
+        // 1.0.112 — 인위적 프리즘 가산 제거: 무채색 가산광만 더한다 (R=G=B)
+        assertTrue(s.contains("clamp(r * glassShade + lightOut, 0.0, outA)"))
+        assertTrue(s.contains("clamp(g * glassShade + lightOut, 0.0, outA)"))
+        assertTrue(s.contains("clamp(b * glassShade + lightOut, 0.0, outA)"))
         assertFalse(s.contains("addLight * 0.99"))
         assertFalse(s.contains("addLight * 0.97"))
         // 지오메트리 계약 유지 — SDF·굴절·clamp·premultiplied alpha
@@ -451,8 +452,8 @@ class Version1106Test {
     fun versionBumpedTo1106AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.106"))
         assertTrue(readme.contains("Version1106Test.kt"))
@@ -466,7 +467,7 @@ class Version1106Test {
         }
         assertTrue("1.0.106 이 1.0.105 위에 있다", readme.indexOf("## NOX 1.0.106") in 0 until readme.indexOf("## NOX 1.0.105"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1106Test.kt").isFile)
-        assertEquals(111, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
+        assertEquals(112, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
     }
 }

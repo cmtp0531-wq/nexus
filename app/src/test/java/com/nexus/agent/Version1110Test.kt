@@ -48,11 +48,11 @@ class Version1110Test {
         close(LiquidGlassTokens.REFRACTION_BLUR_DP, 1.5f)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 2.dp)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
-        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.85f..2.2f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 2.0f)
+        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 0.65f..0.85f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.75f)
         assertTrue(LiquidGlassTokens.CHROMATIC_STRENGTH_PX > 0f)
-        assertTrue(LiquidGlassTokens.CHROMATIC_STRENGTH_PX in 1.5f..2.5f)
-        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 2.0f)
+        assertTrue(LiquidGlassTokens.CHROMATIC_STRENGTH_PX in 0.7f..1.0f)
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
         // 베벨 밴드 비율 토큰: 최소 16dp · 22% 비율 · 최대 버튼 반높이의 42%
         assertEquals(16.dp, LiquidGlassTokens.REFRACTION_BAND_MIN)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
@@ -94,8 +94,9 @@ class Version1110Test {
     fun edgeOnlyChromaticDispersionAndDualCornerRimFor1110() {
         val s = LIQUID_GLASS_AGSL
         // 외곽 베벨에서만 프리즘 색수차 — 중앙(edgeCurve ≤ 0.15)은 0
-        assertTrue(s.contains("float edgeChroma = smoothstep(0.15, 0.75, edgeCurve);"))
-        assertTrue(s.contains("float chroma = chromaticStrength * max(edgeChroma, ripple * 0.6);"))
+        // 1.0.112 — 물리적 R/G/B 채널 오프셋 색분산: 외곽 베벨(edgeCurve > 0.12)에서만
+        assertTrue(s.contains("float edgeChroma = smoothstep(0.12, 0.75, edgeCurve);"))
+        assertTrue(s.contains("float chroma = chromaticStrength * edgeChroma;"))
         assertFalse("중앙에까지 색수차가 번지면 안 된다", s.contains("chromaticStrength * max(edgeT"))
         // 대각선 이원 프레넬 스펙큘러 림: 좌상단 주 광원 + 우하단 반사 바운스
         assertTrue(s.contains("float2 lightDir = normalize(float2(-0.6, -0.8));"))
@@ -110,9 +111,10 @@ class Version1110Test {
         // 좌상단 + 우하단 림이 모두 가산광에 들어간다 (무채색 R=G=B)
         assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
         assertTrue(s.contains("float outA = clamp(a + caustic * 0.45 + (spec + bounceSpec) * specularStrength * 0.22, 0.0, 1.0);"))
-        assertTrue(s.contains("clamp(r * glassShade + lightOut + prismR, 0.0, outA)"))
-        assertTrue(s.contains("clamp(g * glassShade + lightOut + prismG, 0.0, outA)"))
-        assertTrue(s.contains("clamp(b * glassShade + lightOut + prismB, 0.0, outA)"))
+        // 1.0.112 — 인위적 프리즘 가산 제거: 무채색 가산광만 더한다 (R=G=B)
+        assertTrue(s.contains("clamp(r * glassShade + lightOut, 0.0, outA)"))
+        assertTrue(s.contains("clamp(g * glassShade + lightOut, 0.0, outA)"))
+        assertTrue(s.contains("clamp(b * glassShade + lightOut, 0.0, outA)"))
     }
 
     // ─────────── ② 1.0.109 보존 — uniform 선행 호출 · 캐시 키 · Log.w ───────────
@@ -174,8 +176,8 @@ class Version1110Test {
         assertTrue(LiquidGlassTokens.LIGHT_GLASS_FLOATING_ALPHA in 0.08f..0.16f)
         close(LiquidGlassTokens.DARK_GLASS_FLOATING_ALPHA, 0.06f)
         // 대각선 이원 프레넬 림 스트로크 토큰
-        assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA in 0.50f..0.70f)
-        assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA in 0.35f..0.7f)
+        assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA in 0.22f..0.36f)
+        assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA in 0.12f..0.24f)
         assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA > LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA)
         assertTrue(LiquidGlassTokens.DIAGONAL_RIM_STROKE.value in 1.0f..1.2f)
 
@@ -278,7 +280,7 @@ class Version1110Test {
         close(LiquidGlassTokens.PLACEHOLDER_ALPHA_LIGHT, 0.62f)
         assertTrue(LiquidGlassTokens.GLASS_ICON_ALPHA_DARK >= 0.75f)
         // 라이트 모드 유리 경계: 밝은 흰색 외곽 스펙큘러 0.85~0.95 + 어두운 안쪽 컨택트 음영 Black 0.10~0.16
-        assertTrue(LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA in 0.70f..0.85f)
+        assertTrue(LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA in 0.35f..0.55f)
         assertTrue(LiquidGlassTokens.LIGHT_RIM_INNER_SHADOW_ALPHA in 0.10f..0.16f)
 
         val g = mainSrc("ui/LiquidGlass.kt")
@@ -389,10 +391,10 @@ class Version1110Test {
     fun versionBumpedTo1110AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
-        assertEquals(111, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(112, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.110"))
         assertTrue(readme.startsWith("# NOX"))

@@ -7,6 +7,37 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.112 — ✨ ChatGPT·Claude·Gemini식 채팅 배치 개편 · 멀티기기 인터넷 채팅 동기화 · 말 중간 끼어들기(Barge-in) · TTS 목소리 끊김 수리 · 풀폭 페이드/물리 색분산
+
+> 사용자 피드백: **"지금 뭐 바뀐게 없어 배치가. 더 깔끔하고 알기 쉽고 … 제미나이 클로드 챗지피티 등 다른 ai 앱들은 어떤 uxui로 되어있는지 파악해서 어떻게 해야 사용이 가장 쉽고 조작이 가장 쉬울까"** · **"채팅이 같은 계정으로 했는데 다른기기에서 하면 로컬이 아니라 인터넷 채팅도 연동이 안될때가 있음"** · **"녹스가 말하는 중에는 내가 말을 못하던데"** · **"지금 목소리 자꾸 끊겨"** · **"채팅창 옆에가 이렇게 각지게 끊겨 있잖아"** · **"왜곡될때 무지개 프리즘 효과 있다는 거지 무지개 색깔로 넣으라는게 아니잖아"**
+> → 3슬롯 52dp 헤더(메뉴 · 중앙 모델 필 · 새 대화)와 최신 답변에만 뜨는 액션 줄, 15.5sp/1.58× 읽기 컬럼으로 채팅을 전면 개편하고, 대화 기록을 **메시지 id 합집합(union) 병합** + 즉시 push/복귀·세션 전환 pull + 1MiB 문서 용량 보호로 멀티기기 동기화를 근본 수리했다. 말하는 중 끼어들기(유예 300ms · 마이크 소스 폴백 · 탭 즉시 중단)와 문장 경계 병합 + **한 발화 세션 = 하나의 AudioTrack** 연속 재생으로 목소리 끊김을 없앴다. 넓은 태블릿에서 760dp 상자 안쪽에 있던 상·하단 페이드/백드롭을 **화면 풀폭**으로 빼 각진 절단면을 제거하고, 인위적 무지개 가산 프리즘을 지워 **진짜 R/G/B 채널 색분산(2.4px · 외곽 베벨 전용)** 만 남겼다.
+
+- **① ChatGPT · Claude · Gemini식 채팅 배치 개편 (`ui/HomeScreen.kt` `ChatTypography` · `TopBar` · `ModelChip` · `Bubble` · `InputBar`)**
+  - **상단 헤더 52dp 3슬롯**: 왼쪽 ☰ 메뉴 · 가운데 현재 모델/자동을 글자로 보여 주는 **모델 선택 필**(`ModelChip` — 탭하면 드롭다운, 게스트는 `GuestLoginChip`) · 오른쪽 ＋ 새 대화. 우측에 늘어놓던 **음성 읽기 토글은 헤더에서 빼서 입력창 `+` 메뉴 안으로** 수납(기능 100% 유지).
+  - **말풍선 밑 버튼 대청소**: 옛 메시지마다 상시 떠 있던 `[복사] [답장] [반응] [다시 생성]` 줄을 **기본 숨김** — **가장 최신 AI 답변에만** 작고 정돈된 액션 줄을 기본 표시하고, 이전 메시지는 **말풍선을 탭/길게 누르면** `AnimatedVisibility + AppleEase` 로 부드럽게 펼쳐진다(사용자 말풍선의 답장·반응 줄도 탭할 때만).
+  - **읽기 컬럼 & 타이포**: AI 답변은 박스 없는 전체 폭, 읽기 텍스트/말풍선 컬럼만 최대 **760dp 중앙 정렬**. 본문 **15.5sp · 줄간격 24.5sp(1.58×)** · 턴 사이 **22dp**.
+  - **입력창 초단순화**: 왼쪽 `+` 버튼 하나(첨부·카메라·✨ 말 다듬기·음성 읽기·능력 토글·예약 전부 `+` 메뉴로) · 가운데 자동 확장 멀티라인("말 걸기") · 오른쪽 **주 액션 버튼 1개**(비었을 땐 통화/음성 → 글 입력 시 전송 → 생성 중엔 정지).
+  - **각진 절단면 제거(사용자 스크린샷)**: `ScrollEdgeFade`(상·하단)와 `backdropSource` 장면(AmbientBackdrop + LazyColumn)을 **760dp 상자 바깥 `fillMaxSize()`/`fillMaxWidth()` 풀폭**으로 옮겨, 넓은 태블릿에서 페이드 사각형이 가운데 760dp 폭에서만 칠해져 좌우가 수직으로 뚝 끊겨 보이던 버그를 고쳤다. `widthIn(max = 760.dp)` 는 이제 **내용 컬럼·오버레이 UI 중앙 정렬에만** 쓰인다.
+- **② 멀티기기 인터넷 채팅 동기화 근본 수리 (`data/HistoryStore.kt` `ChatSessionMerge` · `data/CloudLogic.kt` `SessionJsonMerge` · `sync/FirebaseSync.kt` · `AgentEngine.kt`)**
+  - **메시지 합집합(union) 병합**: 같은 대화방을 두 기기에서 번갈아 이어 써도 updatedAt 승자 하나가 다른 기기의 새 메시지를 통째로 덮어쓰던 문제를 고쳐, 메시지 id 기준 **합집합**으로 병합한다(양쪽에만 있는 메시지도 절대 유실 0 · time→id 정렬 · 사용자 지정 제목 존중 · `ChatSessionMerge.merge`/`SessionJsonMerge.merge` 순수 로직).
+  - **실시간 push/pull 누락 수리**: 답변 턴이 끝나면 `FirebaseSync.onTurnFinished()` 로 디바운스 없이 **즉시 push**(마지막 턴 유실 방지), 앱 복귀(`onForeground`)·세션 전환·채팅 화면 진입(`onChatVisible()`) 시 **증분 pull**. 실시간 리스너가 내 `localUpdatedAt`/기기 시계 차이 때문에 다른 기기의 새 문서를 무시하던 조건을 없애고 `lastCloudDocAt` 으로 판별해 **항상 대화 기록을 합집합 병합**한다.
+  - **되돌려 올리기 & 1MiB 용량 보호**: 내 기기에만 있는 메시지가 있으면(`hasLocalOnlyHistory`) 병합 결과를 클라우드로 다시 올려 다른 기기에도 보이게 한다. Firestore 문서 1MiB 한도로 설정 문서 전체 쓰기가 실패하지 않도록 `exportJsonForCloud()` 로 최근 대화부터 **UTF-8 700KB** 안에 담는다.
+- **③ 말하는 중 끼어들기 Barge-in 수리 (`voice/BargeIn.kt` · `ui/MainActivity.kt` · `ui/LiveCallScreen.kt`)**
+  - 에코 안정화 유예 **450ms → 300ms**(`BargeInGate.START_GRACE_MS`), 스피커 재생 중에는 4프레임 연속 + 스피커 출력보다 높은 음압/연속 프레임 조건 유지.
+  - 감지기가 마이크를 못 잡으면 `VOICE_COMMUNICATION → VOICE_RECOGNITION → MIC` 순서로 폴백하고 90ms 뒤 한 번 더 시도. 말이 시작될 때 인식기가 아직 마이크를 쥐고 있으면 내려놓게 해 감지기가 바로 마이크를 잡는다.
+  - **한 번 탭하면 즉시 중단**: 음성 화면(대화면 얼굴·대본)을 탭하면 `interruptSpeakingAndListen()` → `speaker.stop()` → 지연 0ms 로 듣기 전환. 채팅 말풍선도 말하는 중 탭하면 즉시 `speaker.stop()`.
+- **④ TTS 목소리 끊김 수리 (`voice/Speaker.kt` `VoiceTuning.naturalSpeechChunks` · `ensurePcmSessionTrack` · `finishPcmSession`)**
+  - **문장 경계 버퍼링**: 20자 첫 조각·쉼표/짧은 어절 조각을 다음 조각과 합쳐 **최소 40자(`NATURAL_MIN_CHARS`) 이상 문장 단위**(최대 350자)로 읽는다 — 말 중간에 TTS 요청이 바뀌며 생기던 프로소디 끊김 제거(`splitCloudFast` 기존 계약 유지 · 클라우드 PCM·오프라인 신경망·Fish·Typecast·라이브 프리패치 모두 적용).
+  - **한 발화 세션 = 하나의 AudioTrack**: 조각마다 AudioTrack 을 새로 만들고 끝까지 drain 한 뒤 stop/release 하던 **0.1~0.3초 무음 갭**을 없애고, 세션 트랙 하나에 PCM 을 이어 쓴다. 세션이 끝날 때 **단 1회** drain·정리·`abandonAudioFocus`. 진행률은 `playbackHeadPosition` 기반 50ms 틱으로 갱신.
+  - **오디오 포커스 세션 유지**: `audioFocusHeld` 로 발화 세션 시작 시 1회 획득, 전체 큐 완료/stop 시 1회 해제(그 사이 새 발화가 포커스를 다시 잡았으면 해제 안 함). 다음 문장 2개까지 백그라운드 병렬 프리페치.
+- **⑤ 가짜 무지개 프리즘 제거 → 진짜 물리 색분산 + 과하지 않은 절제된 유리 톤 (`ui/LiquidGlass.kt` `LIQUID_GLASS_AGSL`)**
+  - `cos(angle + float3(0.0, 2.094, 4.189))` 기반 인위적 무지개 가산 색칠(`prismRainbow`/`prismIntensity`)을 **완전 삭제**. 어둡고 무채색인 배경에서는 **순수하고 맑은 투명 유리**로 보인다.
+  - 대신 외곽 베벨(`edgeCurve > 0.12`)에서만 R/G/B 채널을 굴절 방향으로 ±`chromaticStrength`(**0.85px**) 실제로 다른 위치에서 샘플링하는 **물리적 색수차**(`sR = content.eval(uvR)`, `sG`, `sB`)만 남겨, 밝은 글자·컬러가 굴절 베벨을 지나갈 때 자연스러운 무지개 빛 번짐이 생긴다.
+  - **"인 듯 만 듯 그 정도만, 깔끔하게" 최종 톤**: `REFRACTION_STRENGTH` 2.0 → **0.75**, `CHROMATIC_STRENGTH_PX` 2.4 → **0.85**, `SPECULAR_RIM_STRENGTH` 0.55 → **0.28**, 대각선 림 알파 **0.30/0.18**, `CAUSTIC_RING_STRENGTH` 0.85 → **0.42**, `SPECULAR_TOP_ALPHA` **0.26** · `BOTTOM_RIM_ALPHA` **0.16** · `INNER_GLOSS_ALPHA` **0.08** · `LIGHT_RIM_SPECULAR_ALPHA` **0.46** · 셰이더 `sheen` 0.05 → **0.025** 로 절제해 눈이 전혀 안 피곤한 미니멀 유리 질감으로 정리했다.
+- **⑥ 상·하단은 검은 벽이 아니라 진짜 뿌옇게 흐려지는 블러 페이드 (`ui/LiquidGlass.kt` `ScrollEdgeFade`)**
+  - 실제 backdrop `GraphicsLayer` 를 `BlurEffect(20dp)` 로 흐린 뒤 `CompositingStrategy.Offscreen` + `BlendMode.DstIn` 수직 알파 마스크(`scrollEdgeMaskStops`: 끝단 **1.0 → 0.0**)로 서서히 풀어 주는 **풀폭(`fillMaxWidth()`) 프로스트 블러**로 구현했다. 가독성 보조로 아주 얇은 배경색 틴트 **0.20** 만 깔고, **0.78~0.88 검은/배경색 벽으로 가리지 않는다.** API 30 이하(블러 미지원)에서만 기존 반투명 그라데이션 폴백.
+- **검증** — `Version1112Test.kt` 신규: 3슬롯 헤더/중앙 모델 필/최신 답변 액션 기본 표시·옛 메시지 접힘/입력창 `+`·단일 주 버튼/타이포 토큰/풀폭 페이드·백드롭 배치 · `ChatSessionMerge`/`SessionJsonMerge` 메시지 합집합 양방향 교차 대화 시나리오 + 즉시 push·복귀 pull·용량 보호 배선 · Barge-in 300ms 가드·마이크 폴백·탭 즉시 중단 · `naturalSpeechChunks` 문장 병합·최소/최대 길이·내용 보존 + 세션 AudioTrack·1회 오디오 포커스·`QUEUE_ADD`/신경망 세션 재생 확인 · 가짜 프리즘 부재 + `sR/sG/sB` 색분산 존재 · 1.0.111/110/109/107 불변식 · 버전 112. 기존 테스트 버전 단언 111→112 및 의도적으로 바뀐 배치·셰이더·TTS 구현 단언만 최소 갱신. 전체 단위 테스트 통과(실패 0).
+
 ## NOX 1.0.111 — 🍎 피클식 상·하단 블러 페이드 · Apple톤 저대비 · iOS 감쇠 모션 · 설정 5그룹 정리 · 외곽 무지개 프리즘 · 선톡 폭주 차단 · 2단계 파이프라인
 
 > 사용자 피드백: **"채팅의 위와 아래에 블러 넣어서 피클처럼해"** · **"지금 채팅창 대비 너무 많아"** · **"그 대비를 너무 많이 주면 안된다"** · **"모션 효과 움직임 다 부드럽고 자연스럽게 해. 걍 ios박은듯이 해"** · **"삼성은 바로바로 되는데 애플은 자연스럽게 딜레이가 있잖아"** · **"유리 빛 굴절에 무지개 까지 다표현"** · **"설정 너무 어지럽잖아"** · **"몇분마다 계속 문자 오잖아"** · **"화이트 모드때 유리 적용안되는것도 고치고"** · **"뭔가 지우거나 할때 팝업 띄워서 지울거냐고 물어보는 그런거 해"** · **"새대화를 누르면 바로 옆 사이드바에 추가 되는게 아니라 대화를 시작해야지 추가되야지"**

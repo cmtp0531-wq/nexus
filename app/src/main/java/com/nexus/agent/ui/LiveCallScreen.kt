@@ -365,7 +365,12 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
             } else {
                 // 1.0.80 — 카메라 OFF 기본 화면: 위쪽에는 EMO 얼굴만 깔끔하게 (상태 문구·타이머·필터 라벨 제거)
                 Spacer(Modifier.height(24.dp))
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.weight(1f).fillMaxWidth()
+                        // 1.0.112 — 말하는 중 얼굴을 한 번 탭하면 즉시 끼어들어 발화를 멈추고 듣는다
+                        .then(if (speaking) Modifier.bouncyClick { activity.interruptSpeakingAndListen() } else Modifier),
+                    contentAlignment = Alignment.Center,
+                ) {
                     EmoCharacter(
                         mood = mood,
                         speechLevel = speechLevel,
@@ -382,6 +387,8 @@ fun LiveCallScreen(activity: MainActivity, onClose: () -> Unit) {
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                     .background(if (cameraActive) Color.Black.copy(alpha = 0.46f) else CallBoxBg)
                     .border(1.dp, if (cameraActive) Color.White.copy(alpha = 0.12f) else CallBoxBorder, RoundedCornerShape(20.dp))
+                    // 1.0.112 — 말하는 중 대본을 한 번 탭하면 즉시 발화를 멈추고 듣기로 전환한다 (지연 0ms)
+                    .then(if (speaking) Modifier.bouncyClick { activity.interruptSpeakingAndListen() } else Modifier)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {

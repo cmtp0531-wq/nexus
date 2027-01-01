@@ -86,10 +86,10 @@ class Version1108Test {
         close(LiquidGlassTokens.REFRACTION_BLUR_DP, 1.5f)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
         // 굴절 강도 (1.85 ~ 2.2) · 밴드 24dp · 외곽 한정 색수차 2px
-        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.85f..2.2f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 2.0f)
+        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 0.65f..0.85f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.75f)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
-        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 2.0f)
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
 
         val s = LIQUID_GLASS_AGSL
         // 1.0.110 — Apple iOS 26 두꺼운 베벨 곡률(pow 2.4) + 중앙 맑은 확대(0.96~0.98) + 강한 방사형 굴절
@@ -102,9 +102,10 @@ class Version1108Test {
         assertTrue(s.contains("float bounceSpec = pow(max(bounceLit, 0.0001), 5.0) * edgeT * 0.55;"))
         assertTrue(s.contains("float rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist);"))
         assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
-        assertTrue(s.contains("clamp(r * glassShade + lightOut + prismR, 0.0, outA)"))
-        assertTrue(s.contains("clamp(g * glassShade + lightOut + prismG, 0.0, outA)"))
-        assertTrue(s.contains("clamp(b * glassShade + lightOut + prismB, 0.0, outA)"))
+        // 1.0.112 — 인위적 프리즘 가산 제거: 무채색 가산광만 더한다 (R=G=B)
+        assertTrue(s.contains("clamp(r * glassShade + lightOut, 0.0, outA)"))
+        assertTrue(s.contains("clamp(g * glassShade + lightOut, 0.0, outA)"))
+        assertTrue(s.contains("clamp(b * glassShade + lightOut, 0.0, outA)"))
         // 외곽 베벨 한정 색수차 · AGSL 문법 균형
         assertTrue(s.contains("uniform float chromaticStrength;"))
         assertTrue(s.contains("float chroma = chromaticStrength"))
@@ -152,7 +153,7 @@ class Version1108Test {
         // ModelChip — 모델 선택
         val model = h.substring(h.indexOf("fun ModelChip(activity: MainActivity)"))
         assertTrue(model.contains("val backdrop = LocalBackdropBlurState.current"))
-        assertTrue(model.contains("glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 22.dp, ripple = ripple)"))
+        assertTrue(model.contains("glassBackdropBlur(backdrop, RoundedCornerShape(50), liquidRefraction = true, cornerRadius = 20.dp, ripple = ripple)"))
         assertTrue(model.contains("LiquidRippleAnimator(ripple)"))
 
         // GuestLoginChip — 로그인 버튼
@@ -246,10 +247,10 @@ class Version1108Test {
     fun versionBumpedTo1108AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
-        assertEquals(111, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(112, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.108"))
         assertTrue(readme.startsWith("# NOX"))

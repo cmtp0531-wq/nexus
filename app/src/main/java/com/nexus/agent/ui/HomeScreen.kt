@@ -95,6 +95,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -403,6 +404,23 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     var attachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
     // 1.0.43 — 특정 말풍선을 인용해 답장할 대상
     var replyTarget by remember { mutableStateOf<ChatItem?>(null) }
+    // 1.0.112 — ✨ 말 다듬기를 입력창 오른쪽 버튼에서 `+` 메뉴 안으로 옮겼다 (입력창 주 버튼 1개 유지)
+    var rewriting by remember { mutableStateOf(false) }
+    val rewriteScope = rememberCoroutineScope()
+    val latestInput by androidx.compose.runtime.rememberUpdatedState(input)
+    fun rewriteInput() {
+        if (rewriting || input.isBlank() || state.running) return
+        val source = input
+        rewriting = true
+        rewriteScope.launch {
+            try {
+                val refined = withContext(Dispatchers.IO) { app.agent.rewritePromptNow(source) }
+                if (refined.isNotBlank() && latestInput == source) input = refined
+            } finally {
+                rewriting = false
+            }
+        }
+    }
 
     // `＋` 도구 시트: 사진·파일 첨부 (1.0.23 — 사용자가 준 첨부 자료는 라이브러리에도 저장)
     fun addAttachment(uri: Uri) {
@@ -458,6 +476,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     }
     // 첫 요청 직전에 AI 서버 연결을 미리 맺어 딜레이를 줄인다
     LaunchedEffect(input.isNotEmpty()) { if (input.isNotEmpty()) app.router.prewarm() }
+    // 1.0.112 — 채팅방을 열거나 다른 기기에서 이어 쓴 대화를 바로 당겨온다
+    LaunchedEffect(activeSessionId) { runCatching { app.sync.onChatVisible() } }
     // 1.0.36 — 피클식 친구 채팅: 앱이 켜져 있고 한동안 조용하면 AI가 대화 맥락을 이어 가볍게 먼저 말을 건다 (1.0.59: 최소 3분)
     LaunchedEffect(settingsVer) {
         while (true) {
@@ -525,9 +545,11 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     CompositionLocalProvider(LocalBackdropBlurState provides backdrop) {
     Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
         Box(Modifier.fillMaxSize()) {
-            // ① 채팅 컬럼 — 그 안에서 스크롤 컨텐츠만 백드롭 소스로 기록되고, 유리 바·컴포저는 그 바깥에서 블러로 비춘다
+            // ① 채팅 컬럼 — 1.0.112: ChatColumn 은 화면 **전체 폭**으로 깔고(백드롭 소스·상하단 페이드가 풀폭),
+            //    읽기 텍스트/말풍선 컬럼만 안쪽에서 widthIn(max = 760.dp) 중앙 정렬한다.
+            //    (이전엔 760dp 상자 안쪽에 ScrollEdgeFade·backdropSource 가 들어가 넓은 태블릿에서 좌우가 각지게 절단돼 보였다)
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Box(Modifier.widthIn(max = 760.dp).fillMaxSize().align(Alignment.TopCenter)) {
+                Box(Modifier.fillMaxSize()) {
                     ChatColumn(
                         activity = activity,
                         sessionId = activeSessionId ?: 0L,
@@ -621,6 +643,29 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                         toolsOpen = false
                         takePhoto()
                     }
+                    // 1.0.112 — ✨ 말 다듬기: 입력창 오른쪽 별도 버튼을 없애고 이 메뉴로 수납 (기능 그대로)
+                    ToolRow(
+                        Glyph.PENCIL,
+                        if (rewriting) "말 다듬는 중…" else "✨ 말 다듬기",
+                        "입력한 요청을 보내기 좋은 말투로 다듬어요",
+                    ) {
+                        if (!rewriting && input.isNotBlank() && !state.running) {
+                            toolsOpen = false
+                            rewriteInput()
+                        }
+                    }
+                    // 1.0.112 — 헤더에서 뺀 음성 읽기 토글을 `+` 메뉴로 수납 (기능 100% 유지)
+                    val voiceVer by app.settings.version.collectAsState()
+                    val voiceOn = remember(voiceVer) { VoiceFeedbackToggle.isOn(app.settings.voiceFeedback) }
+                    ToolRow(
+                        if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
+                        "음성 읽기",
+                        if (voiceOn) "답변을 목소리로 읽어요 · 끄면 읽던 소리도 바로 멈춰요" else "답변을 목소리로 읽어 줄까요?",
+                    ) {
+                        val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
+                        if (nowOn) app.speaker.stop()
+                        app.settings.voiceFeedback = VoiceFeedbackToggle.next(app.settings.voiceFeedback)
+                    }
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(0.5.dp).background(NexusColors.Line.copy(alpha = 0.6f)))
                     if (loggedIn) {
                         Text(
@@ -663,6 +708,23 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
 }
 
 /**
+ * 1.0.112 — ChatGPT · Claude · Gemini 식 읽기 중심 채팅 배치 토큰.
+ *  - 본문 15.5sp · 줄간격 1.58× (24.5sp) · 턴 사이 22dp · 읽기 컬럼 최대 760dp 중앙 정렬
+ *  - 상단 헤더 52dp 3슬롯(메뉴 · 모델 필 · 새 대화) · 최신 AI 답변에만 액션 줄 기본 표시
+ */
+object ChatTypography {
+    const val HEADER_HEIGHT_DP = 52
+    const val BODY_SP = 15.5f
+    const val LINE_HEIGHT_MULT = 1.58f
+    const val LINE_HEIGHT_SP = 24.5f
+    const val TURN_GAP_DP = 22
+    const val READING_MAX_WIDTH_DP = 760
+    const val LATEST_ACTIONS_VISIBLE = true
+    /** 가장 최신 AI 답변일 때만 액션 줄을 기본으로 펼친다 (이전 메시지는 탭/길게 누르면 펼침) */
+    fun actionsVisibleByDefault(isLatestAnswer: Boolean): Boolean = LATEST_ACTIONS_VISIBLE && isLatestAnswer
+}
+
+/**
  * 1.0.106 — 고정 상단 바 해체: 화면을 가로지르던 한 줄 유리 바를 없앴다.
  *  화면 양쪽 모서리에 각각 독립된 투명 물방울 원형 버튼만 띄운다 — 가운데는 뻥 뚫려 화면이 끝까지 탁 트인다.
  *   · 왼쪽 모서리: ☰ 메뉴
@@ -682,52 +744,31 @@ private fun TopBar(
     modifier: Modifier = Modifier,
 ) {
     val app = activity.app
-    val voiceVer by app.settings.version.collectAsState()
-    // 1.0.53 — 음성 읽기 ON/OFF 원터치 토글 (settings.voiceFeedback "off" ↔ "final", 끌 때는 읽던 음성 즉시 중단)
-    val voiceOn = remember(voiceVer) { VoiceFeedbackToggle.isOn(app.settings.voiceFeedback) }
     val reduceMotion = rememberReduceMotion()
-    // 1.0.110 — 스크롤에 따라 상단 버튼이 움직이거나 줄어들지 않는다: 제자리에 단단히 고정
+    // 1.0.110 — 스크롤해도 상단 버튼이 움직이거나 줄어들지 않는다: 제자리에 단단히 고정
     val gloss = 1f
+    // 1.0.112 — ChatGPT · Claude · Gemini 식 3슬롯 초미니멀 헤더 (52dp)
+    //   왼쪽 ☰ 메뉴 · 가운데 현재 모델/자동 선택 필 · 오른쪽 ＋ 새 대화.
+    //   음성 읽기 토글은 헤더에서 빼서 입력창 `+` 메뉴 안으로 깔끔히 옮겼다 (기능 100% 유지).
     Box(
-        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(48.dp)
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(ChatTypography.HEADER_HEIGHT_DP.dp)
     ) {
-        // ── 왼쪽 모서리 — ☰ 독립 투명 물방울 버튼 ──
+        // ── 왼쪽 슬롯 — ☰ 메뉴 ──
         GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp, tint = NexusColors.Text, backdrop = backdrop, borderBoost = gloss, desc = "메뉴", modifier = Modifier.align(Alignment.CenterStart))
-        // ── 오른쪽 모서리 — 모델 · 음성 · 새 대화 각각 독립된 물방울 버튼 (가운데는 텅 빔) ──
+        // ── 가운데 슬롯 — 현재 모델 선택 필 (게스트면 로그인 칩) ──
+        Box(Modifier.align(Alignment.Center)) {
+            if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)
+        }
+        // ── 오른쪽 슬롯 — ＋ 새 대화 ──
         Row(
             Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 1.0.66 — 게스트(로그아웃) 상태에서는 모델 선택·음성 읽기 토글 없이 로그인 버튼만 보여 준다
-            if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)
-            if (loggedIn) {
-                GlassIconButton(
-                    glyph = if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
-                    onClick = {
-                        val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
-                        if (nowOn) app.speaker.stop()
-                        app.settings.voiceFeedback = VoiceFeedbackToggle.next(app.settings.voiceFeedback)
-                    },
-                    size = 44.dp,
-                    iconSize = 19.dp,
-                    tint = if (voiceOn) NexusColors.Mist else NexusColors.Faint,
-                    active = voiceOn,
-                    backdrop = backdrop,
-                    borderBoost = gloss,
-                    desc = "음성 읽기",
-                )
-            }
             GlassIconButton(Glyph.PLUS, onNew, size = 44.dp, iconSize = 19.dp, tint = if (newEnabled) NexusColors.Text else NexusColors.Faint, enabled = newEnabled, backdrop = backdrop, borderBoost = gloss, desc = "새 대화")
         }
     }
 }
 
-/**
- * 1.0.106 — 독립 투명 물방울 원형 아이콘 버튼.
- * 뒤로 지나가는 메시지는 이 원형 물방울 모양대로 실제 블러(AGSL 액체 굴절 + 터치 물결 리플)되어 비치고,
- * 누르면 liquidPress 물방울 스쿼시(1.03/0.91 LowBouncy)로 쫀득하게 반응한다.
- */
 @Composable
 private fun GlassIconButton(
     glyph: Glyph,
@@ -853,24 +894,6 @@ private fun ChatColumn(
     }
     // 1.0.106 — 스크롤 속도 추적 → 상단 바·컴포저의 수직 패럴랙스/압축과 이슬 물방울 흔들림에 전달
     if (scrollVelocity != null) ScrollVelocityTracker(listState, scrollVelocity)
-    // 1.0.57 — 입력창 ✨ 자동수정 버튼: 누르면 다듬는 동안 스피너를 보여 주고, 결과를 입력창에 바로 채운다
-    var rewriting by remember { mutableStateOf(false) }
-    val rewriteScope = androidx.compose.runtime.rememberCoroutineScope()
-    val latestInput by androidx.compose.runtime.rememberUpdatedState(input)
-    fun rewriteInput() {
-        if (rewriting || input.isBlank() || state.running) return
-        val source = input
-        rewriting = true
-        rewriteScope.launch {
-            try {
-                val refined = withContext(Dispatchers.IO) { app.agent.rewritePromptNow(source) }
-                // 다듬는 동안 사용자가 입력창을 그대로 두었을 때만 결과를 채워 넣는다
-                if (refined.isNotBlank() && latestInput == source) onInput(refined)
-            } finally {
-                rewriting = false
-            }
-        }
-    }
     LaunchedEffect(sessionId) {
         // 세션 전환·재진입: 애니메이션 없이 즉시 현재 대화 위치(맨 아래)로 점프
         if (chat.isNotEmpty()) listState.scrollToItem(chat.lastIndex)
@@ -910,9 +933,11 @@ private fun ChatColumn(
                 androidx.compose.runtime.key("chat-$sessionId") {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPad, bottom = bottomPad),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    // 1.0.112 — 장면(AmbientBackdrop + backdropSource)은 풀폭, 읽기 컬럼만 최대 760dp 중앙 정렬한다
+                    modifier = Modifier.fillMaxHeight().widthIn(max = ChatTypography.READING_MAX_WIDTH_DP.dp).align(Alignment.TopCenter),
+                    // 1.0.112 — ChatGPT·Claude·Gemini 식 읽기 컬럼: 턴 사이 여백 22dp
+                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = topPad, bottom = bottomPad),
+                    verticalArrangement = Arrangement.spacedBy(ChatTypography.TURN_GAP_DP.dp),
                 ) {
                     // 1.0.61 — key 에 인덱스(i)·time 을 넣지 않고 메시지 고유 ID 로만 고정한다.
                     //          삭제·재전송으로 순서가 바뀌거나 time 이 갱신될 때 Compose 가 새 항목으로 오인해
@@ -941,6 +966,8 @@ private fun ChatColumn(
                                 onDeleteFailed = if (item.role == Role.USER && item.sendFailed) ({ app.agent.deleteFailedById(item.id) }) else null,
                                 // 1.0.97 — 이 말풍선이 속한 대화방을 아티팩트 뷰어에 넘겨 수정 요청이 다른 방으로 새지 않게 한다
                                 sessionId = sessionId,
+                                // 1.0.112 — 가장 최신 AI 답변에만 액션 줄을 기본 표시한다
+                                isLatestAnswer = item.role == Role.NEXUS && idx == chat.lastIndex,
                             )
                         }
                     }
@@ -978,7 +1005,8 @@ private fun ChatColumn(
 
         // ② 상단 배지 오버레이 — 플로팅 유리 바 바로 아래에 떠 있는다(목록은 그 밑으로 흐른다)
         Column(
-            Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(top = topInset)
+            // 1.0.112 — 오버레이 UI(에이전트 배지·카드·컴포저)는 읽기 컬럼과 같은 최대 760dp 중앙 정렬
+            Modifier.widthIn(max = ChatTypography.READING_MAX_WIDTH_DP.dp).fillMaxWidth().align(Alignment.TopCenter).padding(top = topInset)
                 .onSizeChanged { topOverlayPx = it.height }
         ) {
             // 1.0.25 — 채팅 상단 헤더: 현재 활성 에이전트 이름 배지 (클릭하면 전환·해제)
@@ -1009,7 +1037,8 @@ private fun ChatColumn(
         // 1.0.110 — Column 전체에 깔던 직사각형 drawBehind 스크림을 제거했다: 둥근 캡슐 모서리 바깥으로 검은 사각형이
         //   튀어나오던 원인이었다. 대비는 캡슐 모양대로 클립되는 liquidGlass 자체의 가독성 보호 스크림이 맡는다.
         Column(
-            Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+            // 1.0.112 — 하단 컴포저 오버레이도 읽기 컬럼과 같은 최대 760dp 중앙 정렬
+            Modifier.widthIn(max = ChatTypography.READING_MAX_WIDTH_DP.dp).fillMaxWidth().align(Alignment.BottomCenter)
                 .onSizeChanged { bottomOverlayPx = it.height }
         ) {
         // 연결·키 안내는 입력창 바로 위 한 줄로만 조용히
@@ -1270,8 +1299,6 @@ private fun ChatColumn(
             onStopListening = { activity.stopListening() },
             onCall = onCall,
             onTools = onTools,
-            onRewrite = { rewriteInput() },
-            rewriting = rewriting,
             backdrop = backdrop,
             scroll = scrollVelocity,
         )
@@ -1624,8 +1651,8 @@ private fun StreamingBubble(agentName: String, state: AgentState) {
             Text(
                 (if (shown.isEmpty()) "…" else shown) + "▍",
                 color = NexusColors.Text.copy(alpha = 0.95f),
-                fontSize = 14.5.sp,
-                lineHeight = 23.sp,
+                fontSize = ChatTypography.BODY_SP.sp,
+                lineHeight = ChatTypography.LINE_HEIGHT_SP.sp,
                 letterSpacing = (-0.1).sp,
             )
         }
@@ -1646,6 +1673,8 @@ fun Bubble(
     onDeleteFailed: (() -> Unit)? = null,
     /** 1.0.97 — 이 말풍선이 속한 대화방 id (아티팩트 수정 요청 라우팅용) */
     sessionId: Long? = null,
+    /** 1.0.112 — 가장 최신 AI 답변인가 (이 말풍선에만 액션 줄을 기본 표시하고, 이전 메시지는 탭/길게 누를 때 펼친다) */
+    isLatestAnswer: Boolean = false,
 ) {
     val fresh = remember { System.currentTimeMillis() - item.time < 2500 }
     val vis = remember { MutableTransitionState(!fresh).apply { targetState = true } }
@@ -1665,6 +1694,8 @@ fun Bubble(
     // 1.0.43 — 혹시 남아 있는 표정·기분 태그를 화면 표시 직전에 한 번 더 확실히 지운다
     val displaySource = remember(item.text) { Prompt.stripMoodTags(item.text) }
     var pickerOpen by remember { mutableStateOf(false) }
+    // 1.0.112 — 말풍선 밑 액션 줄은 기본 숨김: 탭하거나 길게 누르면 부드럽게 펼쳐진다 (최신 AI 답변만 기본 표시)
+    var actionsExpanded by remember(item.id) { mutableStateOf(false) }
     val noRipple = remember { MutableInteractionSource() }
     AnimatedVisibility(
         visibleState = vis,
@@ -1718,7 +1749,7 @@ fun Bubble(
                                 )
                                 .combinedClickable(
                                     interactionSource = noRipple, indication = null,
-                                    onClick = {},
+                                    onClick = { actionsExpanded = !actionsExpanded },
                                     onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
                                 )
                                 .padding(horizontal = 15.dp, vertical = 10.dp),
@@ -1785,10 +1816,17 @@ fun Bubble(
                     // 1.0.43 — 이모지 리액션 칩 + 길게 눌러/반응 버튼으로 여는 선택 줄
                     ReactionChips(item.reactions, Modifier.padding(top = 4.dp))
                     // 1.0.46 — 답장·반응 버튼은 말풍선 아래 작은 줄로 분리 (읽음 `1` 은 말풍선 바닥 옆에 고정)
+                    // 1.0.112 — 옛 메시지마다 상시 떠 있던 버튼 줄을 기본 숨김: 말풍선을 탭/길게 누르면 펼쳐진다
                     if (onReply != null || onReact != null) {
-                        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
-                            if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
+                        AnimatedVisibility(
+                            visible = actionsExpanded || pickerOpen,
+                            enter = fadeIn(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)) + expandVertically(NexusMotion.appleSpring()),
+                            exit = fadeOut(tween(160, easing = NexusMotion.AppleEase)) + shrinkVertically(NexusMotion.appleSpring()),
+                        ) {
+                            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
+                                if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
+                            }
                         }
                     }
                     if (pickerOpen && onReact != null) {
@@ -1906,8 +1944,12 @@ fun Bubble(
                 Column(
                     Modifier.fillMaxWidth().combinedClickable(
                         interactionSource = noRipple, indication = null,
-                        onClick = {},
-                        onLongClick = { if (onReact != null) pickerOpen = !pickerOpen },
+                        // 1.0.112 — 탭: 말하는 중이면 바로 끊고, 옛 메시지면 액션 줄을 펼친다
+                        onClick = {
+                            if (speakingNow) bubbleSpeaker?.stop()
+                            actionsExpanded = !actionsExpanded
+                        },
+                        onLongClick = { if (onReact != null) pickerOpen = !pickerOpen; actionsExpanded = true },
                     )
                 ) {
                     // 1.0.80 — 클로드식 '생각 과정' 카드: 완료 후에도 접힌 1줄로 남고 누르면 전체 사고 로그가 펼쳐진다
@@ -1944,8 +1986,8 @@ fun Bubble(
                             Text(
                                 shownText + "▍",
                                 color = NexusColors.Text.copy(alpha = 0.95f),
-                                fontSize = 14.5.sp,
-                                lineHeight = 23.sp,
+                                fontSize = ChatTypography.BODY_SP.sp,
+                                lineHeight = ChatTypography.LINE_HEIGHT_SP.sp,
                                 letterSpacing = (-0.1).sp,
                             )
                         }
@@ -1960,7 +2002,8 @@ fun Bubble(
                                         if (idx > 0) Spacer(Modifier.height(8.dp))
                                         SelectionContainer {
                                             // 1.0.30 — 제목·구분선·인용 박스·표·목록·인라인 스타일을 마크다운으로 렌더링
-                                            MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f))
+                                            // 1.0.112 — 본문 가독성: 15.5sp · 줄간격 24.5sp (1.58×)
+                                            MarkdownMessage(t, color = NexusColors.Text.copy(alpha = 0.95f), fontSize = ChatTypography.BODY_SP.sp, lineHeight = ChatTypography.LINE_HEIGHT_SP.sp)
                                         }
                                     }
                                 }
@@ -1988,17 +2031,28 @@ fun Bubble(
                     if (pickerOpen && onReact != null) {
                         ReactionPickerRow(onPick = { e -> onReact(e); pickerOpen = false }, modifier = Modifier.padding(top = 4.dp))
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        MiniAction(Glyph.COPY, "복사") {
-                            runCatching {
-                                val cm = context.getSystemService(ClipboardManager::class.java)
-                                cm?.setPrimaryClip(ClipData.newPlainText("NOX", item.text))
+                    // 1.0.112 — 말풍선 밑 버튼 대청소: 옛 메시지마다 상시 뜨던 액션 줄을 기본 숨긴다.
+                    //   가장 최신 AI 답변에만 작고 정돈된 액션 줄을 기본으로 보여 주고, 이전 메시지는 탭/길게 누르면 펼쳐진다.
+                    AnimatedVisibility(
+                        visible = ChatTypography.actionsVisibleByDefault(isLatestAnswer) || actionsExpanded,
+                        enter = fadeIn(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)) + expandVertically(NexusMotion.appleSpring()),
+                        exit = fadeOut(tween(160, easing = NexusMotion.AppleEase)) + shrinkVertically(NexusMotion.appleSpring()),
+                    ) {
+                        Row(
+                            Modifier.padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            MiniAction(Glyph.COPY, "복사") {
+                                runCatching {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("NOX", item.text))
+                                }
                             }
+                            if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
+                            if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
+                            if (canRegenerate) MiniAction(Glyph.REFRESH, "다시 생성") { onRegenerate() }
                         }
-                        if (onReply != null) MiniAction(Glyph.REPLY, "답장") { onReply() }
-                        if (onReact != null) MiniAction(Glyph.REACTION, "반응") { pickerOpen = !pickerOpen }
-                        if (canRegenerate) MiniAction(Glyph.REFRESH, "다시 생성") { onRegenerate() }
                     }
                 }
             }
@@ -2523,7 +2577,12 @@ private fun inputBarPlaceholderColor(): Color =
 private fun inputBarGlyphColor(): Color =
     if (NexusColors.isDark) NexusColors.Text.copy(alpha = LiquidGlassTokens.GLASS_ICON_ALPHA_DARK) else NexusColors.Text
 
-/** 바닥 고정 단일 캡슐 입력창 (1.0.23 — 46dp 슬림 캡슐): ＋ · 자동 확장 입력 · 상황별 단일 버튼 */
+/**
+ * 바닥 고정 단일 캡슐 입력창 (1.0.112 — ChatGPT · Claude · Gemini 식 초단순 컴포저)
+ *  - 왼쪽: `+` 버튼 하나 (첨부 · 카메라 · 말 다듬기 · 음성 읽기 · 능력 토글 · 예약은 `+` 메뉴로 수납)
+ *  - 가운데: 자동 높이 증가 멀티라인 입력 필드 ("말 걸기")
+ *  - 오른쪽: 주 액션 버튼 1개 — 비었을 땐 통화(마이크), 글 입력 시 전송, 응답 생성 중엔 정지
+ */
 @Composable
 fun InputBar(
     input: String,
@@ -2538,13 +2597,9 @@ fun InputBar(
     onCall: () -> Unit,
     onTools: () -> Unit,
     showCallButton: Boolean = true,
-    /** 1.0.57 — 보내기 버튼 옆 ✨ 자동수정 버튼을 눌렀을 때 (null 이면 버튼을 그리지 않는다) */
-    onRewrite: (() -> Unit)? = null,
-    /** 1.0.57 — 자동수정 요청이 진행 중이면 버튼을 스피너로 바꾼다 */
-    rewriting: Boolean = false,
     /** 1.0.104 — 배경 소스 상태 — 주어지면 유리 컴포저 뒤에 스크롤 메시지가 실제로 블러되어 비친다 */
     backdrop: BackdropBlurState? = null,
-    /** 1.0.106 — 스크롤 속도 상태 — 스크롤에 반응해 캡슐이 미세하게 압축·이동한다 (±3dp · 0.985~1.0) */
+    /** 1.0.106 — 스크롤 속도 상태 (하위 호환 인자 · 버튼은 1.0.110 부터 제자리 고정) */
     scroll: ScrollVelocityState? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -2563,6 +2618,7 @@ fun InputBar(
     val reduceMotion = rememberReduceMotion()
     // 1.0.110 — 스크롤해도 입력창이 움직이거나 줄지 않는다 (스크롤 반응 패럴랙스·축소 제거)
     val gloss = 1f
+    // 1.0.112 — 주 액션 버튼 1개: 비어 있으면 통화/음성, 글 입력 시 전송, 응답 생성 중엔 정지
     val actionGlyph = when {
         running && allowSendWhileRunning && input.isNotBlank() -> Glyph.SEND
         running -> Glyph.STOP
@@ -2607,6 +2663,7 @@ fun InputBar(
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 왼쪽 — `+` 버튼 하나 (부가 옵션 전부 이 메뉴로 수납)
         CircleButton(Glyph.PLUS, onTools, size = 34.dp, bg = Color.Transparent, fg = inputBarGlyphColor(), iconSize = 18.dp)
         BasicTextField(
             value = input,
@@ -2623,7 +2680,7 @@ fun InputBar(
                     else -> onInput(next)
                 }
             },
-            modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 8.dp).onFocusChanged {
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp).onFocusChanged {
                 // 1.0.85 — 입력창에 포커스가 있는 동안(키보드 올라옴)도 상시 마이크를 잠시 멈춘다
                 val nowFocused = it.isFocused
                 if (nowFocused != focused) {
@@ -2631,38 +2688,20 @@ fun InputBar(
                     com.nexus.agent.voice.AlwaysOnVoiceService.setChatTypingPaused(nowFocused)
                 }
             },
-            textStyle = TextStyle(color = NexusColors.Text, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = (-0.15).sp),
+            textStyle = TextStyle(color = NexusColors.Text, fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = (-0.15).sp),
             cursorBrush = SolidColor(NexusColors.Mist),
             maxLines = 5,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { onSend() }),
             decorationBox = { inner ->
                 Box {
-                    if (input.isEmpty()) Text(placeholder, color = inputBarPlaceholderColor(), fontSize = 14.sp, letterSpacing = (-0.15).sp, maxLines = 1)
+                    if (input.isEmpty()) Text(placeholder, color = inputBarPlaceholderColor(), fontSize = 15.sp, letterSpacing = (-0.15).sp, maxLines = 1)
                     inner()
                 }
             },
         )
         Spacer(Modifier.width(2.dp))
-        // 1.0.57 — ✨ 프롬프트 자동수정: 보내기 버튼 바로 옆 전용 컴팩트 원형 버튼 (입력 있고 실행 중 아닐 때 활성)
-        if (onRewrite != null) {
-            val canRewrite = input.isNotBlank() && !running && !rewriting
-            if (rewriting) {
-                Box(
-                    Modifier.size(34.dp).clip(CircleShape).background(NexusColors.Panel2),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), color = NexusColors.Mist, strokeWidth = 2.dp)
-                }
-            } else {
-                CircleButton(
-                    Glyph.PENCIL, onRewrite, size = 34.dp, bg = Color.Transparent,
-                    fg = if (canRewrite) inputBarGlyphColor() else NexusColors.Faint, iconSize = 15.dp, enabled = canRewrite,
-                )
-            }
-            Spacer(Modifier.width(2.dp))
-        }
-        // 상황별 단일 버튼: 대화형 응답 중 추가 전송 허용 · 생성 중 중지 · 글자 있음 전송 · 비어 있음 음성 통화
+        // 상황별 단일 주 버튼: 대화형 응답 중 추가 전송 허용 · 생성 중 중지 · 글자 있음 전송 · 비어 있음 음성 통화
         // 1.0.103 — 전송(Apple Blue) ↔ 중지(Soft Rose) 색·아이콘을 AnimatedContent 로 부드럽게 모핑
         AnimatedContent(
             targetState = actionGlyph,
@@ -3170,31 +3209,35 @@ fun ModelChip(activity: MainActivity) {
     val current = if (routingMode == "single") {
         chain.firstOrNull { it.key == singleKey }?.let { app.catalog.labelFor(it) } ?: "모델 선택"
     } else "자동"
-    // 1.0.106 — 글 최소화: 모델명 텍스트 제거 → 투명 물방울 원형 아이콘 (탭하면 모델 선택 메뉴가 열린다)
-    // 1.0.108 — 화면 루트 백드롭 소스로 실제 굴절되는 물방울 렌즈 버튼
+    // 1.0.112 — ChatGPT 식 중앙 모델 필: 지금 쓰는 모델/자동을 글자로 보여 주고 탭하면 모델 선택 드롭다운이 열린다
     val chipSrc = remember { MutableInteractionSource() }
     val backdrop = LocalBackdropBlurState.current
     val reduceMotion = rememberReduceMotion()
     val ripple = rememberLiquidRippleState()
     LiquidRippleAnimator(ripple)
     Box {
-        Box(
-            Modifier.size(44.dp).minimumInteractiveComponentSize()
+        Row(
+            Modifier.height(40.dp).minimumInteractiveComponentSize()
                 .then(
                     if (backdrop != null) {
                         Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
-                            .glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 22.dp, ripple = ripple)
+                            .glassBackdropBlur(backdrop, RoundedCornerShape(50), liquidRefraction = true, cornerRadius = 20.dp, ripple = ripple)
                     } else Modifier
                 )
-                .liquidGlass(CircleShape, variant = LiquidGlassVariant.FLOATING)
+                .liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
                 .semantics { contentDescription = if (routingMode == "single") "모델 선택 · $current" else "모델 선택 · 자동" }
-                .liquidPress(chipSrc, enabled = true) { open = true },
-            contentAlignment = Alignment.Center,
+                .liquidPress(chipSrc, enabled = true) { open = true }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlyphIcon(Glyph.SPARKLE, if (routingMode == "single") NexusColors.Text else NexusColors.Mist, size = 19.dp)
+            GlyphIcon(Glyph.SPARKLE, if (routingMode == "single") NexusColors.Text else NexusColors.Mist, size = 15.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(current, color = NexusColors.Text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
+            Spacer(Modifier.width(3.dp))
+            GlyphIcon(Glyph.CHEVRON, NexusColors.Faint, size = 11.dp)
             if (chain.isEmpty()) {
-                // API 키를 넣은 모델이 없으면 작은 빨간 점만 — 글자 없이도 상태를 알린다
-                Box(Modifier.size(7.dp).align(Alignment.TopEnd).offset(x = (-8).dp, y = 8.dp).clip(CircleShape).background(NexusColors.Red))
+                // API 키를 넣은 모델이 없으면 작은 빨간 점으로 상태를 알린다
+                Box(Modifier.size(6.dp).padding(start = 4.dp).clip(CircleShape).background(NexusColors.Red))
             }
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(18.dp), containerColor = NexusColors.Panel) {

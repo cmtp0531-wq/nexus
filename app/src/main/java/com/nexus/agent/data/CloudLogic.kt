@@ -754,6 +754,70 @@ data class CloudExtras(
     }
 }
 
+/**
+ * 1.0.112 — 멀티기기 인터넷 채팅 동기화: 같은 대화방 JSON 두 개를 메시지 id 합집합(union)으로 병합한다.
+ *  - 어느 한쪽 기기에만 있는 메시지도 절대 잃지 않는다 (두 기기에서 번갈아 대화해도 유실 0).
+ *  - 제목·모드 같은 메타는 updatedAt 이 더 최신인 쪽을 쓰되, 사용자가 직접 바꾼 제목(autoTitle=false)은 존중한다.
+ *  - 메시지 순서는 time → id 오름차순.
+ */
+object SessionJsonMerge {
+    /** 메시지 식별 키: id 가 있으면 id, 없으면 (role·time·text) 조합 */
+    fun messageKey(m: JSONObject): String {
+        val id = m.optLong("id", 0L)
+        if (id > 0L) return "id:$id"
+        return "k:${m.optString("role")}|${m.optLong("time")}|${m.optString("text").hashCode()}"
+    }
+
+    private fun messagesOf(o: JSONObject): List<JSONObject> {
+        val arr = o.optJSONArray("messages") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+    }
+
+    /** 두 대화방 JSON 을 메시지 합집합으로 병합해 새 JSONObject 로 돌려준다 (입력은 변경하지 않는다) */
+    fun merge(a: JSONObject, b: JSONObject): JSONObject {
+        val aAt = a.optLong("updatedAt", 0L)
+        val bAt = b.optLong("updatedAt", 0L)
+        // b(클라우드)가 같거나 더 최신이면 기준으로 삼는다
+        val newer = if (bAt >= aAt) b else a
+        val older = if (bAt >= aAt) a else b
+        val out = JSONObject(newer.toString())
+        if (!a.has("messages") && !b.has("messages")) {
+            out.put("updatedAt", maxOf(aAt, bAt))
+            return out
+        }
+        val byKey = LinkedHashMap<String, JSONObject>()
+        // 오래된 세션 것을 먼저 넣고 최신 세션 것으로 덮어써 같은 메시지 id 는 최신 상태(읽음 등)를 남긴다
+        messagesOf(older).forEach { byKey[messageKey(it)] = it }
+        messagesOf(newer).forEach { byKey[messageKey(it)] = it }
+        val merged = byKey.values.sortedWith(
+            compareBy<JSONObject>({ it.optLong("time", 0L) }, { it.optLong("id", 0L) })
+        )
+        val arr = JSONArray()
+        merged.forEach { arr.put(it) }
+        out.put("messages", arr)
+        out.put("updatedAt", maxOf(aAt, bAt))
+        val ca = a.optLong("createdAt", 0L)
+        val cb = b.optLong("createdAt", 0L)
+        val created = listOf(ca, cb).filter { it > 0L }.minOrNull()
+        if (created != null) out.put("createdAt", created)
+        // 최신 쪽이 자동 제목이어도 다른 쪽에서 사용자가 직접 바꾼 제목이 있으면 그 제목을 존중한다
+        val newerAuto = !newer.has("autoTitle") || newer.optBoolean("autoTitle", true)
+        val olderAuto = !older.has("autoTitle") || older.optBoolean("autoTitle", true)
+        if (newerAuto && !olderAuto) {
+            out.put("title", older.optString("title", ""))
+            out.put("autoTitle", false)
+        }
+        // 롤링 요약은 더 많이 접어 넣은 쪽을 남긴다
+        val aSum = a.optInt("summarizedCount", 0)
+        val bSum = b.optInt("summarizedCount", 0)
+        if (aSum > bSum) {
+            out.put("rollingSummary", a.optString("rollingSummary", ""))
+            out.put("summarizedCount", aSum)
+        }
+        return out
+    }
+}
+
 object ExtrasSync {
     /** 같은 계정의 기기 두 곳의 플러그인 상태를 시간 기준으로 합친다 (더 최근에 바꾼 쪽이 이긴다) */
     fun mergePlugins(local: Map<String, Boolean>, localAt: Long, cloud: Map<String, Boolean>, cloudAt: Long): Map<String, Boolean> {
@@ -766,24 +830,38 @@ object ExtrasSync {
         if (cloudJson.isNotBlank() && cloudAt > localAt) cloudJson to cloudAt else localJson to localAt
 
     /**
-     * 대화방은 방 id 별로 updatedAt 이 더 최신인 쪽을 남기고 합친다 (두 기기에서 대화해도 서로 사라지지 않음).
-     * 최신순 정렬 후 최대 [maxSessions] 개만 유지한다.
+     * 대화방은 방 id 별로 합친다.
+     * 1.0.112 — 같은 방을 두 기기에서 번갈아 이어 써도 메시지가 하나도 사라지지 않도록
+     *   같은 방은 updatedAt 승자 선택이 아니라 **메시지 id 합집합(union)** 으로 병합한다 (SessionJsonMerge).
+     *   최신순 정렬 후 최대 [maxSessions] 개만 유지한다.
      */
     fun mergeHistory(localJson: String, cloudJson: String, maxSessions: Int = 50): String {
-        val byId = LinkedHashMap<Long, JSONObject>()
-        fun addAll(raw: String?) {
-            if (raw.isNullOrBlank()) return
-            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        fun parseById(raw: String?): LinkedHashMap<Long, JSONObject> {
+            val out = LinkedHashMap<Long, JSONObject>()
+            if (raw.isNullOrBlank()) return out
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return out
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.optLong("id", 0L)
                 if (id == 0L) continue
-                val prev = byId[id]
-                if (prev == null || o.optLong("updatedAt", 0L) > prev.optLong("updatedAt", 0L)) byId[id] = o
+                val prev = out[id]
+                if (prev == null || o.optLong("updatedAt", 0L) >= prev.optLong("updatedAt", 0L)) out[id] = o
+            }
+            return out
+        }
+        val localById = parseById(localJson)
+        val cloudById = parseById(cloudJson)
+        val byId = LinkedHashMap<Long, JSONObject>()
+        for ((id, l) in localById) {
+            val c = cloudById[id]
+            byId[id] = when {
+                c == null -> l
+                l.has("messages") || c.has("messages") -> SessionJsonMerge.merge(l, c)
+                c.optLong("updatedAt", 0L) > l.optLong("updatedAt", 0L) -> c
+                else -> l
             }
         }
-        addAll(localJson)
-        addAll(cloudJson)
+        for ((id, c) in cloudById) if (id !in byId) byId[id] = c
         val list = byId.values.sortedWith(
             compareByDescending<JSONObject> { it.optLong("updatedAt", 0L) }
                 .thenByDescending { it.optLong("createdAt", 0L) }
@@ -792,6 +870,44 @@ object ExtrasSync {
         val out = JSONArray()
         list.forEach { out.put(it) }
         return out.toString()
+    }
+
+    /**
+     * 1.0.112 — 병합된 로컬 대화 기록에 클라우드에 아직 없는 세션·메시지·최신 변경이 있는지.
+     *  (다른 기기 것만 받고 내 기기에만 있던 메시지는 다시 올려야 다른 기기에도 보인다)
+     */
+    fun hasLocalOnlyHistory(localJson: String, cloudJson: String): Boolean {
+        fun parse(raw: String?): LinkedHashMap<Long, JSONObject> {
+            val out = LinkedHashMap<Long, JSONObject>()
+            if (raw.isNullOrBlank()) return out
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return out
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optLong("id", 0L)
+                if (id != 0L) out[id] = o
+            }
+            return out
+        }
+        val local = parse(localJson)
+        val cloud = parse(cloudJson)
+        if (local.isEmpty()) return false
+        if (cloud.isEmpty()) return true
+        for ((id, l) in local) {
+            val c = cloud[id] ?: return true
+            if (l.optLong("updatedAt", 0L) > c.optLong("updatedAt", 0L)) return true
+            if (l.optString("title") != c.optString("title")) return true
+            val cloudKeys = HashSet<String>()
+            val cArr = c.optJSONArray("messages")
+            if (cArr != null) for (i in 0 until cArr.length()) {
+                cArr.optJSONObject(i)?.let { cloudKeys.add(SessionJsonMerge.messageKey(it)) }
+            }
+            val lArr = l.optJSONArray("messages")
+            if (lArr != null) for (i in 0 until lArr.length()) {
+                val m = lArr.optJSONObject(i) ?: continue
+                if (SessionJsonMerge.messageKey(m) !in cloudKeys) return true
+            }
+        }
+        return false
     }
 
     fun merge(local: CloudExtras, cloud: CloudExtras?): CloudExtras {

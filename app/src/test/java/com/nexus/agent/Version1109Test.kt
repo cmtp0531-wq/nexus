@@ -132,10 +132,10 @@ class Version1109Test {
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 3.dp)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
         // 1.0.110 — 두꺼운 베벨 굴절 2.0 (1.85 ~ 2.2) · 밴드 24dp · 외곽 한정 색수차 2px
-        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 1.85f..2.2f)
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 2.0f)
+        assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 0.65f..0.85f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.75f)
         assertEquals(24.dp, LiquidGlassTokens.REFRACTION_BAND)
-        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 2.0f)
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
 
         val s = LIQUID_GLASS_AGSL
         // 1.0.110 — Apple iOS 26 두꺼운 베벨 렌즈: pow(edgeT, 2.4) 곡률 + 중앙 미세 확대(0.96~0.98)
@@ -153,7 +153,7 @@ class Version1109Test {
         assertTrue(s.contains("float waveWidth = 58.0 + 52.0 * rippleProgress;"))
         // 중앙은 색수차 0, 외곽 베벨(edgeCurve > 0.15)에서만 분산
         assertTrue(s.contains("float chroma = chromaticStrength"))
-        assertTrue(s.contains("float edgeChroma = smoothstep(0.15, 0.75, edgeCurve);"))
+        assertTrue(s.contains("float edgeChroma = smoothstep(0.12, 0.75, edgeCurve);"))
 
         // glassBackdropBlur 가 2dp 굴절 블러를 넘기고 폴백 유지
         val g = mainSrc("ui/LiquidGlass.kt")
@@ -257,10 +257,10 @@ class Version1109Test {
     fun versionBumpedTo1109AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
-        assertEquals(111, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(112, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.109"))
         assertTrue(readme.startsWith("# NOX"))

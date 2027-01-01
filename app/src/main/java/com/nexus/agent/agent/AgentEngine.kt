@@ -1218,6 +1218,8 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.51 — 빈 대화방은 빈 목록 그대로 유지한다 (전환할 때마다 인사 말풍선을 다시 넣지 않는다)
         _chat.value = s.messages
         app.sessionStore.setActive(id)
+        // 1.0.112 — 다른 기기에서 이어 쓴 새 메시지를 세션 전환 즉시 증분 pull 로 당겨온다
+        runCatching { app.sync.onChatVisible() }
         // 1.0.49 — 이 방이 아직 배경에서 작업 중이면 그 방의 진행 상태를 이어 보여 준다
         val stillRunning = sessionJobs[id]?.isActive == true
         _state.value = if (stillRunning) {
@@ -4459,6 +4461,8 @@ class AgentEngine(private val app: NexusApp) {
                 requestSummary = if (complex) it.requestSummary else "",
             )
         }
+        // 1.0.112 — 답변(턴)이 완료되면 대화 기록을 디바운스 없이 즉시 클라우드에 올린다 (다른 기기 동기화 · 마지막 턴 유실 방지)
+        runCatching { app.sync.onTurnFinished() }
         // 1.0.53 — 첫 답변이 끝나면 대화 요지로 AI 제목을 비동기 생성 (응답 속도에 영향 없음)
         if (status == "done" && !onlyReaction) scheduleAiTitle(display)
         // 1.0.57 — 일반·학습·글쓰기·검색 대화가 끝나면 백그라운드 경량 AI 로 새 사용자 정보를 기억에 자동 저장

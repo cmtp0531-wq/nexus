@@ -46,8 +46,12 @@ object BargeInGate {
     const val REQUIRED_FRAMES_NO_PROFILE = 4
     const val REQUIRED_FRAMES_PROFILE = 4
     const val MIN_SPEAKER_SIMILARITY = 0.42f
-    /** 1.0.90 — 말이 시작된 직후의 에코 안정화 유예 450ms (1.0.80 의 180ms 에서 확대) */
-    const val START_GRACE_MS = 450L
+    /**
+     * 1.0.112 — "녹스가 말하는 중에는 내가 말을 못한다" 수리: 말 시작 직후 에코 안정화 유예를 450ms → 300ms 로 줄여
+     *  첫 문장 안에서도 바로 끼어들 수 있게 한다. (그 뒤로는 4프레임 연속 + 스피커 출력보다 높은 음압/연속 프레임을 요구해
+     *  에코로 인한 자기 끊김은 계속 막는다)
+     */
+    const val START_GRACE_MS = 300L
     /** 1.0.90 — 스피커 재생 중 추가 기준: 기준 소음 대비 이만큼(+10dB) 이상 올라야 하거나 */
     const val SPEAKER_NOISE_OFFSET = 10.0
     /** 1.0.90 — 스피커 재생 중 추가 기준: 이 음압(62dB) 이상이어야 한다 */
@@ -139,14 +143,22 @@ class BargeInMonitor(
             val minBuf = runCatching {
                 AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             }.getOrDefault(sr * 2).coerceAtLeast(sr * 2)
-            val rec = runCatching {
+            // 1.0.112 — 일부 기기에서 VOICE_COMMUNICATION 소스가 마이크를 못 잡으면 VOICE_RECOGNITION → MIC 순서로 폴백한다
+            fun openRec(source: Int): AudioRecord? = runCatching {
                 AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION, sr,
+                    source, sr,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2,
                 )
-            }.getOrNull()
-            if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
-                runCatching { rec?.release() }
+            }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+            var rec = openRec(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                ?: openRec(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                ?: openRec(MediaRecorder.AudioSource.MIC)
+            if (rec == null) {
+                // 마이크가 아직 정리 중일 수 있어 잠깐 기다렸다 한 번 더 시도한다
+                delay(90L)
+                rec = openRec(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            }
+            if (rec == null) {
                 running = false
                 return@launch
             }

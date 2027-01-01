@@ -369,21 +369,14 @@ class Version157Test {
         assertTrue(e.contains("kotlinx.coroutines.withTimeoutOrNull(Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS)"))
         assertTrue(e.contains("Prompt.cleanAutoRewrite(t, out)"))
 
-        // InputBar: 보내기 버튼 바로 옆 전용 컴팩트 원형 버튼 + 스피너
+        // 1.0.112 — ✨ 말 다듬기는 입력창 오른쪽 별도 버튼을 없애고 `+` 메뉴 안으로 수납 (입력창 주 버튼 1개)
         val h = homeSrc()
-        assertTrue(h.contains("onRewrite: (() -> Unit)? = null,"))
-        assertTrue(h.contains("rewriting: Boolean = false,"))
-        assertTrue(h.contains("val canRewrite = input.isNotBlank() && !running && !rewriting"))
-        assertTrue(h.contains("CircularProgressIndicator"))
-        assertTrue(h.contains("Glyph.PENCIL, onRewrite, size = 34.dp"))
-        assertTrue(h.contains("enabled = canRewrite"))
-        assertTrue(h.contains("if (onRewrite != null) {"))
-        // ChatColumn: 버튼을 누르면 rewritePromptNow 로 다듬어 입력창(onInput)에 채운다
         assertTrue(h.contains("fun rewriteInput()"))
         assertTrue(h.contains("app.agent.rewritePromptNow(source)"))
-        assertTrue(h.contains("onInput(refined)"))
-        assertTrue(h.contains("onRewrite = { rewriteInput() }"))
-        assertTrue(h.contains("rewriting = rewriting,"))
+        assertTrue(h.contains("input = refined"))
+        assertTrue(h.contains("rewriteInput()"))
+        assertTrue(h.contains("if (rewriting) \"말 다듬는 중…\" else \"✨ 말 다듬기\""))
+        assertTrue(h.contains("if (!rewriting && input.isNotBlank() && !state.running)"))
         // 토글 대신 promptAssist 토글은 그대로 유지
         assertTrue(h.contains("AbilityToggleRow(Glyph.DEEP, \"✨ 프롬프트 보조\""))
         assertTrue(otherSrc().contains("ToggleRow(\"✨ 프롬프트 보조\""))
@@ -398,8 +391,8 @@ class Version157Test {
     @Test fun versionIs157() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=111"))
-        assertTrue(props.contains("versionName=1.0.111"))
+        assertTrue(props.contains("versionCode=112"))
+        assertTrue(props.contains("versionName=1.0.112"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.57"))
         assertTrue(readme.contains("Version157Test.kt"))

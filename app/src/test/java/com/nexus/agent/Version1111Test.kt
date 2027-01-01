@@ -150,10 +150,10 @@ class Version1111Test {
         assertEquals(Color.White, DarkNexusPalette.UserBubbleText)
 
         // 유리 대각선 림: 차분한 실버 광택 (다크 0.58/0.36 · 라이트 컨택트 0.12 + 외곽 0.78)
-        close(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA, 0.58f)
-        close(LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA, 0.36f)
-        close(LiquidGlassTokens.LIGHT_RIM_INNER_SHADOW_ALPHA, 0.12f)
-        close(LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA, 0.78f)
+        close(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA, 0.30f)
+        close(LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA, 0.18f)
+        close(LiquidGlassTokens.LIGHT_RIM_INNER_SHADOW_ALPHA, 0.10f)
+        close(LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA, 0.46f)
         assertTrue(LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA < 0.82f)
 
         val h = mainSrc("ui/HomeScreen.kt")
@@ -172,25 +172,21 @@ class Version1111Test {
 
     @Test
     fun glassPrismRainbowAndLightModeVisibilityFor1111() {
-        close(LiquidGlassTokens.PRISM_INTENSITY, 1.0f)
+        // 1.0.112 — 인위적 무지개 가산 프리즘을 제거하고 진짜 물리적 R/G/B 채널 색분산만 남겼다 (사용자 지시)
+        close(LiquidGlassTokens.PRISM_INTENSITY, 1.0f) // 레거시 호환 토큰(셰이더 미사용)
         val s = LIQUID_GLASS_AGSL
-        assertTrue(s.contains("uniform float prismIntensity;"))
         assertTrue(s.contains("uniform float lightMode;"))
-        assertTrue(s.contains("float prismAngle = atan(normal.y, normal.x);"))
-        assertTrue(s.contains("float prismBand = smoothstep(0.12, 0.55, edgeCurve);"))
-        assertTrue(s.contains("float3 prismRainbow = 0.5 + 0.5 * cos(prismAngle + float3(0.0, 2.094, 4.189));"))
-        assertTrue(s.contains("float prism = prismIntensity * edgeCurve * 0.28 * prismBand"))
-        assertTrue(s.contains("prismRainbow.r"))
-        assertTrue(s.contains("prismRainbow.g"))
-        assertTrue(s.contains("prismRainbow.b"))
-        // 중심부(edgeCurve→0)는 prismBand=0 → 무지개 0% · 가독성 보호
-        assertTrue(s.contains("float prismBand = smoothstep(0.12, 0.55, edgeCurve);"))
-        // 라이트 모드: 흰 가산광 대신 어두운 컨택트 음영 + 선명한 프리즘
+        assertFalse("인위적 무지개 가산 제거", s.contains("prismRainbow") || s.contains("prismAngle") || s.contains("uniform float prismIntensity;"))
+        assertTrue(s.contains("half4 sR = content.eval(uvR);"))
+        assertTrue(s.contains("half4 sG = content.eval(uvG);"))
+        assertTrue(s.contains("half4 sB = content.eval(uvB);"))
+        assertTrue(s.contains("float edgeChroma = smoothstep(0.12, 0.75, edgeCurve);"))
+        assertTrue(s.contains("float chroma = chromaticStrength * edgeChroma;"))
+        // 라이트 모드: 흰 가산광 대신 어두운 컨택트 음영
         assertTrue(s.contains("float lightContact = lightMode * (rimShadow * 0.42 + edgeCurve * 0.16);"))
         assertTrue(s.contains("glassShade = glassShade * (1.0 - lightContact);"))
         assertTrue(s.contains("float lightOut = addLight * (1.0 - lightMode * 0.85);"))
-        assertTrue(s.contains("clamp(r * glassShade + lightOut + prismR, 0.0, outA)"))
-        assertTrue(s.contains("(1.0 + lightMode * 0.9)"))
+        assertTrue(s.contains("clamp(r * glassShade + lightOut, 0.0, outA)"))
 
         // AGSL 안전성 유지: 모든 pow(max( ... · 중괄호/괄호 균형
         assertFalse(s.contains("const float2"))
@@ -204,7 +200,7 @@ class Version1111Test {
         val cache = g.substring(g.indexOf("class LiquidGlassShaderCache"), g.indexOf("fun refractionBandPx("))
         val createIdx = cache.indexOf("createRuntimeShaderEffect(s, \"content\")")
         assertTrue(createIdx > 0)
-        for (name in listOf("\"prismIntensity\"", "\"lightMode\"")) {
+        for (name in listOf("\"lightMode\"")) {
             val idx = cache.indexOf("setFloatUniform($name")
             assertTrue("$name uniform 설정", idx > 0)
             assertTrue("$name 은 RenderEffect 스냅샷보다 먼저", idx < createIdx)
@@ -470,8 +466,8 @@ class Version1111Test {
         assertTrue(LIQUID_GLASS_AGSL.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
         assertTrue(LIQUID_GLASS_AGSL.contains("float lensCurve = edgeCurve * refractionStrength;"))
         assertTrue(LIQUID_GLASS_AGSL.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
-        close(LiquidGlassTokens.REFRACTION_STRENGTH, 2.0f)
-        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 2.0f)
+        close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.75f)
+        close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 2.dp)
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertFalse(inputBar.contains("surfaceAlpha ="))
@@ -517,10 +513,10 @@ class Version1111Test {
     fun versionBumpedTo1111AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(111, code)
-        assertTrue(props.contains("versionName=1.0.111"))
-        assertEquals(111, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.111", BuildConfig.VERSION_NAME)
+        assertEquals(112, code)
+        assertTrue(props.contains("versionName=1.0.112"))
+        assertEquals(112, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.112", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.startsWith("# NOX"))
         assertTrue(readme.contains("## NOX 1.0.111"))
