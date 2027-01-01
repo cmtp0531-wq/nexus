@@ -136,10 +136,27 @@ object ToolLoopGuard {
 
     /** 1.0.104 — stop 메시지에도 정확한 도구+인자 요약(shortSign)을 찍는다 */
     fun stopSummary(sig: String, seen: Int): String =
-        "같은 도구(${shortSign(sig)})를 같은 인자로 ${seen}번 반복해 자동으로 멈췄어요. 반복을 끊고 지금까지 한 일만 정리해요."
+        "같은 도구(${shortSign(sig)})를 같은 인자로 ${seen}번 반복해 자동으로 멈췄어요. 반복을 끊고 지금까지 한 일만 정리해요.\n" +
+            nextStepHint(sig)
 
     fun failureStopSummary(sig: String, fails: Int, observation: String): String =
-        "같은 도구(${shortSign(sig)})가 ${fails}번 연속 실패해 자동으로 멈췄어요. 마지막 오류: ${observation.replace(Regex("\\s+"), " ").trim().take(140)}"
+        "같은 도구(${shortSign(sig)})가 ${fails}번 연속 실패해 자동으로 멈췄어요. 마지막 오류: ${observation.replace(Regex("\\s+"), " ").trim().take(140)}\n" +
+            nextStepHint(sig, observation)
+
+    /**
+     * 1.0.118 — 자동 중단 보고에 붙이는 다음 행동 1줄 안내.
+     * open_app 실패는 '없는 앱'이라고 단정해 플레이스토어로 가는 대신 앱 이름·현재 화면을 먼저 확인하게 한다.
+     */
+    fun nextStepHint(sig: String, observation: String = ""): String {
+        val tool = toolName(sig)
+        val appMissing = observation.contains("앱을 찾지 못") || observation.contains("앱 이름") ||
+            observation.contains("플레이스토어") || observation.contains("실행할 수 없")
+        return if (tool == "open_app" || appMissing) {
+            "다음 행동: 플레이스토어에서 검색하지 말고, 앱 이름을 확인하거나(녹스=NOX · 피클=Pickle) 이미 열려 있는 화면인지 먼저 확인해 주세요."
+        } else {
+            "다음 행동: 같은 도구를 다시 부르지 말고 다른 방법으로 시도하거나, 요청을 나눠서 다시 말해 주세요."
+        }
+    }
 
     /**
      * 한 작업(run) 동안의 도구 호출 기록.

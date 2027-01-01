@@ -365,7 +365,7 @@ class Version196Test {
         assertNotNull(sys)
         assertTrue("성격·말투 지침 포함", sys!!.contains(personality))
         assertTrue(sys.contains("알았어. 3D 씬 만들고 영상 녹화해 줄게."))
-        assertTrue(sys.contains("미리 정해 둔 문장을 반복하거나 무작위로 고르지 마라"))
+        assertFalse("1.0.118 금지어 제거(무작위)", sys.contains("무작위"))
         // 말투 지침이 비어 있으면 띄우지 않는다 (성격 미반영 고정 문구 금지)
         assertNull(TaskQuickAck.buildSystemPrompt("녹스", ""))
         assertNull(TaskQuickAck.buildSystemPrompt("녹스", "   "))
@@ -381,7 +381,8 @@ class Version196Test {
         // sanitize — 첫 줄만 · 머리말·따옴표 제거 · URL· 코드·긴 문장 거부
         assertEquals("알았어. 3D 씬 만들고 영상 녹화해 줄게.", TaskQuickAck.sanitize("녹스: \"알았어. 3D 씬 만들고 영상 녹화해 줄게.\""))
         assertNull(TaskQuickAck.sanitize("http://example.com 은 못 가"))
-        assertEquals("가".repeat(200), TaskQuickAck.sanitize("가".repeat(200)))
+        val varied200 = (0 until 200).joinToString("") { ('가' + it).toString() }
+        assertEquals(varied200, TaskQuickAck.sanitize(varied200))
         assertNull(TaskQuickAck.sanitize("  "))
 
         // AgentEngine 배선: 작업형 경로 시작 시 launchTaskQuickAck · personalityInstruction() 사용 · TaskDomain.FAST · 900ms
@@ -503,8 +504,8 @@ class Version196Test {
     fun versionBumpedTo196AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(117, code)
-        assertTrue(props.contains("versionName=1.0.117"))
+        assertEquals(118, code)
+        assertTrue(props.contains("versionName=1.0.118"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.96"))
         assertTrue(readme.contains("Version196Test.kt"))
@@ -517,7 +518,7 @@ class Version196Test {
         assertTrue(readme.contains("shareFile"))
         assertTrue("1.0.96 이 1.0.95 위에 있다", readme.indexOf("## NOX 1.0.96") in 0 until readme.indexOf("## NOX 1.0.95"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version196Test.kt").isFile)
-        assertEquals(117, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.117", BuildConfig.VERSION_NAME)
+        assertEquals(118, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.118", BuildConfig.VERSION_NAME)
     }
 }

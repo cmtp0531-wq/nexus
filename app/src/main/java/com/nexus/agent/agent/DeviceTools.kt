@@ -80,14 +80,50 @@ object DeviceTools {
         }
     }
 
+    /** 1.0.118 — 지금 실행 중인 앱 자신의 패키지명 (커스텀 패키지여도 자기 자신을 알아본다) */
+    private fun selfPackage(ctx: Context): String =
+        runCatching { ctx.packageName }.getOrNull().orEmpty().ifBlank { AppMatcher.SELF_PACKAGE }
+
     /** 점수 기반으로 가장 잘 맞는 앱을 찾아 실행한다. 비슷한 앱을 잘못 여는 문제를 막는다. */
     fun openApp(ctx: Context, name: String): Pair<Boolean, String> {
         val apps = launchableApps(ctx)
         if (name.isBlank()) return false to "앱 이름이 비어 있습니다."
+        // 1.0.118 — 자기 자신(NOX)을 부를 때는 설치 목록을 뒤지거나 플레이스토어로 헤매지 않는다
+        val selfPkg = selfPackage(ctx)
+        if (AppMatcher.isSelfAppName(name) || name.trim().equals(selfPkg, ignoreCase = true)) {
+            if (NexusApp.isAppInForeground) return true to "이미 NOX 앱 화면에 있습니다."
+            val selfApp = apps.firstOrNull { it.pkg == selfPkg } ?: AppInfo("NOX", selfPkg)
+            val brought = launchApp(ctx, selfApp)
+            if (brought.first) return true to "이미 실행 중인 NOX 앱 화면을 앞으로 가져왔습니다."
+            return true to "이미 NOX 앱 화면에 있습니다."
+        }
         val best = AppMatcher.find(name, apps)
-            ?: return false to "'${name.trim()}' 앱을 찾지 못했습니다. 비슷한 앱: " +
-                AppMatcher.suggestions(name, apps).joinToString(", ").ifBlank { "없음" }
+            ?: return false to openAppNotFoundMessage(name, apps)
         return launchApp(ctx, best.app)
+    }
+
+    /** 1.0.118 — open_app 실패 안내: 후보 + 전체 목록(list_apps) + 홈/앱 서랍 → 플레이스토어 우선순위 (순수 로직 · 단위 테스트 대상) */
+    fun openAppNotFoundMessage(name: String, apps: List<AppInfo>): String {
+        val similar = AppMatcher.suggestions(name, apps).joinToString(", ").ifBlank { "없음" }
+        val listPart = if (apps.isNotEmpty() && apps.size <= 25) {
+            "\n설치된 앱 전체 목록 (${apps.size}개):\n" + AppMatcher.formatInstalledApps(apps)
+        } else {
+            "\n지금 설치된 앱 전체 목록은 list_apps (검색은 list_apps{query=\"이름\"}) 로 1스텝에 바로 확인할 수 있다."
+        }
+        return "'${name.trim()}' 앱을 찾지 못했습니다. 비슷한 앱: $similar. " +
+            "다음 순서로 찾아라: ① 먼저 list_apps 로 설치된 실제 앱 이름/패키지를 확인해 그 이름·패키지로 open_app 을 다시 부른다. " +
+            "② 그래도 없으면 플레이스토어부터 가지 말고 home 후 홈 화면·앱 서랍(앱스 탭)에서 직접 눈으로 찾는다. " +
+            "③ 플레이스토어는 기기에 정말 설치되지 않았을 때만 마지막 수단으로 쓴다. 참고: 녹스=NOX(com.nexus.agent), 피클=Pickle." +
+            listPart
+    }
+
+    /**
+     * 1.0.118 — 기기에 설치된 실행 가능한 앱 전체(또는 query 로 걸러낸) 목록을 `앱이름 (패키지명)` 형식으로 돌려준다.
+     * open_app 이 앱을 못 찾았을 때 모델이 1스텝 만에 정확한 이름·패키지를 알 수 있게 한다.
+     */
+    fun listApps(ctx: Context, query: String = ""): Pair<Boolean, String> {
+        val apps = launchableApps(ctx)
+        return true to AppMatcher.formatInstalledApps(apps, query)
     }
 
     // ─────────── 화면 깨우기 · 잠금 대응 ───────────

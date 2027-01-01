@@ -7,6 +7,30 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.118 — 🚑 외계어·프롬프트 누출 차단 + 녹스 앱 인식 수리 (`DegenerateTextGuard` · 자기 앱/피클 별칭 · 빠른 확인 프롬프트 정리)
+
+> 사용자 피드백: **"이거 대화가 안돼는데? 그리고 애가 너무 멍청해. 녹스 앱을 플레이스토어에서 찾다가 없어서 오류남"** · **"그리고 말하는거랑 명령하는거 고장난건지 모르겠는데 이상한말만있음"**
+> → `NOX 빠른 확인` 이 프롬프트의 `복창` 단어를 삼킨 채 무한 반복 루프(`"다라 요청을 복창하고 동은 이 다나 없이 요청을 복창하고…"`)를 돌고 `"곧 이지 없다는"` 같은 미완결 토막을 내보냈다. 또한 `open_app(name="녹스")` 가 3번 실패해 자동 중단된 뒤 플레이스토어에서 녹스를 찾는 루프에 빠졌다.
+
+- **① `agent/DegenerateTextGuard.kt` 신규 — 외계어·프롬프트 누출·반복 루프·미완결 토막 탐지**
+  - `isDegenerate(text)` / `cleanOrNull(text)` 순수 Kotlin: ㉠ 프롬프트 누출 문구(`복창`·`말투·성격`·`지침을 반드시`·`2단계 본 답변`·`글자 수·줄 수`·`사용자가 방금 보낸 요청`·`직전 대화:` 등) ㉡ 같은 글자 5회 연속(ㅋㅋ·ㅎㅎ·구두점 제외) ㉢ 같은 2~10글자 덩어리 3회 연속(`다라다라다라`) ㉣ 같은 어절 3회 연속 · 짧은 구간의 2~3어절 n-gram 3회 반복(긴 글은 5회) ㉤ 자모 찌꺼기(`ㅁㄴㅇㄹ`) ㉥ 문장부호 없이 조사·관형형 어미로 끊긴 미완결 토막(`곧 이지 없다는`).
+  - 정상 문장(`"알았어. 바로 확인해 볼게!"`, `"응, 잠깐만. 설정 열어줄게."`)은 통과. `RETRY_SYSTEM_NOTE`(재요청 보정 지침) · `SAFE_FALLBACK_REPLY`(최종 안내).
+- **② `agent/TaskQuickAck.kt` — 부정 지시 제거 + 퇴화 차단 + localSafe**
+  - `buildSystemPrompt` 에서 `복창`, `글자 수·줄 수·문장 수 제한을 두지 마라`, `요약하지 마라`, `반복하거나 무작위로` 등 부정 지시·금지어를 전면 제거하고 짧고 긍정적인 지침으로 교체(작은 모델이 금지어를 거꾸로 따라 치는 현상 방지). `buildUserPrompt` 에서도 `복창하지 말고`·`글자 수 제한 없이` 삭제.
+  - `sanitize(raw, goal, localSafe)` 가 `DegenerateTextGuard.isDegenerate(...)` 를 통과 못 하면 `null`, `localSafe=true`(온디바이스·로컬 초소형 모델 — `isLocalModel` 로 `litertlm`/로컬 baseUrl 판별)면 `LOCAL_SAFE_FALLBACK`(=`FALLBACK_ACK`)로 대체.
+  - `MAX_TOKENS` 512 · `TIMEOUT_MS` 3000ms · 다중 줄 보존 · 삭제 약속 치환 유지.
+- **③ `agent/FastDispatcher.kt`** — `systemPrompt` 의 quick_ack 규칙에서도 `복창`·`제한을 두지 마라`·`무작위` 삭제, `parse()` 가 퇴화 `quick_ack` 을 빈 문자열로 버림(호출부 `showDispatchQuickAck` 의 `sanitize(...) ?: fallbackAck()` 가 안전 문구로 대체).
+- **④ `agent/AppMatcher.kt` + `agent/DeviceTools.kt` — 녹스·피클 인식 + `list_apps` 도구 신설**
+  - `rawAliases` 에 `녹스`·`녹스앱`·`녹스 앱`·`nox`·`nox app`·`넥서스`·`넥서스앱`·`nexus` → `com.nexus.agent` 추가, 라벨/패키지 토큰 별칭(`fuzzyAliases`)으로 `피클`·`피클앱`·`pickle` → 설치된 앱 중 라벨/패키지에 `pickle`/`피클` 이 든 앱을 점수 880으로 매칭(없는 패키지명을 지어내지 않음). `isSelfAppName(name)` 추가.
+  - **`list_apps{"query"}` 신규 도구** — `AppMatcher.formatInstalledApps` · `DeviceTools.listApps(ctx, query)` 가 기기에 실제 설치된 모든 실행 가능 앱을 **`앱이름 (패키지명)`** 형식으로 돌려준다(query 로 라벨·패키지·별칭 검색, 200개 상한과 생략 안내). `Prompt.knownActions`·`SYSTEM`·`COMPACT_DEVICE_SYSTEM`·`restrictSystem`·`AgentEngine.executeTool`·`dedupeKey`·`readOnlyTools`·`TaskProgressUi` 에 등록.
+  - `DeviceTools.openApp`: 자기 앱(녹스/nox/nexus/com.nexus.agent/이 앱/현재 앱)이면 설치 목록·플레이스토어를 뒤지지 않고 포그라운드면 즉시 `true to "이미 NOX 앱 화면에 있습니다."`, 아니면 NOX 를 앞으로 가져옴. **실패 시** `openAppNotFoundMessage` 가 비슷한 후보 + 전체 목록(짧으면 목록 직접 첨부, 길면 `list_apps` 안내) + "① list_apps 로 확인 → ② 플레이스토어보다 home 후 홈 화면·앱 서랍(앱스 탭)에서 직접 찾기 → ③ 플레이스토어는 정말 설치되지 않았을 때만 마지막 수단" 우선순위를 돌려준다.
+- **⑤ `agent/AgentEngine.kt` + `agent/Prompt.kt` + `agent/ToolLoopGuard.kt`**
+  - `runChat`: 답변이 퇴화면 스트림을 지우고 한 번 짧게 재요청(로컬은 localOnly 유지) → 재요청도 퇴화면 `SAFE_FALLBACK_REPLY` 로 대체. `finishChat` 에 최종 안전망(정상 완료 답도 외계어·프롬프트 누출·반복이면 대체).
+  - `launchTaskQuickAck` 가 응답 provider 가 로컬/온디바이스면 `localSafe=true` 로 sanitize.
+  - `Prompt.SYSTEM`·`COMPACT_DEVICE_SYSTEM` 에 "이 앱의 정식 이름은 NOX(한국어 '녹스', 패키지 com.nexus.agent)다. 앱이 안 보인다고 플레이스토어에서 녹스를 검색하지 마라." 와 **앱 찾기 우선순위 규칙**(① 먼저 list_apps 로 설치된 실제 앱 이름·패키지 확인 → ② 그래도 없으면 플레이스토어부터 가지 말고 home 후 홈 화면·앱 서랍(앱스 탭)에서 직접 찾기 → ③ 플레이스토어는 정말 설치되지 않았을 때만 마지막 수단) 추가.
+  - `ToolLoopGuard.stopSummary`·`failureStopSummary` 에 `nextStepHint` 1줄 추가 — 반복/실패 자동 중단 시 무엇을 시도하다 멈췄는지(shortSign·마지막 오류)와 다음 행동 안내를 함께 남김.
+- **검증** — `Version1118Test.kt` 신규: `AppMatcher` `녹스`/`녹스앱`/`nox`/`넥서스`/`nexus` → `com.nexus.agent`, `피클`/`pickle` 라벨·패키지 매칭, `isSelfAppName`, `list_apps` `앱이름 (패키지명)` 포맷·query 필터·상한 안내, `open_app` 실패 시 `list_apps`·홈/앱 서랍·플레이스토어 우선순위 안내, `DegenerateTextGuard` 스크린샷 원문·`곧 이지 없다는` → true · 정상 한국어 → false, `TaskQuickAck.buildSystemPrompt` 에 `복창` 부재, `sanitize` 외계어 차단·`localSafe` 대체, `FastDispatcher.parse` 퇴화 quick_ack 제거, `Prompt.SYSTEM`/`COMPACT` 정식 이름·앱 탐색 우선순위, `Prompt.parse` list_apps, `ToolLoopGuard.nextStepHint`, `AgentEngine` 배선, 1.0.117 이하 불변식(4층 뇌 구조·`noxGlassSurface`·`writingBox`·`ignoreToolLoopGuard`·런처 아이콘 SHA-256·UI 이모지 0개) 유지 · 버전 118 / `README.md` 최상위 `## NOX 1.0.118`. 기존 테스트의 버전 단언(117→118)과 1.0.115·1.0.96 의 바뀐 프롬프트·퇴화 문자열 단언만 최소 갱신. `./gradlew --offline :app:testDebugUnitTest` 전체 통과. 실기기 없이 단위 테스트·빌드만 검증하며 실제 태블릿의 온라인/로컬 모델 응답 품질과 녹스↔피클 실주행은 미확인이다.
+
 ## NOX 1.0.117 — 🧠 4층 뇌 구조 (체크리스트 계획 · 작업 메모 · 단계 게이트/핑퐁 브레이커 · 0ms 빠른 검증)
 
 > 사용자 피드백: **"아니 녹스앱을 사용하고 오류를 피클에게 보고하랬더니 비로 피클갔다가 녹스갔다 반복함"** · **"걍 화면 조작 뇌 구조 아이디어부터 해봐 제대로 효율적으로 덜아가게"** · **"체크리스트를 만들어서 계획을 세우라고 해"** · **"4층 구조도 넣고"**

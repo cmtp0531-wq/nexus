@@ -10,8 +10,13 @@ package com.nexus.agent.agent
  *  - **토큰 64 족쇄 삭제** — [MAX_TOKENS] = 512 로 넉넉하게.
  *  - **타임아웃 900ms → [TIMEOUT_MS] 3000ms** — 말이 중간에 끊기지 않게 여유를 준다.
  *  - [sanitize] 는 첫 줄만 남기지 않고 **여러 줄·빈 줄을 그대로 보존**한다. 머리말·따옴표만 정리한다.
- *  - 시스템 프롬프트에서 "20~55자 한 줄" 제한과 **요청 복창·요약**을 삭제하고, 성격·말투·감정에 자연스럽게 먼저 반응한 뒤
- *    바로 착수하라고 명시한다. 가벼운 인사("ㅇㅇ"·"안녕")는 [shouldAck] 로 생략한다.
+ *
+ *  1.0.118 — "빠른 확인" 외계어·프롬프트 누출·반복 루프 차단
+ *  - 사용자 제보(NOX 1.0.117 스크린샷): "다라 요청을 복창하고 동은 이 다나 없이 요청을 복창하고 ..."
+ *    — 작은/빠른 모델이 프롬프트의 부정 지시(복창하지 마라, 제한을 두지 마라)를 그대로 삼켜 무한 반복했다.
+ *  - [buildSystemPrompt] 에서 부정 지시·금지 단어를 전면 제거하고 짧고 긍정적인 지침만 남겼다.
+ *  - [sanitize] 가 [DegenerateTextGuard] 를 통과하지 못하는 응답(외계어·프롬프트 누출·반복·미완결 토막)을 null 로 차단한다.
+ *  - 온디바이스·로컬 초소형 모델(Gemma 4 E2B · litertlm)로 판별되면([isLocalModel]) 퇴화 응답을 안전 기본 문구([FALLBACK_ACK])로 대체한다(localSafe).
  */
 object TaskQuickAck {
 
@@ -26,6 +31,14 @@ object TaskQuickAck {
     const val USES_RANDOM_TEMPLATE = false
     /** 1.0.111 — 성격·말투 지침이 비어 있을 때만 쓰는 중립 착수 한 줄 (기다림 없이 즉시 표시 · 랜덤 아님) */
     const val FALLBACK_ACK = "응, 잠깐만. 바로 해 줄게."
+
+    /** 1.0.118 — 온디바이스·로컬 초소형 모델(Gemma 4 E2B 등) 안전 기본 문구 */
+    const val LOCAL_SAFE_FALLBACK = FALLBACK_ACK
+
+    /** 1.0.118 — 온디바이스·로컬 초소형 모델로 판별되었는가 (litertlm · 로컬 LAN 서버 포함) */
+    fun isLocalModel(providerId: String?, baseUrl: String?): Boolean =
+        providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID ||
+            com.nexus.agent.ai.ModelRoutePlanner.isLocalBaseUrl(baseUrl)
 
     /** 1.0.111 — 2단계 파이프라인 착수 한 줄 기본값 (LLM 응답 전/성격 지침 없음) */
     fun fallbackAck(): String = FALLBACK_ACK
@@ -61,14 +74,17 @@ object TaskQuickAck {
         val p = personality.trim()
         if (p.isBlank()) return null
         val name = agentName.trim().take(24).ifBlank { "NOX" }
-        return "너는 사용자의 개인 AI 비서 $name 다. 사용자가 방금 요청을 보냈고(화면 조작·작업·글쓰기·질문 모두), 지금 1단계로 바로 처리·답변을 시작한다. " +
-            "사용자가 빈 화면으로 기다리지 않도록, 곧 바로 해 준다는 첫 반응을 먼저 말하라. " +
-            "규칙: ① 아래 [말투·성격] 지침을 반드시 그대로 따라 그 사람의 말투로 말하라(반말/존댓말·말버릇·문장 길이). " +
-            "② 사용자의 감정·성격에 자연스럽게 먼저 반응하고 바로 착수하라(예: '알았어. 3D 씬 만들고 영상 녹화해 줄게.' · '응, 잠깐만. 바로 해 줄게.'). " +
-            "③ **글자 수·줄 수·문장 수 제한을 두지 마라.** 하고 싶은 말을 자연스럽게 끝까지 쓸 수 있다. 말을 중간에 끊지 마라. " +
-            "④ 사용자가 시킨 요청을 그대로 복창하거나 되짚어 요약하지 마라('~에 대해 알려드리겠습니다'·'~을 요청하셨군요' 금지). " +
-            "⑤ 미리 정해 둔 문장을 반복하거나 무작위로 고르지 마라. 이모지·머리말·설명 없이 말하듯 써라. " +
-            "⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 '삭제'·'제거'·'지우기'를 절대 약속하지 말고 분류·폴더 이동·이름 변경만 안내하라(예: '문서와 이미지 종류별 폴더로 분류해서 옮겨 줄게'). " +
+        // 1.0.118 — 부정 지시·금지 단어를 전면 제거한 짧고 긍정적인 지침 (작은 모델이 금지어를 거꾸로 따라 치지 않게)
+        return "너는 사용자의 개인 AI 비서 $name 다. 사용자가 방금 요청을 보냈고, 지금 1단계로 바로 처리·답변을 시작한다. " +
+            "사용자가 빈 화면으로 기다리지 않도록 곧 바로 해 준다는 첫 반응을 먼저 말하라. " +
+            "규칙: ① 아래 [말투·성격] 지침 그대로 그 사람의 말투로 말하라(반말/존댓말·말버릇·문장 길이). " +
+            "② 사용자의 감정·성격에 자연스럽게 먼저 반응하고 바로 착수하라" +
+            "(예: '알았어. 3D 씬 만들고 영상 녹화해 줄게.' · '응, 잠깐만. 바로 해 줄게.' · '응, 잠깐만. 설정 열어줄게.'). " +
+            "③ 하고 싶은 말을 자연스럽게 끝까지 써라. " +
+            "④ 사용자 요청에 바로 착수하는 말만 써라(예: '바로 확인해 볼게', '지금 열어 줄게'). " +
+            "⑤ 이모지·머리말·설명 없이 말하듯 써라. " +
+            "⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 분류·폴더 이동·이름 변경만 안내하라" +
+            "(예: '문서와 이미지 종류별 폴더로 분류해서 옮겨 줄게'). " +
             "⑦ 'ㅇㅇ'·'안녕'·'고마워' 같은 가벼운 인사에는 착수 말을 생략한다.\n\n" +
             "# 말투·성격 (반드시 반영)\n" + p
     }
@@ -77,7 +93,7 @@ object TaskQuickAck {
     fun buildUserPrompt(goal: String, recent: String = ""): String = buildString {
         if (recent.isNotBlank()) append("직전 대화:\n").append(recent.take(400)).append("\n\n")
         append("사용자가 방금 보낸 요청:\n").append(goal.trim().take(400))
-        append("\n\n곧 바로 해 준다는 자연스러운 첫 반응 (위 말투·성격 그대로, 글자 수 제한 없이, 요청을 복창하지 말고, 2단계 본 답변이 이어짐):")
+        append("\n\n곧 바로 해 준다는 자연스러운 첫 반응 (위 말투·성격 그대로, 자연스럽게 끝까지, 2단계 본 답변이 이어짐):")
     }
 
     /** 너무 짧거나 인라인 명령 태그만 있는 요청, "ㅇㅇ"·"안녕" 같은 1초 인사는 건너뛴다 */
@@ -96,12 +112,15 @@ object TaskQuickAck {
      *  - 첫 비어 있지 않은 줄의 머리말("NOX:", "첫 반응:" 등)·불릿만 제거
      *  - 코드 펜스·백틱·URL 은 착수 말로 적합하지 않아 거부
      *  - 삭제 약속 문구는 안전한 안내로 치환
+     *  1.0.118 — [DegenerateTextGuard] 로 외계어·프롬프트 누출·반복 루프·미완결 토막을 차단.
+     *  [localSafe] 가 true(온디바이스·로컬 초소형 모델)면 퇴화 응답을 [FALLBACK_ACK] 안전 문구로 대체한다.
      */
-    fun sanitize(raw: String?, goal: String = ""): String? {
+    fun sanitize(raw: String?, goal: String = "", localSafe: Boolean = false): String? {
         val cleaned = InlineCommandParser.stripTags(raw?.trim().orEmpty()).trim()
         if (cleaned.isEmpty()) return null
         if (cleaned.contains("```") || cleaned.contains("`")) return null
         if (cleaned.contains("http://") || cleaned.contains("https://")) return null
+        if (DegenerateTextGuard.isDegenerate(cleaned)) return if (localSafe) LOCAL_SAFE_FALLBACK else null
         val lines = cleaned.split("\n").map { it.trimEnd() }.toMutableList()
         val firstIdx = lines.indexOfFirst { it.isNotBlank() }
         if (firstIdx < 0) return null
@@ -120,6 +139,8 @@ object TaskQuickAck {
         // 1.0.99 — 없는 삭제 기능을 약속하는 문구는 안전한 안내로 치환한다 (파일 정리·정리 요청에서)
         if (shouldGuardDeletion(goal)) text = filterDeletionPromise(text).trim()
         if (text.isBlank()) return null
+        // 1.0.118 — 머리말·따옴표를 정리한 뒤에도 퇴화 응답이면 차단
+        if (DegenerateTextGuard.isDegenerate(text)) return if (localSafe) LOCAL_SAFE_FALLBACK else null
         return text
     }
 }

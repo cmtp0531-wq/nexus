@@ -16,7 +16,21 @@ data class AppInfo(val label: String, val pkg: String)
  */
 object AppMatcher {
 
+    /** 1.0.118 — 이 앱(NOX) 자신의 패키지명. `녹스`·`nox`·`넥서스` 등 별칭이 자기 자신을 가리킨다 */
+    const val SELF_PACKAGE = "com.nexus.agent"
+
     private val rawAliases: Map<String, List<String>> = mapOf(
+        // 1.0.118 — 자기 자신(NOX) 별칭: open_app("녹스") 가 실패해 플레이스토어를 헤매던 문제 수리
+        "녹스" to listOf(SELF_PACKAGE),
+        "녹스앱" to listOf(SELF_PACKAGE),
+        "녹스 앱" to listOf(SELF_PACKAGE),
+        "nox" to listOf(SELF_PACKAGE),
+        "nox app" to listOf(SELF_PACKAGE),
+        "넥서스" to listOf(SELF_PACKAGE),
+        "넥서스앱" to listOf(SELF_PACKAGE),
+        "넥서스 앱" to listOf(SELF_PACKAGE),
+        "nexus" to listOf(SELF_PACKAGE),
+        "nexus app" to listOf(SELF_PACKAGE),
         // 영상·음악
         "유튜브" to listOf("com.google.android.youtube"),
         "youtube" to listOf("com.google.android.youtube"),
@@ -194,6 +208,27 @@ object AppMatcher {
     /** 정규화: 소문자 + 공백/구분자 제거 */
     fun norm(s: String): String = s.lowercase(Locale.ROOT).replace(Regex("[\\s_\\-·.]+"), "")
 
+    /**
+     * 1.0.118 — 설치된 앱의 라벨·패키지에서 토큰으로 찾는 별칭(패키지명이 기기·버전마다 다를 수 있는 앱).
+     * 예: 피클 → 라벨/패키지에 `pickle` 또는 `피클` 이 들어간 앱.
+     * 없는 패키지명을 지어내지 않고 실제 설치된 앱 목록([find] 의 apps)에서만 매칭한다.
+     */
+    private val fuzzyAliases: Map<String, List<String>> =
+        listOf("피클", "피클앱", "피클 앱", "pickle", "pickle app").associate { norm(it) to listOf("pickle", "피클") }
+
+    /** 1.0.118 — 자기 자신(NOX)을 가리키는 이름인가 (`녹스`, `녹스앱`, `nox`, `넥서스`, `nexus`, `이 앱`, `현재 앱`, 패키지명) */
+    fun isSelfAppName(name: String): Boolean {
+        val raw = name.trim().lowercase(Locale.ROOT)
+        if (raw.isEmpty()) return false
+        if (raw == SELF_PACKAGE) return true
+        if (raw == "이 앱" || raw == "현재 앱" || raw == "이앱" || raw == "현재앱" || raw == "this app" || raw == "current app") return true
+        return norm(name) in SELF_ALIAS_KEYS
+    }
+
+    private val SELF_ALIAS_KEYS: Set<String> =
+        listOf("녹스", "녹스앱", "녹스 앱", "nox", "nox app", "넥서스", "넥서스앱", "넥서스 앱", "nexus", "nexus app")
+            .map { norm(it) }.toSet()
+
     private fun tokenize(s: String): List<String> =
         s.lowercase(Locale.ROOT).split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotBlank() }
 
@@ -220,6 +255,11 @@ object AppMatcher {
         aliases[q]?.let { pkgs ->
             val idx = pkgs.indexOfFirst { it.equals(app.pkg, ignoreCase = true) }
             if (idx >= 0) return Match(app, 900 - idx * 5, "별칭")
+        }
+
+        // 3-2) 1.0.118 — 라벨/패키지 토큰 별칭 (피클=Pickle 등 패키지명이 기기마다 다를 수 있는 앱)
+        fuzzyAliases[q]?.let { tokens ->
+            if (tokens.any { tk -> labelNorm.contains(tk) || pkgLower.contains(tk) }) return Match(app, 880, "이름 별칭")
         }
 
         if (q.length < 2) return null
@@ -289,5 +329,49 @@ object AppMatcher {
                 tokens.any { t -> t.length >= 2 && l.contains(t) } ||
                 l.take(1) == q.take(1)
         }.map { it.label }.distinct().take(limit)
+    }
+
+    /** 1.0.118 — list_apps 가 한 번에 보여 주는 기본 상한 (넘으면 query 로 좁히라고 안내) */
+    const val APP_LIST_LIMIT = 200
+
+    /**
+     * 1.0.118 — 설치된 실행 가능 앱을 `앱이름 (패키지명)` 형식으로 정리한 목록 문자열 (순수 로직 · 단위 테스트 대상).
+     *  - [query] 가 비면 전체 목록을 이름순으로 보여 준다.
+     *  - [query] 가 있으면 라벨·패키지·별칭(녹스=NOX, 피클=Pickle 등)으로 걸러 검색 결과만 보여 준다.
+     *  - [limit] 을 넘으면 “외 No개 생략” 안내를 붙인다.
+     */
+    fun formatInstalledApps(apps: List<AppInfo>, query: String = "", limit: Int = APP_LIST_LIMIT): String {
+        if (apps.isEmpty()) return "설치된 실행 가능한 앱이 없습니다."
+        val sorted = apps.sortedWith(compareBy<AppInfo> { it.label.lowercase(Locale.ROOT) }.thenBy { it.pkg })
+        val q = query.trim()
+        val matched = filterApps(sorted, q)
+        if (matched.isEmpty()) {
+            return "'$q' 와 이름·패키지가 맞는 설치된 앱이 없습니다. (전체 ${sorted.size}개) list_apps 로 전체 목록을 확인할 수 있습니다."
+        }
+        val shown = matched.take(limit.coerceAtLeast(1))
+        val header = if (q.isEmpty()) "설치된 앱 목록 (총 ${sorted.size}개, '앱이름 (패키지명)' 형식):"
+        else "'$q' 검색 결과 (${matched.size}개 / 전체 ${sorted.size}개, '앱이름 (패키지명)' 형식):"
+        val body = shown.joinToString("\n") { "- ${it.label} (${it.pkg})" }
+        val tail = if (matched.size > shown.size) "\n… 외 ${matched.size - shown.size}개는 생략했습니다. query 로 좁혀서 다시 요청하세요." else ""
+        return "$header\n$body$tail"
+    }
+
+    /** 1.0.118 — 설치 앱 목록을 query(라벨·패키지·별칭)로 걸러낸다 */
+    fun filterApps(apps: List<AppInfo>, query: String): List<AppInfo> {
+        val q = query.trim()
+        if (q.isEmpty()) return apps
+        val qn = norm(q)
+        if (qn.isEmpty()) return apps
+        val tokens = q.lowercase(Locale.ROOT).split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotBlank() }
+        val aliasPkgs = aliases[qn].orEmpty()
+        val fuzzyTokens = fuzzyAliases[qn].orEmpty()
+        return apps.filter { a ->
+            val l = norm(a.label)
+            val p = a.pkg.lowercase(Locale.ROOT)
+            aliasPkgs.any { it.equals(a.pkg, ignoreCase = true) } ||
+                (fuzzyTokens.isNotEmpty() && fuzzyTokens.any { tk -> l.contains(tk) || p.contains(tk) }) ||
+                l.contains(qn) || p.contains(qn) ||
+                tokens.any { t -> val tn = norm(t); tn.isNotEmpty() && (l.contains(tn) || p.contains(tn)) }
+        }
     }
 }

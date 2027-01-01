@@ -732,7 +732,7 @@ class AgentEngine(private val app: NexusApp) {
         val recent = priorConversationTurns().takeLast(2).joinToString("\n") { "${it.first}: ${it.second.take(120)}" }
         taskQuickAckJob?.cancel()
         taskQuickAckJob = app.appScope.launch(callSessionId.asContextElement(sid)) {
-            val raw = withTimeoutOrNull(TaskQuickAck.TIMEOUT_MS) {
+            val reply = withTimeoutOrNull(TaskQuickAck.TIMEOUT_MS) {
                 runCatching {
                     app.router.complete(
                         hedgeAfterMs = 250L,
@@ -745,10 +745,13 @@ class AgentEngine(private val app: NexusApp) {
                             user = TaskQuickAck.buildUserPrompt(goal, recent),
                             temperature = 0.5, maxTokens = TaskQuickAck.MAX_TOKENS, json = false, fast = true,
                         )
-                    }.text
+                    }
                 }.getOrNull()
             }
-            val ack = TaskQuickAck.sanitize(raw, goal) ?: return@launch
+            val raw = reply?.text
+            // 1.0.118 — 온디바이스·로컬 초소형 모델(Gemma 4 E2B 등)이면 퇴화 응답을 안전 기본 문구로 대체한다
+            val localModel = reply?.item?.let { TaskQuickAck.isLocalModel(it.providerId, app.catalog.provider(it.providerId)?.baseUrl) } == true
+            val ack = TaskQuickAck.sanitize(raw, goal, localSafe = localModel) ?: return@launch
             // 이미 본 작업의 답변이 올라왔으면 착수 말풍선은 띄우지 않는다
             val msgs = roomMessages()
             val lastUserIdx = msgs.indexOfLast { it.role == Role.USER }
@@ -2251,6 +2254,7 @@ class AgentEngine(private val app: NexusApp) {
             launchTaskQuickAck(goal)
             return
         }
+        // 1.0.118 — TaskQuickAck.sanitize 안에서 DegenerateTextGuard(외계어·프롬프트 누출·반복)를 통과 못 한 quick_ack 은 null → 안전 기본 문구
         val ack = TaskQuickAck.sanitize(decision.quickAck, goal) ?: TaskQuickAck.fallbackAck()
         val msgs = roomMessages()
         val lastUserIdx = msgs.indexOfLast { it.role == Role.USER }
@@ -2839,6 +2843,51 @@ class AgentEngine(private val app: NexusApp) {
                         // 두 번 모두 빈 약속이면 그 문구를 화면에 남기지 않고 솔직한 안내로 바꾼다.
                         reply = retry?.copy(text = LocalReplyGuard.STILL_DEFERRED_MESSAGE)
                             ?: reply.copy(text = LocalReplyGuard.STILL_DEFERRED_MESSAGE)
+                        replyStreamed = false
+                    }
+                    set { it.copy(streamText = "") }
+                }
+                // 1.0.118 — 외계어·프롬프트 누출·반복 루프 응답 차단: 그대로 뿌리지 않고 한 번 짧게 재요청,
+                //          재요청까지 퇴화면 깔끔한 안내 문구로 대체한다 (로컬 Gemma 4 E2B 등에서 재현된 증상)
+                val preClean = InlineCommandParser.stripTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first)
+                if (DegenerateTextGuard.isDegenerate(preClean)) {
+                    set { it.copy(streamText = "", status = "답변이 깨져 다시 요청하는 중…") }
+                    val retryReply = runCatching {
+                        app.router.complete(
+                            requireVision = images.isNotEmpty(),
+                            prefer = gemPrefer(),
+                            hedgeAfterMs = -1L,
+                            attemptTimeoutMs = if (localTurn) 120_000L else 45_000L,
+                            domain = actualDomain,
+                            localOnly = localTurn,
+                            intent = fastIntent,
+                            onPick = chatPick,
+                            onSwitch = chatSwitch,
+                        ) { item ->
+                            set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
+                            LlmRequest(
+                                system = (if (localTurn) localChatSystem(goal) else chatSystem(voice, goal) + skillNote(goal) + visionNote) +
+                                    DegenerateTextGuard.RETRY_SYSTEM_NOTE,
+                                user = buildChatUser(
+                                    if (localTurn) goal else aiUserGoal,
+                                    if (localTurn) SessionIsolation.localContext(prior, goal) else conversation,
+                                    attachments, pluginData, emptyList(),
+                                ),
+                                historyTurns = emptyList(),
+                                onPartial = null,
+                                imagesJpegB64 = if (item.vision) images else emptyList(),
+                                temperature = 0.2,
+                                maxTokens = if (quick) QUICK_MAX_TOKENS else params.maxTokens,
+                                json = false,
+                            )
+                        }
+                    }.getOrNull()
+                    val retryText = retryReply?.let { InlineCommandParser.stripTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(it.text)).first) }.orEmpty()
+                    if (retryReply != null && retryText.isNotBlank() && !DegenerateTextGuard.isDegenerate(retryText)) {
+                        reply = retryReply
+                        replyStreamed = false
+                    } else {
+                        reply = reply.copy(text = DegenerateTextGuard.SAFE_FALLBACK_REPLY)
                         replyStreamed = false
                     }
                     set { it.copy(streamText = "") }
@@ -4475,8 +4524,10 @@ class AgentEngine(private val app: NexusApp) {
         }
         // 1.0.99 — 실패에는 실제 원인 한 줄을 그대로 붙인다 (오프라인 상태 · 요청 시간 초과 · API 한도 초과(429) · 모델 응답 오류 …)
         val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
-        val display = if (status == "failed") FailureNotice.withCause(rawDisplay, failureCause) else rawDisplay
-        val speech = if (onlyReaction) "" else parts.ttsScript.ifBlank { display }
+        val rawDisplaySafe = if (status == "failed") FailureNotice.withCause(rawDisplay, failureCause) else rawDisplay
+        // 1.0.118 — 최종 안전망: 정상 완료된 답이라도 외계어·프롬프트 누출·반복 루프면 까끔한 안내로 대체
+        val display = if (status == "done" && DegenerateTextGuard.isDegenerate(rawDisplaySafe)) DegenerateTextGuard.SAFE_FALLBACK_REPLY else rawDisplaySafe
+        val speech = if (onlyReaction) "" else parts.ttsScript.ifBlank { display }.let { s -> if (DegenerateTextGuard.isDegenerate(s)) display else s }
         val endMood = mood ?: when (status) {
             "failed" -> Mood.APOLOGETIC
             "stopped" -> Mood.PAUSED
@@ -5051,6 +5102,8 @@ class AgentEngine(private val app: NexusApp) {
             "fetch_page" -> "fetch|" + (g.optJSONArray("urls")?.toString() ?: f("url"))
             "read_file" -> "read|" + f("path") + "|" + f("pages")
             "list_files" -> "list|" + f("folder") + "|" + f("ext") + "|" + f("offset") + "|" + f("limit")
+            // 1.0.118 — 설치 앱 목록 조회 (open_app 실패 시 후보·전체 목록 확인용)
+            "list_apps" -> "apps|" + f("query").ifBlank { f("q") }.ifBlank { f("name") }.ifBlank { f("filter") }
             "read_calendar" -> "cal|" + f("start") + "|" + f("days")
             "add_event" -> "event|" + f("title") + "|" + f("start")
             "set_alarm" -> "alarm|" + f("hour") + ":" + f("minute")
@@ -5071,7 +5124,7 @@ class AgentEngine(private val app: NexusApp) {
     /** 1.0.81 — 한 번에 이어 쓸 최대 장수 (모델 출력 한도 안에서 안정적으로) */
     private val MAX_EXPORT_PAGES_PER_CALL = 2
 
-    private val readOnlyTools = setOf("search_web", "fetch_page", "read_file", "list_files", "read_calendar", "get_weather", "github", "search_contacts", "get_location", "read_clipboard", "list_schedules")
+    private val readOnlyTools = setOf("search_web", "fetch_page", "read_file", "list_files", "list_apps", "read_calendar", "get_weather", "github", "search_contacts", "get_location", "read_clipboard", "list_schedules")
 
     private class Fast(val answer: String, val log: StepLog)
 
@@ -5586,7 +5639,7 @@ class AgentEngine(private val app: NexusApp) {
 
                         // 단계 표정 (1.0.19): AI 가 적은 mood 가 있으면 그것, 없으면 행동 종류에 맞게
                         val actionMood = Prompt.moodOf(action.mood) ?: when (action.name) {
-                            "search_web", "fetch_page", "read_file", "list_files", "read_calendar" -> Mood.SCRUTINIZING
+                            "search_web", "fetch_page", "read_file", "list_files", "list_apps", "read_calendar" -> Mood.SCRUTINIZING
                             "done" -> Mood.COMPLETE
                             "fail" -> Mood.APOLOGETIC
                             else -> Mood.WORKING
@@ -6216,6 +6269,11 @@ class AgentEngine(private val app: NexusApp) {
                 "open_app" -> {
                     val (ok, msg) = DeviceTools.openApp(ctx, strArg("name", "app", "package"))
                     ExecResult(ok, msg, uiAction = ok)
+                }
+                "list_apps" -> {
+                    // 1.0.118 — 기기에 설치된 실제 앱 목록(전체/query 검색)을 '앱이름 (패키지명)' 형식으로 돌려준다
+                    val (ok, msg) = DeviceTools.listApps(ctx, strArg("query", "q", "name", "filter", "keyword"))
+                    ExecResult(ok, msg)
                 }
                 "open_url" -> {
                     val (ok, msg) = DeviceTools.openUrl(ctx, strArg("url", "link"))

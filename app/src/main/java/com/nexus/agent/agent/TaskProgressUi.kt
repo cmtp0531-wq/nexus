@@ -65,6 +65,7 @@ object TaskProgressUi {
             "scroll" -> "스크롤 중…"
             "swipe" -> "스와이프 중…"
             "open_app" -> short(arg("name", "app", "package")).let { if (it.isNotBlank()) "'$it' 여는 중…" else "앱 여는 중…" }
+            "list_apps" -> short(arg("query", "q", "name", "filter")).let { if (it.isNotBlank()) "'$it' 설치 앱 목록 확인 중…" else "설치 앱 목록 확인 중…" }
             "open_url", "web_open" -> "페이지 여는 중…"
             "search_web" -> "웹 검색 중…"
             "fetch_page", "web_task", "web_map", "web_click", "web_type", "web_scroll", "web_eval", "web_read", "web_find", "web_screenshot", "background_web" -> "웹페이지 확인 중…"

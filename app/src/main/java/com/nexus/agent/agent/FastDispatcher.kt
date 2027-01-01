@@ -22,7 +22,7 @@ import org.json.JSONObject
  *  최대 3번 따로 돌았다. 1.0.115 부터 **FAST 모델 1회 호출**로 아래를 한 번에 정한다.
  *   - route: NOX 전체 도구/모드 카탈로그 중 사용자 **의도**에 맞는 것 하나
  *   - topic_shifted: 이전 대화와 상관없는 새 화제/새 요청이면 true
- *   - quick_ack: 성격·말투대로 자연스럽게 먼저 반응 + 바로 착수 (글자수·줄수 제한 없음, 요청 복창 금지)
+ *   - quick_ack: 성격·말투대로 자연스럽게 먼저 반응 + 바로 착수
  *
  *  정규식 판별(writingIntent · IntentGate · 웹검색 규칙 등)은 오프라인/타임아웃 비상 폴백([fallback])으로만 내린다.
  */
@@ -67,7 +67,7 @@ data class DispatchDecision(
     val route: DispatchRoute,
     /** 이전 대화와 상관없는 새 화제/새 요청이면 true — 본 AI 에 넘기는 이전 문맥을 비우거나 최소화한다 */
     val topicShifted: Boolean = false,
-    /** 성격·말투대로 자연스러운 첫 반응 + 착수. 길이 제한 없음 · 요청 복창 금지 · 가벼운 인사면 빈 문자열 */
+    /** 성격·말투대로 자연스러운 첫 반응 + 착수. 길이 제한 없음 · 가벼운 인사면 빈 문자열 */
     val quickAck: String = "",
     /** "FAST_AI" = 통합 FAST JSON 응답을 해석한 것, "FALLBACK" = 오프라인·타임아웃 비상 정규식 폴백 */
     val source: String = SOURCE_FAST,
@@ -143,12 +143,12 @@ object FastDispatcher {
             append("- ").append(TOPIC_SHIFT_INSTRUCTION).append("\n")
             append("- quick_ack: 사용자가 빈 화면으로 기다리지 않도록, 곧 바로 해 준다는 반응·착수를 **아래 [말투·성격] 그대로** 써라. ")
             append("① 사용자의 감정·성격에 자연스럽게 먼저 반응하고 바로 착수하라(예: '알았어. 3D 씬 만들고 영상 녹화해 줄게.' · '응, 잠깐만. 바로 해 줄게.'). ")
-            append("② 사용자가 시킨 요청을 그대로 복창·요약하지 마라(\"~에 대해 알려드리겠습니다\", \"~을 요청하셨군요\" 금지). ")
-            append("③ **글자 수·줄 수·문장 수 제한을 두지 마라.** 하고 싶은 말을 자연스럽게 끝까지 써라. ")
-            append("④ 미리 정해 둔 문장을 반복하거나 무작위로 고르지 마라. ")
+            append("② 사용자의 요청에 바로 착수하는 말만 써라(예: '바로 확인해 볼게', '지금 열어 줄게'). ")
+            append("③ 하고 싶은 말을 자연스럽게 끝까지 써라. ")
+            append("④ 이모지·머리말·설명 없이 말하듯 자연스럽게 써라. ")
             append("⑤ 'ㅇㅇ'·'안녕'·'고마워' 같은 가벼운 인사에는 quick_ack 을 빈 문자열 \"\" 로 생략해도 된다. ")
-            append("⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 '삭제'·'제거'·'지우기'를 절대 약속하지 말고 분류·폴더 이동·이름 변경만 안내하라. ")
-            append("⑦ quick_ack 안에 JSON·따옴표·코드펜스·URL 을 넣지 마라(JSON 문자열로 안전하게 이스케이프).\n")
+            append("⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 분류·폴더 이동·이름 변경만 안내하라. ")
+            append("⑦ quick_ack 안에 JSON·따옴표·코드펜스·URL 은 쓰지 마라(JSON 문자열로 안전하게 이스케이프).\n")
             append("- 이전 대화는 참고용일 뿐이다. 새 화제라고 판단하면 이전 내용을 완전히 무시해라.\n")
             if (p.isNotEmpty()) append("\n# 말투·성격 (quick_ack 에 반드시 반영)\n").append(p).append("\n")
         }
@@ -201,7 +201,9 @@ object FastDispatcher {
                 ?.replace("\\n", "\n")?.replace("\\\"", "\"")?.trim().orEmpty()
         }
         if (route == null) return null
-        return DispatchDecision(route = route, topicShifted = shifted, quickAck = ack, source = DispatchDecision.SOURCE_FAST)
+        // 1.0.118 — quick_ack 이 외계어·프롬프트 누출·반복 루프면 빈 문자열로 버린다 (호출부가 안전 기본 문구로 대체)
+        val safeAck = if (ack.isNotEmpty() && DegenerateTextGuard.isDegenerate(ack)) "" else ack
+        return DispatchDecision(route = route, topicShifted = shifted, quickAck = safeAck, source = DispatchDecision.SOURCE_FAST)
     }
 
     /**
