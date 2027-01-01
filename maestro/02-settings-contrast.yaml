@@ -25,11 +25,13 @@ name: "02 · 설정 화면 대비·레이아웃"
     direction: DOWN
     timeout: 45000
     speed: 60
+    centerElement: true
 - takeScreenshot: "02_settings_cards"
 - scrollUntilVisible:
     element: "고급 · API 키"
     direction: DOWN
     timeout: 45000
     speed: 60
+    centerElement: true
 - takeScreenshot: "02_settings_advanced"
 - assertVisible: "API 키 · 고급 설정"

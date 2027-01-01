@@ -25,6 +25,7 @@ name: "03 · API 키 주입 + 1000자 아무 말 글쓰기 박스"
     direction: DOWN
     timeout: 45000
     speed: 60
+    centerElement: true
 # 아코디언 열기 (행 전체가 클릭 가능 → 병합된 텍스트라 .* 로 감싼다)
 - tapOn: ".*API 키 · 고급 설정.*"
 - scrollUntilVisible:
