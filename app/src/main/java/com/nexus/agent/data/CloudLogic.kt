@@ -49,6 +49,8 @@ data class SettingsSnapshot(
     val smartRouting: Boolean = Settings.SMART_ROUTING_DEFAULT,
     /** 1.0.36 — 먼저 말 걸기(혼잣말) */
     val proactiveChat: Boolean = Settings.PROACTIVE_CHAT_DEFAULT,
+    /** 1.0.116 — 반복 차단 무시 (기본 false) */
+    val ignoreToolLoopGuard: Boolean = Settings.IGNORE_TOOL_LOOP_GUARD_DEFAULT,
     val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
     val personalityCustom: String = "",
     /** 1.0.39 — 앱 테마 모드 (dark | light | system) */
@@ -151,6 +153,7 @@ data class SettingsSnapshot(
             .put("imageRatio", imageRatio)
             .put("smartRouting", smartRouting)
             .put("proactiveChat", proactiveChat)
+            .put("ignoreToolLoopGuard", ignoreToolLoopGuard)
             .put("personalityPreset", personalityPreset)
             .put("personalityCustom", personalityCustom)
             .put("themeMode", themeMode)
@@ -279,6 +282,7 @@ data class SettingsSnapshot(
                 imageRatio = Settings.cleanImageRatio(o.optString("imageRatio", Settings.IMAGE_RATIO_DEFAULT)),
                 smartRouting = o.optBoolean("smartRouting", Settings.SMART_ROUTING_DEFAULT),
                 proactiveChat = o.optBoolean("proactiveChat", Settings.PROACTIVE_CHAT_DEFAULT),
+                ignoreToolLoopGuard = o.optBoolean("ignoreToolLoopGuard", Settings.IGNORE_TOOL_LOOP_GUARD_DEFAULT),
                 personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
                 personalityCustom = o.optString("personalityCustom", ""),
                 themeMode = Settings.cleanThemeMode(o.optString("themeMode", Settings.THEME_DARK)),

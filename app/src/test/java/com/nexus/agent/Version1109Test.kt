@@ -109,7 +109,7 @@ class Version1109Test {
         assertEquals("pow(max(...)) 로 전부 보호되어야 한다", 0, unprotected)
         assertTrue(s.contains("pow(max(rimLit, 0.0001), 5.0)"))
         assertTrue(s.contains("pow(max(bounceLit, 0.0001), 5.0)"))
-        assertTrue(s.contains("pow(max(edgeT, 0.0001), 2.4)"))
+        assertTrue(s.contains("pow(max(t, 0.0001), 3.0)"))
         // 경계 안전 clamp — 0.5px 안쪽으로 잘라 테두리 블랙 에지 방지
         assertTrue(s.contains("clamp(uv + dir * chroma, float2(0.5), max(res - float2(0.5), float2(0.5)))"))
         assertTrue(s.contains("clamp(uv, float2(0.5), max(res - float2(0.5), float2(0.5)))"))
@@ -126,10 +126,10 @@ class Version1109Test {
 
     @Test
     fun cleanSoftRefractionUses2dpClearLensFor1109() {
-        // 1.0.110 — 1.5dp 맑은 렌즈 블러 — 뒤 글자·선이 뭉개지지 않고 선명하게 휘어 보인다
-        assertEquals(1.5.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
-        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 1.5f)
-        assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 3.dp)
+        // 1.0.116 — "투명한건데 뒤에는 뿌옅게 보여야함": 프로스트 블러 12dp (10~14dp)
+        assertEquals(12.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
+        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 12f)
+        assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS in 10.dp..14.dp)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
         // 1.0.110 — 두꺼운 베벨 굴절 2.0 (1.85 ~ 2.2) · 밴드 24dp · 외곽 한정 색수차 2px
         assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 0.65f..0.85f)
@@ -138,11 +138,12 @@ class Version1109Test {
         close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
 
         val s = LIQUID_GLASS_AGSL
-        // 1.0.110 — Apple iOS 26 두꺼운 베벨 렌즈: pow(edgeT, 2.4) 곡률 + 중앙 미세 확대(0.96~0.98)
-        assertTrue(s.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
-        assertTrue(s.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
-        assertTrue(s.contains("float lensCurve = edgeCurve * refractionStrength;"))
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.85;"))
+        // 1.0.116 — 중앙 확대 제거(zoom = 1.0) · 테두리에서만 pow(max(t, 0.0001), 3.0) 굽힘 + 접선 전단
+        assertTrue(s.contains("float bend = pow(max(t, 0.0001), 3.0);"))
+        assertTrue(s.contains("float edgeCurve = bend;"))
+        assertTrue(s.contains("float zoom = 1.0;"))
+        assertTrue(s.contains("float lensCurve = bend * refractionStrength;"))
+        assertTrue(s.contains("float2 offset = normal * (lensCurve * band * 0.95)"))
         // 대각선 이원 프레넬 림 + 베벨 내부 깊이 음영
         assertTrue(s.contains("float bounceSpec = pow(max(bounceLit, 0.0001), 5.0) * edgeT * 0.55;"))
         assertTrue(s.contains("float rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist);"))
@@ -177,15 +178,17 @@ class Version1109Test {
         assertEquals(2, Regex("CompositionLocalProvider\\(LocalBackdropBlurState provides null\\)").findAll(h).count())
         // 모든 버튼이 LocalBackdropBlurState 로 실제 굴절에 연결
         assertTrue(g.contains("val LocalBackdropBlurState = compositionLocalOf<BackdropBlurState?> { null }"))
+        // 1.0.116 — 모든 버튼은 단일 유리 함수 noxGlassSurface 로 굴절에 연결된다
+        assertTrue(g.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)"))
         for (marker in listOf(
-            "glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)",
-            "glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 22.dp, ripple = ripple)",
-            "glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 26.dp, ripple = ripple)",
-            "glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)",
-        )) assertTrue("HomeScreen 버튼 굴절 배선 $marker", h.contains(marker))
-        assertTrue(t.contains("glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
-        assertTrue(t.contains("glassBackdropBlur(backdrop, pillShape, liquidRefraction = true, cornerRadius = 25.dp, ripple = ripple)"))
-        assertTrue(t.contains("if (backdrop != null)"))
+            ".noxGlassSurface(\n                shape = shape,\n                cornerRadius = size / 2,",
+            ".noxGlassSurface(CircleShape, cornerRadius = 22.dp)",
+            ".noxGlassSurface(CircleShape, cornerRadius = 26.dp)",
+            ".noxGlassSurface(\n                shape = shape,\n                cornerRadius = 28.dp,",
+        )) assertTrue("HomeScreen 버튼 단일 유리 배선 $marker", h.contains(marker))
+        assertTrue(t.contains(".noxGlassSurface(CircleShape, cornerRadius = size / 2, tint = bg)"))
+        assertTrue(t.contains(".noxGlassSurface(pillShape, cornerRadius = 25.dp"))
+        assertTrue(g.contains("if (backdrop != null)"))
     }
 
     // ─────────── ④ WelcomeView — 기능 버튼 오버레이 제거 · 시간대별 인사말 복원 ───────────
@@ -204,7 +207,7 @@ class Version1109Test {
         assertFalse(welcome.contains("Color.Transparent"))
         // 깔끔한 첫 화면: 투명 유리 원형 렌즈 프레임 + 선명한 NOX 로고
         assertTrue(welcome.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
-        assertTrue(welcome.contains(".liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, borderAlpha = 1.2f)"))
+        assertTrue(welcome.contains(".noxGlassSurface(CircleShape, borderAlpha = 1.2f)"))
         assertTrue(welcome.contains("AmbientBackdrop(busy = busy, modifier = Modifier.fillMaxSize())"))
         assertTrue(welcome.contains("Modifier.backdropSource(backdrop)"))
         // 고정 "안녕" 삭제 — 원래 시간대별 인사말 로직(Greetings.pickRandom(hour) + 타자 모션) 복원
@@ -257,10 +260,10 @@ class Version1109Test {
     fun versionBumpedTo1109AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.109"))
         assertTrue(readme.startsWith("# NOX"))

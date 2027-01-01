@@ -55,7 +55,7 @@ fun LoginRequiredScreen(activity: MainActivity, feature: String, go: (Screen) ->
 fun LoginRequiredCard(activity: MainActivity, go: (Screen) -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(shape).background(NexusColors.Panel)
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(shape)
             .border(0.6.dp, NexusColors.Amber.copy(alpha = 0.4f), shape).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

@@ -158,14 +158,16 @@ class Version1111Test {
 
         val h = mainSrc("ui/HomeScreen.kt")
         val userArea = h.substring(h.indexOf("Role.USER -> Row("), h.indexOf("Role.NEXUS -> {"))
-        assertTrue(userArea.contains("Color.White.copy(alpha = 0.10f)"))
-        assertTrue(userArea.contains("Color.White.copy(alpha = 0.03f)"))
+        // 1.0.116 — 말풍선의 덧칠 테두리를 제거하고 단일 유리 함수의 림으로 대체
+        assertTrue(userArea.contains(".noxGlassSurface(userBubbleShape, cornerRadius = LiquidGlassTokens.USER_BUBBLE_RADIUS)"))
         assertFalse("과한 흰 테두리 0.42 제거", userArea.contains("Color.White.copy(alpha = 0.42f)"))
+        assertFalse("이중 테두리 제거", userArea.contains("Color.White.copy(alpha = 0.10f)"))
         assertTrue(userArea.contains("userBubbleGradientBrush()"))
         val glass = mainSrc("ui/LiquidGlass.kt")
-        val glassFn = glass.substring(glass.indexOf("fun Modifier.liquidGlass("), glass.indexOf("fun Modifier.backdropBlur("))
-        assertTrue(glassFn.contains("0f to Color.Black.copy(alpha = 0.14f * borderAlpha)"))
-        assertTrue(glassFn.contains("0.5f to Color.Black.copy(alpha = 0.10f * borderAlpha)"))
+        val glassFn = glass.substring(glass.indexOf("fun Modifier.noxGlassSurface("), glass.indexOf("fun Modifier.liquidGlass("))
+        // 1.0.116 — 라이트 컨택트는 얇은 헤어라인 0.85dp · alpha 0.10 / 0.085 / 0.08
+        assertTrue(glassFn.contains("0f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_CONTACT_ALPHA_TOP * borderAlpha)"))
+        assertTrue(glassFn.contains("0.5f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_CONTACT_ALPHA_MID * borderAlpha)"))
     }
 
     // ─────────── ③ 유리 외곽 프리즘 무지개 + 라이트 모드 가시성 ───────────
@@ -276,7 +278,7 @@ class Version1111Test {
         assertTrue(hub.contains("private fun SettingsSectionHeader("))
         assertTrue(hub.contains("private fun SettingsToggleRow("))
         assertTrue(hub.contains("val cardShape = RoundedCornerShape(18.dp)"))
-        assertTrue(hub.contains(".liquidGlass(cardShape, LiquidGlassVariant.SURFACE)"))
+        assertTrue(hub.contains(".noxGlassSurface(cardShape)"))
         assertTrue(hub.contains("StatusSummaryCard("))
         assertTrue(hub.contains("ThemeModeCard(app.settings, ver)"))
         assertTrue(hub.contains("title = \"AI 엔진\""))
@@ -464,16 +466,19 @@ class Version1111Test {
         val g = mainSrc("ui/LiquidGlass.kt")
         val h = mainSrc("ui/HomeScreen.kt")
         // 1.0.110 — 두꺼운 베벨 · 대각선 림 · 비율 밴드 · inputBar 모서리 클립
-        assertTrue(LIQUID_GLASS_AGSL.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
-        assertTrue(LIQUID_GLASS_AGSL.contains("float lensCurve = edgeCurve * refractionStrength;"))
-        assertTrue(LIQUID_GLASS_AGSL.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
+        // 1.0.116 — 중앙 확대 제거 · 테두리 pow(max(t,0.0001),3.0) 굽힘 · 프로스트 블러 12dp
+        assertTrue(LIQUID_GLASS_AGSL.contains("float bend = pow(max(t, 0.0001), 3.0);"))
+        assertTrue(LIQUID_GLASS_AGSL.contains("float zoom = 1.0;"))
+        assertTrue(LIQUID_GLASS_AGSL.contains("float lensCurve = bend * refractionStrength;"))
+        assertFalse(LIQUID_GLASS_AGSL.contains("centerZoom = mix("))
         close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.75f)
         close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
-        assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 2.dp)
+        assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS in 10.dp..14.dp)
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertFalse(inputBar.contains("surfaceAlpha ="))
         assertFalse(inputBar.contains("graphicsLayer"))
-        assertTrue(inputBar.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)"))
+        assertTrue(inputBar.contains(".noxGlassSurface("))
+        assertTrue(inputBar.contains("cornerRadius = 28.dp"))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
         // 1.0.109 — uniform 선행 호출 · 캐시 · Log.w · 깔끔한 WelcomeView
         val cache = g.substring(g.indexOf("class LiquidGlassShaderCache"), g.indexOf("fun refractionBandPx("))
@@ -514,10 +519,10 @@ class Version1111Test {
     fun versionBumpedTo1111AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.startsWith("# NOX"))
         assertTrue(readme.contains("## NOX 1.0.111"))

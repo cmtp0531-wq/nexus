@@ -145,7 +145,7 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
 
             // 편집기 카드
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(NexusColors.Panel)
+                Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(16.dp))
                     .border(1.dp, NexusColors.Line, RoundedCornerShape(16.dp))
             ) {
                 Row(

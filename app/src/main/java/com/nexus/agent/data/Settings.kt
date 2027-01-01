@@ -412,6 +412,16 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("proactive_chat", v).apply(); bump() }
 
     /**
+     * 1.0.116 — 반복 차단 무시 (기본 false).
+     * 켜면 같은 도구 반복 차단(ToolLoopGuard: BLOCK_AT · MAX_CONSECUTIVE_BLOCKS · MAX_SAME_FAILURES),
+     * 무진행 자동 중단(MAX_NON_PROGRESS), 재클릭 차단(LoopGuard)으로 화면 조작 작업을 멈추지 않고 계속 진행한다.
+     * 정지 버튼 · 절대 상한 HARD_MAX_STEPS(600) · '모든 파일 접근' 권한 부족 안내는 안전장치로 그대로 유지된다.
+     */
+    var ignoreToolLoopGuard: Boolean
+        get() = p.getBoolean("ignore_tool_loop_guard", IGNORE_TOOL_LOOP_GUARD_DEFAULT)
+        set(v) { p.edit().putBoolean("ignore_tool_loop_guard", v).apply(); bump() }
+
+    /**
      * 1.0.35 — 대화형 이미지 만들기 기본 비율 (1:1 | 3:4 | 4:3 | 9:16 | 16:9, 기본 "1:1").
      * 채팅 입력창 위 배지의 컴팩트 칩과 사이드바 `이미지` 화면의 고급 설정에서 바꾼다.
      */
@@ -759,6 +769,7 @@ class Settings(context: Context) {
             imageRatio = imageRatio,
             smartRouting = smartRouting,
             proactiveChat = proactiveChat,
+            ignoreToolLoopGuard = ignoreToolLoopGuard,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
             themeMode = themeMode,
@@ -843,6 +854,7 @@ class Settings(context: Context) {
         e.putString("image_ratio", c.imageRatio)
         e.putBoolean("smart_routing", c.smartRouting)
         e.putBoolean("proactive_chat", c.proactiveChat)
+        e.putBoolean("ignore_tool_loop_guard", c.ignoreToolLoopGuard)
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         e.putString("theme_mode", c.themeMode)
@@ -1093,6 +1105,8 @@ class Settings(context: Context) {
         const val PROMPT_ASSIST_DEFAULT = true
         /** 1.0.36 — 먼저 말 걸기(혼잣말) 기본 켜짐 */
         const val PROACTIVE_CHAT_DEFAULT = false // 1.0.111 — 기본 꺼짐: 사용자가 설정에서 켤 때만 선톡 (몇 분마다 오는 폭주 차단)
+        /** 1.0.116 — 반복 차단 무시 기본값 (기본 꺼짐 = 기존 반복·무진행 안전장치 그대로 동작) */
+        const val IGNORE_TOOL_LOOP_GUARD_DEFAULT = false
 
         /** 1.0.37 — 알림 감시 브리핑 기본 켜짐 */
         const val NOTIFICATION_WATCH_DEFAULT = true

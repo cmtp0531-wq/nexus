@@ -43,6 +43,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -786,24 +788,16 @@ private fun GlassIconButton(
     modifier: Modifier = Modifier,
 ) {
     val src = remember { MutableInteractionSource() }
-    val reduceMotion = rememberReduceMotion()
-    // 1.0.105 — 물방울 버튼 터치 지점에서 AGSL 액체 물결 리플 (Reduce Motion 이면 끔)
-    val ripple = rememberLiquidRippleState()
-    LiquidRippleAnimator(ripple)
     val shape = CircleShape
     Box(
+        // 1.0.116 — 채팅바와 같은 단일 유리 함수 noxGlassSurface 로 통일 (리플 → 굴절 → 림·스크림)
         modifier.size(size).minimumInteractiveComponentSize()
-            .then(
-                if (backdrop != null) {
-                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
-                        .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)
-                } else Modifier
-            )
-            .liquidGlass(
+            .noxGlassSurface(
                 shape = shape,
-                variant = LiquidGlassVariant.FLOATING,
-                borderAlpha = borderBoost,
+                cornerRadius = size / 2,
                 tint = if (active) NexusColors.Mist.copy(alpha = 0.26f) else Color.Transparent,
+                borderAlpha = borderBoost,
+                backdropOverride = backdrop,
             )
             .then(if (desc.isNotBlank()) Modifier.semantics { contentDescription = desc } else Modifier)
             .liquidPress(src, enabled = enabled, onClick = onClick),
@@ -815,20 +809,10 @@ private fun GlassIconButton(
 @Composable
 private fun GuestLoginChip(onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
-    // 1.0.108 — 화면 루트 백드롭 소스로 실제 굴절되는 물방울 렌즈 버튼
-    val backdrop = LocalBackdropBlurState.current
-    val reduceMotion = rememberReduceMotion()
-    val ripple = rememberLiquidRippleState()
-    LiquidRippleAnimator(ripple)
+    // 1.0.116 — 단일 유리 함수 noxGlassSurface (화면 루트 백드롭 소스를 스스로 읽어 굴절·리플·림을 그린다)
     Box(
         Modifier.size(44.dp).minimumInteractiveComponentSize()
-            .then(
-                if (backdrop != null) {
-                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
-                        .glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 22.dp, ripple = ripple)
-                } else Modifier
-            )
-            .liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
+            .noxGlassSurface(CircleShape, cornerRadius = 22.dp)
             .semantics { contentDescription = "로그인 · 회원가입" }
             .liquidPress(src, enabled = true, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -1473,7 +1457,7 @@ private fun WelcomeView(
                                 scaleY = orbScale * breathe
                                 translationY = orbDrop.dp.toPx()
                                 alpha = orbAlpha
-                            }.liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, borderAlpha = 1.2f),
+                            }.noxGlassSurface(CircleShape, borderAlpha = 1.2f),
                             contentAlignment = Alignment.Center,
                         ) {
                             NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)
@@ -1510,10 +1494,6 @@ private fun DewActionButton(
     modifier: Modifier = Modifier,
 ) {
     val reduce = rememberReduceMotion()
-    // 1.0.108 — 화면 루트가 제공하는 백드롭 소스로 이 버튼도 실제 굴절되는 물방울 렌즈가 된다
-    val backdrop = LocalBackdropBlurState.current
-    val ripple = rememberLiquidRippleState()
-    LiquidRippleAnimator(ripple)
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (reduce) shown = true else {
@@ -1537,13 +1517,7 @@ private fun DewActionButton(
     ) {
         Box(
             Modifier.size(52.dp)
-                .then(
-                    if (backdrop != null) {
-                        Modifier.liquidTouchRipple(ripple, enabled = !reduce)
-                            .glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 26.dp, ripple = ripple)
-                    } else Modifier
-                )
-                .liquidGlass(CircleShape, variant = LiquidGlassVariant.FLOATING)
+                .noxGlassSurface(CircleShape, cornerRadius = 26.dp)
                 .liquidPress(src, enabled = true, onClick = { onAction(action) }),
             contentAlignment = Alignment.Center,
         ) { GlyphIcon(action.glyph, NexusColors.Text, size = 22.dp) }
@@ -1737,19 +1711,12 @@ fun Bubble(
                             bottomStart = LiquidGlassTokens.USER_BUBBLE_RADIUS, bottomEnd = LiquidGlassTokens.USER_BUBBLE_TAIL,
                         )
                         Column(
-                            // 1.0.103 — Apple Liquid Glass 필 버블: 둥근 모서리 + 한쪽만 살짝 각진 코너 + 미세 상단 하이라이트
+                            // 1.0.103 — Apple Liquid Glass 필 버블: 둥근 모서리 + 한쪽만 살짝 각진 코너
+                            // 1.0.116 — 단일 유리 함수 noxGlassSurface 로 통일, 중복 .border 제거 (림은 유리 함수가 그린다)
                             Modifier.widthIn(max = 540.dp)
-                                .liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)
+                                .noxGlassSurface(userBubbleShape, cornerRadius = LiquidGlassTokens.USER_BUBBLE_RADIUS)
                                 .background(NexusColors.UserBubble)
                                 .background(brush = userBubbleGradientBrush())
-                                // 1.0.111 — 과한 흰 테두리(0.42) 제거: 차분한 실버 헤어라인으로 부드럽게 구분
-                                .border(
-                                    0.6.dp,
-                                    Brush.verticalGradient(
-                                        listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.03f), Color.Transparent),
-                                    ),
-                                    userBubbleShape,
-                                )
                                 .combinedClickable(
                                     interactionSource = noRipple, indication = null,
                                     onClick = { actionsExpanded = !actionsExpanded },
@@ -1962,7 +1929,7 @@ fun Bubble(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 1.0.104 — 작은 NOX 유리 뱃지(점) 위에 로고가 뜬다 — 답변 상단에 깔끔하게 붙는 유리 질감
                         Box(
-                            Modifier.size(24.dp).liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, surfaceAlpha = 0.9f),
+                            Modifier.size(24.dp).noxGlassSurface(CircleShape, cornerRadius = 12.dp, surfaceAlpha = 0.9f),
                             contentAlignment = Alignment.Center,
                         ) {
                             // 타자 모션 동안 NOX 로고가 계속 굴러가고, 완료되면 부드럽게 제자리로 멈춘다
@@ -2083,7 +2050,7 @@ private fun WritingBoxCard(item: ChatItem) {
     val body = remember(item.text) { Prompt.stripMoodTags(item.text) }
     val shape = RoundedCornerShape(20.dp)
     Column(
-        Modifier.fillMaxWidth().liquidGlass(shape, LiquidGlassVariant.SURFACE).padding(horizontal = 16.dp, vertical = 14.dp)
+        Modifier.fillMaxWidth().noxGlassSurface(shape).padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -2096,7 +2063,7 @@ private fun WritingBoxCard(item: ChatItem) {
                 Text("${body.trim().length}자 · 글쓰기 박스", color = NexusColors.Faint, fontSize = 10.5.sp)
             }
             Row(
-                Modifier.clip(RoundedCornerShape(50)).liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.FLOATING)
+                Modifier.noxGlassSurface(RoundedCornerShape(50), cornerRadius = 15.dp)
                     .bouncyClick {
                         runCatching {
                             val cm = context.getSystemService(ClipboardManager::class.java)
@@ -2142,7 +2109,7 @@ private fun GeneratedFileCard(att: GeneratedFileAttachment) {
     }
     Column(
         Modifier.fillMaxWidth().padding(top = 10.dp)
-            .liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE).padding(12.dp)
+            .noxGlassSurface(RoundedCornerShape(18.dp)).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -2251,7 +2218,7 @@ fun SourceCard(sources: List<WebSource>) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 sources.forEach { s ->
                     Row(
-                        Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(14.dp), LiquidGlassVariant.SURFACE)
+                        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(14.dp))
                             .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.url))) } }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.Top,
@@ -2293,7 +2260,7 @@ private fun DeepOpinionCard(opinions: List<DeepOpinion>) {
                 opinions.forEach { o ->
                     var full by remember(o) { mutableStateOf(false) }
                     Column(
-                        Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(14.dp), LiquidGlassVariant.SURFACE)
+                        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2345,7 +2312,7 @@ private fun ChatThinkingCard(log: String, running: Boolean, failed: Boolean = fa
     val lines = remember(log) { log.lines().map { it.trim() }.filter { it.isNotEmpty() } }
     val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier.fillMaxWidth().liquidGlass(shape, LiquidGlassVariant.SURFACE).clickable { expanded = !expanded }
+        modifier.fillMaxWidth().noxGlassSurface(shape).clickable { expanded = !expanded }
             .animateContentSize(NexusMotion.springBouncy())
     ) {
         Row(
@@ -2374,7 +2341,17 @@ private fun ChatThinkingCard(log: String, running: Boolean, failed: Boolean = fa
             GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 14.dp, modifier = Modifier.rotate(if (expanded) 180f else 0f))
         }
         if (expanded) {
-            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+            // 1.0.116 — 생각 과정 본문이 길어도 화면을 통째로 잡아먹지 않게 260dp 안에서 부드럽게 스크롤한다
+            val logScroll = rememberScrollState()
+            LaunchedEffect(lines.size) {
+                // 실시간 사고 로그가 추가되면 항상 끝까지 따라간다
+                runCatching { logScroll.animateScrollTo(logScroll.maxValue) }
+            }
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 260.dp)
+                    .verticalScroll(logScroll)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            ) {
                 lines.forEach { line ->
                     Text(
                         "· $line", color = NexusColors.Text.copy(alpha = 0.78f), fontSize = 12.sp, lineHeight = 18.sp,
@@ -2414,7 +2391,7 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
     val titleText = state.taskTitle.ifBlank { TaskProgressUi.taskTitle(state.goal, state.requestSummary) }
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-            .liquidGlass(shape, LiquidGlassVariant.FLOATING)
+            .noxGlassSurface(shape, cornerRadius = 22.dp)
             .clickable { expanded = !expanded }
             .animateContentSize(NexusMotion.springBouncy())
     ) {
@@ -2467,7 +2444,18 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
             GlyphIcon(Glyph.DOWN, NexusColors.Dim, size = 15.dp, modifier = Modifier.rotate(if (expanded) 180f else 0f))
         }
         if (expanded) {
-            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+            // 1.0.116 — 펼진 생각 과정·실행 로그가 길어도 화면을 전부 잡아먹지 않게 260dp 안에서 부드럽게 스크롤한다
+            val logScroll = rememberScrollState()
+            val logSize = state.thinkingLog.length + state.steps.size * 31 + state.deepSteps.size * 17 + state.codingSteps.size * 19
+            LaunchedEffect(logSize) {
+                // 실시간으로 새 사고·실행 로그가 붙으면 끝까지 따라간다
+                if (state.running) runCatching { logScroll.animateScrollTo(logScroll.maxValue) }
+            }
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 260.dp)
+                    .verticalScroll(logScroll)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+            ) {
                 if (deep) {
                     state.deepSteps.forEach { ds -> DeepStepRow(ds) }
                     if (state.running) {
@@ -2664,11 +2652,8 @@ fun InputBar(
     // 1.0.103 — Apple Liquid Glass 풀 필 컴포저(28dp) + 작업 중 360° 회전 빔 + 전송↔중지 모핑
     // 1.0.106 — 무거운 하단 바 없이 화면 아래에 가볍게 맺혀 떠 있는 길쭉한 투명 물방울 캡슐 하나
     val shape = RoundedCornerShape(28.dp)
-    val blurOn = backdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-    // 1.0.105 — 컴포저 터치 지점에서 AGSL 액체 물결 리플 (터치를 소비하지 않아 입력·버튼 클릭은 그대로)
-    val ripple = rememberLiquidRippleState()
-    LiquidRippleAnimator(ripple)
-    val reduceMotion = rememberReduceMotion()
+    // 1.0.116 — 컴포저도 다른 모든 박스와 똑같이 단일 유리 함수 noxGlassSurface 하나만 호출한다
+    //   (터치 물결 리플 → 실시간 백드롭 블러 + AGSL 굴절(cornerRadius 28dp) → FLOATING 유리·스크림·림)
     // 1.0.110 — 스크롤해도 입력창이 움직이거나 줄지 않는다 (스크롤 반응 패럴랙스·축소 제거)
     val gloss = 1f
     // 1.0.112 — 주 액션 버튼 1개: 비어 있으면 통화/음성, 글 입력 시 전송, 응답 생성 중엔 정지
@@ -2703,15 +2688,14 @@ fun InputBar(
             .animateContentSize(NexusMotion.springBouncy())
             // 1.0.104 — 실제 백드롭 블러 레이어를 먼저 깔고 → Liquid Glass 필(초투명 틴트) → 2.2dp 화이트-실버 빔
             // 1.0.105 — 터치 물결 리플 + AGSL 액체 굴절(API 33+) 연결
-            .then(
-                if (backdrop != null) {
-                    Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
-                        .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)
-                } else Modifier
+            // 1.0.116 — 켜팅바 파이프라인을 그대로 담은 단일 유리 함수로 통일 (다른 모든 박스도 이 함수를 쓴다)
+            .noxGlassSurface(
+                shape = shape,
+                cornerRadius = 28.dp,
+                tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent,
+                borderAlpha = gloss,
+                backdropOverride = backdrop,
             )
-            // 1.0.110 — surfaceAlpha 0.95 같은 뽀얀 흰 막대 제거: 맑은 유리 틴트(다크 0.06)만 남기고
-            //   굴절·대각선 림·가독성 보호 스크림은 캡슐 모양(shape) 안으로 정확히 클립된다.
-            .liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss)
             .composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2805,7 +2789,7 @@ fun ChatCodeCard(block: CodeBlock, index: Int, go: (Screen) -> Unit, sessionId: 
     }
     Column(
         Modifier.fillMaxWidth()
-            .liquidGlass(shape, LiquidGlassVariant.SURFACE)
+            .noxGlassSurface(shape)
     ) {
         // 카드 본체 — 누르면 전체화면 아티팩트 뷰어
         Column(Modifier.fillMaxWidth().bouncyClick { openViewer() }) {
@@ -2900,11 +2884,11 @@ fun TypingIndicatorBubble(label: String) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
-            Modifier.size(22.dp).clip(CircleShape).liquidGlass(CircleShape, LiquidGlassVariant.FLOATING),
+            Modifier.size(22.dp).noxGlassSurface(CircleShape, cornerRadius = 11.dp),
             contentAlignment = Alignment.Center,
         ) { GlyphIcon(Glyph.SPARKLE, NexusColors.Mist, size = 12.dp) }
         Row(
-            Modifier.liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)
+            Modifier.noxGlassSurface(RoundedCornerShape(18.dp))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3117,7 +3101,7 @@ fun ChatSidebar(
                         Row(
                             Modifier.fillMaxWidth()
                                 .then(
-                                    if (active) Modifier.liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.22f))
+                                    if (active) Modifier.noxGlassSurface(RoundedCornerShape(50), tint = NexusColors.Mist.copy(alpha = 0.22f))
                                     else Modifier.clip(RoundedCornerShape(50))
                                 )
                                 .clickable { onSelect(s) }
@@ -3219,7 +3203,7 @@ private fun SidebarThemeToggle() {
 private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, active: Boolean = false, onClick: () -> Unit) {
     val rowMod = if (active) {
         // 1.0.103 — 선택된 항목은 Liquid Glass 필 서피스 · 1.0.104 — 둥근 선택 필(pill)
-        Modifier.liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.20f))
+        Modifier.noxGlassSurface(RoundedCornerShape(50), tint = NexusColors.Mist.copy(alpha = 0.20f))
     } else Modifier
     Row(
         Modifier.fillMaxWidth().then(rowMod).then(if (active) Modifier else Modifier.clip(RoundedCornerShape(50)))
@@ -3264,20 +3248,10 @@ fun ModelChip(activity: MainActivity) {
     } else "자동"
     // 1.0.112 — ChatGPT 식 중앙 모델 필: 지금 쓰는 모델/자동을 글자로 보여 주고 탭하면 모델 선택 드롭다운이 열린다
     val chipSrc = remember { MutableInteractionSource() }
-    val backdrop = LocalBackdropBlurState.current
-    val reduceMotion = rememberReduceMotion()
-    val ripple = rememberLiquidRippleState()
-    LiquidRippleAnimator(ripple)
     Box {
         Row(
             Modifier.height(40.dp).minimumInteractiveComponentSize()
-                .then(
-                    if (backdrop != null) {
-                        Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)
-                            .glassBackdropBlur(backdrop, RoundedCornerShape(50), liquidRefraction = true, cornerRadius = 20.dp, ripple = ripple)
-                    } else Modifier
-                )
-                .liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)
+                .noxGlassSurface(RoundedCornerShape(50), cornerRadius = 20.dp)
                 .semantics { contentDescription = if (routingMode == "single") "모델 선택 · $current" else "모델 선택 · 자동" }
                 .liquidPress(chipSrc, enabled = true) { open = true }
                 .padding(horizontal = 12.dp),

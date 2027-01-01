@@ -3131,7 +3131,7 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), streamed = replyStreamed, writingBox = true)
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), streamed = replyStreamed)
         }
     }
 
@@ -3256,7 +3256,8 @@ class AgentEngine(private val app: NexusApp) {
             finalText = "오류가 났어요: ${e.javaClass.simpleName} ${e.message.orEmpty()}"
             mood = Mood.APOLOGETIC
         } finally {
-            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), streamed = replyStreamed)
+            // 1.0.116 — 글쓰기 박스(WRITING_BOX) 결과는 단일 글쓰기 카드로 렌더링한다 (1.0.115 에서 runLearning 에 잘못 들어갔던 플래그를 바로잡음)
+            finishChat(finalText, status, model, startedAt, mood, sources = if (status == "done") briefSources else emptyList(), streamed = replyStreamed, writingBox = true)
         }
     }
 
@@ -5175,11 +5176,17 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.84 — 클릭 후 변화 검증: 화면이 안 바뀌었는데 성공으로 처리한 탭이 연속으로 이어진 횟수
         var unverifiedStreak = 0
         // 1.0.85 — 동일 요소·A→B→A 왕복 반복 클릭 차단 + 존재하지 않는 번호·루프 차단 뒤 Vision 스크린샷 강제
+        // 1.0.116 — 사용자 설정 '반복 차단 무시(ignoreToolLoopGuard)' 를 세 가드에 그대로 전달한다
+        //          (켜면 반복 경고·차단·재클릭·무진행 자동 중단을 건너뛰고 최대 600단계·정지·권한 안내만 남긴다)
+        val ignoreLoopGuard = app.settings.ignoreToolLoopGuard
         val loopGuard = LoopGuard.History()
+        loopGuard.ignoreGuard = ignoreLoopGuard
         // 1.0.99 — 모든 도구 반복 호출 차단(도구+인자 2회 경고 · 3회 차단 · 2연속 차단/동일 실패 3회 종료)
         //          + 무진행 8스텝 자동 중단 + 진전 중 maxSteps 자동 연장
         val toolGuard = ToolLoopGuard.History()
+        toolGuard.ignoreGuard = ignoreLoopGuard
         val progressTracker = ToolLoopGuard.ProgressTracker().apply { begin(maxSteps) }
+        progressTracker.ignoreNonProgress = ignoreLoopGuard
         var forceVisionNext = false
         /** 1.0.54 — 계획을 세운 화면의 signature ([번호]가 무효해졌는지 판단) */
         var planBaseSig: Int? = null

@@ -552,7 +552,7 @@ private val richShape = RoundedCornerShape(18.dp)
 private fun richCard(modifier: Modifier = Modifier): Modifier = modifier
     .fillMaxWidth()
     .padding(vertical = 2.dp)
-    .liquidGlass(richShape, LiquidGlassVariant.SURFACE)
+    .noxGlassSurface(richShape)
 
 @Composable
 fun RichBlockView(block: RichBlock, color: Color, baseSize: TextUnit = 14.sp, baseLine: TextUnit = 21.5.sp) {

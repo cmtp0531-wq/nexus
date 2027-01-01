@@ -7,6 +7,31 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.116 — 🧊 전 박스·채팅바 단일 유리 코드 통일 · 화이트 모드 수리 · 프로스트 블러 12dp · 글쓰기 박스 수리 · 반복 차단 무시 · 생각 과정 스크롤
+
+> 사용자 피드백: **"그리고 화이트 모드했을 때 이상하고 모든 박스 채팅바랑 똑같은코드로 넣으라고"** · **"그리고 투명한건데 뒤에는 뿌옅게 보여해야함"** · **"같은도구 사용무시하는것도 만들어. 자꾸 화면 조적하다가 멈춰버려"** · **"그리고 생각과정 스크롤가능하게해라"**
+> → 채팅바(`InputBar`)만 따로 쓰던 유리 파이프라인을 **`Modifier.noxGlassSurface` 단일 진실 공급원**으로 옮겨 앱 안의 모든 박스·카드·버튼이 같은 코드 하나만 호출하게 통일했다. `SURFACE`/`SHEET` 별도 그라데이션·불투명 분기와 설정Hub의 이중 `.border(0.6.dp, Hairline)` 를 제거하고, 화이트 모드의 뽀얀 0.24f 흰 하이라이트·두꺼운 검은 컨택트(2.4px)·어두운 찌꺼기 그림자를 얇은 0.85dp 헤어라인(alpha 0.10~0.08)과 옅은 회색 그림자(0.04·0.06)로 다듬었다. 유리 틴트는 맑게 유지하면서 뒤 배경은 **프로스트 블러 12dp**로 뿌옇게 보이게 했다.
+
+- **① 단일 유리 함수 `Modifier.noxGlassSurface` (`ui/LiquidGlass.kt`)**
+  - 채팅바와 글자 하나 다르지 않은 파이프라인: `liquidTouchRipple`(터치 물결, 이벤트 미소비) → `glassBackdropBlur(liquidRefraction = true, cornerRadius = 실제 모서리 반경, ripple)` → `shadow(clip = true)` → `clip(shape)` → 맑은 FLOATING 유리 틴트 수직 그라데이션 → 중앙 가독성 보호 스크림 → 글자 → 스펙큘러·inner highlight·하단 림·메니스커스·대각선 프렌넬 림.
+  - `cornerRadius` 가 null 이어도 `Shape.resolveCornerRadiusPx` 가 `RoundedCornerShape`/`CircleShape` 의 실제 CornerSize 를 px 로 읽어 AGSL 셰이더 SDF 와 정확히 맞춘다(1.0.115 까지 null 이면 필 반지름으로 넘겨 18~22dp 카드 모서리의 굴절 밴드가 어긋났다).
+  - `REFRACTION_BLUR_RADIUS` 를 `1.5dp → 12dp`(요청 범위 10~14dp)로 올려 뒤 내용이 뿌옇고 부드럽게 뭉개지게 했다. 굴절 강도 `0.75f` · 색분산 `0.85px` 는 그대로입니다.
+  - **통일 적용**: `InputBar`, `GlassIconButton`, `GuestLoginChip`, `ModelChip`, `CircleButton`, `PillButton`, `ClaudeButton`, `ClaudeCard`, `SectionCard`, `GroupBox`, `WritingBoxCard`, `RichBlockView`, `SourceCard`, `ChatThinkingCard`, `TaskProgressCard`, `ChatCodeCard`, `GeneratedFileCard`, `SidebarRow`(활성), 활성 대화방 필, 설정Hub의 모든 카드/아코디언/상태 카드/테마 칩니다, 그리고 `LibraryScreen`·`ProjectsScreen`·`PluginsScreen`·`SearchScreen`·`SchedulesScreen`·`SkillCatalogScreen`·`AgentScreen`·`StudioScreens`·`AccountGate`·`ArtifactViewer`·`OtherScreens`·`ModelsScreen`·`MediaScreens` 의 카드 박스·소재 입력 바를 모두 `noxGlassSurface` 호출로 바꿨습니다. `liquidGlass` 는 하위 호환 래퍼로 남아 같은 함수로 위임합니다.
+- **② 화이트 모드(`!palette.dark`) 수리 (`ui/LiquidGlass.kt` · `ui/Theme.kt`)**
+  - `SURFACE` 전용 `lerp(surface, highlight, 0.24f)` 뽀얀 흰 막과 `SURFACE`/`SHEET` 불투명 분기 삭제 — 라이트 모드도 채팅바와 같은 절제된 0.06f 수직 그라데이션만 쓴다.
+  - 라이트 컨택트 `Stroke(stroke * 2.4f)` · `Black 0.14` → `Stroke(stroke * 0.85f)` · `0.10 / 0.085 / 0.08` 얇은 헤어라인. 라이트 inner highlight 0.18 → 0.10.
+  - 라이트 그림자 `ambient 0.10 · spot 0.14` → `0.04 · 0.06` — 어두운 찌꺼기 그림자를 없앴다.
+  - 라이트 모드 글자 대비(WCAG AA 4.5:1 이상)를 `Version1116Test` 에서 팔레트 휘도비로 검증한다(`#1C1C1E`·`#4A4A52`·`#55555D`·`#686870` vs `#F4F4F6`/`#FFFFFF`/유리 배합).
+- **③ 설정Hub 이중 테두리 제거 (`ui/SettingsHub.kt`)** — `.noxGlassSurface` 뒤에 모양이 또 덧칩니다 `0.6.dp Hairline` `.border` 를 모두 제거하고, `apiOpen`·`agnesHighlight`·`geminiHighlight`·`cfHighlight` 같은 의미 있는 강조 테두리만 유지했다.
+- **④ 글쓰기 박스 플래그 수리 (`agent/AgentEngine.kt`)** — `writingBox = true` 가 `runLearning` 의 `finishChat` 에 잘못 들어가고 `runWriting` 에는 빠져 있던 것을 바로잡았다(글쓰기 결과만 단일 글쓰기 카드로 렌더링).
+- **⑤ 반복 차단 무시 설정 (`data/Settings.kt` · `CloudLogic.kt` · `ui/SettingsHub.kt` · `agent/ToolLoopGuard.kt` · `LoopGuard.kt` · `AgentEngine.kt`)**
+  - 신규 영구 설정 **`ignoreToolLoopGuard`**(기본 `false`, 계정 클라우드 스냅샷에도 포함 · 기존 설정 보존). 설정Hub `권한 · 연동` 에 토글 **`반복 차단 무시`** 추가 — "같은 도구를 여러 번 써도 자동으로 멈추지 않게 해요 (정지 버튼·최대 600단계는 유지)".
+  - 켜면 `ToolLoopGuard` 반복 경고/차단(`BLOCK_AT` · `MAX_CONSECUTIVE_BLOCKS` · `MAX_SAME_FAILURES`) · 무진행 자동 중단(`MAX_NON_PROGRESS`) · `LoopGuard` 재클릭 차단을 건너뛰고 계속 진행한다. `HARD_MAX_STEPS = 600` · 사용자 정지 ·**`모든 파일 접근` 권한 부족 안내**는 안전장치로 유지된다.
+  - `UI_ACTION_TOOLS` 에 목록에서 빠져 있던 화면 보조 도구 `drag` · `pinch` · `read_screen` · `screenshot` · `wait_for` 를 추가했다.
+- **⑥ 생각 과정 카드 스크롤 (`ui/HomeScreen.kt`)** — `ChatThinkingCard` 와 `TaskProgressCard` 의 펼쳐진 사고·실행 로그 영역에 `heightIn(max = 260.dp)` + `verticalScroll(rememberScrollState())` 를 적용하고 새 로그가 추가되면 끝까지 자동 스크롤한다.
+- **보존** — 1.0.115 의 통합 FAST 디스패처·`topic_shifted` · `TaskQuickAck` 무제한 · `WritingBoxCard` · UI 이모티콘 0개 · `Icons.kt` 1.6f 벡터 · 런처 아이콘(해시 고정), 1.0.114 `ScreenEventJournal`, 1.0.113 `SessionTombstones`/`CloudSettingsGuard`/WCAG 팔레트 불변식 100% 유지.
+- **검증** — `Version1116Test.kt` 신규: 단일 `noxGlassSurface` 파이프라인과 전 화면 호출 통일 · `SURFACE` 분기·이중 테두리 제거 · 화이트 모드 헤어라인·그림자·그라데이션 수리 · 다크/라이트 WCAG AA 대비 · `resolveCornerRadiusPx` · 프로스트 블러 12dp(10~14) · `writingBox` 위치 회귀 · `ignoreToolLoopGuard` 반복/실패/무진행 비중단과 안전장치 유지 · `UI_ACTION_TOOLS` 보조 도구 · 생각 과정 260dp 스크롤 · 1.0.115 이하 불변식 · 버전 116 / `README.md` 최상위 `## NOX 1.0.116`. 기존 테스트의 버전 단언(115→116)과 바뀐 구현 문자열 단언만 최소 갱신. 전체 단위 테스트 통과.
+
 ## NOX 1.0.115 — 🧭 통합 1단계 빠른 AI 라우터(JSON 1회 호출) · 화제 전환 격리 · 단일 글쓰기 박스 · 이모티콘 0개 벡터 아이콘 · 전면 유리 굴절
 
 > 사용자 피드백: **"이렇게 하나씩 하면 안돼니까 ai가 생각할때 빠른 ai로 모든 도구를 설명하고 맞는 도구를 고르라고 하고 대화 ai가 그걸 적용하는거지"** · **"빠른 ai가 말 글자수 누가 제한해 놔서 계속 끊겨. 제한 넣지마. 질문을 다시 되짚는 느낌이잖아"** · **"대화 주제가 너무 많이 연결돼. 사용자가 화제를 바꾸면 그대로 가야하는데 내가 뭔갈 시킬때마다 이 밤에 음악을 듣고 있어? 이런 소리들을 함"** · **"이런 글쓰기는 글쓰기 박스로 줘야하는거 아냐?"** · **"쓸때 없는데서 끊지 마"** · **"긴건 그대로 길게"** · **"피클식으로 쪼개"** · **"검색이나 그런 아이콘 이 앱의 모든 아이콘/이미지를 컨셉에 맞게 … 퀄리티 예쁘고 깔끔하게 다 해줘. 이모티콘 쓰지 말고"** · **"아 앱 아이콘은 안 바꿀래"** · **"그리고 모든거 그 설정 박스나 모든 박스 / 버튼 다 굴절 넣어"**

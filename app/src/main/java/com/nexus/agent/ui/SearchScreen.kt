@@ -53,8 +53,7 @@ fun SearchScreen(activity: MainActivity, go: (Screen) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         ClaudePageHeader("채팅 검색", "지난 모든 대화방의 제목과 메시지 본문을 실시간으로 찾아요. 결과를 누르면 그 대화로 바로 이동해요.")
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-                .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(14.dp))
+            Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(14.dp))
                 .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -94,8 +93,7 @@ fun SearchScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 ) {
                     items(hits, key = { it.session.id }) { hit ->
                         Column(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(NexusColors.Panel)
-                                .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(13.dp))
+                            Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(13.dp))
                                 .clickable {
                                     if (app.agent.state.value.running) activity.toast("작업 중에는 대화방을 바꿀 수 없어요")
                                     else if (app.agent.switchSession(hit.session.id)) go(Screen.HOME)

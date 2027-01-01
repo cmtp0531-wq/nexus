@@ -124,8 +124,7 @@ fun ProjectsScreen(activity: MainActivity, go: (Screen) -> Unit) {
 private fun ProjectRow(p: Project, onClick: () -> Unit) {
     val fmt = remember { SimpleDateFormat("M월 d일 HH:mm", Locale.KOREAN) }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(13.dp))
+        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

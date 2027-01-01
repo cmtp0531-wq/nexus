@@ -80,6 +80,12 @@ object LoopGuard {
         private val entries = ArrayDeque<Entry>()
         private val failedLabels = LinkedHashSet<String>()
 
+        /**
+         * 1.0.116 — 사용자 설정 `ignoreToolLoopGuard` 가 켜지면 재클릭·왕복 차단도 건너뛴다
+         * (화면 조작이 중간에 멈춰 버리지 않게). 기록은 그대로 남긴다.
+         */
+        var ignoreGuard: Boolean = false
+
         fun entries(): List<Entry> = entries.toList()
 
         fun record(sig: String, label: String, step: Int) {
@@ -90,6 +96,8 @@ object LoopGuard {
 
         /** 이 요소를 다시 누르면 차단해야 하는가 */
         fun isBlocked(sig: String): Boolean {
+            // 1.0.116 — 반복 차단 무시 설정이면 재클릭 차단을 건너뛴다
+            if (ignoreGuard) return false
             // 1) 최근 2회 이상 누른 동일 요소 → 다음 스텝에서 다시 선택하지 못하게 차단
             if (entries.count { it.sig == sig } >= BLOCK_AFTER_COUNT) return true
             // 2) 직전에 눌렀다 닫고 돌아온 요소: [같은 요소 → 닫기/뒤로] 직후 같은 요소를 또 누르려 하면 차단 (A→B→A 왕복)
@@ -115,6 +123,7 @@ object LoopGuard {
 
         /** 모델 프롬프트에 넣는 "재클릭 금지" 블록 (반복·왕복·실패 항목) */
         fun promptBlock(): String {
+            if (ignoreGuard) return ""
             val banned = LinkedHashSet<String>()
             entries.forEach { e -> if (isBlocked(e.sig)) banned.add(e.label) }
             val last = entries.lastOrNull()

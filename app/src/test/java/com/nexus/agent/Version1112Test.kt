@@ -79,7 +79,7 @@ class Version1112Test {
         assertTrue(model.contains("Text(current, color = NexusColors.Text"))
         assertTrue(model.contains("DropdownMenu(expanded = open,"))
         assertTrue(model.contains("contentDescription = if (routingMode == \"single\") \"모델 선택 · \$current\" else \"모델 선택 · 자동\""))
-        assertTrue(model.contains("glassBackdropBlur(backdrop, RoundedCornerShape(50), liquidRefraction = true, cornerRadius = 20.dp, ripple = ripple)"))
+        assertTrue(model.contains(".noxGlassSurface(RoundedCornerShape(50), cornerRadius = 20.dp)"))
 
         // 말풍선 액션 줄 대청소: 최신 AI 답변에만 기본 표시, 이전 메시지는 탭/길게 누르면 펼쳐짐
         assertTrue(h.contains("isLatestAnswer: Boolean = false,"))
@@ -125,7 +125,8 @@ class Version1112Test {
         assertTrue(inputBar.contains("keyboardActions = KeyboardActions(onSend = { onSend() })"))
         assertTrue(inputBar.contains("val shape = RoundedCornerShape(28.dp)"))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
-        assertTrue(inputBar.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)"))
+        assertTrue(inputBar.contains(".noxGlassSurface("))
+        assertTrue(inputBar.contains("cornerRadius = 28.dp"))
         assertFalse(inputBar.contains("surfaceAlpha ="))
         assertTrue(h.contains("listening -> \"듣고 있어\""))
         assertTrue(h.contains("else -> \"말 걸기\""))
@@ -488,9 +489,12 @@ class Version1112Test {
         assertEquals(Color(0xFF141416), LiquidGlassTokens.DARK_CANVAS)
         assertEquals(Color(0xFFECECF0), LiquidGlassTokens.TEXT_PRIMARY)
         // 1.0.110 — 두꺼운 베벨 굴절 · 대각선 이원 림 · 라이트 컨택트 음영
-        assertTrue(LIQUID_GLASS_AGSL.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
-        assertTrue(LIQUID_GLASS_AGSL.contains("float lensCurve = edgeCurve * refractionStrength;"))
-        assertTrue(LIQUID_GLASS_AGSL.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
+        // 1.0.116 — 중앙 확대 제거 · 베벨 pow(max(t,0.0001),3.0) 굽힘 · 라이트 컨택트 유지
+        assertTrue(LIQUID_GLASS_AGSL.contains("float bend = pow(max(t, 0.0001), 3.0);"))
+        assertTrue(LIQUID_GLASS_AGSL.contains("float edgeCurve = bend;"))
+        assertTrue(LIQUID_GLASS_AGSL.contains("float zoom = 1.0;"))
+        assertTrue(LIQUID_GLASS_AGSL.contains("float lensCurve = bend * refractionStrength;"))
+        assertFalse(LIQUID_GLASS_AGSL.contains("centerZoom = mix("))
         assertTrue(LIQUID_GLASS_AGSL.contains("float lightContact = lightMode * (rimShadow * 0.42 + edgeCurve * 0.16);"))
         // 1.0.109 — uniform 선행 호출 · 깔끔한 WelcomeView
         val g = mainSrc("ui/LiquidGlass.kt")
@@ -589,10 +593,10 @@ class Version1112Test {
     fun versionBumpedTo1112AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.112"))
         assertTrue(readme.indexOf("## NOX 1.0.112") < readme.indexOf("## NOX 1.0.111"))

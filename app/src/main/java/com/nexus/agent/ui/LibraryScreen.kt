@@ -171,8 +171,7 @@ private fun LibraryCard(
     val app = androidx.compose.ui.platform.LocalContext.current.let { ctx -> (ctx.applicationContext as com.nexus.agent.NexusApp) }
     val file = app.library.fileOf(item)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(13.dp))
+        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(13.dp))
             .clickable(onClick = onToggle).padding(11.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -63,6 +63,8 @@ object ToolLoopGuard {
     val UI_ACTION_TOOLS: Set<String> = setOf(
         "click", "long_click", "tap", "double_tap", "scroll", "swipe", "type", "input_text",
         "paste_text", "set_text", "press_key", "key", "back", "home", "recents", "notifications", "wait",
+        // 1.0.116 —想起 1.0.102 목록에서 빠져 있던 화면 보조 도구를 추가 (연속 호출이 정상인 UI 보조 동작)
+        "drag", "pinch", "read_screen", "screenshot", "wait_for",
     )
 
     /** 이 도구가 화면 조작 도구인가 (대소문자·공백 무시) */
@@ -150,6 +152,13 @@ object ToolLoopGuard {
         private var consecutiveBlocks = 0
         private var totalBlocks = 0
 
+        /**
+         * 1.0.116 — 사용자 설정 `ignoreToolLoopGuard` 를 그대로 반영한다.
+         * true 이면 같은 도구 반복 경고·차단(BLOCK_AT · MAX_CONSECUTIVE_BLOCKS · MAX_SAME_FAILURES)으로
+         * 작업을 멈추지 않는다. 단 '모든 파일 접근' 권한 부족 실패는 안전장치로 그대로 안내한다.
+         */
+        var ignoreGuard: Boolean = false
+
         fun countOf(sig: String): Int = counts[sig] ?: 0
         fun consecutiveBlocks(): Int = consecutiveBlocks
         fun totalBlocks(): Int = totalBlocks
@@ -157,6 +166,8 @@ object ToolLoopGuard {
         fun beforeCall(sig: String): Decision {
             // 1.0.102 — 화면 조작 도구는 직접 호출해도 반복 횟수를 세지 않는다 (LoopGuard 몫)
             if (isUiAction(toolName(sig))) return Decision(Verdict.OK, 0)
+            // 1.0.116 — 반복 차단 무시 설정: 경고·차단 없이 통과시킨다
+            if (ignoreGuard) return Decision(Verdict.OK, 0)
             val n = (counts[sig] ?: 0) + 1
             counts[sig] = n
             if (n < BLOCK_AT) {
@@ -178,6 +189,13 @@ object ToolLoopGuard {
         fun afterCall(sig: String, ok: Boolean, observation: String): Decision {
             // 1.0.102 — 화면 조작 도구의 실패(재클릭 금지 · 화면 변화 없음 등)는 ToolLoopGuard 실패로 집계하지 않는다
             if (isUiAction(toolName(sig))) return Decision(Verdict.OK, 0)
+            // 1.0.116 — 반복 차단 무시: 실패 3회 자동 중단도 건너뛴다. 다만 '모든 파일 접근' 권한 부족은 그대로 안내한다
+            if (ignoreGuard) {
+                if (!ok && isUnrecoverableFailure(observation)) {
+                    return Decision(Verdict.BLOCK, 1, PERMISSION_STOP_MESSAGE, stop = true, stopMessage = PERMISSION_STOP_MESSAGE)
+                }
+                return Decision(Verdict.OK, 0)
+            }
             val n = counts[sig] ?: 1
             if (ok) {
                 consecutiveBlocks = 0
@@ -201,6 +219,7 @@ object ToolLoopGuard {
          *          (`# 반복 금지: click` 처럼 도구 하나를 통째로 금지하는 문구는 절대 만들지 않는다)
          */
         fun promptBlock(): String {
+            if (ignoreGuard) return ""
             val repeated = counts.filter { it.value >= WARN_AT && !isUiAction(toolName(it.key)) }
                 .keys.map { shortSign(it) }.distinct()
             if (repeated.isEmpty()) return ""
@@ -224,6 +243,12 @@ object ToolLoopGuard {
         private var nonProgressStreak = 0
         private var extensions = 0
 
+        /**
+         * 1.0.116 — 사용자 설정 `ignoreToolLoopGuard` 가 켜지면 무진행 자동 중단(MAX_NON_PROGRESS)을 건너뛰고
+         * 진전한 스텝처럼 취급해 HARD_MAX_STEPS(600) 까지 계속 진행하게 한다.
+         */
+        var ignoreNonProgress: Boolean = false
+
         fun begin(initialMaxSteps: Int) {
             stepLimit = initialMaxSteps.coerceAtLeast(1)
             nonProgressStreak = 0
@@ -236,12 +261,13 @@ object ToolLoopGuard {
 
         /** 이번 스텝 결과 기록 (progressed = 화면 변화 · 새 파일 변경 · 새 성공 도구) — 연속 무진행 횟수를 돌려준다 */
         fun record(progressed: Boolean): Int {
-            nonProgressStreak = if (progressed) 0 else nonProgressStreak + 1
+            // 1.0.116 — 무진행 무시 설정: 연속 무진행을 0으로 유지해 자동 중단·한도 미연장을 막는다
+            nonProgressStreak = if (progressed || ignoreNonProgress) 0 else nonProgressStreak + 1
             return nonProgressStreak
         }
 
-        /** 무진행이 8회 연속이면 300스텝까지 가지 않고 자동 중단 */
-        fun shouldStopNonProgress(): Boolean = nonProgressStreak >= MAX_NON_PROGRESS
+        /** 무진행이 8회 연속이면 300스텝까지 가지 않고 자동 중단 (ignoreNonProgress 면 절대 중단하지 않는다) */
+        fun shouldStopNonProgress(): Boolean = !ignoreNonProgress && nonProgressStreak >= MAX_NON_PROGRESS
 
         /**
          * 스텝 번호가 현재 한도에 닿았을 때: 마지막 스텝이 진전 중(nonProgressStreak == 0)이면 한도를 늘린다.

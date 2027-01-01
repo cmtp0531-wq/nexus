@@ -121,11 +121,11 @@ class Version1104Test {
         assertTrue(eff.contains("effectLayer.renderEffect = BlurEffect(radiusPx, radiusPx, TileMode.Clamp)"))
         assertTrue(eff.contains("clipPath(clip) { drawLayer(effectLayer) }"))
         // 블러는 배경 레이어에만 — 유리 바 본체(liquidGlass)에는 RenderEffect 금지
-        val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
+        val glass = g.substring(g.indexOf("fun Modifier.noxGlassSurface("), g.indexOf("fun Modifier.liquidGlass("))
         assertFalse(glass.contains("renderEffect") || glass.contains("BlurEffect"))
-        // surfaceAlpha 로 블러 위 유리 틴트 불투명도를 낮출 수 있다
+        // surfaceAlpha 로 블러 위 유리 틴트 불투명도를 낮출 수 있다 (1.0.116 단일 함수)
         assertTrue(glass.contains("surfaceAlpha: Float = 1f"))
-        assertTrue(glass.contains("glassSurfaceColor(palette, variant, tint)"))
+        assertTrue(glass.contains("glassSurfaceColor(palette, LiquidGlassVariant.FLOATING, tint)"))
 
         // 글자 없는 배경 전용 레이어 호환 유지
         assertTrue(g.contains("fun Modifier.backdropBlur("))
@@ -273,8 +273,11 @@ class Version1104Test {
         // 백드롭 소스 상태 + 전체 화면 Box + 상단 유리 바를 소스 바깥에 플로팅
         assertTrue(h.contains("val backdrop = rememberBackdropBlurState()"))
         // 1.0.106 — 고정 상단 바 해체: 양쪽 모서리 독립 물방울 버튼이 자기 모양(원형)대로 블러된다
-        assertTrue(h.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
-        assertTrue(h.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)"))
+        // 1.0.116 — 버튼·컴포저 모두 단일 유리 함수 noxGlassSurface 가 리플·굴절(정확한 모서리)을 내부에서 처리한다
+        val lg = mainSrc("ui/LiquidGlass.kt")
+        assertTrue(lg.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)"))
+        assertTrue(h.contains(".noxGlassSurface(\n                shape = shape,\n                cornerRadius = size / 2,"))
+        assertTrue(h.contains(".noxGlassSurface(\n                shape = shape,\n                cornerRadius = 28.dp,"))
         assertFalse("1.0.106 고정 상단 바 제거", h.contains("barShape"))
         // 스크롤 컨텐츠만 소스로 기록 — 컴포저/상단바는 소스 바깥(피드백 없음)
         assertTrue(h.contains("Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)"))
@@ -289,7 +292,7 @@ class Version1104Test {
         // 상단 — 1.0.106: 고정 바 없이 양쪽 모서리에 독립된 투명 물방울 버튼만
         assertTrue(h.contains("AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())"))
         assertTrue(h.contains("GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp"))
-        assertTrue(h.contains(".liquidGlass(\n                shape = shape,\n                variant = LiquidGlassVariant.FLOATING,"))
+        assertTrue(h.contains(".noxGlassSurface(\n                shape = shape,\n                cornerRadius = size / 2,"))
 
         // ② 빈 화면 — 1.0.106 물방울 아이콘 버튼 5개 유지 + 1.0.108: 장식 물방울 오브 대신 원래 NOX 로고 복원
         assertTrue(h.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
@@ -307,10 +310,9 @@ class Version1104Test {
         assertTrue(userArea.contains(".background(brush = userBubbleGradientBrush())"))
         assertTrue(userArea.contains("topStart = LiquidGlassTokens.USER_BUBBLE_RADIUS"))
         assertTrue(userArea.contains("bottomEnd = LiquidGlassTokens.USER_BUBBLE_TAIL"))
-        assertTrue(userArea.contains("Color.White.copy(alpha = 0.10f)"))
-        assertTrue(userArea.contains(".liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)"))
+        assertTrue(userArea.contains(".noxGlassSurface(userBubbleShape, cornerRadius = LiquidGlassTokens.USER_BUBBLE_RADIUS)"))
         // ④ AI 답변 상단 유리 뱃지
-        assertTrue(h.contains("Modifier.size(24.dp).liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, surfaceAlpha = 0.9f)"))
+        assertTrue(h.contains("Modifier.size(24.dp).noxGlassSurface(CircleShape, cornerRadius = 12.dp, surfaceAlpha = 0.9f)"))
         // ⑤ 컴포저 — 2.2dp 빔 + 블러 위 틴트
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
@@ -318,7 +320,7 @@ class Version1104Test {
         assertTrue(inputBar.contains("backdrop: BackdropBlurState? = null"))
         // ⑥ 사이드바 — 깊은 반투명 글래스 시트 + 우측 하이라이트 보더 + 둥근 선택 필
         assertTrue(h.contains("topLeft = Offset(size.width - w, 0f)"))
-        assertTrue(h.contains("Modifier.liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.22f))"))
+        assertTrue(h.contains("Modifier.noxGlassSurface(RoundedCornerShape(50), tint = NexusColors.Mist.copy(alpha = 0.22f))"))
 
         // 기존 동작·문구 보존
         assertTrue(h.contains("else -> \"말 걸기\""))
@@ -359,7 +361,7 @@ class Version1104Test {
 
         // liquidGlass — 수직 휘도 그라데이션 + inner lens highlight(2.2f) 이식, 진짜 backdrop blur 는 유지
         val g = mainSrc("ui/LiquidGlass.kt")
-        val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
+        val glass = g.substring(g.indexOf("fun Modifier.noxGlassSurface("), g.indexOf("fun Modifier.liquidGlass("))
         assertTrue(glass.contains("lerp(surface, palette.highlight,"))
         assertTrue(glass.contains("lerp(surface, palette.rim,"))
         assertTrue(glass.contains("drawOutline(outline, innerHighlight, style = Stroke(stroke * 2.2f))"))
@@ -375,8 +377,8 @@ class Version1104Test {
     fun versionBumpedTo1104AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.104"))
         assertTrue(readme.contains("Version1104Test.kt"))
@@ -389,7 +391,7 @@ class Version1104Test {
         assertTrue("1.0.104 가 1.0.103 위에 있다", readme.indexOf("## NOX 1.0.104") in 0 until readme.indexOf("## NOX 1.0.103"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1104Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
     }
 }

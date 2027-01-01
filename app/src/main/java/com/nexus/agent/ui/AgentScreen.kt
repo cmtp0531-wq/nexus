@@ -172,8 +172,8 @@ private fun AgentCard(
     onDelete: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-            .border(if (active) 0.9.dp else 0.6.dp, if (active) NexusColors.Mist.copy(alpha = 0.55f) else NexusColors.Hairline, RoundedCornerShape(14.dp))
+        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(14.dp))
+            .then(if (active) Modifier.border(0.9.dp, NexusColors.Mist.copy(alpha = 0.55f), RoundedCornerShape(14.dp)) else Modifier)
             .padding(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

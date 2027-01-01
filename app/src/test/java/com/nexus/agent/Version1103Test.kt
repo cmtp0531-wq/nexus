@@ -196,8 +196,8 @@ class Version1103Test {
         assertEquals(3, Regex("drawCircle\\(").findAll(backdrop).count()) // 1.0.104: 오브 3개
 
         // liquidGlass — 스펙큘러 하이라이트 · 하단 다크 림 · 반투명 서피스 · 그림자
-        val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
-        assertTrue(glass.contains("glassSurfaceColor(palette, variant, tint)"))
+        val glass = g.substring(g.indexOf("fun Modifier.noxGlassSurface("), g.indexOf("fun Modifier.liquidGlass("))
+        assertTrue(glass.contains("glassSurfaceColor(palette, LiquidGlassVariant.FLOATING, tint)"))
         assertTrue(glass.contains("SPECULAR_TOP_ALPHA"))
         assertTrue(glass.contains("SPECULAR_MID_ALPHA"))
         assertTrue(glass.contains("Color.Transparent"))
@@ -206,8 +206,9 @@ class Version1103Test {
         assertTrue(glass.contains(".shadow("))
         assertTrue(glass.contains("drawOutline(outline, specular, style = Stroke(stroke))"))
         assertTrue(glass.contains("drawOutline(outline, rim, style = Stroke(stroke))"))
-        // 글자 블러 금지 — liquidGlass 안에는 RenderEffect/블러가 없어야 한다
-        assertFalse("liquidGlass 에 글자 블러 금지", glass.contains("renderEffect") || glass.contains("BlurEffect") || glass.contains("backdropBlur("))
+        // 글자 블러 금지 — 유리 본체에는 RenderEffect/BlurEffect 를 직접 걸지 않고 배경 레이어(glassBackdropBlur)에만 맡긴다
+        assertFalse("유리 본체에 글자 블러 금지", glass.contains("renderEffect") || glass.contains("BlurEffect"))
+        assertTrue("배경 레이어 굴절은 glassBackdropBlur 로 분리", glass.contains("glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)"))
 
         // backdropBlur — API 31+ RenderEffect · 배경 전용 · 미만 폴백
         val blur = g.substring(g.indexOf("fun Modifier.backdropBlur("), g.indexOf("fun Modifier.liquidPress("))
@@ -292,20 +293,21 @@ class Version1103Test {
         // 공용 컴포넌트 글래스화 + liquidPress
         assertTrue(t.contains("fun Modifier.liquidGlass(") || mainSrc("ui/LiquidGlass.kt").contains("fun Modifier.liquidGlass("))
         val circle = t.substring(t.indexOf("fun CircleButton("), t.indexOf("fun PillButton("))
-        assertTrue(circle.contains("Modifier.liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, tint = bg)"))
+        assertTrue(circle.contains("Modifier.noxGlassSurface(CircleShape, cornerRadius = size / 2, tint = bg)"))
         assertTrue(circle.contains(".liquidPress(pressSrc, enabled = enabled, onClick = onClick)"))
         assertTrue(circle.contains(".minimumInteractiveComponentSize()"))
         val card = t.substring(t.indexOf("fun ClaudeCard("), t.indexOf("fun ClaudePageHeader("))
-        assertTrue(card.contains(".liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)"))
+        assertTrue(card.contains(".noxGlassSurface(RoundedCornerShape(18.dp))"))
         val section = t.substring(t.indexOf("fun SectionCard("), t.indexOf("fun GroupBox("))
-        assertTrue(section.contains(".liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)"))
+        assertTrue(section.contains(".noxGlassSurface(RoundedCornerShape(18.dp))"))
         val group = t.substring(t.indexOf("fun GroupBox("), t.indexOf("fun GroupRow("))
-        assertTrue(group.contains(".liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)"))
+        assertTrue(group.contains(".noxGlassSurface(RoundedCornerShape(18.dp))"))
         val pill = t.substring(t.indexOf("fun PillButton("), t.indexOf("fun ClaudeCard("))
-        assertTrue(pill.contains(".liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.FLOATING"))
+        assertTrue(pill.contains(".noxGlassSurface(pillShape, cornerRadius = 25.dp, tint = if (enabled) bg else bg.copy(alpha = 0.3f))"))
         assertTrue(pill.contains(".liquidPress(pressSrc"))
         val claudeBtn = t.substring(t.indexOf("fun ClaudeButton("), t.indexOf("fun claudeFieldColors("))
-        assertTrue(claudeBtn.contains("LiquidGlassVariant.FLOATING"))
+        assertTrue(claudeBtn.contains(".noxGlassSurface("))
+        assertTrue(claudeBtn.contains("tint = if (primary) bg.copy(alpha = bg.alpha * alpha) else Color.Transparent"))
         assertTrue(claudeBtn.contains(".liquidPress(pressSrc, enabled = enabled, onClick = onClick)"))
         // bouncyClick 은 그대로 유지 (clickable 이 scale 바깥)
         val bc = t.substring(t.indexOf("fun Modifier.bouncyClick("), t.indexOf("fun CircleButton("))
@@ -335,19 +337,19 @@ class Version1103Test {
         assertTrue(h.contains("VoiceFeedbackToggle.next(app.settings.voiceFeedback)"))
         assertTrue(top.contains("if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)"))
         val glassIcon = h.substring(h.indexOf("private fun GlassIconButton("), h.indexOf("private fun GuestLoginChip("))
-        assertTrue(glassIcon.contains(".liquidGlass("))
-        assertTrue(glassIcon.contains("LiquidGlassVariant.FLOATING"))
+        assertTrue(glassIcon.contains(".noxGlassSurface("))
+        assertTrue(glassIcon.contains("cornerRadius = size / 2"))
         assertTrue(glassIcon.contains(".liquidPress(src, enabled = enabled, onClick = onClick)"))
         val guest = h.substring(h.indexOf("private fun GuestLoginChip("), h.indexOf("private fun ChatColumn("))
-        assertTrue(guest.contains(".liquidGlass(RoundedCornerShape(50), variant = LiquidGlassVariant.FLOATING)"))
+        assertTrue(guest.contains(".noxGlassSurface(CircleShape, cornerRadius = 22.dp)"))
         assertTrue(guest.contains(".liquidPress(src, enabled = true, onClick = onClick)"))
         // 1.0.106 — 글자 최소화: 게스트 버튼도 아이콘 중심(접근성 설명으로 대체)
         assertTrue(guest.contains("contentDescription = \"로그인 · 회원가입\""))
         // 사용자 말풍선 — 필 버블 + 상단 하이라이트 (기존 토큰 배경 문자열 유지)
         val userArea = h.substring(h.indexOf("Role.USER -> Row("), h.indexOf("Role.NEXUS -> {"))
-        assertTrue(userArea.contains(".liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)"))
+        assertTrue(userArea.contains(".noxGlassSurface(userBubbleShape, cornerRadius = LiquidGlassTokens.USER_BUBBLE_RADIUS)"))
         assertTrue(userArea.contains(".background(NexusColors.UserBubble)"))
-        assertTrue(userArea.contains("Brush.verticalGradient("))
+        assertTrue(userArea.contains(".background(brush = userBubbleGradientBrush())"))
         assertTrue(userArea.contains("topStart = LiquidGlassTokens.USER_BUBBLE_RADIUS, topEnd = LiquidGlassTokens.USER_BUBBLE_RADIUS"))
         assertTrue(userArea.contains("bottomEnd = LiquidGlassTokens.USER_BUBBLE_TAIL"))
         assertTrue(h.contains("NexusColors.UserBubbleText"))
@@ -355,8 +357,8 @@ class Version1103Test {
         assertTrue(h.contains("Modifier.messageEnterMotion(item.id)"))
         assertTrue(h.contains(".messageEnterMotion(\"stream-\$sessionId\")"))
         // AI 답변 카드 글래스 + 생각/진행 카드 쉬머
-        assertTrue(h.contains(".liquidGlass(shape, LiquidGlassVariant.SURFACE)"))
-        assertTrue(h.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING)"))
+        assertTrue(h.contains(".noxGlassSurface(shape)"))
+        assertTrue(h.contains(".noxGlassSurface(shape, cornerRadius = 22.dp)"))
         assertTrue(h.contains("ThinkingShimmerText("))
         assertTrue(h.contains("ThinkingShimmerText(\"입력 중…\""))
         assertTrue(h.contains("private fun ChatThinkingCard(log: String, running: Boolean, failed: Boolean = false"))
@@ -365,7 +367,10 @@ class Version1103Test {
         // 하단 플로팅 컴포저 — 28dp 풀 필 + composerBeam + 모핑 + liquidPress
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
         assertTrue(inputBar.contains("val shape = RoundedCornerShape(28.dp)"))
-        assertTrue(inputBar.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss)"))
+        assertTrue(inputBar.contains(".noxGlassSurface("))
+        assertTrue(inputBar.contains("tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent"))
+        assertTrue(inputBar.contains("borderAlpha = gloss"))
+        assertTrue(inputBar.contains("cornerRadius = 28.dp"))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
         assertTrue(inputBar.contains("AnimatedContent("))
         assertTrue(inputBar.contains("LiquidGlassTokens.ROSE"))
@@ -390,7 +395,7 @@ class Version1103Test {
         // 사이드바 유리 톤 + 선택 항목 글래스
         assertTrue(h.contains("background(NexusColors.SidebarBg)"))
         assertTrue(h.contains("SidebarThemeToggle()"))
-        assertTrue(h.contains("Modifier.liquidGlass(RoundedCornerShape(50), LiquidGlassVariant.SURFACE, tint = NexusColors.Mist.copy(alpha = 0.20f))"))
+        assertTrue(h.contains("Modifier.noxGlassSurface(RoundedCornerShape(50), tint = NexusColors.Mist.copy(alpha = 0.20f))"))
         // 도구 시트 라운드 28dp
         assertTrue(h.contains("shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)"))
     }
@@ -401,13 +406,13 @@ class Version1103Test {
     fun richBlocksSettingsAndMainActivityAdoptGlassAndKeepCompat() {
         val rich = mainSrc("ui/RichBlocks.kt")
         assertTrue(rich.contains("private fun richCard(modifier: Modifier = Modifier): Modifier"))
-        assertTrue(rich.contains(".liquidGlass(richShape, LiquidGlassVariant.SURFACE)"))
+        assertTrue(rich.contains(".noxGlassSurface(richShape)"))
         // 위젯 HTML 테마 변수는 기존 그대로 (테스트 호환)
         assertTrue(rich.contains("fun widgetHtml(source: String, dark: Boolean): String"))
         assertTrue(rich.contains("--nox-bg:\$bg"))
 
         val hub = mainSrc("ui/SettingsHub.kt")
-        assertTrue(hub.contains(".liquidGlass(cardShape, LiquidGlassVariant.SURFACE)"))
+        assertTrue(hub.contains(".noxGlassSurface(cardShape)"))
         assertTrue(hub.contains("val cardShape = RoundedCornerShape(18.dp)"))
         assertTrue(hub.contains("StatusSummaryCard"))
         assertTrue(hub.contains("ThemeModeCard"))
@@ -438,8 +443,8 @@ class Version1103Test {
     fun versionBumpedTo1103AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.103"))
         assertTrue(readme.contains("Version1103Test.kt"))
@@ -453,7 +458,7 @@ class Version1103Test {
         assertTrue("1.0.103 이 1.0.102 위에 있다", readme.indexOf("## NOX 1.0.103") in 0 until readme.indexOf("## NOX 1.0.102"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1103Test.kt").isFile)
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/ui/LiquidGlass.kt").isFile)
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
     }
 }

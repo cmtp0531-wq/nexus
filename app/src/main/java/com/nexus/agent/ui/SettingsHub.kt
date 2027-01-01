@@ -312,14 +312,23 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             GroupBox {
                 GroupRow(Glyph.TOUCH, if (connected) NexusColors.Green else NexusColors.Red, "화면 제어 권한", if (connected) "켜짐" else "꺼짐") { go(Screen.DEVICE) }
                 GroupRow(Glyph.PIN, if (faceLockOn && faceProfile != null) NexusColors.Green else NexusColors.Amber, "자체 얼굴인식 · 내 얼굴 학습", faceSummary) { go(Screen.FACE_ENROLL) }
-                GroupRow(Glyph.PLUGIN, NexusColors.Dim, "플러그인", "${app.plugins.states.collectAsState().value.count { it.value }}개 켜짐", divider = false) { go(Screen.PLUGINS) }
+                GroupRow(Glyph.PLUGIN, NexusColors.Dim, "플러그인", "${app.plugins.states.collectAsState().value.count { it.value }}개 켜짐") { go(Screen.PLUGINS) }
+                // 1.0.116 — 반복 차단 무시: 같은 도구를 여러 번 써도 자동으로 멈추지 않게 한다 (정지·600단계·권한 안내는 유지)
+                SettingsToggleRow(
+                    glyph = Glyph.BOLT,
+                    tint = NexusColors.Amber,
+                    title = "반복 차단 무시",
+                    desc = "같은 도구를 여러 번 써도 자동으로 멈추지 않게 해요 (정지 버튼·최대 600단계는 유지)",
+                    checked = app.settings.ignoreToolLoopGuard,
+                    divider = false,
+                ) { app.settings.ignoreToolLoopGuard = it }
             }
             Spacer(Modifier.height(4.dp))
             // ── 1.0.37 알림 감시 (NotificationListenerService) ──
             Spacer(Modifier.height(6.dp))
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                    .border(0.6.dp, NexusColors.Hairline, cardShape).padding(14.dp)
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(cardShape)
+                    .padding(14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MonoIconBox(Glyph.BELL, size = 32.dp, icon = 16.dp)
@@ -366,8 +375,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
             // ── 1.0.37 암호화 로그인 금고 (VaultStore) — 1.0.65: 로그인한 계정에서만 사용 ──
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                    .border(0.6.dp, NexusColors.Hairline, cardShape).padding(14.dp)
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(cardShape)
+                    .padding(14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MonoIconBox(Glyph.KEY, size = 32.dp, icon = 16.dp)
@@ -476,8 +485,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             // ── 1.0.37 API 키 · 고급 설정 아코디언 (첫 화면 스크롤 압박 제거) ──
             Spacer(Modifier.height(6.dp))
             Row(
-                Modifier.fillMaxWidth().liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                    .border(0.6.dp, if (apiOpen) NexusColors.Mist.copy(alpha = 0.5f) else NexusColors.Hairline, cardShape)
+                Modifier.fillMaxWidth().noxGlassSurface(cardShape)
+                    .then(if (apiOpen) Modifier.border(0.8.dp, NexusColors.Mist.copy(alpha = 0.5f), cardShape) else Modifier)
                     .bouncyClick { apiOpen = !apiOpen }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -497,8 +506,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── Agnes AI API 키 (동영상·이미지 탭에서 바로 연결하러 오는 곳) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                        .border(if (agnesHighlight) 1.dp else 0.6.dp, if (agnesHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(cardShape)
+                        .then(if (agnesHighlight) Modifier.border(1.dp, NexusColors.Mist.copy(alpha = 0.8f), cardShape) else Modifier)
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -555,8 +564,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── 1.0.33 Zhipu CogVideoX-Flash (무료 폴백) 동영상 API 키 · 동영상 엔진 선택 ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                        .border(0.6.dp, NexusColors.Hairline, cardShape)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(cardShape)
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -626,8 +634,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── Google Gemini API 키 (나노바나나 이미지 생성) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                        .border(if (geminiHighlight) 1.dp else 0.6.dp, if (geminiHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(cardShape)
+                        .then(if (geminiHighlight) Modifier.border(1.dp, NexusColors.Mist.copy(alpha = 0.8f), cardShape) else Modifier)
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -684,8 +692,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── Cloudflare Workers AI (무료 FLUX 이미지 · 1.0.26) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                        .border(if (cfHighlight) 1.dp else 0.6.dp, if (cfHighlight) NexusColors.Mist.copy(alpha = 0.8f) else NexusColors.Hairline, cardShape)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(cardShape)
+                        .then(if (cfHighlight) Modifier.border(1.dp, NexusColors.Mist.copy(alpha = 0.8f), cardShape) else Modifier)
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -767,8 +775,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── 이미지 생성 엔진 선택 (1.0.26) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                        .border(0.6.dp, NexusColors.Hairline, cardShape)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(cardShape)
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -808,8 +815,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
                 // ── 1.0.37 원격 헤드리스 브라우저 서버 URL (선택 · 고급) ──
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(cardShape, LiquidGlassVariant.SURFACE)
-                        .border(0.6.dp, NexusColors.Hairline, cardShape).padding(14.dp)
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(cardShape)
+                        .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         MonoIconBox(Glyph.GLOBE, size = 32.dp, icon = 16.dp)
@@ -929,8 +936,8 @@ private fun ThemeModeCard(settings: com.nexus.agent.data.Settings, ver: Int) {
     val mode = remember(ver) { settings.themeMode }
     val shape = RoundedCornerShape(18.dp)
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(shape, LiquidGlassVariant.SURFACE)
-            .border(0.6.dp, NexusColors.Hairline, shape).padding(12.dp)
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(shape)
+            .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             MonoIconBox(Glyph.SUN, size = 30.dp, icon = 15.dp)
@@ -959,8 +966,7 @@ private fun ThemeModeCard(settings: com.nexus.agent.data.Settings, ver: Int) {
                     NexusMotion.easeOut(220), label = "themeChipFg",
                 )
                 Row(
-                    Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).background(bg)
-                        .border(0.6.dp, if (on) Color.Transparent else NexusColors.Hairline, RoundedCornerShape(11.dp))
+                    Modifier.weight(1f).noxGlassSurface(RoundedCornerShape(11.dp), cornerRadius = 11.dp, tint = bg)
                         .bouncyClick { settings.themeMode = id }
                         .padding(vertical = 10.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -990,8 +996,7 @@ private fun StatusSummaryCard(
 ) {
     val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier.liquidGlass(shape, LiquidGlassVariant.SURFACE)
-            .border(0.6.dp, NexusColors.Hairline, shape)
+        modifier.noxGlassSurface(shape)
             .bouncyClick(onClick = onClick).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -291,8 +291,7 @@ fun ArtifactViewerOverlay(request: ArtifactRequest, onClose: () -> Unit) {
                 // ── 1.0.36 — AI로 수정 입력 바: 현재 아티팩트 전체 코드를 컨텍스트로 코딩 모드(runCoding)를 즉시 실행 ──
                 Row(
                     Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
-                        .clip(RoundedCornerShape(24.dp)).background(NexusColors.Panel)
-                        .border(0.8.dp, NexusColors.Hairline, RoundedCornerShape(24.dp))
+                        .noxGlassSurface(RoundedCornerShape(24.dp), cornerRadius = 24.dp)
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

@@ -946,10 +946,8 @@ private fun ModelPickerDialog(activity: MainActivity, p: Provider, onDismiss: ()
                 }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                     items(shown, key = { it.id }) { m ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { onAdd(m) }
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { onAdd(m) }.noxGlassSurface(RoundedCornerShape(12.dp))
                         ) {
                             Column(Modifier.padding(10.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

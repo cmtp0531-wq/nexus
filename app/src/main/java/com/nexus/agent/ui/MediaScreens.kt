@@ -536,13 +536,8 @@ fun ImageComposer(
     val shape = RoundedCornerShape(24.dp)
     Row(
         Modifier.padding(top = 4.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 46.dp)
-            .glow(NexusColors.Mist, radius = 18.dp, corner = 24.dp, alpha = 0.06f + borderAlpha * 0.4f)
-            .shadow(
-                if (focused) 6.dp else 3.dp, shape,
-                ambientColor = NexusColors.Mist.copy(alpha = 0.16f + borderAlpha), spotColor = Color.Black.copy(alpha = 0.3f),
-            )
-            .clip(shape).background(NexusColors.Panel)
-            .border(0.8.dp, NexusColors.Mist.copy(alpha = borderAlpha), shape)
+            .noxGlassSurface(shape, cornerRadius = 24.dp)
+            .then(if (focused) Modifier.border(0.8.dp, NexusColors.Mist.copy(alpha = borderAlpha), shape) else Modifier)
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -61,7 +61,7 @@ class Version1108Test {
         assertTrue(h.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
         assertFalse("장식 물방울 오브가 홈에 남아 있으면 안 된다", h.contains("LiquidResonanceOrb("))
         // 투명 유리 원형 렌즈 프레임 안에 배치 + 은은한 호흡 스케일
-        assertTrue(welcome.contains(".liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, borderAlpha = 1.2f)"))
+        assertTrue(welcome.contains(".noxGlassSurface(CircleShape, borderAlpha = 1.2f)"))
         assertTrue(welcome.contains("scaleX = orbScale * breathe"))
         assertTrue(welcome.contains("scaleY = orbScale * breathe"))
         assertTrue(welcome.contains("rememberInfiniteTransition(label = \"logoBreath\")"))
@@ -80,10 +80,10 @@ class Version1108Test {
 
     @Test
     fun refractionUsesLightBlurAndStrongerLensCurveFor1108() {
-        // 1.0.110 — 1.5dp 맑은 렌즈 블러 · 두꺼운 베벨 굴절 강도(2.0)
-        assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 8.dp)
-        assertEquals(1.5.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
-        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 1.5f)
+        // 1.0.116 — 사용자 지시 "투명한건데 뒤에는 뿌옅게 보여야함": 프로스트 블러 12dp (10~14dp 범위)
+        assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS in 10.dp..14.dp)
+        assertEquals(12.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
+        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 12f)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
         // 굴절 강도 (1.85 ~ 2.2) · 밴드 24dp · 외곽 한정 색수차 2px
         assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 0.65f..0.85f)
@@ -92,11 +92,15 @@ class Version1108Test {
         close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
 
         val s = LIQUID_GLASS_AGSL
-        // 1.0.110 — Apple iOS 26 두꺼운 베벨 곡률(pow 2.4) + 중앙 맑은 확대(0.96~0.98) + 강한 방사형 굴절
-        assertTrue(s.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
-        assertTrue(s.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
-        assertTrue(s.contains("float lensCurve = edgeCurve * refractionStrength;"))
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.85;"))
+        // 1.0.116 — 중앙 확대 제거(zoom = 1.0) · 테두리 베벨에서만 pow(t, 3.0) 비선형 굽힘 + 접선 전단(늘어짐)
+        assertTrue(s.contains("float t = clamp(1.0 - edgeDist / band, 0.0, 1.0);"))
+        assertTrue(s.contains("float bend = pow(max(t, 0.0001), 3.0);"))
+        assertTrue(s.contains("float edgeCurve = bend;"))
+        assertTrue(s.contains("float zoom = 1.0;"))
+        assertFalse(s.contains("centerZoom = mix("))
+        assertTrue(s.contains("float lensCurve = bend * refractionStrength;"))
+        assertTrue(s.contains("float2 offset = normal * (lensCurve * band * 0.95)"))
+        assertTrue(s.contains("float2 tangent = float2(-normal.y, normal.x);"))
         assertFalse(s.contains("band * 0.46"))
         // 대각선 이원 프레넬 림 + 내부 깊이 음영 (무채색 화이트 · NaN 보호 pow(max(x, 0.0001)))
         assertTrue(s.contains("float bounceSpec = pow(max(bounceLit, 0.0001), 5.0) * edgeT * 0.55;"))
@@ -144,52 +148,52 @@ class Version1108Test {
     fun everyButtonUsesGlassBackdropBlurWithLiquidRefractionFor1108() {
         val h = mainSrc("ui/HomeScreen.kt")
 
+        // 1.0.116 — 모든 버튼이 단일 유리 함수 noxGlassSurface 하나만 호출한다 (리플·굴절은 함수 내부에서 처리)
+        val lg = mainSrc("ui/LiquidGlass.kt")
+        assertTrue(lg.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)"))
+        assertTrue(lg.contains("Modifier.liquidTouchRipple(ripple, enabled = enableRipple && !reduceMotion)"))
+        assertTrue(lg.contains("LiquidRippleAnimator(ripple)"))
+
         // GlassIconButton — 메뉴 · 음성 읽기 · 새 대화
         val glassBtn = h.substring(h.indexOf("private fun GlassIconButton("), h.indexOf("private fun GuestLoginChip("))
-        assertTrue(glassBtn.contains("glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
-        assertTrue(glassBtn.contains("liquidTouchRipple(ripple, enabled = !reduceMotion)"))
-        assertTrue(glassBtn.contains("LiquidRippleAnimator(ripple)"))
+        assertTrue(glassBtn.contains(".noxGlassSurface("))
+        assertTrue(glassBtn.contains("cornerRadius = size / 2"))
+        assertFalse(glassBtn.contains("glassBackdropBlur("))
 
         // ModelChip — 모델 선택
         val model = h.substring(h.indexOf("fun ModelChip(activity: MainActivity)"))
-        assertTrue(model.contains("val backdrop = LocalBackdropBlurState.current"))
-        assertTrue(model.contains("glassBackdropBlur(backdrop, RoundedCornerShape(50), liquidRefraction = true, cornerRadius = 20.dp, ripple = ripple)"))
-        assertTrue(model.contains("LiquidRippleAnimator(ripple)"))
+        assertTrue(model.contains(".noxGlassSurface(RoundedCornerShape(50), cornerRadius = 20.dp)"))
+        assertFalse(model.contains("glassBackdropBlur("))
 
         // GuestLoginChip — 로그인 버튼
         val guest = h.substring(h.indexOf("private fun GuestLoginChip("), h.indexOf("private fun ChatColumn("))
-        assertTrue(guest.contains("val backdrop = LocalBackdropBlurState.current"))
-        assertTrue(guest.contains("glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 22.dp, ripple = ripple)"))
-        assertTrue(guest.contains("LiquidRippleAnimator(ripple)"))
+        assertTrue(guest.contains(".noxGlassSurface(CircleShape, cornerRadius = 22.dp)"))
+        assertFalse(guest.contains("glassBackdropBlur("))
 
         // DewActionButton — 홈 빠른 버튼 5개
         val dew = h.substring(h.indexOf("private fun DewActionButton("), h.indexOf("fun NoxLogoMark("))
-        assertTrue(dew.contains("val backdrop = LocalBackdropBlurState.current"))
-        assertTrue(dew.contains("glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 26.dp, ripple = ripple)"))
-        assertTrue(dew.contains("LiquidRippleAnimator(ripple)"))
+        assertTrue(dew.contains(".noxGlassSurface(CircleShape, cornerRadius = 26.dp)"))
+        assertFalse(dew.contains("glassBackdropBlur("))
 
         // InputBar — 입력 캡슐 + 내부 전송/음성 버튼(CircleButton 자동 연결)
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
-        assertTrue(inputBar.contains("glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)"))
-        assertTrue(inputBar.contains("Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)"))
+        assertTrue(inputBar.contains(".noxGlassSurface("))
+        assertTrue(inputBar.contains("cornerRadius = 28.dp"))
+        assertTrue(inputBar.contains("backdropOverride = backdrop"))
         assertTrue(inputBar.contains("CircleButton("))
 
         // Theme.kt 공용 버튼 — CircleButton · PillButton · ClaudeButton
         val t = mainSrc("ui/Theme.kt")
         val circle = t.substring(t.indexOf("fun CircleButton("), t.indexOf("fun PillButton("))
-        assertTrue(circle.contains("val backdrop = LocalBackdropBlurState.current"))
-        assertTrue(circle.contains("glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
-        assertTrue(circle.contains("Modifier.liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, tint = bg)"))
+        assertTrue(circle.contains("Modifier.noxGlassSurface(CircleShape, cornerRadius = size / 2, tint = bg)"))
         val pill = t.substring(t.indexOf("fun PillButton("), t.indexOf("fun ClaudeCard("))
-        assertTrue(pill.contains("val backdrop = LocalBackdropBlurState.current"))
-        assertTrue(pill.contains("glassBackdropBlur(backdrop, pillShape, liquidRefraction = true, cornerRadius = 25.dp, ripple = ripple)"))
+        assertTrue(pill.contains(".noxGlassSurface(pillShape, cornerRadius = 25.dp"))
         val claude = t.substring(t.indexOf("fun ClaudeButton("), t.indexOf("fun claudeFieldColors("))
-        assertTrue(claude.contains("val backdrop = LocalBackdropBlurState.current"))
-        assertTrue(claude.contains("glassBackdropBlur(backdrop, shape, liquidRefraction = true,"))
+        assertTrue(claude.contains(".noxGlassSurface("))
         // 굴절은 backdrop 이 실제로 있을 때만(다른 화면에서는 기존 유리 틴트 그대로)
-        assertTrue(t.contains("if (backdrop != null)"))
-        // ghost 버튼은 굴절 레이어를 만들지 않는다(과도한 중첩 방지)
-        assertTrue(circle.contains("if (backdrop != null && !ghost)"))
+        assertTrue(lg.contains("if (backdrop != null)"))
+        // ghost 버튼은 유리 레이어를 만들지 않는다(과도한 중첩 방지)
+        assertTrue(circle.contains("val ghost = bg.alpha <= 0.05f"))
     }
 
     // ─────────── ⑤ backdropSource 장면에 AmbientBackdrop 포함 + 재귀 방지 ───────────
@@ -247,10 +251,10 @@ class Version1108Test {
     fun versionBumpedTo1108AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.108"))
         assertTrue(readme.startsWith("# NOX"))

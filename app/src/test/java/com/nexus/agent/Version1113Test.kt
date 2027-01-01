@@ -493,8 +493,10 @@ class Version1113Test {
         assertEquals(116.dp, LiquidGlassTokens.SCROLL_EDGE_FADE_TOP)
         assertEquals(172.dp, LiquidGlassTokens.SCROLL_EDGE_FADE_BOTTOM)
         // 1.0.110 — 두꺼운 베벨 굴절
-        assertTrue(LIQUID_GLASS_AGSL.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
-        assertTrue(LIQUID_GLASS_AGSL.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
+        // 1.0.116 — 중앙 확대 제거 · 테두리 베벨 pow(max(t,0.0001),3.0) 굽힘
+        assertTrue(LIQUID_GLASS_AGSL.contains("float bend = pow(max(t, 0.0001), 3.0);"))
+        assertTrue(LIQUID_GLASS_AGSL.contains("float zoom = 1.0;"))
+        assertFalse(LIQUID_GLASS_AGSL.contains("centerZoom = mix("))
         // 1.0.109 — uniform 선행 호출
         val g = mainSrc("ui/LiquidGlass.kt")
         val cache = g.substring(g.indexOf("class LiquidGlassShaderCache"), g.indexOf("fun refractionBandPx("))
@@ -519,10 +521,10 @@ class Version1113Test {
     fun versionBumpedTo1113AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.113"))
         assertTrue(readme.indexOf("## NOX 1.0.113") < readme.indexOf("## NOX 1.0.112"))

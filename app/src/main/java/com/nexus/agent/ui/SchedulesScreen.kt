@@ -170,8 +170,7 @@ private fun ScheduleCard(activity: MainActivity, s: Schedule, onRunNow: () -> Un
     val app = activity.app
     val context = LocalContext.current
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(13.dp)).padding(12.dp)
+        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(13.dp)).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             MonoIconBox(Glyph.SCHEDULE, size = 34.dp, icon = 17.dp)

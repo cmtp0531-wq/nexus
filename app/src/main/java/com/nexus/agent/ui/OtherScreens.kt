@@ -128,10 +128,8 @@ fun TasksScreen(activity: MainActivity) {
 @Composable
 fun StepCard(s: StepLog) {
     var open by remember { mutableStateOf(false) }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = NexusColors.Panel),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().clickable { open = !open }
+    Column(
+        Modifier.fillMaxWidth().clickable { open = !open }.noxGlassSurface(RoundedCornerShape(14.dp))
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -258,10 +256,8 @@ fun MemoryScreen(activity: MainActivity) {
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("기억", "NOX 가 매번 참고하는 사용자 정보입니다. \"○○을 기억해\" 라고 말해도 추가됩니다.")
         // 1.0.57 — 기억 범위 4단계: 한 번의 탭으로 어디까지 기억하고 답변에 쓸지 조절
-        Card(
-            colors = CardDefaults.cardColors(containerColor = NexusColors.Panel),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).noxGlassSurface(RoundedCornerShape(16.dp)),
         ) {
             Column(Modifier.padding(12.dp)) {
                 Text("기억 범위", color = NexusColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -298,10 +294,8 @@ fun MemoryScreen(activity: MainActivity) {
         }
         Spacer(Modifier.height(4.dp))
         // 1.0.107 — 채팅방 간 기억 공유 토글 (기본 OFF = 채팅방 완전 격리)
-        Card(
-            colors = CardDefaults.cardColors(containerColor = NexusColors.Panel),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).noxGlassSurface(RoundedCornerShape(16.dp)),
         ) {
             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -362,10 +356,8 @@ fun HistoryScreen(activity: MainActivity, go: (Screen) -> Unit) {
         ScreenTitle("기록", "지난 작업과 결과입니다 (최근 100개).")
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(items, key = { it.id }) { r ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = NexusColors.Panel),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { openId = if (openId == r.id) null else r.id }
+                Column(
+                    Modifier.fillMaxWidth().clickable { openId = if (openId == r.id) null else r.id }.noxGlassSurface(RoundedCornerShape(14.dp))
                 ) {
                     Column(Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1060,9 +1052,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             )
             // 실시간 마디 추적 미니 뷰 + 1.0.92 3D 손 뼈대 프리뷰
             Text("실시간 손가락 마디 추적 · 3D 손 뼈대", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
-            Card(
-                colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            Column(
+                Modifier.fillMaxWidth().padding(top = 6.dp).noxGlassSurface(RoundedCornerShape(14.dp)),
             ) {
                 Column(Modifier.padding(10.dp)) {
                     val snap = handJoints
@@ -1116,9 +1107,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             }
             // 1.0.92 — 사용자 맞춤형 손 모양 등록 ("내 손 모양 추가")
             Text("내 손 모양 추가", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
-            Card(
-                colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            Column(
+                Modifier.fillMaxWidth().padding(top = 6.dp).noxGlassSurface(RoundedCornerShape(14.dp)),
             ) {
                 Column(Modifier.padding(10.dp)) {
                     Text(
@@ -1204,9 +1194,8 @@ fun SettingsScreen(activity: MainActivity, go: ((Screen) -> Unit)? = null) {
             }
             // 나만의 손동작 매핑 카드
             Text("나만의 손동작 매핑", fontSize = 12.sp, color = NexusColors.Dim, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
-            Card(
-                colors = CardDefaults.cardColors(containerColor = NexusColors.Panel2),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            Column(
+                Modifier.fillMaxWidth().padding(top = 6.dp).noxGlassSurface(RoundedCornerShape(14.dp)),
             ) {
                 Column(Modifier.padding(10.dp)) {
                     com.nexus.agent.hand.HandTrigger.ALL.forEach { trig ->
@@ -2110,8 +2099,7 @@ private fun SettingsGroupCard(group: SettingsGroup, visible: Boolean, open: Bool
     if (!visible) return
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(NexusColors.Panel)
-                .border(0.6.dp, NexusColors.Hairline.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
+            Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(14.dp))
                 .clickable { onToggle() }.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

@@ -105,7 +105,7 @@ fun SkillCatalogScreen(activity: MainActivity, go: (Screen) -> Unit) {
 private fun SkillCard(skill: SkillSpec, context: Context, onRun: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     Column(
-        Modifier.fillMaxWidth().clip(shape).background(NexusColors.Panel).border(0.6.dp, NexusColors.Hairline, shape).padding(12.dp)
+        Modifier.fillMaxWidth().noxGlassSurface(shape).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(

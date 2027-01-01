@@ -163,7 +163,7 @@ class Version1106Test {
         close(LiquidGlassTokens.CAUSTIC_RING_STRENGTH, 0.42f)
 
         val g = mainSrc("ui/LiquidGlass.kt")
-        val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
+        val glass = g.substring(g.indexOf("fun Modifier.noxGlassSurface("), g.indexOf("fun Modifier.liquidGlass("))
         assertTrue(glass.contains("val meniscus = Brush.verticalGradient("))
         assertTrue(glass.contains("drawOutline(outline, meniscus, style = Stroke(stroke))"))
         assertTrue(glass.contains("SPECULAR_TOP_ALPHA * borderAlpha"))
@@ -187,7 +187,8 @@ class Version1106Test {
         assertFalse(s.contains("addLight * 0.99"))
         assertFalse(s.contains("addLight * 0.97"))
         // 지오메트리 계약 유지 — SDF·굴절·clamp·premultiplied alpha
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.85;"))
+        assertTrue(s.contains("float2 offset = normal * (lensCurve * band * 0.95)"))
+        assertTrue(s.contains("float bend = pow(max(t, 0.0001), 3.0);"))
         assertTrue(s.contains("float chroma = chromaticStrength"))
         assertTrue(s.contains("float a = float(sG.a);"))
         val code = s.lineSequence().filterNot { it.trim().startsWith("//") }.joinToString("\n")
@@ -387,7 +388,7 @@ class Version1106Test {
         assertTrue(h.contains("internal val HOME_DEW_ACTIONS: List<HomeDewAction>"))
         assertFalse(welcome.contains("HOME_DEW_ACTIONS.forEachIndexed { index, action ->"))
         assertTrue(welcome.contains("private fun DewActionButton("))
-        assertTrue(welcome.contains(".liquidGlass(CircleShape, variant = LiquidGlassVariant.FLOATING)"))
+        assertTrue(welcome.contains(".noxGlassSurface(CircleShape, cornerRadius = 26.dp)"))
         assertTrue(welcome.contains(".semantics { contentDescription = action.description }"))
         assertTrue(welcome.contains("GlyphIcon(action.glyph, NexusColors.Text, size = 22.dp)"))
         assertTrue(welcome.contains("Text(action.label, color = NexusColors.Faint, fontSize = 10.sp"))
@@ -419,8 +420,10 @@ class Version1106Test {
         // 물방울 아이콘 버튼 자체가 블러·리플·스쿼시를 가진 원형 유리
         val glassBtn = h.substring(h.indexOf("private fun GlassIconButton("), h.indexOf("private fun GuestLoginChip("))
         assertTrue(glassBtn.contains("val shape = CircleShape"))
-        assertTrue(glassBtn.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
-        assertTrue(glassBtn.contains(".liquidTouchRipple(ripple, enabled = !reduceMotion)"))
+        // 1.0.116 — 블러·리플은 단일 유리 함수로 옮기고 버튼은 noxGlassSurface 만 호출한다
+        assertTrue(glassBtn.contains(".noxGlassSurface("))
+        assertTrue(glassBtn.contains("cornerRadius = size / 2"))
+        assertFalse(glassBtn.contains("glassBackdropBlur("))
         assertTrue(glassBtn.contains(".liquidPress(src, enabled = enabled, onClick = onClick)"))
         assertTrue(glassBtn.contains("contentDescription = desc"))
         // 게스트 버튼 — 글자 없는 물방울 아이콘
@@ -452,8 +455,8 @@ class Version1106Test {
     fun versionBumpedTo1106AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.106"))
         assertTrue(readme.contains("Version1106Test.kt"))
@@ -467,7 +470,7 @@ class Version1106Test {
         }
         assertTrue("1.0.106 이 1.0.105 위에 있다", readme.indexOf("## NOX 1.0.106") in 0 until readme.indexOf("## NOX 1.0.105"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1106Test.kt").isFile)
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
     }
 }

@@ -43,10 +43,10 @@ class Version1110Test {
 
     @Test
     fun thickBevelSnellRefractionFor1110() {
-        // 맑은 1.5dp 렌즈 블러 (≤ 2dp) · 두꺼운 베벨 굴절 강도 2.0 (1.85~2.2) · 외곽 색수차 2px
-        assertEquals(1.5.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
-        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 1.5f)
-        assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS <= 2.dp)
+        // 1.0.116 — 프로스트 블러 12dp (10~14dp) · 굴절 강도 0.75 · 외곽 색수차 0.85px
+        assertEquals(12.dp, LiquidGlassTokens.REFRACTION_BLUR_RADIUS)
+        close(LiquidGlassTokens.REFRACTION_BLUR_DP, 12f)
+        assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS in 10.dp..14.dp)
         assertTrue(LiquidGlassTokens.REFRACTION_BLUR_RADIUS < LiquidGlassTokens.GLASS_BLUR_RADIUS)
         assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 0.65f..0.85f)
         close(LiquidGlassTokens.REFRACTION_STRENGTH, 0.75f)
@@ -64,14 +64,16 @@ class Version1110Test {
         assertTrue(LiquidGlassTokens.CENTER_ZOOM_MIN < LiquidGlassTokens.CENTER_ZOOM_MAX)
 
         val s = LIQUID_GLASS_AGSL
-        // Snell 스타일 비선형 베벨 곡률 — 바깥 베벨(edgeT)에서만 pow 2.4 로 급격히 휘고 중앙은 확대 투과
+        // 1.0.116 — 중앙 확대 제거(zoom = 1.0) · 테두리 베벨에서만 pow(max(t, 0.0001), 3.0) 굽힘 + 접선 전단(늘어짐)
         assertTrue(s.contains("float edgeT = 1.0 - smoothstep(0.0, band, edgeDist);"))
-        assertTrue(s.contains("float edgeCurve = pow(max(edgeT, 0.0001), 2.4);"))
-        assertTrue(s.contains("float centerT = smoothstep(0.0, max(band * 0.9, 1.0), max(edgeDist - band, 0.0));"))
-        assertTrue(s.contains("float centerZoom = mix(0.98, 0.96, centerT);"))
-        assertTrue(s.contains("float zoom = mix(1.0, centerZoom, centerT);"))
-        assertTrue(s.contains("float lensCurve = edgeCurve * refractionStrength;"))
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.85;"))
+        assertTrue(s.contains("float t = clamp(1.0 - edgeDist / band, 0.0, 1.0);"))
+        assertTrue(s.contains("float bend = pow(max(t, 0.0001), 3.0);"))
+        assertTrue(s.contains("float edgeCurve = bend;"))
+        assertTrue(s.contains("float zoom = 1.0;"))
+        assertFalse("중앙 균일 확대 제거", s.contains("centerZoom = mix("))
+        assertTrue(s.contains("float lensCurve = bend * refractionStrength;"))
+        assertTrue(s.contains("float2 offset = normal * (lensCurve * band * 0.95)"))
+        assertTrue(s.contains("float2 tangent = float2(-normal.y, normal.x);"))
         assertTrue(s.contains("float2 uv = halfBox + p * zoom + offset;"))
         // 예전 1.0.109 dome 곡선은 사라졌다
         assertFalse(s.contains("float domeSpan = max(band * 1.75, 1.0);"))
@@ -159,7 +161,7 @@ class Version1110Test {
         assertTrue(welcome.contains("Greetings.pickRandom(hour)"))
         assertTrue(welcome.contains("Greetings.TYPEWRITER_INTERVAL_MS"))
         assertTrue(welcome.contains("if (listening) \"듣고 있어\" else greeting.take(typed)"))
-        assertTrue(welcome.contains(".liquidGlass(CircleShape, LiquidGlassVariant.FLOATING, borderAlpha = 1.2f)"))
+        assertTrue(welcome.contains(".noxGlassSurface(CircleShape, borderAlpha = 1.2f)"))
         assertFalse(h.contains("\"안녕\""))
         // 시간대별 인사말 로직 살아 있음
         assertTrue(Greetings.pickRandom(8) in Greetings.morning)
@@ -182,16 +184,16 @@ class Version1110Test {
         assertTrue(LiquidGlassTokens.DIAGONAL_RIM_STROKE.value in 1.0f..1.2f)
 
         val g = mainSrc("ui/LiquidGlass.kt")
-        val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
-        assertTrue(glass.contains("val floating = variant == LiquidGlassVariant.FLOATING"))
+        val glass = g.substring(g.indexOf("fun Modifier.noxGlassSurface("), g.indexOf("fun Modifier.liquidGlass("))
+        assertTrue(glass.contains("val baseSurface = glassSurfaceColor(palette, LiquidGlassVariant.FLOATING, tint)"))
         // 대각선(좌상단 밝음 → 중간 투명 → 우하단 반사 밝음) 1.2dp 선형 그라데이션 림
         assertTrue(glass.contains("val diagonalRim = Brush.linearGradient("))
         assertTrue(glass.contains("0.50f to Color.Transparent,"))
         assertTrue(glass.contains("SPECULAR_DIAGONAL_TOP_ALPHA"))
         assertTrue(glass.contains("SPECULAR_DIAGONAL_BOTTOM_ALPHA"))
         assertTrue(glass.contains("drawOutline(outline, diagonalRim, style = Stroke(LiquidGlassTokens.DIAGONAL_RIM_STROKE.toPx()))"))
-        // FLOATING 은 맑은 유리(휘도 그라데이션도 아주 약하게)
-        assertTrue(glass.contains("if (floating) (if (palette.dark) 0.03f else 0.06f)"))
+        // 모든 박스가 맑은 FLOATING 유리(휘도 그라데이션도 아주 약하게 0.03 / 0.06)
+        assertTrue(glass.contains("if (palette.dark) 0.03f else 0.06f"))
         // 모든 레이어를 shape 로 클립 (모서리 바깥 사각형 찌꺼기 금지)
         assertTrue(glass.contains("clip = true,"))
         assertTrue(glass.contains(".clip(shape)"))
@@ -245,8 +247,10 @@ class Version1110Test {
         assertFalse(inputBar.contains("scrollShiftDp"))
         assertFalse(inputBar.contains("scrollScale"))
         assertFalse(inputBar.contains("scrollReactiveBoost"))
-        assertTrue(inputBar.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)"))
-        assertTrue(inputBar.contains(".liquidGlass(shape, LiquidGlassVariant.FLOATING, tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent, borderAlpha = gloss)"))
+        assertTrue(inputBar.contains(".noxGlassSurface("))
+        assertTrue(inputBar.contains("cornerRadius = 28.dp"))
+        assertTrue(inputBar.contains("tint = if (focused) NexusColors.Mist.copy(alpha = borderAlpha * 0.35f) else Color.Transparent"))
+        assertTrue(inputBar.contains("borderAlpha = gloss"))
         assertTrue(inputBar.contains(".composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)"))
         assertTrue(inputBar.contains("val shape = RoundedCornerShape(28.dp)"))
 
@@ -257,7 +261,7 @@ class Version1110Test {
         assertTrue(fn.contains("clipPath(clip) { drawLayer(effectLayer) }"))
         assertFalse("glassBackdropBlur 는 직사각형 drawRect 를 그리지 않는다", fn.contains("drawRect("))
         // FLOATING 유리도 clip(shape) · shadow(clip=true) 로 모서리 바깥 찌꺼기 없음
-        val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
+        val glass = g.substring(g.indexOf("fun Modifier.noxGlassSurface("), g.indexOf("fun Modifier.liquidGlass("))
         assertTrue(glass.contains("clip = true,"))
         assertTrue(glass.contains(".clip(shape)"))
         assertTrue(glass.indexOf(".clip(shape)") < glass.indexOf(".drawWithContent {"))
@@ -284,17 +288,22 @@ class Version1110Test {
         assertTrue(LiquidGlassTokens.LIGHT_RIM_INNER_SHADOW_ALPHA in 0.10f..0.16f)
 
         val g = mainSrc("ui/LiquidGlass.kt")
-        val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
-        // 글자 아래(중심부)에만 까는 가독성 보호 스크림 — 클립된 원형/캡슐 모양 안
-        assertTrue(glass.contains("if (floating) {"))
+        val glass = g.substring(g.indexOf("fun Modifier.noxGlassSurface("), g.indexOf("fun Modifier.liquidGlass("))
+        // 글자 아래(중심부)에만 까는 가독성 보호 스크림 — 모든 유리 표면에 동일하게 적용
+        assertTrue(glass.contains("val scrimColor = if (palette.dark) {"))
         assertTrue(glass.contains("Color.Black.copy(alpha = LiquidGlassTokens.GLASS_TEXT_SCRIM_DARK_ALPHA)"))
         assertTrue(glass.contains("Color.White.copy(alpha = LiquidGlassTokens.GLASS_TEXT_SCRIM_LIGHT_ALPHA)"))
         assertTrue(glass.contains("brush = Brush.radialGradient("))
         assertTrue(glass.indexOf("GLASS_TEXT_SCRIM_DARK_ALPHA") < glass.indexOf("drawContent()"))
         // 라이트 모드: 어두운 안쪽 컨택트 음영 + 흰색 외곽 스펙큘러를 함께 그린다
         assertTrue(glass.contains("if (!palette.dark) {"))
-        assertTrue(glass.contains("drawOutline(outline, contact, style = Stroke(stroke * 2.4f))"))
-        assertTrue(glass.contains("LIGHT_RIM_INNER_SHADOW_ALPHA * borderAlpha"))
+        // 1.0.116 — 화이트 모드 컨택트는 0.85dp 얇은 헤어라인(0.10 → 0.085 → 0.08)으로 다듬었다
+        assertEquals(0.85f, LiquidGlassTokens.UNIFIED_CONTACT_STROKE_MULT, 0.0001f)
+        assertTrue(LiquidGlassTokens.LIGHT_CONTACT_ALPHA_TOP in 0.08f..0.10f)
+        assertTrue(LiquidGlassTokens.LIGHT_CONTACT_ALPHA_BOTTOM in 0.08f..0.10f)
+        assertTrue(glass.contains("drawOutline(outline, contact, style = Stroke(stroke * LiquidGlassTokens.UNIFIED_CONTACT_STROKE_MULT))"))
+        assertTrue(glass.contains("LIGHT_CONTACT_ALPHA_TOP * borderAlpha"))
+        assertFalse("두껍던 2.4px 컨택트 제거", glass.contains("Stroke(stroke * 2.4f)"))
         assertTrue(glass.contains("val diagTopAlpha = if (palette.dark) LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA else LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA"))
 
         val h = mainSrc("ui/HomeScreen.kt")
@@ -308,15 +317,15 @@ class Version1110Test {
         assertTrue(h.contains("LiquidGlassTokens.GLASS_ICON_ALPHA_DARK"))
         // 읽기계(코드 카드 · 사용자 말풍선)는 굴절 유리(glassBackdropBlur) 없이 차분한 반투명 서피스 유지
         val codeCard = h.substring(h.indexOf("fun ChatCodeCard("), h.indexOf("private fun CardAction("))
-        assertTrue(codeCard.contains(".liquidGlass(shape, LiquidGlassVariant.SURFACE)"))
+        assertTrue(codeCard.contains(".noxGlassSurface(shape)"))
         assertFalse("읽기 카드에 굴절 레이어 금지", codeCard.contains("glassBackdropBlur"))
         val userArea = h.substring(h.indexOf("Role.USER -> Row("), h.indexOf("Role.NEXUS -> {"))
         assertFalse("사용자 말풍선에 굴절 레이어 금지", userArea.contains("glassBackdropBlur"))
-        assertTrue(userArea.contains(".liquidGlass(userBubbleShape, variant = LiquidGlassVariant.BUBBLE)"))
+        assertTrue(userArea.contains(".noxGlassSurface(userBubbleShape, cornerRadius = LiquidGlassTokens.USER_BUBBLE_RADIUS)"))
         val settings = mainSrc("ui/Theme.kt")
         val claudeCard = settings.substring(settings.indexOf("fun ClaudeCard("), settings.indexOf("fun ClaudePageHeader("))
         assertFalse(claudeCard.contains("glassBackdropBlur"))
-        assertTrue(claudeCard.contains(".liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)"))
+        assertTrue(claudeCard.contains(".noxGlassSurface(RoundedCornerShape(18.dp))"))
     }
 
     // ─────────── ⑥ 스크롤 버튼 고정 — 이동·축소 효과 제거 ───────────
@@ -359,15 +368,17 @@ class Version1110Test {
         assertTrue(h.contains("NoxLogoMark(Modifier.size(132.dp), tint = NexusColors.Mist)"))
         assertTrue(h.contains("CompositionLocalProvider(LocalBackdropBlurState provides backdrop)"))
         assertTrue(g.contains("val LocalBackdropBlurState = compositionLocalOf<BackdropBlurState?> { null }"))
+        // 1.0.116 — 모든 버튼은 단일 유리 함수 noxGlassSurface 로 굴절에 연결된다
+        assertTrue(g.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)"))
         for (marker in listOf(
-            "glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)",
-            "glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 22.dp, ripple = ripple)",
-            "glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = 26.dp, ripple = ripple)",
-            "glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)",
-        )) assertTrue("HomeScreen 버튼 굴절 배선 $marker", h.contains(marker))
-        assertTrue(t.contains("glassBackdropBlur(backdrop, CircleShape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
-        assertTrue(t.contains("glassBackdropBlur(backdrop, pillShape, liquidRefraction = true, cornerRadius = 25.dp, ripple = ripple)"))
-        assertTrue(t.contains("if (backdrop != null)"))
+            ".noxGlassSurface(\n                shape = shape,\n                cornerRadius = size / 2,",
+            ".noxGlassSurface(CircleShape, cornerRadius = 22.dp)",
+            ".noxGlassSurface(CircleShape, cornerRadius = 26.dp)",
+            ".noxGlassSurface(\n                shape = shape,\n                cornerRadius = 28.dp,",
+        )) assertTrue("HomeScreen 버튼 단일 유리 배선 $marker", h.contains(marker))
+        assertTrue(t.contains(".noxGlassSurface(CircleShape, cornerRadius = size / 2, tint = bg)"))
+        assertTrue(t.contains(".noxGlassSurface(pillShape, cornerRadius = 25.dp"))
+        assertTrue(g.contains("if (backdrop != null)"))
 
         // 1.0.107 3대 불변식
         assertFalse(SessionIsolation.DEFAULT_CROSS_CHAT_MEMORY)
@@ -391,10 +402,10 @@ class Version1110Test {
     fun versionBumpedTo1110AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.110"))
         assertTrue(readme.startsWith("# NOX"))

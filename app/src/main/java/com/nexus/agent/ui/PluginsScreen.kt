@@ -157,8 +157,7 @@ fun PluginsScreen(activity: MainActivity, go: (Screen) -> Unit) {
             // ── 하단 접이식: 기기 기본 능력(내장 기능) ──
             item(key = "builtin-toggle") {
                 Row(
-                    Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(13.dp)).background(NexusColors.Panel)
-                        .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(13.dp))
+                    Modifier.fillMaxWidth().padding(top = 10.dp).noxGlassSurface(RoundedCornerShape(13.dp))
                         .clickable { builtinOpen = !builtinOpen }.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -220,8 +219,7 @@ private fun PluginCard(activity: MainActivity, def: PluginDef, go: (Screen) -> U
     LaunchedEffect(vaultSaved) { if (vaultSaved) { delay(2400); vaultSaved = false } }
 
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(NexusColors.Panel)
-            .border(0.6.dp, NexusColors.Hairline, RoundedCornerShape(13.dp)).padding(12.dp)
+        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(13.dp)).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             MonoIconBox(pluginGlyph(def.glyph), size = 34.dp, icon = 17.dp)

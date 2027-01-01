@@ -339,9 +339,10 @@ class Version1115Test {
         assertTrue(LiquidGlassTokens.REFRACTION_STRENGTH in 0.65f..0.85f)
         assertTrue(LiquidGlassTokens.CHROMATIC_STRENGTH_PX in 0.7f..1.0f)
         val glass = mainSrc("ui/LiquidGlass.kt")
-        assertTrue("SURFACE/SHEET 자동 굴절", glass.contains("val autoRefraction = if (autoBackdrop != null && (variant == LiquidGlassVariant.SURFACE || variant == LiquidGlassVariant.SHEET))"))
-        assertTrue(glass.contains("Modifier.glassBackdropBlur(autoBackdrop, shape, liquidRefraction = true, cornerRadius = null)"))
-        assertTrue(glass.contains(".then(autoRefraction)"))
+        // 1.0.116 — SURFACE/SHEET 별도 분기를 없애고 단일 유리 함수 noxGlassSurface 가 LocalBackdropBlurState 를 읽어 굴절한다
+        assertFalse("SURFACE/SHEET 별도 자동 굴절 분기 제거", glass.contains("val autoRefraction = if (autoBackdrop != null && (variant == LiquidGlassVariant.SURFACE || variant == LiquidGlassVariant.SHEET))"))
+        assertTrue("단일 함수가 백드롭 소스를 읽는다", glass.contains("val backdrop = backdropOverride ?: LocalBackdropBlurState.current"))
+        assertTrue("단일 함수가 정확한 모서리 반경으로 굴절", glass.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)"))
         // 설정 화면 라우트: 홈 외 화면도 백드롭 소스 + LocalBackdropBlurState 제공
         val main = mainSrc("ui/MainActivity.kt")
         assertTrue(main.contains("val pageBackdrop = rememberBackdropBlurState()"))
@@ -352,7 +353,7 @@ class Version1115Test {
         assertTrue(theme.contains("fun ClaudeCard("))
         assertTrue(theme.contains("fun SectionCard("))
         assertTrue(theme.contains("fun GroupBox("))
-        assertTrue(theme.contains("liquidGlass(RoundedCornerShape(18.dp), LiquidGlassVariant.SURFACE)"))
+        assertTrue(theme.contains("noxGlassSurface(RoundedCornerShape(18.dp))"))
         // 상단 겹침 여백: contentPadding.top 에 28dp 여유
         assertEquals(28, ChatTypography.TOP_CONTENT_GAP_DP)
         val h = mainSrc("ui/HomeScreen.kt")
@@ -410,10 +411,10 @@ class Version1115Test {
     fun versionBumpedTo1115AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.115"))
         assertTrue("1.0.115 가 1.0.114 위에 있다", readme.indexOf("## NOX 1.0.115") in 0 until readme.indexOf("## NOX 1.0.114"))

@@ -76,7 +76,9 @@ class Version1105Test {
         // 렌즈 굴절 — SDF 법선 방향 offset + 밴드 가중치
         assertTrue(s.contains("normalize(float2(nx, ny)"))
         assertTrue(s.contains("smoothstep(0.0, band, edgeDist)"))
-        assertTrue(s.contains("float2 offset = normal * lensCurve * band * 0.85;"))
+        assertTrue(s.contains("float bend = pow(max(t, 0.0001), 3.0);"))
+        assertTrue(s.contains("float2 offset = normal * (lensCurve * band * 0.95)"))
+        assertTrue(s.contains("float zoom = 1.0;"))
         // 미세 색수차 — R/G/B 채널을 ±chromaticStrength 로 어긋나게 샘플링
         assertTrue(s.contains("float chroma = chromaticStrength"))
         assertTrue(s.contains("content.eval(uvR)"))
@@ -146,7 +148,7 @@ class Version1105Test {
         // API 30(Android 11) — blurEnabled=false 이면 renderEffect 자체를 걸지 않아 유리 틴트 폴백
         assertTrue(fn.contains("if (blurEnabled) {"))
         // 배경 레이어에만 적용 — 글자 레이어(liquidGlass)에 renderEffect 금지 계약 유지
-        val glass = g.substring(g.indexOf("fun Modifier.liquidGlass("), g.indexOf("fun Modifier.backdropBlur("))
+        val glass = g.substring(g.indexOf("fun Modifier.noxGlassSurface("), g.indexOf("fun Modifier.liquidGlass("))
         assertFalse(glass.contains("renderEffect") || glass.contains("BlurEffect"))
     }
 
@@ -184,19 +186,23 @@ class Version1105Test {
         val top = h.substring(h.indexOf("private fun TopBar("), h.indexOf("private fun GlassIconButton("))
         assertTrue(top.contains("val reduceMotion = rememberReduceMotion()"))
         assertTrue(top.contains("GlassIconButton(Glyph.MENU, onMenu, size = 44.dp"))
+        // 1.0.116 — 리플·굴절은 단일 유리 함수 noxGlassSurface 내부에서 처리하고 버튼·컴포저는 이 함수만 호출한다
         val glassBtn = h.substring(h.indexOf("private fun GlassIconButton("), h.indexOf("private fun GuestLoginChip("))
-        assertTrue(glassBtn.contains("val ripple = rememberLiquidRippleState()"))
-        assertTrue(glassBtn.contains("LiquidRippleAnimator(ripple)"))
-        assertTrue(glassBtn.contains("val reduceMotion = rememberReduceMotion()"))
-        assertTrue(glassBtn.contains("Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)"))
-        assertTrue(glassBtn.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = size / 2, ripple = ripple)"))
+        assertTrue(glassBtn.contains(".noxGlassSurface("))
+        assertTrue(glassBtn.contains("cornerRadius = size / 2"))
+        assertFalse(glassBtn.contains("glassBackdropBlur("))
+        val single = mainSrc("ui/LiquidGlass.kt")
+        assertTrue(single.contains("val ripple = rememberLiquidRippleState()"))
+        assertTrue(single.contains("LiquidRippleAnimator(ripple)"))
+        assertTrue(single.contains("val reduceMotion = rememberReduceMotion()"))
+        assertTrue(single.contains("Modifier.liquidTouchRipple(ripple, enabled = enableRipple && !reduceMotion)"))
+        assertTrue(single.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)"))
 
         val inputBar = h.substring(h.indexOf("fun InputBar("), h.indexOf("fun ChatCodeCard("))
-        assertTrue(inputBar.contains("val ripple = rememberLiquidRippleState()"))
-        assertTrue(inputBar.contains("LiquidRippleAnimator(ripple)"))
-        assertTrue(inputBar.contains("val reduceMotion = rememberReduceMotion()"))
-        assertTrue(inputBar.contains("Modifier.liquidTouchRipple(ripple, enabled = !reduceMotion)"))
-        assertTrue(inputBar.contains(".glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = 28.dp, ripple = ripple)"))
+        assertTrue(inputBar.contains(".noxGlassSurface("))
+        assertTrue(inputBar.contains("cornerRadius = 28.dp"))
+        assertTrue(inputBar.contains("backdropOverride = backdrop"))
+        assertFalse(inputBar.contains("glassBackdropBlur("))
         // 기존 입력 동작·포커스 배선 그대로
         assertTrue(inputBar.contains("ComposerHelper.shouldSendOnDoubleEnter(input, next)"))
         assertTrue(inputBar.contains("onFocusChanged {"))
@@ -244,8 +250,8 @@ class Version1105Test {
     fun versionBumpedTo1105AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(115, code)
-        assertTrue(props.contains("versionName=1.0.115"))
+        assertEquals(116, code)
+        assertTrue(props.contains("versionName=1.0.116"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.105"))
         assertTrue(readme.contains("Version1105Test.kt"))
@@ -258,7 +264,7 @@ class Version1105Test {
         }
         assertTrue("1.0.105 가 1.0.104 위에 있다", readme.indexOf("## NOX 1.0.105") in 0 until readme.indexOf("## NOX 1.0.104"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1105Test.kt").isFile)
-        assertEquals(115, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.115", BuildConfig.VERSION_NAME)
+        assertEquals(116, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.116", BuildConfig.VERSION_NAME)
     }
 }
