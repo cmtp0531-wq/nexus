@@ -145,3 +145,40 @@ object DiagnosticLog {
     @Synchronized
     fun formatAll(filter: Filter = Filter.ALL): String = snapshot(filter).joinToString("\n") { formatLine(it) }
 }
+
+/**
+ * 1.0.123 — 화면 조작 한 스텝의 구간별 지연 한 줄 요약 (순수 Kotlin · 단위 테스트 대상).
+ *
+ *  사용자 제보: "지금 그리고 반응 속도가 6000ms임" → 매 화면 조작 스텝마다
+ *  `캡처 Nms · OCR Nms · 모델(이름) Nms · 실행 Nms · 합계 Nms (목표 1000ms)` 를 진단 로그에 남겨
+ *  6초가 어디서 나오는지 단번에 보이게 한다.
+ *  응답속도 목표 [TARGET_MS] (1000ms)를 넘긴 구간에는 `[느림]` 태그를 붙여 어떤 모델/구간이 1초를 넘겼는지 즉시 보이게 한다.
+ */
+object StepLatency {
+    /** 목표 반응속도 (1000ms) */
+    const val TARGET_MS = 1000L
+    const val SLOW_TAG = "[느림]"
+
+    fun tag(ms: Long, targetMs: Long = TARGET_MS): String = if (ms > targetMs) SLOW_TAG else ""
+
+    fun format(
+        captureMs: Long,
+        ocrMs: Long,
+        modelName: String,
+        modelMs: Long,
+        execMs: Long,
+        totalMs: Long,
+        targetMs: Long = TARGET_MS,
+    ): String {
+        fun n(v: Long): Long = v.coerceAtLeast(0L)
+        fun part(label: String, v: Long): String = "$label ${n(v)}ms" + tag(n(v), targetMs)
+        val name = modelName.trim().replace(Regex("\\s+"), " ").take(36).ifBlank { "없음" }
+        return listOf(
+            part("캡처", captureMs),
+            part("OCR", ocrMs),
+            part("모델($name)", modelMs),
+            part("실행", execMs),
+            part("합계", totalMs),
+        ).joinToString(" · ") + " (목표 ${targetMs}ms)"
+    }
+}

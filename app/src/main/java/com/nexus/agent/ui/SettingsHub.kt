@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -66,6 +68,7 @@ import com.nexus.agent.agent.DiagnosticLog
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.ScreenCaptureStream
 import com.nexus.agent.agent.ScreenChangeStore
+import com.nexus.agent.agent.UiControlPolicy
 import com.nexus.agent.agent.VideoRouting
 import com.nexus.agent.agent.ZhipuVideoApi
 import com.nexus.agent.ai.CloudflareImageApi
@@ -330,6 +333,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             // ── ③ 화면 및 접근성 ─────────────────────────────────────────────
             SettingsSectionHeader("화면 및 접근성")
             ThemeModeCard(app.settings, ver)
+            // 1.0.123 — 화면 조작 속도 ↔ 정확도 슬라이더 (기본 0.7 정확함 · 실제 대기·모델·검증에 반영)
+            UiControlBalanceCard(app.settings, ver)
             GroupBox {
                 GroupRow(
                     Glyph.SUN, NexusColors.Mist, "움직임 줄이기",
@@ -975,6 +980,8 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(if (DiagnosticTabRequest.consumeFrames()) 1 else 0) }
     var filter by remember { mutableStateOf(DiagnosticLog.Filter.ALL) }
+    // 1.0.123 — 변화 프레임 뷰어 필터: 전체 기록 / 변화만 보기
+    var frameFilter by remember { mutableStateOf(ScreenChangeStore.FrameFilter.ALL) }
     var tick by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmClearFrames by remember { mutableStateOf(false) }
@@ -987,8 +994,11 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
     }
     val events = remember(tick, filter) { DiagnosticLog.snapshot(filter) }
     val total = remember(tick) { DiagnosticLog.size() }
-    val frames = remember(tick) { ScreenChangeStore.snapshot() }
+    val frames = remember(tick, frameFilter) { ScreenChangeStore.snapshot().filter { frameFilter.matches(it) } }
     val framesTotal = remember(tick) { ScreenChangeStore.size() }
+    val framesChanged = remember(tick) { ScreenChangeStore.changedFrameCount() }
+    val recording by ScreenCaptureStream.running.collectAsState()
+    val capturedFrames = remember(tick) { ScreenCaptureStream.capturedFrames() }
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxSize().noxA11y("nox_diagnostics_root", "진단 로그 화면")) {
         ClaudePageHeader(
@@ -1123,7 +1133,40 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 }
             }
         } else {
-            // ── 변화 프레임 탭: 바뀐 화면만 저장한 링 버퍼(최근 20건) ──
+            // ── 변화 프레임 탭: 변화 없어도 계속 기록한 연속 타임라인(최근 20건 · 디스크 저장 0) ──
+            // 1.0.123 — 수신 N프레임 · 변화 M건 · 녹화 중 상태 줄
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "수신 ${capturedFrames}프레임 · 변화 ${framesChanged}건 · ${if (recording) "녹화 중" else "녹화 중지"}",
+                    color = if (recording) NexusColors.Green else NexusColors.Dim, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.noxA11y("nox_frames_status", "화면 기록 상태"),
+                )
+            }
+            // 1.0.123 — 전체 기록 / 변화만 보기 필터 칩
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ScreenChangeStore.FrameFilter.values().forEach { f ->
+                    val selected = frameFilter == f
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .then(if (selected) Modifier.noxGlassSurface(RoundedCornerShape(50), cornerRadius = 24.dp, tint = NexusColors.Mist.copy(alpha = 0.22f)) else Modifier)
+                            .noxA11y("nox_frames_filter_${f.name.lowercase()}", "변화 프레임 필터 ${f.ko}")
+                            .bouncyClick { frameFilter = f }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(f.ko, color = if (selected) NexusColors.Text else NexusColors.Dim, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+            }
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1135,14 +1178,14 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                         cm?.setPrimaryClip(ClipData.newPlainText("NOX 변화 프레임", ScreenChangeStore.toPromptSummary(ScreenChangeStore.MAX_FRAMES)))
                         activity.toast("변화 프레임 요약을 복사했어요")
                     },
-                    compact = true, glyph = Glyph.COPY, enabled = frames.isNotEmpty(), testTag = "nox_btn_frames_copy",
+                    compact = true, glyph = Glyph.COPY, enabled = framesChanged > 0, testTag = "nox_btn_frames_copy",
                 )
                 ClaudeButton(
                     text = "비우기", onClick = { confirmClearFrames = true },
                     compact = true, glyph = Glyph.TRASH, enabled = framesTotal > 0, testTag = "nox_btn_frames_clear",
                 )
                 Spacer(Modifier.weight(1f))
-                Text("같은 화면(변화 ${ScreenChangeStore.CHANGE_THRESHOLD}% 미만)은 저장 안 함", color = NexusColors.Faint, fontSize = 10.5.sp, maxLines = 1)
+                Text("OCR·강조는 변화 ${ScreenChangeStore.CHANGE_THRESHOLD}% 이상만", color = NexusColors.Faint, fontSize = 10.5.sp, maxLines = 1)
             }
             if (frames.isEmpty()) {
                 Box(
@@ -1150,7 +1193,8 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "아직 저장된 변화 프레임이 없어요.\n설정 > 권한 · 연동에서 [화면 공유 시작]을 누르면 바뀐 화면만 골라 저장하고 OCR을 읽어요.",
+                        if (framesTotal == 0) "아직 기록된 프레임이 없어요.\n설정 > 권한 · 연동에서 [화면 공유 시작]을 누르면 변화 없어도 계속 기록하고, 바뀐 프레임은 OCR을 읽어요."
+                        else "이 필터에 맞는 프레임이 없어요. [전체 기록]으로 바꾸면 변화 없는 프레임도 볼 수 있어요.",
                         color = NexusColors.Dim, fontSize = 13.sp, lineHeight = 19.sp, textAlign = TextAlign.Center,
                     )
                 }
@@ -1170,7 +1214,8 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                                 FrameThumbnail(f.thumbnailBytes, Modifier.width(104.dp).height(66.dp))
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Badge("변화 ${ScreenChangeStore.percentLabel(f.diffPercent)}", NexusColors.Mist)
+                                        Badge("변화 ${ScreenChangeStore.percentLabel(f.diffPercent)}", if (f.changed) NexusColors.Mist else NexusColors.Faint)
+                                        if (!f.changed) Badge("변화 없음", NexusColors.Faint)
                                         Spacer(Modifier.weight(1f))
                                         Text(ScreenChangeStore.formatTime(f.timestampMs), color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1)
                                     }
@@ -1333,6 +1378,58 @@ private fun rememberSaveFlash(): MutableState<Boolean> {
 @Composable
 private fun SaveFlashBadge(show: Boolean) {
     if (show) Badge("저장됐어요", NexusColors.Green)
+}
+
+/** 1.0.39 — 설정 허브 맨 위 핵심 상태 카드 */
+@Composable
+private fun UiControlBalanceCard(settings: com.nexus.agent.data.Settings, ver: Int) {
+    val saved = remember(ver) { UiControlPolicy.clamp(settings.uiControlBalance) }
+    var draft by remember { mutableFloatStateOf(saved) }
+    LaunchedEffect(saved) { if (kotlin.math.abs(draft - saved) > 0.001f) draft = saved }
+    val shape = RoundedCornerShape(18.dp)
+    val b = UiControlPolicy.clamp(draft)
+    val label = UiControlPolicy.labelFor(b)
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(shape).padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MonoIconBox(Glyph.TOUCH, size = 30.dp, icon = 15.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("화면 조작: 속도 ↔ 정확도", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                Text("속도 쪽은 클릭 후 대기를 20ms까지 줄이고 빠른 모델로 조작해요. 정확도 쪽은 클릭 전에 대상을 다시 확인하고 상위 모델로 판단해 엉뚱한 클릭·뒤로가기 반복을 줄여요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Badge(label, NexusColors.Mist)
+        }
+        Spacer(Modifier.height(6.dp))
+        Slider(
+            value = b,
+            onValueChange = { v -> draft = ((v * 20f).toInt() / 20f).coerceIn(0f, 1f) },
+            valueRange = 0f..1f,
+            onValueChangeFinished = { settings.uiControlBalance = UiControlPolicy.clamp(draft) },
+            modifier = Modifier.fillMaxWidth().noxA11y("nox_ui_control_balance_slider", "화면 조작 속도 정확도 슬라이더"),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            UiControlPolicy.LABELS.forEach { name ->
+                val on = name == label
+                Text(
+                    name,
+                    color = if (on) NexusColors.Text else NexusColors.Faint,
+                    fontSize = 10.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                )
+            }
+        }
+        Text(
+            "지금 설정: ${label} · 대기 ${UiControlPolicy.settleWaitMs(b)}ms · " +
+                (if (UiControlPolicy.allowBlindBatch(b)) "연속 클릭 허용" else "클릭마다 화면 확인") + " · " +
+                (if (UiControlPolicy.verifyClick(b)) "클릭 전 재확인" else "재확인 생략") + " · " +
+                (if (UiControlPolicy.preferSmartModel(b)) "상위 정확 모델 우선" else if (UiControlPolicy.preferFastModel(b)) "빠른 모델 우선" else "균형 모델"),
+            color = NexusColors.Dim, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 6.dp),
+        )
+    }
 }
 
 /** 1.0.39 — 설정 허브 맨 위 핵심 상태 카드 */

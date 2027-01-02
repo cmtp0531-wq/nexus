@@ -144,7 +144,10 @@ object ScreenReader {
         }
 
         // 1.0.119 — 온디바이스 OCR 보조(설치돼 있을 때만 · 400ms 스로틀 · 없으면 빈 목록으로 graceful skip)
-        val ocr = runCatching { ScreenOcrAssist.lines() }.getOrDefault(emptyList())
+        // 1.0.123 — 액션 루프 비블로킹: 스트림이 백그라운드에서 갱신한 cachedLines 를 0ms 로 받고,
+        //           속도 우선 모드(uiControlBalance < 0.35)에서는 OCR 병합을 건너뛰어 프롬프트를 가볍게 유지한다
+        val ocrBalance = runCatching { com.nexus.agent.NexusApp.instance.settings.uiControlBalance }.getOrDefault(UiControlPolicy.DEFAULT_BALANCE)
+        val ocr = if (UiControlPolicy.ocrWaitEnabled(ocrBalance)) runCatching { ScreenOcrAssist.lines() }.getOrDefault(emptyList()) else emptyList()
         val formatted = ScreenSnapshotFormatter.format(
             nodes = snapNodes,
             screenW = screenW,
@@ -168,7 +171,7 @@ object ScreenReader {
         // 1.0.122 — 변화 프레임 저장소가 비어 있지 않으면 AI 가 비전 없이도 최근 화면 변화 타임라인을 읽을 수 있게 덧붙인다
         val changeNote = runCatching {
             if (ScreenChangeStore.size() > 0) "\n" + ScreenChangeStore.toPromptSummary(3) else ""
-        }.getOrDefault("")
+        }.getOrDefault("").take(ScreenChangeStore.MAX_SUMMARY_CHARS + 80)
         return ScreenSnapshot(
             elements, formatted.text + changeNote, frontPkg, formatted.signature, screenW, screenH, ownFront,
             keyboardVisible = formatted.keyboardVisible,

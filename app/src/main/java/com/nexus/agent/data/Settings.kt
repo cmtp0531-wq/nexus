@@ -457,6 +457,15 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("dim_screen_during_task", v).apply(); bump() }
 
     /**
+     * 1.0.123 — 화면 조작 속도 ↔ 정확도 균형 (0.0 속도 최우선 ~ 1.0 정확도 최우선 · 기본 0.7 '정확함').
+     *  - 클릭 후 대기 settleWaitMs(20 ↔ 110 ↔ 260ms) · 연속 클릭 배치 허용(0.35 미만) · 실행 직전 대상 재확인(0.55 이상) ·
+     *    모델 라우팅 비중(0.6 이상 상위 정확 모델 / 0.3 이하 빠른 모델)에 실제로 반영된다.
+     */
+    var uiControlBalance: Float
+        get() = clampUiControlBalance(p.getFloat("ui_control_balance", UI_CONTROL_BALANCE_DEFAULT))
+        set(v) { p.edit().putFloat("ui_control_balance", clampUiControlBalance(v)).apply(); bump() }
+
+    /**
      * 1.0.35 — 대화형 이미지 만들기 기본 비율 (1:1 | 3:4 | 4:3 | 9:16 | 16:9, 기본 "1:1").
      * 채팅 입력창 위 배지의 컴팩트 칩과 사이드바 `이미지` 화면의 고급 설정에서 바꾼다.
      */
@@ -807,6 +816,7 @@ class Settings(context: Context) {
             ignoreToolLoopGuard = ignoreToolLoopGuard,
             keepScreenOnDuringTask = keepScreenOnDuringTask,
             dimScreenDuringTask = dimScreenDuringTask,
+            uiControlBalance = uiControlBalance,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
             themeMode = themeMode,
@@ -894,6 +904,7 @@ class Settings(context: Context) {
         e.putBoolean("ignore_tool_loop_guard", c.ignoreToolLoopGuard)
         e.putBoolean("keep_screen_on_during_task", c.keepScreenOnDuringTask)
         e.putBoolean("dim_screen_during_task", c.dimScreenDuringTask)
+        e.putFloat("ui_control_balance", clampUiControlBalance(c.uiControlBalance))
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         e.putString("theme_mode", c.themeMode)
@@ -1153,6 +1164,13 @@ class Settings(context: Context) {
         const val KEEP_SCREEN_ON_DURING_TASK_DEFAULT = true
         /** 1.0.120 — 작업 중 최저 밝기 · 더 어둡게 기본값 (기본 꺼짐 — 사용자가 설정에서 켠다) */
         const val DIM_SCREEN_DURING_TASK_DEFAULT = false
+
+        /** 1.0.123 — 화면 조작 속도 ↔ 정확도 균형 (기본 0.7 = '정확함' — 정확도 쪽 기본) */
+        const val UI_CONTROL_BALANCE_DEFAULT = 0.7f
+        const val UI_CONTROL_BALANCE_MIN = 0.0f
+        const val UI_CONTROL_BALANCE_MAX = 1.0f
+        fun clampUiControlBalance(v: Float): Float =
+            if (v.isNaN()) UI_CONTROL_BALANCE_DEFAULT else v.coerceIn(UI_CONTROL_BALANCE_MIN, UI_CONTROL_BALANCE_MAX)
 
         /** 1.0.37 — 알림 감시 브리핑 기본 켜짐 */
         const val NOTIFICATION_WATCH_DEFAULT = true

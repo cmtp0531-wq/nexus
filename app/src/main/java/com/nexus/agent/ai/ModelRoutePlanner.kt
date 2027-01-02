@@ -42,7 +42,18 @@ object ModelRoutePlanner {
     /** 1.0.119 — [P0-2] 온라인 스마트 회전에서 온디바이스 로컬 모델을 빼야 하는지 (명시적 로컬 전용이 아니면 true) */
     fun shouldExcludeLocalOnDevice(online: Boolean, explicitLocalOnly: Boolean): Boolean = online && !explicitLocalOnly
 
-    /** 오프라인에서도 동작하는 모델인지 (온디바이스 로컬 추론 또는 LAN 로컬 서버) */
+    /**
+     * 1.0.123 — 상위 모델이 한도(429/quota)에 걸렸을 때 자동 캐스케이드 폴백용 목록.
+     * 이미 한도 걸린 모델([excludeKeys])을 빼고 나머지 순서(다른 상위 → 균형 → 빠른 모델)를 그대로 유지한다.
+     */
+    fun cascadeWithout(candidates: List<ChainItem>, excludeKeys: Set<String>): List<ChainItem> =
+        if (excludeKeys.isEmpty()) candidates else candidates.filter { it.key !in excludeKeys }
+
+    /** 지금 바로 시도할 다음 순위 모델 한 개 — 없으면 null */
+    fun nextAvailable(candidates: List<ChainItem>, excludeKeys: Set<String> = emptySet()): ChainItem? =
+        candidates.firstOrNull { it.key !in excludeKeys }
+
+    /** 1.0.41 — 오프라인에서도 동작하는 모델인지 (온디바이스 로컬 추론 또는 LAN 로컬 서버) */
     fun isOfflineCapable(item: ChainItem, providerBaseUrl: String?): Boolean =
         item.providerId == Providers.LOCAL_ONDEVICE_ID || isLocalBaseUrl(providerBaseUrl)
 

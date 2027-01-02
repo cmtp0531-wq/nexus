@@ -7,6 +7,51 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.123 — 녹화 상시 유지 · 속도↔정확도 슬라이더 · O(1) 모델 상태 머신(1000ms 목표) · 429 즉시 폴백 · 모서리 유리 굴절 · 구간별 지연 계측
+
+> 사용자 요청: **"녹화를 했을 때 변화 없어도 계속 하고 녹화를"** · **"상위 버전 쓰다가 한도 돼서 계속 정해진 상위 모델만 돌리면 당연히 안돼지"** · **"설정에서 화면 조작할 때 빠른 게 중요한지 정확도가 중요한지 슬라이드로"** · **"화면 조작 중엔 유리 굴절로 모서리만 하고 위에 가운데 표정 있는 거 지우고"** · **"클릭 속도는 빠른데 정확도가 낮아 일을 반복하게 됨. 잘 검색했다가 뒤로가기나 엉뚱한 곳 눌러서 다시 하기를 반복함"** · **"지금 반응 속도가 6000ms임"** · **"적어도 반응 속도 1000은 돼야지"** · **"모델을 사용 못하면 다시 검토하지 말고 좀 기다리면 되는 거나 지금 바로 가능한 걸로. 500개 정도 있는데 더 효율적으로"**
+
+### ① 녹화 상시 유지 + 변화 없어도 계속 수집 (`agent/ScreenCaptureStream.kt`, `agent/ScreenChangeStore.kt`, `ui/SettingsHub.kt`)
+- `ScreenCaptureStream` — 화면 변화가 없어도 **절대 멈추지 않고 계속 캡처/모니터링**한다. `totalCapturedFrames` · `lastCaptureAtMs` 를 매 프레임 갱신하고 `capturedFrames()` · `lastCaptureAt()` · `isRecording()` 으로 노출.
+- `ScreenChangeStore.recordUnchangedFrames: Boolean = true` — 변화율 2.0% 미만 프레임도 `recordFrame()` 으로 링 버퍼(`MAX_FRAMES = 20`, 디스크 저장 0)에 계속 기록한다. 첫 프레임(기준선)도 변화 0% 기록으로 타임라인을 바로 시작한다.
+- **OCR 은 변화가 있는 프레임(`diffPercent >= CHANGE_THRESHOLD`)에서만** — `needsOcr()` 가드 + 백그라운드 OCR 스레드(`nox-screen-ocr`)에서 실행해 캡처 스레드를 900ms 붙잡지 않는다. 변화 없는 프레임은 OCR 줄을 빈 목록으로 고정.
+- `ChangedFrame.changed` 플래그 · `recordedCount()` · `changedFrameCount()` · `FrameFilter(ALL("전체 기록") / CHANGED("변화만 보기"))`.
+- `진단 로그 > 변화 프레임` 탭: **`전체 기록 / 변화만 보기` 필터 칩** (`nox_frames_filter_all/changed`) + **`수신 N프레임 · 변화 M건 · 녹화 중/녹화 중지`** 상태 줄(`nox_frames_status`) + 변화 없음 배지.
+
+### ② `ModelHealthRegistry` — 초고속 O(1) 3상태 모델 상태 머신 (`ai/ModelHealthRegistry.kt`, `ai/ModelRouter.kt`, `ai/ModelRoutePlanner.kt`)
+- **`AVAILABLE`** — 지금 바로 사용 가능. 실측 응답속도 EMA(`avgLatencyMs`) + 역할(`SMART`/`BALANCED`/`FAST`) + 사용자 우선순위로 정렬.
+- **`COOLDOWN(untilMs)`** — 429/일시 한도. `Retry-After` 또는 짧은 기본 쿨다운(분당 15~60초 · 기본 20초, 일 한도는 다음 리셋). `now < untilMs` 이면 **네트워크 호출 없이 해시맵 O(1) 즉시 건너뜀**, 만료 시 자동 `AVAILABLE` 복귀.
+- **`DISABLED(reason)`** — 404/인증·키 없음 등 영구 불가. 모델 목록·키가 바뀌거나 연결 테스트가 성공할 때까지 다시 검토·호출하지 않는다.
+- 역할별 우선순위 힙 버킷 — 500개 후보여도 매 요청 전수 재검토 없이 즉시 선택. 같은 역할 AVAILABLE 이 0개면 다른 역할 AVAILABLE 로 즉시 폴백, **모든 후보가 COOLDOWN 일 때만** 가장 빨리 풀리는 `untilMs` 까지 최소 대기(최대 15초, 1회).
+- **1000ms 목표 응답속도**: 실측 `avgLatencyMs <= LATENCY_TARGET_MS(1000ms)` 빠른 모델 최우선, 실측 `> SLOW_LATENCY_MS(2500ms)` 느린 모델은 `+SLOW_PENALTY_MS` 강등해 다른 빠른 AVAILABLE 이 없을 때만 사용.
+- **429 즉시 자동 캐스케이드 폴백**: `attempt()` 실패 → `markFail()` 이 `health.onFailure()` 로 0ms 즉시 쿨다운 마킹 → 다음 순위(다른 상위 → 균형 → 빠른 모델)로 바로 이동. 이미 한도 걸린 모델은 `excludeModels = app.router.rateLimitedKeys()` · `ModelRoutePlanner.cascadeWithout()` 로 `think`/`plan`/`recover`/`done` 호출 전부에서 제외. `LlmClients.isImmediateFallback()` — 429/한도·인증·키 없음은 어떤 형식 변형으로도 재시도하지 않고 즉시 throw.
+- 한도로 다른 모델로 넘어가면 `DiagnosticLog` 에 **`상위 모델 [A] 한도 → [B]로 자동 전환 · 모델 건강: 가능 A / 대기 C / 제외 D`** 한 줄.
+- 타임아웃 가드 `ModelRouter.FAST_GUARD_TIMEOUT_MS = 4_500L` — 단순 화면 조작(목표 1000ms 모드)에서 응답 없는 모델 하나에 6~15초 묶이지 않게 상한.
+
+### ③ 설정 `화면 조작: 속도 ↔ 정확도` 슬라이더 (`data/Settings.kt`, `ui/SettingsHub.kt`, `agent/UiControlPolicy.kt`, `ai/FastIntentRouter.kt`, `agent/AgentEngine.kt`)
+- `uiControlBalance: Float` (0.0 속도 최우선 ~ 1.0 정확도 최우선, **기본 0.7** = `정확함`) · 계정 스냅샷 동기화(`CloudLogic.SettingsSnapshot.uiControlBalance`) · 5단계 라벨 `속도 최우선 / 빠름 / 균형 / 정확함 / 정확도 최우선` · 이모티콘 0개 · `nox_ui_control_balance_slider`.
+- **실제 동작 연동 (껍데기 슬라이더 0)**:
+  - `settleWaitMs`: 속도 `20ms` ↔ 균형 `110ms` ↔ 정확도 `260ms` 구간 선형 보간(0.7 → 170ms). 클릭 후 화면 안정화 대기에 적용.
+  - `allowBlindBatch`: **0.35 미만(속도 우선)에서만** 다중 연속 클릭·계획 배치 허용. 0.35 이상은 클릭/입력 1회 뒤 항상 새 `ScreenSnapshot`·변화를 확인하고 다음 동작.
+  - `verifyClick`: **0.55 이상**이면 실행 직전 새 스냅샷으로 대상 재확인(`verifyTargetFresh` — 번호·글자·탭 좌표 유효성). 실패 시 실행하지 않고 `targetMissing` + Vision 강제로 좌표·대상 재탐색.
+  - 모델 라우팅: 0.6 이상 `orderDeviceByBalance` 로 상위 정확 모델 비중 확대(한도 시 자동 폴백), 0.3 이하 빠른 모델 비중 확대 + 단순 스텝의 상위 모델 승격 억제.
+  - 0.35 미만에서는 OCR 병합도 건너뛰고 `ScreenOcrAssist` 캐시·`MlKitScreenOcrEngine.cachedNow()` 로 액션 루프 기다림 0ms.
+
+### ④ 화면 조작 중 오버레이 — 가운데 상단 표정 삭제 + 네 모서리만 유리 굴절 (`agent/Overlay.kt`)
+- 상단 가운데 얼굴·이름·상태·× 중지 알약(`EmoBadgeView` · `ensureBadge`) **완전 삭제** — 상단 검색창·뒤로가기·메뉴를 가리지 않는다.
+- 화면 전체 엣지 글로우(측면 장벽) 삭제. **`TaskCornerGlass`** — 화면 네 모서리에만 88dp 얇은 무채색 유리 굴절(프레넬 림 1.3dp + 안쪽 반사선 0.8dp + 은은한 하이라이트, `BLUR_RADIUS_DP = 0f`, 과한 빛 번짐 0).
+- `WINDOW_FLAGS = FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN` — 가운데 상단·하단·측면 장벽 0, 터치 100% 통과.
+
+### ⑤ 6초 지연 원인 제거 + 구간별 계측 (`agent/DiagnosticLog.kt`, `agent/ScreenOcrAssist.kt`, `agent/MlKitScreenOcrEngine.kt`, `agent/ScreenModel.kt`, `ai/LlmClients.kt`, `ai/ModelRouter.kt`)
+- **`StepLatency.format`** — 매 화면 조작 스텝마다 진단 로그에 **`캡처 Nms · OCR Nms · 모델(이름) Nms · 실행 Nms · 합계 Nms (목표 1000ms)`** 한 줄. 1000ms 목표를 넘긴 구간에 **`[느림]`** 태그.
+- **비블로킹 OCR**: `ScreenOcrEngine.cachedNow()` — 스트림이 백그라운드에서 갱신한 OCR 캐시를 `ScreenOcrAssist.lines()` 가 0ms 로 반환(예전 900ms 대기·스로틀 블로킹 차단). `blockOnMiss=false`(속도 우선)에서는 엔진 호출 자체를 건너뜀. `ScreenCaptureStream` 은 OCR 을 `nox-screen-ocr` 스레드로 분리.
+- **429 백오프 대기 제거**: `LlmClients.attemptVariants` · `ModelRouter.complete/stream` 에서 한도 걸린 모델을 기다렸다 재시도하던 `delay(wait)` 라운드(최대 25초) 제거 — 전부 COOLDOWN 일 때만 최소 대기. `ModelRouter` 가 유발하던 수 초~수십 초 블로킹이 6초 지연의 주 원인이었다.
+- **프롬프트 간결화**: `ScreenChangeStore.toPromptSummary` 는 변화 프레임만·중복 OCR 1회·`MAX_SUMMARY_CHARS = 600` 상한.
+
+### ⑥ 버전 · 검증
+- `versionCode 122 → 123`, `versionName 1.0.122 → 1.0.123`.
+- **검증** — `Version1123Test.kt` 신규: `recordUnchangedFrames` 연속 타임라인·필터·OCR 변화 프레임 한정, `ModelHealthRegistry` 3상태·EMA·1000ms 목표 정렬·2500ms 강등·역할 폴백·쿨다운 만료·DISABLED·500모델 성능, `UiControlPolicy` 보간·배치·재확인, `SettingsSnapshot.uiControlBalance` 동기화, `StepLatency` `[느림]` 태그, 429 즉시 폴백 소스 불변식, 오버레이 모서리 유리 굴절, 버전·런처 아이콘 불변식. 실기기 화면 공유·실제 429 폴백·반응속도 1000ms 달성은 미검증.
+
 ## NOX 1.0.122 — MediaProjection 고속 변화 감지 링 버퍼 + 진짜 한글·영어 ML Kit 온디바이스 OCR + 화면 변화 저장소
 
 > 사용자 승인: **NOX 1.0.122** — 화면에서 바뀐 부분만 빠르게 감지해 최근 20건을 메모리 링 버퍼로 보관하고, 바뀐 프레임만 온디바이스 한글·영어 OCR로 읽어 `진단 로그 > 변화 프레임` 탭에서 눈으로 확인한다.

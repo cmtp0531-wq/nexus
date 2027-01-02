@@ -55,6 +55,8 @@ data class SettingsSnapshot(
     val keepScreenOnDuringTask: Boolean = Settings.KEEP_SCREEN_ON_DURING_TASK_DEFAULT,
     /** 1.0.120 — 작업 중 최저 밝기 · 더 어둡게 (기본 false) */
     val dimScreenDuringTask: Boolean = Settings.DIM_SCREEN_DURING_TASK_DEFAULT,
+    /** 1.0.123 — 화면 조작 속도 ↔ 정확도 균형 (0.0~1.0 · 기본 0.7 정확함) */
+    val uiControlBalance: Float = Settings.UI_CONTROL_BALANCE_DEFAULT,
     val personalityPreset: String = Settings.PERSONALITY_DEFAULT,
     val personalityCustom: String = "",
     /** 1.0.39 — 앱 테마 모드 (dark | light | system) */
@@ -160,6 +162,7 @@ data class SettingsSnapshot(
             .put("ignoreToolLoopGuard", ignoreToolLoopGuard)
             .put("keepScreenOnDuringTask", keepScreenOnDuringTask)
             .put("dimScreenDuringTask", dimScreenDuringTask)
+            .put("uiControlBalance", uiControlBalance.toDouble())
             .put("personalityPreset", personalityPreset)
             .put("personalityCustom", personalityCustom)
             .put("themeMode", themeMode)
@@ -229,6 +232,7 @@ data class SettingsSnapshot(
         imageRatio = Settings.cleanImageRatio(imageRatio),
         chainJson = if (isJsonArray(chainJson)) chainJson else "[]",
         customProvidersJson = if (isJsonArray(customProvidersJson)) customProvidersJson else "[]",
+        uiControlBalance = Settings.clampUiControlBalance(uiControlBalance),
         remoteBrowserUrl = Settings.cleanRemoteBrowserUrl(remoteBrowserUrl),
         typecastVoiceId = typecastVoiceId.trim().take(80),
         typecastVoiceName = typecastVoiceName.trim().take(60),
@@ -291,6 +295,7 @@ data class SettingsSnapshot(
                 ignoreToolLoopGuard = o.optBoolean("ignoreToolLoopGuard", Settings.IGNORE_TOOL_LOOP_GUARD_DEFAULT),
                 keepScreenOnDuringTask = o.optBoolean("keepScreenOnDuringTask", Settings.KEEP_SCREEN_ON_DURING_TASK_DEFAULT),
                 dimScreenDuringTask = o.optBoolean("dimScreenDuringTask", Settings.DIM_SCREEN_DURING_TASK_DEFAULT),
+                uiControlBalance = Settings.clampUiControlBalance(o.optDouble("uiControlBalance", Settings.UI_CONTROL_BALANCE_DEFAULT.toDouble()).toFloat()),
                 personalityPreset = o.optString("personalityPreset", Settings.PERSONALITY_DEFAULT),
                 personalityCustom = o.optString("personalityCustom", ""),
                 themeMode = Settings.cleanThemeMode(o.optString("themeMode", Settings.THEME_DARK)),

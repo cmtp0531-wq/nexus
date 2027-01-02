@@ -434,6 +434,31 @@ object FastIntentRouter {
             ).map { it.first }
     }
 
+    /**
+     * 1.0.123 — 화면 조작 속도 ↔ 정확도 슬라이더(balance)에 따른 후보 정렬.
+     *  - balance ≥ [com.nexus.agent.agent.UiControlPolicy.SMART_MODEL_FROM] (0.6): 상위 정확 모델 비중 확대
+     *    — premiumTier(Pro → Claude → GPT → Flash → 기타) 순, 같은 등급 안에서는 화면 조작 빠른 순서(deviceControlTier)
+     *  - 그 외(균형 · 속도 우선): 실측 지연 반영 초고속 순서([orderDevice])
+     */
+    fun orderDeviceByBalance(
+        items: List<ChainItem>,
+        balance: Float,
+        ewmaMs: Map<String, Long> = emptyMap(),
+        slowUntil: Map<String, Long> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis(),
+        visionFirst: Boolean = false,
+    ): List<ChainItem> {
+        if (items.size <= 1) return items
+        if (com.nexus.agent.agent.UiControlPolicy.preferSmartModel(balance)) {
+            return items.sortedWith(
+                compareBy<ChainItem> { premiumTier(it) }
+                    .thenBy { deviceControlTier(it) }
+                    .thenBy { ewmaMs[it.key] ?: Long.MAX_VALUE }
+            )
+        }
+        return orderDevice(items, ewmaMs, slowUntil, nowMs, visionFirst)
+    }
+
     /** 화면 조작용 실측 보정 속도 점수: 정적 speedScore + 실측 지연 보정 - 최근 느렸던 모델 감점 - 소형 모델 감점 */
     fun deviceScore(item: ChainItem, ewma: Long? = null, slowUntil: Long = 0L, nowMs: Long = System.currentTimeMillis()): Int {
         var s = speedScore(item.providerId, item.modelId)

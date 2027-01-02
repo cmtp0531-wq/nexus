@@ -54,12 +54,36 @@ data class ChangedFrame(
     val ocrLines: List<OcrLine>,
     /** 저용량 JPEG 썸네일 바이트 — 상한 초과/없음이면 빈 배열 */
     val thumbnailBytes: ByteArray,
+    /** 1.0.123 — 임계값 이상 변화한 프레임인지 (false = 변화 없어도 계속 기록한 연속 타임라인 프레임 · OCR 없음) */
+    val changed: Boolean = true,
 )
 
 object ScreenChangeStore {
 
     /** 메모리 링 버퍼 최대 건수 — 최근 20건만 유지 */
     const val MAX_FRAMES = 20
+
+    /** 1.0.123 — 변화 없어도 계속 기록(연속 타임라인 유지) 기본값 */
+    const val DEFAULT_RECORD_UNCHANGED = true
+
+    /** 1.0.123 — AI 프롬프트에 넣는 변화 요약 최대 글자 수 (중복·장문화로 TTFB가 느려지지 않게 상한 유지) */
+    const val MAX_SUMMARY_CHARS = 600
+
+    /** 1.0.123 — 변화 프레임 뷰어 필터: 전체 기록 / 변화만 보기 */
+    enum class FrameFilter(val ko: String) {
+        ALL("전체 기록"),
+        CHANGED("변화만 보기");
+
+        fun matches(f: ChangedFrame): Boolean = this == ALL || f.changed
+    }
+
+    /**
+     * 1.0.123 — 변화 없어도 프레임을 계속 기록할지 (기본 true = 연속 타임라인 유지).
+     * false 면 기존처럼 변화율 [CHANGE_THRESHOLD] 이상인 프레임만 저장한다.
+     * OCR 은 어느 모드에서든 변화가 있는 프레임에서만 돌린다 (CPU·배터리 절약).
+     */
+    @Volatile
+    var recordUnchangedFrames: Boolean = DEFAULT_RECORD_UNCHANGED
 
     /** 이 값(%) 미만의 변화는 '같은 화면'으로 보고 저장하지 않는다 */
     const val CHANGE_THRESHOLD = 2.0
@@ -82,6 +106,8 @@ object ScreenChangeStore {
 
     private val ring = ArrayDeque<ChangedFrame>()
     private var idCounter = 0L
+    private var recordedCounter = 0L
+    private var changedCounter = 0L
     private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.KOREA)
 
     /**
@@ -158,7 +184,7 @@ object ScreenChangeStore {
     }
 
     /**
-     * 변화 있는 프레임만 저장한다.
+     * 1.0.122 — 변화 있는 프레임만 저장한다(기존 API 유지).
      * [diff].diffPercent 가 [threshold] 미만이면 아무것도 저장하지 않고 null 을 돌려준다.
      * 저장하면 링 버퍼 상한([MAX_FRAMES])을 넘는 가장 오래된 항목을 밀어낸다.
      */
@@ -171,8 +197,38 @@ object ScreenChangeStore {
         threshold: Double = CHANGE_THRESHOLD,
     ): ChangedFrame? {
         if (diff.diffPercent < threshold) return null
+        return storeLocked(timestampMs, diff, thumbnailBytes, ocrLines, changed = true)
+    }
+
+    /**
+     * 1.0.123 — 변화 없어도 계속 기록하는 연속 타임라인용 저장.
+     *  - [diff].diffPercent 가 [CHANGE_THRESHOLD] 이상이면 변화 프레임으로 저장한다 (OCR 줄 포함).
+     *  - 미만이면 [recordUnchangedFrames] 가 true 일 때만 변화 0% 프레임으로 저장한다 —
+     *    이때 OCR 줄은 언제나 비워 둔다(OCR 은 변화 프레임에서만). false 면 null.
+     */
+    @Synchronized
+    fun recordFrame(
+        timestampMs: Long,
+        diff: FrameDiff,
+        thumbnailBytes: ByteArray = ByteArray(0),
+        ocrLines: List<OcrLine> = emptyList(),
+        threshold: Double = CHANGE_THRESHOLD,
+    ): ChangedFrame? {
+        val changed = diff.diffPercent >= threshold
+        if (!changed && !recordUnchangedFrames) return null
+        return storeLocked(timestampMs, diff, thumbnailBytes, ocrLines, changed = changed)
+    }
+
+    private fun storeLocked(
+        timestampMs: Long,
+        diff: FrameDiff,
+        thumbnailBytes: ByteArray,
+        ocrLines: List<OcrLine>,
+        changed: Boolean,
+    ): ChangedFrame {
         val thumb = if (thumbnailBytes.isNotEmpty() && thumbnailBytes.size <= MAX_THUMBNAIL_BYTES) thumbnailBytes.copyOf() else ByteArray(0)
-        val lines = ocrLines.filter { it.text.isNotBlank() }.take(MAX_OCR_LINES).toList()
+        // 1.0.123 — OCR 은 변화 프레임에서만 (변화 없는 연속 기록 프레임은 빈 목록 고정)
+        val lines = if (changed) ocrLines.filter { it.text.isNotBlank() }.take(MAX_OCR_LINES).toList() else emptyList()
         val frame = ChangedFrame(
             id = ++idCounter,
             timestampMs = timestampMs,
@@ -181,25 +237,39 @@ object ScreenChangeStore {
             avgRgb = diff.avgRgb,
             ocrLines = lines,
             thumbnailBytes = thumb,
+            changed = changed,
         )
         ring.addLast(frame)
         while (ring.size > MAX_FRAMES) ring.removeFirst()
+        recordedCounter++
+        if (changed) changedCounter++
         return frame
     }
 
-    /** 링 버퍼 사본 (오래된 것 → 최신 순) */
+    /** 링 버퍼 사본 (오래된 것 → 최신 순) · [filter] 로 전체 기록 / 변화만 보기 */
     @Synchronized
-    fun snapshot(): List<ChangedFrame> = ring.toList()
+    fun snapshot(filter: FrameFilter = FrameFilter.ALL): List<ChangedFrame> =
+        if (filter == FrameFilter.ALL) ring.toList() else ring.filter { filter.matches(it) }
 
-    /** 저장된 프레임 수 */
+    /** 저장된 프레임 수 (전체 기록) */
     @Synchronized
     fun size(): Int = ring.size
 
-    /** 모든 변화 프레임을 비우고 번호를 초기화한다 */
+    /** 1.0.123 — 지금까지 기록한 전체 프레임 수 (변화·무변화 모두 · clear() 하면 0) */
+    @Synchronized
+    fun recordedCount(): Long = recordedCounter
+
+    /** 1.0.123 — 그중 변화 프레임 수 (clear() 하면 0) */
+    @Synchronized
+    fun changedFrameCount(): Long = changedCounter
+
+    /** 모든 변화 프레임을 비우고 번호·카운터를 초기화한다 */
     @Synchronized
     fun clear() {
         ring.clear()
         idCounter = 0L
+        recordedCounter = 0L
+        changedCounter = 0L
     }
 
     /** HH:mm:ss.SSS 시각 라벨 */
@@ -232,19 +302,30 @@ object ScreenChangeStore {
      */
     @Synchronized
     fun toPromptSummary(limit: Int = SUMMARY_LIMIT): String {
-        if (ring.isEmpty()) return "화면 변화 없음"
+        // 1.0.123 — 요약에는 변화 프레임만, 같은 OCR 글자는 한 번만, 전체 길이는 MAX_SUMMARY_CHARS 이하로 간결하게
+        val changedFrames = ring.filter { it.changed }
+        if (changedFrames.isEmpty()) return "화면 변화 없음"
         val n = limit.coerceAtLeast(1)
-        val recent = ring.takeLast(n).reversed()
+        val recent = changedFrames.takeLast(n).reversed()
+        val seenOcr = HashSet<String>()
         val sb = StringBuilder()
-        sb.append("[화면 변화 저장소] 최근 ").append(recent.size).append("건 / 전체 ").append(ring.size).append("건")
+        sb.append("[화면 변화 저장소] 최근 ").append(recent.size).append("건 / 전체 ").append(changedFrames.size).append("건")
         for (f in recent) {
-            sb.append("\n- ").append(formatTime(f.timestampMs))
-            sb.append(" · ").append(percentLabel(f.diffPercent))
-            if (f.changedRegion != null) sb.append(" · 영역 ").append(regionLabel(f.changedRegion))
-            sb.append(" · 평균 ").append(rgbLabel(f.avgRgb))
+            val line = StringBuilder("\n- ").append(formatTime(f.timestampMs))
+            line.append(" · ").append(percentLabel(f.diffPercent))
+            if (f.changedRegion != null) line.append(" · 영역 ").append(regionLabel(f.changedRegion))
+            line.append(" · 평균 ").append(rgbLabel(f.avgRgb))
             if (f.ocrLines.isNotEmpty()) {
-                sb.append(" · OCR ").append(f.ocrLines.take(4).joinToString(" ") { "\"${it.text.replace("\"", "'")}\"" })
+                val picked = f.ocrLines.asSequence()
+                    .map { it.text.replace("\"", "'").trim() }
+                    .filter { it.isNotEmpty() && seenOcr.add(it) }
+                    .take(4).toList()
+                if (picked.isNotEmpty()) line.append(" · OCR ").append(picked.joinToString(" ") { "\"$it\"" })
             }
+            val remain = MAX_SUMMARY_CHARS - sb.length
+            if (remain <= 24) break
+            sb.append(if (line.length <= remain) line else line.substring(0, remain - 1) + "…")
+            if (sb.length >= MAX_SUMMARY_CHARS) break
         }
         return sb.toString()
     }

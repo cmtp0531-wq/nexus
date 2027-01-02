@@ -25,19 +25,24 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * NOX 1.0.122 — MediaProjection + ImageReader 고속 화면 변화 감지 스트림.
+ * NOX 1.0.123 — 녹화 상시 유지: 화면 변화가 없어도 절대 멈추지 않고 계속 캡처·기록한다.
  *
  *  - 사용자가 설정 > 권한 · 연동에서 `화면 공유` 에 **1회 동의**하면 [ScreenCaptureService](포그라운드 · mediaProjection)가
  *    `MediaProjection` + `ImageReader(RGBA_8888 · 최신 1장 acquireLatestImage)` 로 화면 프레임을 받는다.
  *  - 16×16 그리드로 요약해 직전 저장 프레임과 비교([ScreenChangeStore.computeFrameDiff], 1ms 미만)하고,
- *    **변화율이 [ScreenChangeStore.CHANGE_THRESHOLD](2.0%) 이상인 프레임만**
- *      · 온디바이스 ML Kit 한글·영어 OCR([MlKitScreenOcrEngine.recognizeBitmap])
- *      · 저용량 JPEG 썸네일(긴 변 320px · 64KB 상한)
- *    을 만들어 [ScreenChangeStore] 링 버퍼(최근 20건 · 디스크 저장 0)에 넣는다. 똑같은 화면은 OCR 도 저장도 하지 않는다.
- *  - 스트림이 켜져 있는 동안 [ScreenOcrAssist] 에 [MlKitScreenOcrEngine] 을 붙여, 400ms 스로틀로 최근 OCR 줄이
- *    [ScreenSnapshot] 의 `[OCR]` 줄로 자동 병합되게 한다.
+ *      · **변화율이 [ScreenChangeStore.CHANGE_THRESHOLD](2.0%) 이상인 프레임만**
+ *        온디바이스 ML Kit 한글·영어 OCR([MlKitScreenOcrEngine.recognizeBitmap] · 1.0.123 백그라운드 OCR 스레드)과
+ *        저용량 JPEG 썸네일(긴 변 320px · 64KB 상한)을 만들어 [ScreenChangeStore] 링 버퍼(최근 20건 · 디스크 저장 0)에 넣는다.
+ *      · **변화가 없는 프레임도 [ScreenChangeStore.recordFrame] 으로 계속 기록**한다 (기본 `recordUnchangedFrames = true` —
+ *        연속 타임라인 유지, OCR 은 건너뛰어 CPU·배터리 절약). 링 버퍼 상한 20건은 그대로 지킨다.
+ *  - 스트림이 켜져 있는 동안 [ScreenOcrAssist] 에 [MlKitScreenOcrEngine] 을 붙여, 백그라운드에서 갱신된 OCR 캐시를
+ *    0ms 로 돌려주고 [ScreenSnapshot] 의 `[OCR]` 줄로 자동 병합되게 한다.
  *  - 동의하지 않았거나 해제·지원 불가·오류가 나면 조용히 멈추고, 기존 `takeScreenshot()` 기반 화면 읽기가 그대로 동작한다(graceful fallback).
  *  - 시스템이 화면 공유를 중지하면([MediaProjection.Callback.onStop]) 즉시 `MediaProjection.stop()` · `ImageReader.close()` 로 정리한다.
  */
@@ -54,6 +59,14 @@ object ScreenCaptureStream {
 
     /** 썸네일 바이트 상한 (ScreenChangeStore 와 동일) */
     const val MAX_THUMBNAIL_BYTES = ScreenChangeStore.MAX_THUMBNAIL_BYTES
+
+    /** 1.0.123 — 녹화 상시 유지: 마지막으로 프레임을 받은 시각과 지금까지 받은 프레임 수 (변화 없어도 계속 증가) */
+    @Volatile private var totalCapturedFrames: Long = 0L
+    @Volatile private var lastCaptureAtMs: Long = 0L
+
+    /** 1.0.123 — OCR 전용 백그라운드 스레드 (캡처 스레드를 900ms 붙잡지 않는다) */
+    @Volatile private var ocrWorker: ExecutorService? = null
+    private val ocrBusy = AtomicBoolean(false)
 
     const val ACTION_START = "com.nexus.agent.action.SCREEN_STREAM_START"
     const val ACTION_STOP = "com.nexus.agent.action.SCREEN_STREAM_STOP"
@@ -79,6 +92,15 @@ object ScreenCaptureStream {
     @Volatile private var screenH: Int = 0
 
     fun isActive(): Boolean = _running.value
+
+    /** 1.0.123 — 지금까지 받은 프레임 수 (변화 없어도 계속 증가) */
+    fun capturedFrames(): Long = totalCapturedFrames
+
+    /** 1.0.123 — 마지막 프레임 수신 시각 (epoch ms · 0 이면 아직 없음) */
+    fun lastCaptureAt(): Long = lastCaptureAtMs
+
+    /** 1.0.123 — 녹화(캡처 스트림)가 살아 있는지 */
+    fun isRecording(): Boolean = _running.value
 
     /**
      * 화면 공유 동의 결과([resultCode] · [data])로 포그라운드 스트림 서비스를 시작한다.
@@ -159,6 +181,11 @@ object ScreenCaptureStream {
         screenH = h
         prevGrid = null
         lastProcessMs = 0L
+        totalCapturedFrames = 0L
+        lastCaptureAtMs = 0L
+        ocrBusy.set(false)
+        runCatching { ocrWorker?.shutdownNow() }
+        ocrWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "nox-screen-ocr").apply { isDaemon = true } }
         ocrEngine.clearCache()
         ScreenOcrAssist.attach(ocrEngine)
         _running.value = true
@@ -184,6 +211,9 @@ object ScreenCaptureStream {
         prevGrid = null
         if (ScreenOcrAssist.engine === ocrEngine) ScreenOcrAssist.attach(null)
         ocrEngine.clearCache()
+        runCatching { ocrWorker?.shutdownNow() }
+        ocrWorker = null
+        ocrBusy.set(false)
         runCatching { ir?.setOnImageAvailableListener(null, null) }
         runCatching { vd?.release() }
         runCatching { ir?.close() }
@@ -223,7 +253,11 @@ object ScreenCaptureStream {
         }
     }
 
-    /** 16×16 그리드로 요약 → 직전 저장 프레임과 비교 → 변화 있는 프레임만 OCR·썸네일·저장 */
+    /**
+     * 16×16 그리드로 요약 → 직전 저장 프레임과 비교 →
+     *  · 변화 있음: 백그라운드 OCR + 썸네일 + [ScreenChangeStore.add] (변화 프레임)
+     *  · 변화 없음: OCR 없이 [ScreenChangeStore.recordFrame] 으로 계속 기록 (1.0.123 녹화 상시 유지 · prevGrid 유지로 작은 변화 누적)
+     */
     private fun processFrame(frame: Bitmap) {
         val gw = ScreenChangeStore.GRID_W
         val gh = ScreenChangeStore.GRID_H
@@ -232,18 +266,65 @@ object ScreenCaptureStream {
         tiny.getPixels(px, 0, gw, 0, 0, gw, gh)
         if (tiny !== frame) runCatching { tiny.recycle() }
         val grid = PixelChange.gridFromArgb(px, gw, gh, gw)
+        val now = System.currentTimeMillis()
+        totalCapturedFrames++
+        lastCaptureAtMs = now
         val prev = prevGrid
         if (prev == null) {
-            // 첫 프레임은 기준선으로만 잡는다 (저장하지 않는다)
+            // 첫 프레임은 기준선 + 변화 0% 기록으로 녹화를 바로 시작한다
             prevGrid = grid
+            val zero = ScreenChangeStore.computeFrameDiff(grid, grid)
+            ScreenChangeStore.recordFrame(now, zero, encodeThumbnail(frame), emptyList())
             return
         }
         val diff = ScreenChangeStore.computeFrameDiff(prev, grid)
-        if (diff.diffPercent < ScreenChangeStore.CHANGE_THRESHOLD) return // 똑같은 화면 — OCR·저장 안 함
-        val ocr = runCatching { ocrEngine.recognizeBitmap(frame, frame.width, frame.height) }.getOrDefault(emptyList())
-        val thumb = encodeThumbnail(frame)
-        ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, ocr)
+        if (diff.diffPercent < ScreenChangeStore.CHANGE_THRESHOLD) {
+            // 1.0.123 — 변화 없어도 녹화 상시 유지: OCR 없이 연속 타임라인에 기록만 한다 (prevGrid 는 그대로 둔다)
+            val thumb = encodeThumbnail(frame)
+            ScreenChangeStore.recordFrame(now, diff, thumb, emptyList())
+            return
+        }
         prevGrid = grid
+        val thumb = encodeThumbnail(frame)
+        val worker = ocrWorker
+        if (worker == null || !needsOcr(diff)) {
+            ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, emptyList())
+            return
+        }
+        // 1.0.123 — OCR 은 백그라운드 OCR 스레드에서: 캡처 스레드를 900ms 붙잡지 않는다
+        if (!ocrBusy.compareAndSet(false, true)) {
+            // 앞선 OCR 이 아직 도는 중이면 이 프레임은 OCR 없이 기록만 (밀린 OCR 큐 방지)
+            ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, emptyList())
+            return
+        }
+        val copy = runCatching { frame.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        if (copy == null) {
+            ocrBusy.set(false)
+            ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, emptyList())
+            return
+        }
+        val submitted = runCatching {
+            worker.execute {
+                try {
+                    val ocr = runCatching { ocrEngine.recognizeBitmap(copy, copy.width, copy.height) }.getOrDefault(emptyList())
+                    ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, ocr)
+                } finally {
+                    runCatching { if (!copy.isRecycled) copy.recycle() }
+                    ocrBusy.set(false)
+                }
+            }
+        }.isSuccess
+        if (!submitted) {
+            runCatching { copy.recycle() }
+            ocrBusy.set(false)
+            ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, emptyList())
+        }
+    }
+
+    /** 1.0.122 불변식 — OCR 은 변화가 있는 프레임에서만 (임계값 미만이면 바로 거짓) */
+    private fun needsOcr(diff: FrameDiff): Boolean {
+        if (diff.diffPercent < ScreenChangeStore.CHANGE_THRESHOLD) return false
+        return true
     }
 
     /** 저용량 JPEG 썸네일 바이트 (긴 변 [THUMBNAIL_MAX_SIDE]px · [MAX_THUMBNAIL_BYTES] 이하) */
@@ -328,7 +409,7 @@ class ScreenCaptureService : Service() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         val ch = NotificationChannel(CHANNEL_ID, "화면 변화 감지", NotificationManager.IMPORTANCE_LOW)
-        ch.description = "화면 공유로 바뀐 화면만 골라 최근 20건을 메모리에 보관하고 한글·영어 OCR을 읽습니다."
+        ch.description = "화면 공유로 바뀐 화면은 OCR까지, 변화 없는 화면도 연속 타임라인으로 최근 20건을 메모리에 보관합니다."
         ch.setShowBadge(false)
         nm.createNotificationChannel(ch)
     }
@@ -341,8 +422,8 @@ class ScreenCaptureService : Service() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("화면 변화 감지 중")
-            .setContentText("바뀐 화면만 골라 저장하고 한글·영어 OCR을 읽어요")
+            .setContentTitle("화면 기록 중")
+            .setContentText("변화 없어도 계속 기록하고, 바뀐 화면은 한글·영어 OCR을 읽어요")
             .setOngoing(true)
             .setContentIntent(open)
             .build()

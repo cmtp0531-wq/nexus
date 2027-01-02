@@ -29,12 +29,16 @@ data class ModelStatus(
     val lastMs: Long = 0L,
     val ok: Int = 0,
     val fail: Int = 0,
+    /** 1.0.123 — 한도(429/quota)로 쿨다운 중인지 (rateLimit 기록) */
+    val rateLimit: Boolean = false,
 )
 
 data class RouterReply(
     val text: String, val item: ChainItem, val ms: Long, val skipped: List<String>,
     /** 1.0.52 — 출력 한도·연결 끊김으로 답이 도중에 잘렸는지 (이어쓰기 판단용) */
     val truncated: Boolean = false,
+    /** 1.0.123 — 이번 호출에서 한도(429/quota)로 실패해 건너뛴 모델 이름들 (자동 폴백 로그용) */
+    val rateLimited: List<String> = emptyList(),
 )
 
 /**
@@ -88,6 +92,20 @@ data class ParallelResult(val text: String? = null, val error: String = "")
  */
 class ModelRouter(private val app: NexusApp) {
 
+    /**
+     * 1.0.123 — 초고속 O(1) 모델 상태 머신 (AVAILABLE / COOLDOWN / DISABLED).
+     *  - 한도 걸린 모델은 0ms 즉시 쿨다운 마킹 후 다음 순위 모델로 자동 폴백
+     *  - 404·인증·키 없음은 영구 제외(DISABLED) — 설정이 바뀔 때까지 재검토·호출 없음
+     *  - 실측 avgLatencyMs ≤ 1000ms 빠른 모델 최우선, > 2500ms 느린 모델 강등
+     */
+    val health = ModelHealthRegistry()
+
+    /** `모델 건강: 가능 A / 대기 C / 제외 D` (DiagnosticLog 요약용) */
+    fun healthSummary(now: Long = System.currentTimeMillis()): String = health.summary(now)
+
+    /** 한도(429/quota)로 지금 쿨다운 중인 모델 key 들 — 호출 전 excludeModels 로 넘긴다 */
+    fun rateLimitedKeys(now: Long = System.currentTimeMillis()): Set<String> = health.rateLimitedKeys(now)
+
     private val _status = MutableStateFlow<Map<String, ModelStatus>>(emptyMap())
     val status: StateFlow<Map<String, ModelStatus>> = _status
 
@@ -117,6 +135,7 @@ class ModelRouter(private val app: NexusApp) {
 
     /** 인터넷이 끊겨서 실패한 모델은 잘못이 없으므로 쉬게 두지 않는다 */
     fun forgiveNetworkErrors() {
+        health.forgive(ErrType.NETWORK)
         _status.value = _status.value.mapValues { (_, s) -> if (s.lastErrorType == ErrType.NETWORK) s.copy(cooldownUntil = 0L) else s }
     }
 
@@ -160,9 +179,12 @@ class ModelRouter(private val app: NexusApp) {
     }
 
     fun resetCooldowns() {
-        _status.value = _status.value.mapValues { it.value.copy(cooldownUntil = 0L) }
+        health.resetCooldowns()
+        health.onConfigChanged()
+        _status.value = _status.value.mapValues { it.value.copy(cooldownUntil = 0L, rateLimit = false) }
         app.settings.deadModels = emptyMap()
         slowUntil.clear()
+        lastConfigSig = -1
     }
 
     // ─────────── 1.0.52 — 없어진(404) 모델 기억 · 화면에 보여 줄 짧은 이유 ───────────
@@ -182,6 +204,9 @@ class ModelRouter(private val app: NexusApp) {
 
     /** 최근 첫 글자가 늦었던 모델 (일반 대화 순서에서 잠시 뒤로 미룬다) */
     private val slowUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** 1.0.123 — 모델 목록(설정 체인) 서명 — 바뀌면 DISABLED 모델을 다시 검토한다 */
+    @Volatile private var lastConfigSig: Int = -1
 
     /** 1.0.54 — 모델별 실측 지연 지수이동평균(EWMA). 화면 조작(DEVICE) 라우팅에서 빠른 모델을 고르는 데 쓴다 */
     private val ewmaMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -204,6 +229,11 @@ class ModelRouter(private val app: NexusApp) {
         private const val DEAD_MS = 24 * 60 * 60_000L
         private const val SLOW_FIRST_TOKEN_MS = 2_500L
         private const val SLOW_MEMORY_MS = 10 * 60_000L
+        /** 1.0.123 — 타임아웃 가드: 단순 화면 조작(목표 1000ms 모드)에서 응답 없는 모델 하나에 6~15초 묶이지 않게 하는 상한 */
+        const val FAST_GUARD_TIMEOUT_MS = 4_500L
+        /** 1.0.123 — 모든 후보가 COOLDOWN 일 때만 가장 빨리 풀리는 untilMs 까지 짧게 대기 (최대 이 값) */
+        const val ALL_COOLDOWN_MAX_WAIT_MS = 15_000L
+        const val ALL_COOLDOWN_TOTAL_BUDGET_MS = 20_000L
 
         /** 상태 줄·요약에 쓰는 짧은 한국어 이유 (서버 원문·404 문구를 그대로 보여 주지 않는다) */
         const val NET_LOST_MESSAGE = "인터넷 연결이 불안정해 답을 받지 못했어요."
@@ -232,10 +262,29 @@ class ModelRouter(private val app: NexusApp) {
      *  - WRITING / LEARNING / FAST / CRITIC: 등록된 모델을 분야 점수순으로 정렬
      */
     /** 1.0.47 — 초고속 의도 분류 결과(IntentKind)에 맞춰 후보를 재정렬한다 (SMALL_TALK=가장 빠른 모델 · WORK=Gemini · CODING=Claude/GPT · WRITING=GPT/Claude) */
-    fun candidates(domain: TaskDomain, coding: Boolean = false, localOnly: Boolean = false, intent: IntentKind? = null): List<ChainItem> {
+    fun candidates(domain: TaskDomain, coding: Boolean = false, localOnly: Boolean = false, intent: IntentKind? = null): List<ChainItem> =
+        candidatesWithLatency(domain, coding, localOnly, intent, null)
+
+    /**
+     * 1.0.123 — [latencyTargetMs] 가 주어지면(ModelHealthRegistry 실측 목표) 사용 가능한 모델 중
+     * 실측 ≤ target 인 빠른 모델을 최우선, >2500ms 느린 모델을 뒤로 강등한 목록을 돌려준다.
+     */
+    fun candidatesWithLatency(
+        domain: TaskDomain,
+        coding: Boolean = false,
+        localOnly: Boolean = false,
+        intent: IntentKind? = null,
+        latencyTargetMs: Long? = null,
+    ): List<ChainItem> {
         val s = app.settings
         val effDomain = if (coding) TaskDomain.CODING else domain
         val chain = s.chain
+        // 1.0.123 — API 키·모델 목록(체인)이 바뀌면 DISABLED(영구 제외) 모델을 다시 검토한다
+        val cfgSig = chain.hashCode() * 31 + s.customProviders.hashCode()
+        if (cfgSig != lastConfigSig) {
+            lastConfigSig = cfgSig
+            health.onConfigChanged()
+        }
         val usable = chain.filter { item ->
             val p = app.catalog.provider(item.providerId)
             p != null && app.catalog.hasKey(p)
@@ -252,8 +301,9 @@ class ModelRouter(private val app: NexusApp) {
                 ?: usable.firstOrNull { it.enabled }
             val list = listOfNotNull(one)
             // 1.0.41 — 오프라인인데 고른 모델이 인터넷 전용이면 로컬 모델로 대체한다 (1.0.45 — localOnly 강제)
-            if (!online) return ModelRoutePlanner.forNetwork(spread(list), online = false, localItem = localItem, baseUrlOf = baseUrlOf)
-            return spread(list)
+            val single = if (!online) ModelRoutePlanner.forNetwork(spread(list), online = false, localItem = localItem, baseUrlOf = baseUrlOf) else spread(list)
+            single.forEach { health.ensure(it.key, ModelHealthRegistry.roleFor(it.providerId, it.modelId), 0) }
+            return single
         }
         val enabled = usable.filter { it.enabled }
         val base = if (effDomain == TaskDomain.CODING) codingCandidates(enabled) else enabled
@@ -274,11 +324,20 @@ class ModelRouter(private val app: NexusApp) {
             premiumOrPlan -> FastIntentRouter.orderPremium(noWeak)
             else -> noWeak
         }
+        // 1.0.123 — 화면 조작 속도↔정확도 슬라이더: 0.6 이상(정확도 우선)이면 DEVICE 후보도 상위 정확 모델 비중을 늘린다
+        val balanceTuned = if (online && intent == IntentKind.DEVICE && com.nexus.agent.agent.UiControlPolicy.preferSmartModel(s.uiControlBalance)) {
+            FastIntentRouter.orderDeviceByBalance(tuned, s.uiControlBalance, ewmaMs, slowUntil, nowMs)
+        } else tuned
         // 1.0.52 — 방금 첫 글자가 늦었던 모델은 일반 대화에서 잠시 뒤로 미룬다
-        val quickFirst = if (effDomain == TaskDomain.FAST) tuned.sortedBy { if ((slowUntil[it.key] ?: 0L) > nowMs) 1 else 0 } else tuned
+        val quickFirst = if (effDomain == TaskDomain.FAST) balanceTuned.sortedBy { if ((slowUntil[it.key] ?: 0L) > nowMs) 1 else 0 } else balanceTuned
         // 1.0.41 — 오프라인: 온라인 API(Gemini 등)를 불러 타임아웃 나지 않도록 온디바이스·LAN 로컬 서버만 남긴다
         // 1.0.119 [P0-2] — online 이면 명시적 로컬 전용(localOnly)이 아닌 이상 온디바이스 로컬 모델을 회전·백업·헤지에서 제외한다
-        return ModelRoutePlanner.forNetwork(quickFirst, online, localItem, baseUrlOf, explicitLocalOnly = localOnly)
+        val netOrdered = ModelRoutePlanner.forNetwork(quickFirst, online, localItem, baseUrlOf, explicitLocalOnly = localOnly)
+        // 1.0.123 — ModelHealthRegistry: 지금 바로 가능한(AVAILABLE) 모델 중 실측 ≤1000ms 빠른 모델 최우선, >2500ms 느린 모델은 뒤로 강등
+        val orderedByHealth = if (latencyTargetMs != null) health.orderForTarget(netOrdered, { it.key }, nowMs, latencyTargetMs) else netOrdered
+        // 1.0.123 — 후보를 해시맵 O(1) 상태 머신에 등록 (우선순위 = 후보 순서)
+        orderedByHealth.forEachIndexed { idx, it -> health.ensure(it.key, ModelHealthRegistry.roleFor(it.providerId, it.modelId), idx) }
+        return orderedByHealth
     }
 
     /**
@@ -349,18 +408,31 @@ class ModelRouter(private val app: NexusApp) {
     }
 
     private fun isCooling(item: ChainItem, now: Long = System.currentTimeMillis()): Boolean =
-        (_status.value[item.key]?.cooldownUntil ?: 0L) > now || isDead(item.key, now)
+        // 1.0.123 — ModelHealthRegistry O(1) 조회: COOLDOWN/DISABLED 는 네트워크 호출 없이 즉시 건너뛴다 (만료된 COOLDOWN 은 자동 복귀)
+        !health.isAvailable(item.key, now) ||
+            (_status.value[item.key]?.cooldownUntil ?: 0L) > now || isDead(item.key, now)
 
-    private fun markFail(item: ChainItem, type: ErrType, msg: String, cd: Long) {
+    private fun markFail(item: ChainItem, type: ErrType, msg: String, cd: Long, retryAfterSec: Long? = null) {
         if (type == ErrType.NOT_FOUND) markDead(item.key)
+        val now = System.currentTimeMillis()
+        // 1.0.123 — 429/한도는 0ms 즉시 쿨다운 마킹, 404·인증·키 없음은 영구 제외(DISABLED) — 다음 순위 모델로 즉시 폴백
+        val rec = health.onFailure(item.key, type, cooldownMs = cd, retryAfterSec = retryAfterSec, now = now)
+        val until = if (rec.state == ModelHealthState.COOLDOWN) rec.untilMs else now + cd
         update(item.key) {
-            it.copy(cooldownUntil = System.currentTimeMillis() + cd, lastError = msg, lastErrorType = type, fail = it.fail + 1)
+            it.copy(
+                cooldownUntil = until, lastError = msg, lastErrorType = type, fail = it.fail + 1,
+                rateLimit = type == ErrType.RATE_LIMIT || type == ErrType.DAILY_LIMIT,
+            )
         }
     }
 
     /** 모델 하나에 한 번 요청한다. 취소 말고는 예외를 밖으로 던지지 않는다. */
     private suspend fun attempt(item: ChainItem, timeoutMs: Long, build: suspend (ChainItem) -> LlmRequest): Attempt {
-        val p = app.catalog.provider(item.providerId) ?: return Attempt.Fail(item, ErrType.NO_KEY, "제공업체 없음")
+        val p = app.catalog.provider(item.providerId) ?: run {
+            // 1.0.123 — 제공업체/키 없음은 영구 제외
+            health.onFailure(item.key, ErrType.NO_KEY)
+            return Attempt.Fail(item, ErrType.NO_KEY, "제공업체 없음")
+        }
         _active.value = app.catalog.labelFor(item)
         val t0 = System.currentTimeMillis()
         // 1.0.40 — 온디바이스 로컬 AI 는 첫 모델 로드·생성이 느려서 타임아웃을 넉넉히 준다
@@ -376,7 +448,8 @@ class ModelRouter(private val app: NexusApp) {
             if (text.isBlank()) throw LlmException(ErrType.EMPTY, "응답이 비어 있음")
             val ms = System.currentTimeMillis() - t0
             noteLatency(item.key, ms)
-            update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
+            health.onSuccess(item.key, ms)
+            update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null, rateLimit = false) }
             app.settings.addUsage(item.key)
             Attempt.Ok(text, item, ms, isTruncatedFinish(finish))
         } catch (e: TimeoutCancellationException) {
@@ -388,7 +461,8 @@ class ModelRouter(private val app: NexusApp) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: LlmException) {
-            markFail(item, e.type, e.message.orEmpty(), cooldownFor(e))
+            // 1.0.123 — 429/한도는 백오프 대기 없이 즉시 쿨다운 마킹하고 바로 다음 모델로 넘어간다
+            markFail(item, e.type, e.message.orEmpty(), cooldownFor(e), e.retryAfterSec)
             Attempt.Fail(item, e.type, friendlyReason(e.type))
         } catch (e: Exception) {
             markFail(item, ErrType.SERVER, e.message.orEmpty(), 5_000L)
@@ -437,6 +511,10 @@ class ModelRouter(private val app: NexusApp) {
         localOnly: Boolean = false,
         /** 1.0.47 — 초고속 의도 분류 결과 (있으면 분야별 전문 AI 우선 배정) */
         intent: IntentKind? = null,
+        /** 1.0.123 — 이미 한도 걸린 모델 key — 재시도 루프에 다시 올리지 않는다 */
+        excludeModels: Set<String> = emptySet(),
+        /** 1.0.123 — 실측 1000ms 목표 정렬 + 타임아웃 가드 (단순 화면 조작 스텝에서 지정) */
+        latencyTargetMs: Long? = null,
         onPick: (String) -> Unit = {},
         onSwitch: (String) -> Unit = {},
         build: suspend (ChainItem) -> LlmRequest,
@@ -444,6 +522,8 @@ class ModelRouter(private val app: NexusApp) {
         val effDomain = if (coding) TaskDomain.CODING else domain
         val effHedge = FastChatRoute.hedgeFor(effDomain, hedgeAfterMs)
         var cands = candidates(effDomain, coding, localOnly, intent)
+        // 1.0.123 — 실측 1000ms 목표 정렬(단순 화면 조작): AVAILABLE 중 실측 빠른 모델 최우선 · 2500ms 초과 느린 모델은 뒤로 강등
+        if (latencyTargetMs != null) cands = health.orderForTarget(cands, { it.key }, System.currentTimeMillis(), latencyTargetMs)
         if (requireVision) cands = cands.filter { it.vision }
         // 1.0.54 — 비전 모델을 먼저 앞세운다 (안정 정렬 · 비전 모델 안에서는 빠른 순서 유지 · 텍스트 모델은 폴백으로 남김)
         if (visionFirst) cands = cands.sortedBy { if (it.vision) 0 else 1 }
@@ -459,9 +539,17 @@ class ModelRouter(private val app: NexusApp) {
             // 1.0.54 — 스크린샷 첨부 스텝에서는 비전이 아닌 모델을 sticky 때문에 앞으로 당기지 않는다
             if (i > 0 && !(visionFirst && !cands[i].vision)) cands = listOf(cands[i]) + cands.filterIndexed { j, _ -> j != i }
         }
+        // 1.0.123 — 이미 한도 걸린 모델은 재시도 목록에서 빼고 다음 순위(다른 상위 → 균형 → 빠른)로 즉시 캐스케이드
+        if (excludeModels.isNotEmpty()) {
+            cands = ModelRoutePlanner.cascadeWithout(cands, excludeModels)
+            if (cands.isEmpty()) throw LlmException(ErrType.RATE_LIMIT, "한도에 걸린 모델을 빼면 지금 바로 쓸 수 있는 모델이 없어요. 잠시 후 다시 시도해 주세요.")
+        }
+        // 1.0.123 — 타임아웃 가드: 단순 화면 조작(목표 1000ms)에서는 응답 없는 모델 하나에 6~15초 묶이지 않게 상한을 낮춘다
+        val attemptTimeoutMs = if (latencyTargetMs != null) minOf(attemptTimeoutMs, FAST_GUARD_TIMEOUT_MS) else attemptTimeoutMs
         // 1.0.36 — 스마트 모델 배정: 고른 모델과 이유를 상태 줄에 바로 알린다 (예: "코딩 특화 모델(codestral) 선택")
         runCatching { onPick(ModelSkills.selectionReason(effDomain, cands.first())) }
         val skipped = mutableListOf<String>()
+        val rateLimited = mutableListOf<String>()
         val started = System.currentTimeMillis()
         var rounds = 0
         try {
@@ -478,24 +566,27 @@ class ModelRouter(private val app: NexusApp) {
                     else listOf(attempt(item, attemptTimeoutMs, build))
                     results.filterIsInstance<Attempt.Ok>().firstOrNull()?.let { ok ->
                         runCatching { onPick(ModelSkills.selectionReason(effDomain, ok.item)) }
-                        return RouterReply(ok.text, ok.item, ok.ms, skipped, ok.truncated)
+                        return RouterReply(ok.text, ok.item, ok.ms, skipped, ok.truncated, rateLimited.toList())
                     }
                     results.filterIsInstance<Attempt.Fail>().forEach { f ->
                         val name = ModelSkills.shortName(f.item.modelId)
                         skipped += "$name: ${f.why}"
+                        // 1.0.123 — 한도로 건너뛴 모델 이름을 남긴다 (상위 모델 [A] 한도 → [B] 자동 전환 로그용)
+                        if ((f.type == ErrType.RATE_LIMIT || f.type == ErrType.DAILY_LIMIT) && name !in rateLimited) rateLimited += name
                         // 1.0.52 — 없어진 모델(404)은 조용히 건너뛴다: 다음 모델이 답하므로 사용자에게 알릴 일이 아니다
                         if (cands.size > 1 && f.type != ErrType.NOT_FOUND) onSwitch("$name ${f.why} · 다음 AI로 이어갑니다")
                     }
                 }
                 _active.value = ""
-                // 모두 실패했거나 쉬는 중이면, 가장 빨리 풀리는 모델을 잠깐 기다렸다가 한 번 더 돈다.
+                // 1.0.123 — 한도 걸린 모델을 기다렸다 재시도하지 않는다: 위 loop 에서 이미 모든 후보를 O(1) 로 건너뛰며 시도했다.
+                //           전부 COOLDOWN 일 때만 가장 빨리 풀리는 untilMs 까지 최소 대기 후 1회 재시도, 하나라도 DISABLED 면 즉시 실패.
                 if (!localOnly && isOffline()) throw LlmException(ErrType.NETWORK, NET_LOST_MESSAGE)
                 val now = System.currentTimeMillis()
-                val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
-                val wait = soonest - now
-                if (rounds < 4 && wait in 0..25_000 && now - started + wait < 60_000) {
+                val allCooling = cands.isNotEmpty() && cands.all { health.stateOf(it.key, now) == ModelHealthState.COOLDOWN }
+                val wait = if (allCooling) (health.soonestCooldownUntil(now) ?: now) - now else Long.MAX_VALUE
+                if (rounds < 2 && allCooling && wait in 0..ALL_COOLDOWN_MAX_WAIT_MS && now - started + wait < ALL_COOLDOWN_TOTAL_BUDGET_MS) {
                     onSwitch("모든 모델이 잠시 한도에 걸려 ${(wait / 1000) + 1}초 기다립니다")
-                    delay(wait.coerceAtLeast(500))
+                    delay(wait.coerceIn(200L, ALL_COOLDOWN_MAX_WAIT_MS))
                     continue
                 }
                 throw allFailed(skipped, cands)
@@ -537,6 +628,8 @@ class ModelRouter(private val app: NexusApp) {
         domain: TaskDomain = TaskDomain.GENERAL,
         localOnly: Boolean = false,
         intent: IntentKind? = null,
+        /** 1.0.123 — 이미 한도 걸린 모델 key — 재시도 루프에 다시 올리지 않는다 */
+        excludeModels: Set<String> = emptySet(),
         /** 1.0.52 — 첫 글자 헤지 시간·동시 모델 수·전체 한도를 직접 정할 때 (오래 생각하는 코딩 모델 등) */
         timing: StreamRaceTiming? = null,
         onPick: (String) -> Unit = {},
@@ -555,8 +648,13 @@ class ModelRouter(private val app: NexusApp) {
             val i = cands.indexOfFirst { it.key == prefer }
             if (i > 0) cands = listOf(cands[i]) + cands.filterIndexed { j, _ -> j != i }
         }
+        if (excludeModels.isNotEmpty()) {
+            cands = ModelRoutePlanner.cascadeWithout(cands, excludeModels)
+            if (cands.isEmpty()) throw LlmException(ErrType.RATE_LIMIT, "한도에 걸린 모델을 빼면 지금 바로 쓸 수 있는 모델이 없어요. 잠시 후 다시 시도해 주세요.")
+        }
         runCatching { onPick(ModelSkills.selectionReason(domain, cands.first())) }
         val skipped = mutableListOf<String>()
+        val rateLimited = mutableListOf<String>()
         val started = System.currentTimeMillis()
         val firstTokenMs = FastChatRoute.streamFirstTokenHedgeFor(domain)
         val t = timing ?: StreamRaceTiming(
@@ -574,16 +672,17 @@ class ModelRouter(private val app: NexusApp) {
                     } else true
                 }
                 if (usable.isNotEmpty()) {
-                    val reply = raceStreams(usable, t, domain, build, skipped, onPick, onSwitch, onRestart, onDelta)
+                    val reply = raceStreams(usable, t, domain, build, skipped, rateLimited, onPick, onSwitch, onRestart, onDelta)
                     if (reply != null) return reply
                 }
                 if (!localOnly && isOffline()) throw LlmException(ErrType.NETWORK, NET_LOST_MESSAGE)
                 val now = System.currentTimeMillis()
-                val soonest = cands.minOf { _status.value[it.key]?.cooldownUntil ?: 0L }
-                val wait = soonest - now
-                if (rounds < 3 && wait in 0..20_000 && now - started + wait < 60_000) {
+                // 1.0.123 — 한도 걸린 모델을 기다렸다 재시도하지 않는다: 전부 COOLDOWN 일 때만 짧게 대기
+                val allCooling = cands.isNotEmpty() && cands.all { health.stateOf(it.key, now) == ModelHealthState.COOLDOWN }
+                val wait = if (allCooling) (health.soonestCooldownUntil(now) ?: now) - now else Long.MAX_VALUE
+                if (rounds < 2 && allCooling && wait in 0..ALL_COOLDOWN_MAX_WAIT_MS && now - started + wait < ALL_COOLDOWN_TOTAL_BUDGET_MS) {
                     onSwitch("모든 모델이 잠시 한도에 걸려 ${(wait / 1000) + 1}초 기다립니다")
-                    delay(wait.coerceAtLeast(500))
+                    delay(wait.coerceIn(200L, ALL_COOLDOWN_MAX_WAIT_MS))
                     continue
                 }
                 throw allFailed(skipped, cands)
@@ -597,6 +696,7 @@ class ModelRouter(private val app: NexusApp) {
     private suspend fun raceStreams(
         cands: List<ChainItem>, timing: StreamRaceTiming, domain: TaskDomain,
         build: suspend (ChainItem) -> LlmRequest, skipped: MutableList<String>,
+        rateLimited: MutableList<String>,
         onPick: (String) -> Unit, onSwitch: (String) -> Unit, onRestart: () -> Unit,
         onDelta: suspend (String) -> Unit,
     ): RouterReply? {
@@ -612,9 +712,14 @@ class ModelRouter(private val app: NexusApp) {
             onStart = { item -> _active.value = app.catalog.labelFor(item) },
             onFail = { item, e ->
                 val type = (e as? LlmException)?.type ?: ErrType.SERVER
-                markFail(item, type, e.message.orEmpty(), if (e is LlmException) cooldownFor(e) else 5_000L)
+                markFail(
+                    item, type, e.message.orEmpty(),
+                    if (e is LlmException) cooldownFor(e) else 5_000L,
+                    if (e is LlmException) e.retryAfterSec else null,
+                )
                 val name = ModelSkills.shortName(item.modelId)
                 skipped += "$name: ${reasonOf(e)}"
+                if ((type == ErrType.RATE_LIMIT || type == ErrType.DAILY_LIMIT) && name !in rateLimited) rateLimited += name
                 // 없어진 모델(404)은 다음 모델이 곧바로 이어받으므로 조용히 넘어간다
                 if (cands.size > 1 && type != ErrType.NOT_FOUND) onSwitch("$name ${reasonOf(e)} · 다음 AI로 이어갑니다")
             },
@@ -634,10 +739,13 @@ class ModelRouter(private val app: NexusApp) {
         _active.value = app.catalog.labelFor(item)
         noteFirstToken(item, won.firstTokenMs)
         noteLatency(item.key, if (won.firstTokenMs > 0L) won.firstTokenMs else ms)
-        if (!won.partial) update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
+        if (!won.partial) {
+            health.onSuccess(item.key, if (won.firstTokenMs > 0L) won.firstTokenMs else ms)
+            update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null, rateLimit = false) }
+        }
         app.settings.addUsage(item.key)
         runCatching { onPick(ModelSkills.selectionReason(domain, item)) }
-        return RouterReply(won.text, item, ms, skipped.toList(), won.partial || isTruncatedFinish(finish[item.key].orEmpty()))
+        return RouterReply(won.text, item, ms, skipped.toList(), won.partial || isTruncatedFinish(finish[item.key].orEmpty()), rateLimited.toList())
     }
 
     /**
@@ -740,9 +848,13 @@ class ModelRouter(private val app: NexusApp) {
             )
             val ms = System.currentTimeMillis() - t0
             clearDead(item.key)
-            update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null) }
+            // 1.0.123 — 연결 테스트 성공: DISABLED 었더라도 다시 AVAILABLE 로 되살리고 응답속도를 기록한다
+            health.onConfigChanged()
+            health.onSuccess(item.key, ms)
+            update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null, rateLimit = false) }
             "성공 · ${ms}ms · ${text.take(80)}"
         } catch (e: LlmException) {
+            health.onFailure(item.key, e.type, cooldownMs = cooldownFor(e), retryAfterSec = e.retryAfterSec)
             update(item.key) { it.copy(lastError = e.message.orEmpty(), lastErrorType = e.type, fail = it.fail + 1) }
             "실패 · ${e.message}"
         } catch (e: Exception) {

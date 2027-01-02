@@ -37,6 +37,14 @@ class MlKitScreenOcrEngine(
     /** 마지막으로 인식한 OCR 줄 (ScreenSnapshot 병합용) */
     val cachedLines: List<OcrLine> get() = cached
 
+    /** 1.0.123 — 마지막 recognizeBitmap 계산 시간 (ms) */
+    @Volatile
+    var lastRecognizeMs: Long = 0L
+        private set
+
+    /** 1.0.123 — 액션 루프는 이 캐시를 0ms 로 즉시 받는다 (OCR 대기로 900ms 묶이지 않게) */
+    override fun cachedNow(): List<OcrLine>? = cached
+
     override fun recognize(): List<OcrLine> {
         val provider = frameProvider ?: return cached
         val frame = runCatching { provider() }.getOrNull() ?: return cached
@@ -50,8 +58,12 @@ class MlKitScreenOcrEngine(
     @Synchronized
     fun recognizeBitmap(bitmap: Bitmap, originalW: Int = bitmap.width, originalH: Int = bitmap.height): List<OcrLine> {
         if (closed) return emptyList()
+        val t0 = System.currentTimeMillis()
         val out = runCatching { doRecognize(bitmap, originalW, originalH) }.getOrElse { emptyList() }
         cached = out
+        val ms = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+        lastRecognizeMs = ms
+        ScreenOcrAssist.reportWork(ms)
         return out
     }
 

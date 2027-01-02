@@ -55,6 +55,12 @@ fun isTruncatedFinish(reason: String): Boolean =
 
 enum class ErrType { RATE_LIMIT, DAILY_LIMIT, AUTH, NOT_FOUND, BAD_REQUEST, SERVER, NETWORK, EMPTY, NO_KEY, BLOCKED }
 
+/** 1.0.123 — 즉시 폴백해야 하는 오류(429/한도·인증·키 없음): 같은 모델을 어떤 형식으로도 재시도하지 않는다 */
+fun isImmediateFallback(e: LlmException): Boolean = when (e.type) {
+    ErrType.RATE_LIMIT, ErrType.DAILY_LIMIT, ErrType.AUTH, ErrType.NO_KEY -> true
+    else -> false
+}
+
 class LlmException(
     val type: ErrType,
     message: String,
@@ -530,7 +536,9 @@ class GeminiClient(baseHttp: OkHttpClient) : LlmClient {
                 memo[memoKey] = v
                 return out
             } catch (e: LlmException) {
-                // 형식·설정 문제(400)일 때만 더 단순한 형식으로 내려간다. 한도·인증 오류는 바로 위로 올린다.
+                // 1.0.123 — 429/한도(RATE_LIMIT·DAILY_LIMIT)는 같은 모델을 백오프 대기 후 재시도하지 않는다.
+                //           형식·설정 문제(400)일 때만 더 단순한 형식으로 내려가고, 한도·인증 오류는 0ms 로 바로 올려 보낸다
+                if (isImmediateFallback(e)) throw e
                 if (e.type != ErrType.BAD_REQUEST) throw e
                 last = e
             }
@@ -618,6 +626,8 @@ class GeminiClient(baseHttp: OkHttpClient) : LlmClient {
                 memo[memoKey] = v
                 return out
             } catch (e: LlmException) {
+                // 1.0.123 — 한도(429/quota)는 재시도 없이 즉시 다음 모델로 폴백
+                if (isImmediateFallback(e)) throw e
                 // 조각을 이미 보냈으면 다른 형식으로 다시 보내 중복 출력하지 않는다
                 if (e.type != ErrType.BAD_REQUEST || emitted) throw e
                 last = e
@@ -763,6 +773,8 @@ class OpenAiClient(baseHttp: OkHttpClient) : LlmClient {
                 memo[memoKey] = cur
                 return out
             } catch (e: LlmException) {
+                // 1.0.123 — 429/한도 오류는 어떤 형식 변형으로도 재시도하지 않고 즉시 올려 보낸다 (라우터가 0ms 쿨다운 마킹 후 다음 모델로 폴백)
+                if (isImmediateFallback(e)) throw e
                 val m = e.message.orEmpty().lowercase()
                 val paramProblem = e.type == ErrType.BAD_REQUEST ||
                     (e.type == ErrType.NOT_FOUND && PARAM_HINTS.any { m.contains(it) })

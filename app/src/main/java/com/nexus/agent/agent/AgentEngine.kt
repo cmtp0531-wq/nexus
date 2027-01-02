@@ -1,6 +1,7 @@
 package com.nexus.agent.agent
 
 import android.content.Intent
+import android.os.SystemClock
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.ImageRouting
 import com.nexus.agent.ai.ChainItem
@@ -21,7 +22,9 @@ import com.nexus.agent.ai.LlmRequest
 import com.nexus.agent.ai.NanoBananaApi
 import com.nexus.agent.ai.OfflineChat
 import com.nexus.agent.ai.OfflineChatPolicy
+import com.nexus.agent.ai.ModelHealthRegistry
 import com.nexus.agent.ai.ModelRoutePlanner
+import com.nexus.agent.ai.ModelSkills
 import com.nexus.agent.ai.TaskDomain
 import com.nexus.agent.ui.RichBlockParser
 import com.nexus.agent.data.AgentGem
@@ -5359,6 +5362,8 @@ class AgentEngine(private val app: NexusApp) {
                     attemptTimeoutMs = ChecklistPlan.PLAN_TIMEOUT_MS,
                     domain = TaskDomain.GENERAL,
                     intent = IntentKind.PLAN,
+                    // 1.0.123 — 이미 한도 걸린 모델은 제외하고 다음 순위로 즉시 폴백
+                    excludeModels = app.router.rateLimitedKeys(),
                 ) {
                     LlmRequest(
                         system = ChecklistPlan.plannerSystem(app.settings.agentNameOr()),
@@ -5370,6 +5375,13 @@ class AgentEngine(private val app: NexusApp) {
                     )
                 }.text
             }.getOrElse { if (it is CancellationException) throw it; null }
+        }
+        // 1.0.123 — 모델 건강 요약(가능 / 대기 / 제외)을 진단 로그에 남긴다
+        runCatching {
+            DiagnosticLog.record(
+                kind = DiagnosticLog.Kind.INFO, tool = "모델 건강", ok = true,
+                detail = app.router.healthSummary(), role = DeviceModelPolicy.ROLE_SMART,
+            )
         }
         return ChecklistPlan.parse(raw, goal) ?: ChecklistPlan.fallback(goal)
     }
@@ -5428,6 +5440,13 @@ class AgentEngine(private val app: NexusApp) {
         var consecutiveFailures = 0
         var afterBlockPrev = false
         var afterWarnPrev = false
+        // 1.0.123 — 화면 조작 속도 ↔ 정확도 균형 (기본 0.7 정확함) — 슬라이더 실제 반영
+        val uiBalance = UiControlPolicy.clamp(app.settings.uiControlBalance)
+        val uiSettleWaitMs = UiControlPolicy.settleWaitMs(uiBalance)
+        val allowBlindBatch = UiControlPolicy.allowBlindBatch(uiBalance)
+        val verifyClickTargets = UiControlPolicy.verifyClick(uiBalance)
+        val fastLatencyTargetMs: Long = ModelHealthRegistry.LATENCY_TARGET_MS
+        val smartLatencyTargetMs: Long? = if (uiBalance < UiControlPolicy.SMART_MODEL_FROM) ModelHealthRegistry.LATENCY_TARGET_MS else null
         // 1.0.117 — 4층 뇌 구조: 작업 메모장(2층)과 직전 0ms 빠른 검증 결과(4층)
         val notes = AgentNotes()
         var lastFastVerify: FastActVerify.Result? = null
@@ -5509,6 +5528,9 @@ class AgentEngine(private val app: NexusApp) {
                 while (n < progressTracker.currentLimit()) {
                     n++
                     var stepProgressed = false
+                    // 1.0.123 — 스텝 구간별 지연 계측 시작 (캡처 · OCR · 모델 · 실행 · 합계)
+                    val stepStartMs = SystemClock.uptimeMillis()
+                    var captureMs = 0L
                     set {
                         it.copy(
                             stepNo = n,
@@ -5519,7 +5541,9 @@ class AgentEngine(private val app: NexusApp) {
 
                     // 1) 현재 화면 읽기
                     val svc = NexusAccessibilityService.instance
+                    val snapReadStart = SystemClock.uptimeMillis()
                     val snap = preSnap ?: svc?.let { runCatching { it.snapshot() }.getOrNull() }
+                    if (preSnap == null) captureMs += SystemClock.uptimeMillis() - snapReadStart
                     preSnap = null
                     val screenText = when {
                         svc == null -> "(접근성 서비스가 꺼져 있어 화면을 읽거나 누를 수 없음. 직접 실행 도구만 사용 가능. 화면 조작이 꼭 필요하면 사용자에게 설정 → 화면 제어 권한 켜기를 안내하고 fail)"
@@ -5596,7 +5620,7 @@ class AgentEngine(private val app: NexusApp) {
                         afterBlock = afterBlockPrev,
                         afterWarn = afterWarnPrev,
                         finalReport = checklist.allDone(),
-                    )
+                    ) && !(UiControlPolicy.speedFirst(uiBalance) && !checklist.allDone())
                     var stepRole = DeviceModelPolicy.roleLabel(useSmartModel)
                     var replyText: String
                     var replyMs: Long
@@ -5624,6 +5648,9 @@ class AgentEngine(private val app: NexusApp) {
                             attemptTimeoutMs = if (wantShot) DeviceModelPolicy.SMART_VISION_TIMEOUT_MS else DeviceModelPolicy.SMART_TIMEOUT_MS,
                             domain = TaskDomain.GENERAL,
                             intent = IntentKind.PLAN,
+                            // 1.0.123 — 이미 한도 걸린 모델은 재시도하지 않고 다음 순위(다른 상위 → 균형 → 빠른)로 즉시 폴백
+                            excludeModels = app.router.rateLimitedKeys(),
+                            latencyTargetMs = smartLatencyTargetMs,
                             onPick = { reason -> set { it.copy(status = reason) } },
                             onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
                         ) { item ->
@@ -5631,7 +5658,9 @@ class AgentEngine(private val app: NexusApp) {
                             val img = if (item.vision && wantShot) shotLock.withLock {
                                 if (!shotTried) {
                                     shotTried = true
+                                    val shotT0 = SystemClock.uptimeMillis()
                                     shot = svc?.screenshotJpegB64(FAST_SHOT_MAX_DIM, FAST_SHOT_QUALITY, snap?.elements.orEmpty())
+                                    captureMs += SystemClock.uptimeMillis() - shotT0
                                     if (shot != null) shotTaken = true
                                 }
                                 shot
@@ -5658,6 +5687,20 @@ class AgentEngine(private val app: NexusApp) {
                         replyMs = replySmart.ms
                         actionTruncated = replySmart.truncated
                         set { it.copy(activeModel = replySmart.item.modelId) }
+                        // 1.0.123 — 상위 모델이 한도(429/quota)로 실패해 다른 모델로 자동 전환됐으면 진단 로그 한 줄
+                        if (replySmart.rateLimited.isNotEmpty() && ModelSkills.shortName(replySmart.item.modelId) != replySmart.rateLimited.first()) {
+                            runCatching {
+                                DiagnosticLog.record(
+                                    kind = DiagnosticLog.Kind.WARN,
+                                    tool = "모델 폴백",
+                                    ok = true,
+                                    detail = "상위 모델 [${replySmart.rateLimited.first()}] 한도 → [${ModelSkills.shortName(replySmart.item.modelId)}]로 자동 전환 · ${app.router.healthSummary()}",
+                                    model = replySmart.item.modelId,
+                                    role = DeviceModelPolicy.ROLE_SMART,
+                                    durationMs = replySmart.ms,
+                                )
+                            }
+                        }
                     } else {
                     // 1.0.54 — 초고속 화면 조작: DEVICE 의도(가장 빠른 모델 최우선 · 실측 지연 반영) + hedge 1.2초 + 경량 캡처(960·55) + 짧은 JSON(1024토큰)
                     //    스크린샷을 첨부하는 스텝(wantShot)은 비전 모델을 먼저 쓰고, 텍스트 트리만으로 충분한 스텝은 비전 없는 초고속 모델까지 앞에 둔다
@@ -5672,6 +5715,9 @@ class AgentEngine(private val app: NexusApp) {
                         attemptTimeoutMs = if (wantShot) FAST_STEP_VISION_TIMEOUT_MS else FAST_STEP_TIMEOUT_MS,
                         domain = if (premiumTask) TaskDomain.CODING else TaskDomain.FAST,
                         intent = if (premiumTask) null else IntentKind.DEVICE,
+                        // 1.0.123 — 한도 걸린 모델 제외 · 실측 1000ms 목표 정렬 + 타임아웃 가드(빠른 후보 남으면 오래 묶이지 않음)
+                        excludeModels = app.router.rateLimitedKeys(),
+                        latencyTargetMs = fastLatencyTargetMs,
                         onPick = { reason -> set { it.copy(status = reason) } },
                         onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
                     ) { item ->
@@ -5680,7 +5726,9 @@ class AgentEngine(private val app: NexusApp) {
                             if (!shotTried) {
                                 shotTried = true
                                 // 1.0.36 — Set-of-Mark 경량 캡처 (960px · 품질 55) — 인코딩·업로드·비전 추론 시간 단축
+                                val shotT0 = SystemClock.uptimeMillis()
                                 shot = svc?.screenshotJpegB64(FAST_SHOT_MAX_DIM, FAST_SHOT_QUALITY, snap?.elements.orEmpty())
+                                captureMs += SystemClock.uptimeMillis() - shotT0
                                 if (shot != null) shotTaken = true
                             }
                             shot
@@ -5720,6 +5768,9 @@ class AgentEngine(private val app: NexusApp) {
                                     attemptTimeoutMs = if (wantShot) 20_000L else 16_000L,
                                     domain = if (useSmartModel) TaskDomain.GENERAL else TaskDomain.FAST,
                                     intent = if (useSmartModel) IntentKind.PLAN else IntentKind.DEVICE,
+                                    // 1.0.123 — 한도 걸린 모델 제외 + 목표 1000ms 정렬
+                                    excludeModels = app.router.rateLimitedKeys(),
+                                    latencyTargetMs = if (useSmartModel) smartLatencyTargetMs else fastLatencyTargetMs,
                                     onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
                                 ) { item ->
                                     LlmRequest(
@@ -5751,7 +5802,10 @@ class AgentEngine(private val app: NexusApp) {
                     // 3) 응답 해석 — 1.0.84 1스텝 실시간 루프: plan 배열로 여러 단계가 와도 첫 1단계만 실행하고 나머지는 버린다
                     //    (매 스텝 직후 현재 화면을 새로 읽고 다음 1개 행동만 다시 정한다). 기존 단일 {"action":...} 형식도 호환
                     if (!fromPlan) {
-                        val planItems = PlanFirst.singleStepOnly(Prompt.parsePlan(replyText))
+                        val planItems = PlanFirst.singleStepOnly(Prompt.parsePlan(replyText)).let { single ->
+                            // 1.0.123 — 속도 우선(0.35 미만)에서만 여러 단계 계획을 한 번에 받아 AI 재호출 없이 이어 실행
+                            if (allowBlindBatch) Prompt.parsePlan(replyText) else single
+                        }
                         if (planItems.isNotEmpty()) {
                             pendingPlan.clear()
                             pendingPlan.addAll(planItems)
@@ -5784,7 +5838,10 @@ class AgentEngine(private val app: NexusApp) {
                         replanning = false
                     }
                     // 1.0.84 — actions 묶음도 첫 1개만 실행한다 (한 번에 여러 행동을 밀어붙이지 않는다)
-                    val actions = if (fromPlan) listOf(pendingPlan.first()) else PlanFirst.singleStepOnly(Prompt.parseBatch(replyText))
+                    // 1.0.123 — 단, 속도 우선(0.35 미만)에서만 다중 연속 클릭 배치 허용. 0.35 이상은 클릭 1회 뒤 새 화면을 확인한다
+                    val actions = if (fromPlan) listOf(pendingPlan.first()) else PlanFirst.singleStepOnly(Prompt.parseBatch(replyText)).let { single ->
+                        if (allowBlindBatch) Prompt.parseBatch(replyText) else single
+                    }
                     if (actions.isEmpty()) {
                         val (cleanReply, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(replyText))
                         val plain = cleanReply
@@ -5933,6 +5990,17 @@ class AgentEngine(private val app: NexusApp) {
                         } else PhaseGate.Decision(false)
                         // 1.0.120 — 진단 로그용 도구 실행 소요 시간 측정 시작
                         val toolStartMs = System.currentTimeMillis()
+                        // 1.0.123 — 정확도 모드(0.55 이상): 실행 직전 새 스냅샷으로 클릭·탭·입력 대상을 재확인한다.
+                        //           어긋났으면 실행하지 않고 targetMissing 으로 돌려 다음 스텝이 좌표·대상을 재탐색하게 한다
+                        var preVerifyFailure: ExecResult? = null
+                        if (!loopBlocked && !toolBlocked && prev == null && !phaseBlock.blocked && verifyClickTargets && svc != null &&
+                            action.name in UiControlPolicy.VERIFY_ACTIONS && action.name != "done") {
+                            val freshSnap = runCatching { svc.snapshot() }.getOrNull()
+                            if (freshSnap != null) {
+                                val bad = verifyTargetFresh(action, freshSnap, svc)
+                                if (bad == null) curSnap = freshSnap else preVerifyFailure = bad
+                            }
+                        }
                         var result = if (loopBlocked) {
                             // 1.0.85 — A→B→A 왕복·동일 요소 반복은 실행하지 않고 재클릭 금지 목록에 남긴다
                             forceVisionNext = true
@@ -5984,6 +6052,10 @@ class AgentEngine(private val app: NexusApp) {
                             )) {
                             // 1.0.54 — 화면이 바뀌어 [번호]가 다른 요소를 가리킬 수 있으면 누르지 않고 재계획을 요청한다
                             ExecResult(false, "화면이 바뀌어 [번호]가 무효함 — 글자(라벨) 타겟이나 새 계획이 필요함", targetMissing = true)
+                        } else if (preVerifyFailure != null) {
+                            // 1.0.123 — 실행 직전 대상 재확인 실패: 엉뚱한 좌표 클릭을 막고 다음 스텝에 Vision 으로 재탐색
+                            forceVisionNext = true
+                            preVerifyFailure
                         } else execute(action, curSnap).also { r ->
                             if (dKey != null && r.ok) doneCache[dKey] = logN to r.observation
                             // 바뀐 내용을 다시 확인할 수 있도록, 관련된 읽기 결과는 버린다
@@ -6015,7 +6087,8 @@ class AgentEngine(private val app: NexusApp) {
                             val isTapAction = action.name in PlanFirst.TAP_ACTIONS
                             val minWait = when {
                                 fastSwitch -> minOf(app.settings.settleMs.toLong(), 120L)
-                                isTapAction -> NexusAccessibilityService.TAP_SETTLE_MIN_MS
+                                // 1.0.123 — 속도↔정확도 슬라이더: 클릭 후 화면 안정화 대기 20ms ↔ 110ms ↔ 260ms 보간
+                                isTapAction -> uiSettleWaitMs
                                 else -> minOf(app.settings.settleMs.toLong(), FAST_BATCH_SETTLE_MAX_MS)
                             }
                             if (!fastSwitch && isTapAction) {
@@ -6189,6 +6262,21 @@ class AgentEngine(private val app: NexusApp) {
                                 durationMs = System.currentTimeMillis() - toolStartMs,
                             )
                         }
+                        // 1.0.123 — 매 화면 조작 스텝 구간별 지연 한 줄: 캡처 · OCR · 모델(이름) · 실행 · 합계 (목표 1000ms, 초과 구간 [느림])
+                        runCatching {
+                            val execMs = System.currentTimeMillis() - toolStartMs
+                            val stepTotalMs = SystemClock.uptimeMillis() - stepStartMs
+                            val modelMsForLog = if (i == 0) replyMs else 0L
+                            DiagnosticLog.record(
+                                kind = DiagnosticLog.Kind.INFO,
+                                tool = "스텝 지연",
+                                ok = true,
+                                detail = StepLatency.format(captureMs, ScreenOcrAssist.lastReadMs, modelLabel, modelMsForLog, execMs, stepTotalMs),
+                                model = modelLabel,
+                                role = stepRole,
+                                durationMs = stepTotalMs,
+                            )
+                        }
 
                         // 같은 행동 반복 감지
                         if (steps.size >= 3) {
@@ -6317,6 +6405,8 @@ class AgentEngine(private val app: NexusApp) {
 
                         // 묶음의 다음 행동을 계속할지 판단
                         if (i < actions.lastIndex) {
+                            // 1.0.123 — 0.35 이상(균형·정확도)에서는 클릭·입력 1회 뒤 항상 새 화면을 확인하고 다음 동작을 정한다
+                            if (!allowBlindBatch) break
                             if (!result.ok) break
                             val next = actions[i + 1]
                             var nextSnap = curSnap
@@ -6419,6 +6509,11 @@ class AgentEngine(private val app: NexusApp) {
                 detail = clean.take(200),
                 model = _state.value.activeModel,
                 durationMs = System.currentTimeMillis() - startedAt,
+            )
+            // 1.0.123 — 작업 종료 시 모델 건강 요약(가능 / 대기 / 제외)
+            DiagnosticLog.record(
+                kind = DiagnosticLog.Kind.INFO, tool = "모델 건강", ok = true,
+                detail = app.router.healthSummary(),
             )
         }
         val answer = app.vault.scrub(parts.displayText).let { Prompt.stripMoodTags(it) }.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
@@ -7455,6 +7550,54 @@ class AgentEngine(private val app: NexusApp) {
             "right" -> svc.swipe(cx + dx, cy, cx - dx, cy)
             else -> svc.swipe(cx, cy + dy, cx, cy - dy)
         }
+    }
+
+    /**
+     * 1.0.123 — 정확도 모드(uiControlBalance >= 0.55)의 verifyClick: 실행 직전 새 스냅샷으로 클릭·탭·입력 대상을 재확인한다.
+     *  - 번호(id)·글자(label) 타겟(click·long_click): 새 화면에 그 번호·글자가 그대로 있는지 (@UiControlPolicy.clickTargetStillValid)
+     *  - 입력(type·paste_text·set_text): 새 화면에 입력창이 있는지 (번호가 editable 이거나 라벨이 맞음)
+     *  - 비전 좌표 탭(tap): 지금 화면의 누를 수 있는 요소 위인지 (@UiControlPolicy.tapTargetStillValid — 트리가 비면 보류)
+     * 반환: null 이면 통과, 아니면 실패 ExecResult(targetMissing = true → 다음 스텝이 Vision 으로 좌표·대상 재탐색)
+     */
+    private suspend fun verifyTargetFresh(action: AgentAction, fresh: ScreenSnapshot, svc: NexusAccessibilityService): ExecResult? {
+        val args = action.args
+        fun intArg(vararg keys: String): Int? = keys.firstNotNullOfOrNull { k -> if (args.has(k)) args.optString(k).trim().toDoubleOrNull()?.toInt() else null }
+        fun strArg(vararg keys: String): String = keys.firstNotNullOfOrNull { k -> args.optString(k).takeIf { it.isNotBlank() && it != "null" } }.orEmpty()
+        when (action.name) {
+            "click", "long_click" -> {
+                val id = intArg("id", "index")
+                val label = strArg("text", "label", "hint", "target")
+                if (id == null && label.isBlank()) return null
+                val targets = fresh.elements.map { UiControlPolicy.TargetInfo(it.index, it.text, it.clickable, it.editable) }
+                if (!UiControlPolicy.clickTargetStillValid(id, label, targets)) {
+                    val what = if (label.isNotBlank()) "'$label'" else "번호 $id"
+                    return ExecResult(false, "실행 직전 대상 재확인 실패($what 가 화면에서 사라졌거나 번쐀·변경됨) — 좌표·대상 재탐색 필요", targetMissing = true)
+                }
+            }
+            "type", "paste_text", "set_text" -> {
+                val id = intArg("id", "index")
+                val label = strArg("label", "hint", "target", "field")
+                if (id == null && label.isBlank()) return null
+                val byId = if (id != null) fresh.elements.firstOrNull { it.index == id } else null
+                val hit = byId?.takeIf { it.editable || label.isBlank() || it.text.contains(label) }
+                    ?: fresh.elements.firstOrNull { it.editable && (label.isBlank() || it.text.contains(label)) }
+                    ?: fresh.elements.firstOrNull { label.isNotBlank() && it.text.contains(label) }
+                if (hit == null) {
+                    val what = if (label.isNotBlank()) "'$label'" else "번호 $id"
+                    return ExecResult(false, "실행 직전 입력창 재확인 실패($what 없음) — 현재 화면에서 입력창을 다시 찾는다", targetMissing = true)
+                }
+            }
+            "tap" -> {
+                val (w, h) = svc.screenSize()
+                val boxes = fresh.elements.filter { it.clickable || it.editable }.map {
+                    TapCoordinateResolver.Box(it.index, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, it.clickable, it.editable, it.text)
+                }
+                if (!UiControlPolicy.tapTargetStillValid(intArg("x") ?: 500, intArg("y") ?: 500, w, h, boxes)) {
+                    return ExecResult(false, "실행 직전 탭 좌표 재확인 실패(그 자리에 누를 요소가 없음) — 스크린샷으로 좌표 재탐색 필요", targetMissing = true)
+                }
+            }
+        }
+        return null
     }
 
     /** 1.0.84 — 탭 후 화면 변화 검증 + 대안 시도 결과 */
