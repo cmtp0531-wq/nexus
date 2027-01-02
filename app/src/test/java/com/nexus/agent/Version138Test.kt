@@ -135,7 +135,7 @@ class Version138Test {
         val e = engineSrc()
         // addChat: _chat 즉시 emit → 세션 저장 (1.0.46 — touch 파라미터 포함 · 전환된 이전 방 가드 뒤)
         val addStart = e.indexOf("fun addChat(item: ChatItem)")
-        val add = e.substring(addStart, addStart + 600)
+        val add = e.substring(addStart, addStart + 1200) // 1.0.124 — addChat 에 공통 <bubble> 스트리퍼가 추가되어 창을 넓힘
         assertTrue(add.indexOf("_chat.value =") in 0 until add.indexOf("persistCurrentSession("))
         // runImageChat / runVideoChat: 결과 addChat 이 running=false 보다 먼저
         val img = e.substring(e.indexOf("private suspend fun runImageChat("), e.indexOf("private suspend fun runVideoChat("))

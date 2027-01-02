@@ -66,6 +66,8 @@ object DegenerateTextGuard {
     /** 퇴화 판정에서 감탄·구두점처럼 정상적으로 반복되는 글자 */
     private val IGNORED_RUN_CHARS: Set<Char> = setOf(
         'ㅋ', 'ㅎ', 'ㅠ', 'ㅜ', '~', '.', '!', '?', '…', '-', '_', '=', '*', '#', '·', '^', ')', '(', 'ㅡ', '/', '\\', ',', '"', '\'',
+        // 1.0.124 — 짧은 확인 "ㅇㅇㅇㅇㅇ" 은 정상 추임새 (퇴화 반복 문자에서 제외)
+        'ㅇ',
     )
 
     /** 1.0.119 — 복창 계열 누출은 일반 낱말과 구분되는 문장 패턴으로만 잡는다 */
@@ -205,5 +207,45 @@ object DegenerateTextGuard {
         if (t.isEmpty()) return null
         if (isDegenerate(t)) return null
         return t
+    }
+}
+
+/**
+ * 1.0.124 — 짧은 확인·추임새("ㅇ" · "?" · "ㅋㅋ" · "응" 등) 전용 안전 가드 (순수 Kotlin · 단위 테스트 대상).
+ *
+ * 사용자 제보(캡처): 짧은 확인·추임새에 빈 응답/파싱 실패로 "지금 답이 제대로 만들어지지 않아서..." 가 떴다.
+ *  - [isShortReaction] 이 true 인 사용자 메시지에는 긴 재요청·실패 문구 대신 [naturalFallback] 의 자연스러운 짧은 답으로 끝낸다.
+ */
+object ShortReplyGuard {
+
+    /** 그 자체로 짧은 확인·추임새가 되는 한 마디 */
+    val TOKENS: Set<String> = setOf(
+        "ㅇ", "ㅇㅇ", "ㅇㅇㅇ", "응", "응응", "어", "어어", "네", "네네", "예", "웅", "웅웅", "ㅇㅋ", "ok", "okay",
+        "ㅋ", "ㅋㅋ", "ㅋㅋㅋ", "ㅎ", "ㅎㅎ", "ㅎㅎㅎ", "?", "??", "??!", "?!", "헐", "오", "아", "진짜", "ㄹㅇ", "ㄱㄱ", "굿", "머", "뭐",
+    )
+
+    private val laughOrJamoOnly = Regex("^[ㅋㅎㅇ\\s?!.~]+$")
+
+    /** 짧은 확인·추임새인가 (앞뒤 공백·문장부호 무시 · 최대 8글자) */
+    fun isShortReaction(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 8) return false
+        val norm = t.lowercase().replace(Regex("[\\s.,!~?？…]"), "")
+        if (norm.isEmpty()) return t.contains('?') || t.contains('!')
+        if (norm in TOKENS) return true
+        if (laughOrJamoOnly.matches(t) && (t.contains('ㅋ') || t.contains('ㅎ') || t.contains('?') || t.contains('!') || t.contains('ㅇ') && t.length >= 2)) return true
+        return false
+    }
+
+    /** 짧은 확인·추임새에 모델 답이 비거나 퇴화했을 때 대신 보여 줄 자연스러운 짧은 답 */
+    fun naturalFallback(userText: String): String {
+        val t = userText.trim()
+        return when {
+            t.contains('?') || t.contains('？') -> "응? 왜?"
+            t.contains('ㅋ') -> "ㅋㅋ 왜?"
+            t.contains('ㅎ') -> "ㅎㅎ 왜?"
+            t == "뭐" || t == "머" -> "그냥 있어. 왜?"
+            else -> "응, 말해 줘."
+        }
     }
 }

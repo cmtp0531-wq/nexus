@@ -471,6 +471,8 @@ class AgentEngine(private val app: NexusApp) {
     /** 완료된 턴의 말풍선에 그 턴의 실제 사고 과정을 접힌 카드로 남긴다 */
     private fun withThinking(item: ChatItem): ChatItem {
         if (item.role != Role.NEXUS) return item
+        // 1.0.124 — 일반 대화·단순 응답에는 '생각 과정 · 완료' 카드를 붙이지 않는다 (복잡한 작업만 ThoughtPolicy 통과)
+        if (!ThoughtPolicy.fromState(_state.value)) return item
         val log = _state.value.thinkingLog.trim()
         return if (log.isBlank() || item.thinkingLog.isNotBlank()) item else item.copy(thinkingLog = log)
     }
@@ -691,7 +693,9 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.97 — NOX 본 답변은 카톡식 답장 알림 (백그라운드에서 끝난 다른 방 답장도 포함해 라우팅 전에 알린다)
         if (item.role == Role.NEXUS && !item.quickAck) notifyReply(sid, item)
         if (routeStaleBackgroundChat(item)) return
-        _chat.value = (_chat.value + item).takeLast(200)
+        // 1.0.124 — 저장·표시 직전 공통 <bubble> 태그 스트리퍼: 어떤 경로로 만든 AI/시스템 말풍선에도 원문 태그가 남지 않는다
+        val cleanItem = if (item.role != Role.USER && BubbleTags.containsTag(item.text)) item.copy(text = BubbleTags.strip(item.text)) else item
+        _chat.value = (_chat.value + cleanItem).takeLast(200)
         persistCurrentSession(touch = item.role == Role.USER)
     }
 
@@ -1445,6 +1449,8 @@ class AgentEngine(private val app: NexusApp) {
         val running = sessionJobs.remove(sid)
         running?.cancel(CancellationException("사용자가 중지함"))
         if (job === running) job = null
+        // 1.0.124 — 사용자 정지 시 System 1 로컬 반사 규칙도 안전 중지한다
+        runCatching { ReflexEngine.safeStop() }
     }
 
     /** 설정 화면에서 대상을 골라 바로 원격 명령을 보낼 때 (자연어 라우팅 없이) */
@@ -1754,6 +1760,26 @@ class AgentEngine(private val app: NexusApp) {
                 job = launchProcessing { runDevice(continuationGoal, conversation, app.settings.maxSteps) }
                 return
             }
+        }
+
+        // 1.0.124 — 명시적 승인어("ㅇ"·"응"·"어"·"ㅇㅋ"·"해줘"·"고"·"다시"·"진행해"·"좋아"·"맞아"·"ㄱㄱ"…)가 직전 AI의 행동 제안/약속
+        //           ("~할게"·"~들어갈게"·"~해볼까"·"~진행할까"·"~열어볼게"·"~찾아볼게") 뒤에 오면 FAST 라우팅을 기다리지 않고
+        //           무조건 EXECUTE(기기 조작 실행) 경로로 연결한다 — 직전 제안 문장 맥락을 그대로 목표에 붙인다
+        val approvalCtx = if (attachments.isEmpty() && !voiceFast) priorConversationTurns() else emptyList()
+        val approvalGoalEarly = if (approvalCtx.isNotEmpty()) FastDispatcher.approvalGoal(goal, approvalCtx) else null
+        if (approvalGoalEarly != null) {
+            lastWasTask = true
+            lastWasDevice = true
+            val summary = approvalGoalEarly.trim().lineSequence().firstOrNull().orEmpty().trim().take(120)
+            _state.value = AgentState(
+                running = true, goal = approvalGoalEarly, maxSteps = app.settings.maxSteps, status = "승인한 작업을 시작하는 중…",
+                startedAt = System.currentTimeMillis(), requestSummary = summary,
+                chatting = false, screenControl = true, stageMood = Mood.WORKING,
+                thought = "명시적 승인어(\"${goal.trim().take(20)}\") → 직전 AI 제안을 실행 엔진에 그대로 넘긴다",
+            )
+            think("명시적 승인어(\"${goal.trim().take(20)}\") → 직전 AI 제안 실행: $summary")
+            job = launchProcessing { runDevice(approvalGoalEarly, conversation, app.settings.maxSteps) }
+            return
         }
 
         // 1.0.41 — 오프라인 채팅 직행: 인터넷이 끊겨 있으면 웹 검색·클라우드·외부 API 때문에 막히거나 에러 내지 않고
@@ -2127,8 +2153,7 @@ class AgentEngine(private val app: NexusApp) {
         lastWasDevice = !pure
         if (pure) {
             _state.value = AgentState(running = true, goal = goal, status = "생각 중…", startedAt = System.currentTimeMillis(), chatting = true, stageMood = Mood.THINKING)
-            // 1.0.111 — 일반 대화도 1단계 빠른 AI 착수 버블을 먼저 띄우고 2단계 대화용 AI가 자세히 답한다
-            launchTaskQuickAck(goal)
+            // 1.0.124 — 일반 대화는 "NOX 빠른 확인"을 따로 쏘지 않고 빠른 AI 답변 1번으로 끝낸다 (이중 답변 근본 수리)
             job = launchProcessing { runChat(goal, conversation, attachments) }
             return
         }
@@ -2169,8 +2194,11 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.100 — 직전 미완료 기기·파일 작업이 남아 있으면 짧은 계속·확인 발화("계속"·"어"·"진행해")를 이어 간다
         val pendingWork = DeviceHandoff.hasPendingDeviceWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))
         val recentFileWorkAi = pendingWork || DeviceHandoff.hasRecentFileWork(priorConversationTurns().takeLast(DeviceHandoff.CONTEXT_WINDOW))
+        // 1.0.124 — 직전 4~6턴 맥락의 AI 행동 제안 + 명시적 승인어("ㅇ"·"응"·"해줘"·"고"…)는 CHAT 이 아니라 무조건 EXECUTE(DEVICE)로 연결한다
+        val approvalDecision = FastDispatcher.approvalDecision(goal, recent)
+        val approvalExecGoal = FastDispatcher.approvalGoal(goal, recent)
         // 통합 FAST 응답을 못 받았을 때(오프라인·타임아웃·깨진 JSON)만 정규식 폴백으로 내린다
-        val baseDecision = parsed ?: FastDispatcher.fallback(
+        val baseDecision = approvalDecision ?: parsed ?: FastDispatcher.fallback(
             goal, pendingWork, recentFileWorkAi, app.settings.writingMode, app.settings.searchMode, app.settings.deepThink,
         )
         val decision = FastDispatcher.guardrails(baseDecision, goal, pendingWork, recentFileWorkAi)
@@ -2179,8 +2207,6 @@ class AgentEngine(private val app: NexusApp) {
         val ctx = FastDispatcher.contextFor(conversation, decision)
         // 1.0.96 — 외부 파일 조회·다운로드·깃허브/백그라운드 요청은 파일 생성·대화로 새지 않고 도구 루프로 보낸다
         val bgTools = GitHubPolicy.isGitHubWork(goal) || BackgroundWebPolicy.isBackgroundRequest(goal)
-        // 1.0.115 — 통합 응답의 quick_ack 을 그대로 착수 말풍선으로 띄운다 (별도 FAST 호출·글자수 제한 없음)
-        showDispatchQuickAck(decision, goal)
         val route0 = if (fileOrg || IntentGate.isScreenContextRequest(goal)) AiRoute.DEVICE
         else if (decision.route != DispatchRoute.CHAT) FastDispatcher.toAiRoute(decision.route)
         else if (parsed != null) AiRoute.CHAT
@@ -2192,6 +2218,9 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령("코딩이면 무조건 넣어")은 라우터가 CHAT·CODING 을 골라도
         //           코드 작성이 아니라 파일 도구(DEVICE)로 바로잡는다
         if (FileOrganizeIntent.isFollowUpMove(goal, recentFileWorkAi)) route = AiRoute.DEVICE
+        // 1.0.124 — "NOX 빠른 확인" 은 실제 조작·긴 검색·파일 작업·다단계 실행이 시작될 때만 보낸다.
+        //           일반 대화(CHAT)는 빠른 AI 답변 1번으로 끝내 이중 답변을 없앤다
+        if (route != AiRoute.CHAT) showDispatchQuickAck(decision, goal)
         think(IntentRouter.thoughtFor(route, goal))
         when (route) {
             AiRoute.CHAT -> {
@@ -2284,8 +2313,10 @@ class AgentEngine(private val app: NexusApp) {
                         lastWasDevice = true
                         think("이 기기(태블릿)를 직접 조작하는 명령으로 판단 → 기기 조작 도구를 실행한다")
                         set { it.copy(chatting = false, maxSteps = app.settings.maxSteps, screenControl = true, status = "명령을 분석하는 중", stageMood = Mood.THINKING) }
+                        // 1.0.124 — 승인어로 연결된 실행이면 직전 AI 제안 문장 맥락이 붙은 확정 목표를 그대로 넘긴다
+                        val execGoal = approvalExecGoal ?: goal
                         // 1.0.96 — 깃허브/백그라운드 웹 요청은 숨은 웹·GitHub 도구를 쓸 수 있게 backgroundHint 를 켜고 돌린다
-                        runDevice(goal, ctx, app.settings.maxSteps, backgroundWeb = bgTools || BackgroundWebPolicy.shouldUseBackground(goal))
+                        runDevice(execGoal, ctx, app.settings.maxSteps, backgroundWeb = bgTools || BackgroundWebPolicy.shouldUseBackground(goal))
                     }
                 }
             }
@@ -2298,6 +2329,10 @@ class AgentEngine(private val app: NexusApp) {
      */
     private fun showDispatchQuickAck(decision: DispatchDecision, goal: String) {
         if (!TaskQuickAck.ENABLED) return
+        // 1.0.124 — 일반 대화(CHAT)에는 "NOX 빠른 확인"을 절대 따로 쏘지 않는다 (빠른 AI 답변 1번으로 끝)
+        if (decision.route == DispatchRoute.CHAT) return
+        // 승인어 → EXECUTE(DEVICE) 강제 결정은 조작 AI 가 바로 실행하므로 착수 버블을 겹쳐 띄우지 않는다
+        if (decision.source == DispatchDecision.SOURCE_APPROVAL) return
         if (app.voiceCallActive) return
         if (currentSession()?.isLocalOnly == true || currentLocalOnly) return
         if (!TaskQuickAck.shouldAck(goal)) return
@@ -2500,7 +2535,7 @@ class AgentEngine(private val app: NexusApp) {
                     timing = com.nexus.agent.ai.StreamRaceTiming(hedgeMs = 8_000L, nextHedgeMs = 6_000L, maxParallel = 2, firstTokenTimeoutMs = attemptTimeoutMs, totalMs = 300_000L),
                     maxParts = 3, onPick = onPick, onSwitch = onSwitch,
                     onText = { t ->
-                        set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) }
+                        set { it.copy(streamText = BubbleTags.stripStreaming(DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t))), streamModel = it.streamModel.ifBlank { it.activeModel }) }
                         onRawDelta?.invoke(t)
                     },
                     build = build,
@@ -2517,7 +2552,7 @@ class AgentEngine(private val app: NexusApp) {
                 onDelta = { delta ->
                     raw.append(delta)
                     // 1.0.80 — 인라인 명령 태그는 화면 스트리밍에서도 지운다 (1.0.100 — [[RUN_DEVICE: …]] 위임 태그도 스트리밍 중에는 지운다)
-                    set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(raw.toString())), streamModel = it.streamModel.ifBlank { it.activeModel }) }
+                    set { it.copy(streamText = BubbleTags.stripStreaming(DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(raw.toString()))), streamModel = it.streamModel.ifBlank { it.activeModel }) }
                     // 1.0.73 — 통화 중에는 첫 문장이 완성되는 즉시 백그라운드 TTS 프리패치를 시작한다 (말에서 TTS 호출 없음)
                     onDeltaVoice?.invoke(raw.toString())
                     // 1.0.80 — 완성된 인라인 명령 태그가 나타나는 즉시 기기 조작을 실행한다
@@ -2843,7 +2878,7 @@ class AgentEngine(private val app: NexusApp) {
                         system = (if (isLocal) localChatSystem(goal) else if (quick) (if (voice) voiceQuickChatSystem(goal) else quickChatSystem(goal)) + visionNote else chatSystem(voice, goal) + skillNote(goal) + visionNote) + voiceContextNote() + FastDispatcher.topicShiftSystemNote(topicShiftedTurn),
                         user = buildChatUser(if (isLocal) goal else aiUserGoal, if (isLocal) localContext else if (voice && quick) "" else conversation, attachments, pluginData, turns),
                         historyTurns = turns,
-                        onPartial = if (offline) ({ t -> set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
+                        onPartial = if (offline) ({ t -> set { it.copy(streamText = BubbleTags.stripStreaming(DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t))), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                         imagesJpegB64 = if (item.vision) images else emptyList(),
                         temperature = params.temperature,
                         maxTokens = if (voice) (if (images.isNotEmpty()) VOICE_VISION_MAX_TOKENS else VOICE_FAST_MAX_TOKENS) else if (quick) QUICK_MAX_TOKENS else params.maxTokens,
@@ -2914,7 +2949,7 @@ class AgentEngine(private val app: NexusApp) {
                                 system = localChatSystem(goal) + "\n\n" + LocalReplyGuard.RETRY_SYSTEM_NOTE,
                                 user = retryUser,
                                 historyTurns = emptyList(),
-                                onPartial = if (offline) ({ t -> set { it.copy(streamText = DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t)), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
+                                onPartial = if (offline) ({ t -> set { it.copy(streamText = BubbleTags.stripStreaming(DeviceHandoff.stripStreaming(InlineCommandParser.stripTags(t))), streamModel = it.streamModel.ifBlank { it.activeModel }) } }) else null,
                                 imagesJpegB64 = if (item.vision) images else emptyList(),
                                 temperature = minOf(params.temperature, 0.5),
                                 maxTokens = params.maxTokens,
@@ -2939,6 +2974,12 @@ class AgentEngine(private val app: NexusApp) {
                 //          재요청까지 퇴화면 깔끔한 안내 문구로 대체한다 (로컬 Gemma 4 E2B 등에서 재현된 증상)
                 val preClean = InlineCommandParser.stripTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first)
                 if (DegenerateTextGuard.isDegenerate(preClean)) {
+                    // 1.0.124 — 짧은 확인·추임새("ㅇ"·"?"·"ㅋㅋ")에서는 재요청·실패 문구 대신 자연스러운 짧은 폴백으로 바로 끝낸다
+                    if (ShortReplyGuard.isShortReaction(goal)) {
+                        reply = reply.copy(text = ShortReplyGuard.naturalFallback(goal))
+                        replyStreamed = false
+                        set { it.copy(streamText = "") }
+                    } else {
                     set { it.copy(streamText = "", status = "답변이 깨져 다시 요청하는 중…") }
                     val retryReply = runCatching {
                         app.router.complete(
@@ -2979,6 +3020,7 @@ class AgentEngine(private val app: NexusApp) {
                         replyStreamed = false
                     }
                     set { it.copy(streamText = "") }
+                }
                 }
                 model = app.catalog.labelFor(reply.item)
                 // AI 가 답변 끝에 붙인 [mood:NAME] 태그를 떼어 내고 표정으로 반영한다 (1.0.19)
@@ -4506,7 +4548,7 @@ class AgentEngine(private val app: NexusApp) {
         val clean = Prompt.stripMoodTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(text)).first)
         // 1.0.29 — 채팅에는 화면용 본문(displayText)만, 음성은 숨은 대본(ttsScript)으로 읽는다
         val parts = VoiceTuning.splitDisplayAndScript(clean)
-        val rawDisplay = Prompt.stripMoodTags(parts.displayText).ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
+        val rawDisplay = BubbleTags.strip(Prompt.stripMoodTags(parts.displayText)).ifBlank { if (status == "done") "정리했어요." else "깊게 생각하지 못했어요." }
         // 1.0.99 — 실패에는 실제 원인 한 줄을 붙인다
         val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
         val display = if (status == "failed") FailureNotice.withCause(rawDisplay, failureCause) else rawDisplay
@@ -4650,14 +4692,23 @@ class AgentEngine(private val app: NexusApp) {
             // 1.0.101 — 닫히지 않은 `{boxstart:…}` · 짝 없는 `{boxend}` 마커가 말풍선·음성에 원문으로 새지 않게 지운다
             .let { RichBlockParser.stripStrayBoxMarkers(it) }
         val onlyReaction = status == "done" && reacts.isNotEmpty() && displayText.isBlank()
+        // 1.0.124 — 짧은 확인·추임새("ㅇ"·"?"·"ㅋㅋ" 등)에서 빈 응답/퇴화 응답이면 실패 문구 대신 자연스러운 짧은 답으로 폴백한다
+        val lastUserText = roomMessages().lastOrNull { it.role == Role.USER }?.text.orEmpty()
+        val shortReaction = ShortReplyGuard.isShortReaction(lastUserText)
         val rawDisplay = displayText.ifBlank {
-            if (onlyReaction) "" else if (status == "done") "네, 말해 줘." else "대화를 끝내지 못했어요."
+            if (onlyReaction) ""
+            else if (status == "done" && shortReaction) ShortReplyGuard.naturalFallback(lastUserText)
+            else if (status == "done") "네, 말해 줘."
+            else "대화를 끝내지 못했어요."
         }
         // 1.0.99 — 실패에는 실제 원인 한 줄을 그대로 붙인다 (오프라인 상태 · 요청 시간 초과 · API 한도 초과(429) · 모델 응답 오류 …)
         val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
         val rawDisplaySafe = if (status == "failed") FailureNotice.withCause(rawDisplay, failureCause) else rawDisplay
         // 1.0.118 — 최종 안전망: 정상 완료된 답이라도 외계어·프롬프트 누출·반복 루프면 까끔한 안내로 대체
-        val display = if (status == "done" && DegenerateTextGuard.isDegenerate(rawDisplaySafe)) DegenerateTextGuard.SAFE_FALLBACK_REPLY else rawDisplaySafe
+        val display = if (status == "done" && DegenerateTextGuard.isDegenerate(rawDisplaySafe)) {
+            // 1.0.124 — 짧은 확인·추임새("ㅇ"·"?"·"ㅋㅋ")면 "지금 답이 제대로 만들어지지 않아서..." 대신 자연스러운 짧은 답으로 폴백
+            if (shortReaction) ShortReplyGuard.naturalFallback(lastUserText) else DegenerateTextGuard.SAFE_FALLBACK_REPLY
+        } else rawDisplaySafe
         val speech = if (onlyReaction) "" else parts.ttsScript.ifBlank { display }.let { s -> if (DegenerateTextGuard.isDegenerate(s)) display else s }
         val endMood = mood ?: when (status) {
             "failed" -> Mood.APOLOGETIC
@@ -6492,6 +6543,8 @@ class AgentEngine(private val app: NexusApp) {
     ) {
         // 화면을 이미 조작한 뒤라면 처음부터 되풀이하지 않도록 [재전송] 을 붙이지 않는다
         // 1.0.99 — 스텝이 있거나 최대 단계·무진행·반복 차단·권한 부족으로 멈춘 보고는 연결 끊김(lost)으로 마스킹하지 않는다 ([FailureNotice])
+        // 1.0.124 — 작업 종료 시 System 1 로컬 반사 규칙을 안전 중지한다
+        runCatching { ReflexEngine.safeStop() }
         val lost = lostConnection(status, text, steps.size)
         if (lost) markLastUserFailed()
         val clean = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(if (lost) OfflineChatPolicy.LOST_MESSAGE else text)).first
@@ -6522,6 +6575,8 @@ class AgentEngine(private val app: NexusApp) {
             //           보고하면 정직한 0건 안내를 덧붙여 거짓 완료 보고를 막는다 (FileOrganizeSummary)
             .let { if (status == "done") FileOrganizeSummary.honestAnswer(it, FileOrganizeSummary.count(steps.map { s -> s.action to s.ok }), fileOrganizeTask) else it }
             .let { if (status == "failed") FailureNotice.withCause(it, failureCause) else it }
+            // 1.0.124 — 기기 조작 done.answer 에 남은 <bubble> 태그 100% 제거
+            .let { BubbleTags.strip(it) }
         val speech = parts.ttsScript.ifBlank { answer }
         val safeSpeech = app.vault.scrub(speech)
         // 1.0.78 — 도구 결과 직후 경로: 답이 정해지자마자 말부터 시작한다
@@ -6636,6 +6691,10 @@ class AgentEngine(private val app: NexusApp) {
         )
         return loop.run(goal, startUrl, maxSteps)
     }
+
+    /** 1.0.124 — 반사 규칙의 남은 만료 시간(초) — 진단 로그용 */
+    private fun reflexTtlSec(rule: ReflexRule): Long =
+        ((rule.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
 
     private suspend fun execute(a: AgentAction, snap: ScreenSnapshot?): ExecResult {
         val args = a.args
@@ -6778,6 +6837,29 @@ class AgentEngine(private val app: NexusApp) {
                 "open_file" -> {
                     val (ok, msg) = DeviceTools.openFile(ctx, strArg("path", "file", "name"))
                     ExecResult(ok, msg, uiAction = ok)
+                }
+                // ── 1.0.124 System 1 로컬 반사신경 도구 ──
+                "set_reflex_rule" -> {
+                    set { it.copy(status = "System 1 반사 규칙 등록 중…") }
+                    val res = ReflexEngine.registerFromArgs(args)
+                    if (res.ok && res.rule != null) {
+                        DiagnosticLog.record(
+                            kind = DiagnosticLog.Kind.INFO, tool = "System 1 반사", args = res.rule.name, ok = true,
+                            detail = "규칙 등록 id=${res.rule.id} · ${res.rule.triggerType.name} · ${res.rule.action.type.name} · " +
+                                "${if (res.rule.oneShot) "1회" else "반복"} · 만료 ${reflexTtlSec(res.rule)}초",
+                        )
+                        ExecResult(true, res.message)
+                    } else {
+                        ExecResult(false, res.message)
+                    }
+                }
+                "list_reflex_rules" -> {
+                    ExecResult(true, ReflexEngine.listText())
+                }
+                "clear_reflex_rules" -> {
+                    val (ok, msg) = ReflexEngine.clearFromArgs(args)
+                    if (ok) DiagnosticLog.record(kind = DiagnosticLog.Kind.INFO, tool = "System 1 반사", ok = true, detail = msg)
+                    ExecResult(ok, msg)
                 }
                 "remember" -> {
                     val t = strArg("text", "fact")

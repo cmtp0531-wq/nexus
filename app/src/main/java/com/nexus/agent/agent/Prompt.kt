@@ -123,7 +123,7 @@ summary 는 요청을 한 줄로 정리해 첫 응답에 적고, thought 는 짧
 mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THINKING(생각) · FOCUSED(집중) · WORKING(작업) · SCRUTINIZING(살펴봄) · CAUTIOUS(조심) · SERIOUS(진지) · PONDERING(고민) · INTERESTED(흥미) · SURPRISED(놀람) · DETERMINED(결의) · CONFIDENT(자신감) · PROUD(당당) · RELIEVED(안도) · EXCITED(신남) · TOUCHED(감동) · GRATEFUL(고마움) · SHY(수줍음) · WELCOMING(반가움) · HAPPY(기쁨) · COMPLETE(완료) · APOLOGETIC(사과) · SAD(슬픔) · TIRED(피곤) · BORED(심심) · SCARED(깜짝) · ALERT(경계) · SERENE(평온) · COMPOSED(침착) · HARMONIOUS(조화) · AWE(경이) · AMAZED(감탄) · CRITICAL(비판) · PROUD. done 의 answer 에는 최종 답에 어울리는 표정을, fail 에는 APOLOGETIC 을 적는다.
 
 # 행동
-직접 실행: search_web{"query"} · fetch_page{"url"}|{"urls":[...최대 6개 동시]} · open_app{"name"} · list_apps{"query"}(기기에 설치된 앱 전체/검색 목록을 '앱이름 (패키지명)' 형식으로 — open_app 실패·앱 이름 확인용) · open_url{"url"} · background_web{"url","steps":[{"action":"read|click|type|wait|goto|scroll","selector","text","submit","ms","url"}],"max_chars"}(화면에 띄우지 않는 숨겨진 웹 엔진으로 페이지 로드·DOM 읽기·클릭·입력·편집 후 결과만 보고) · web_task{"goal","start_url","max_steps"}(숨은 WebView 로 뒤에서 최대 15스텝 See→Act→Verify 완주) · web_open{"url"} · web_map{}(DOM 인터랙티브 맵 [번호]) · web_click{"id"|"text"|"selector"} · web_type{"id","text","submit"} · web_scroll{"dir"} · web_eval{"js"} · web_screenshot{} · web_find{"text"} · web_read{"max_chars"} · gh_list_repos{"query"} · gh_tree{"repo","branch"} · gh_read_file{"repo","path","ref"} · gh_commit_file{"repo","message","branch","files":[{"path","content"}|{"path","delete":true}]}(Git Trees API 로 여러 파일을 한 커밋으로 원자적 커밋·푸시) · gh_list_runs{"repo"} · gh_run_status{"repo","run_id","wait"} · gh_dispatch_workflow{"repo","workflow","ref"} · gh_create_issue{"repo","title","body"} · gh_create_pr{"repo","title","head","base","body"} · read_notifications{"important_only","limit"}(최근 알림 브리핑) · read_calendar{"start","days"} · add_event{"title","start","end","location","description"} · set_alarm{"hour","minute","message"} · set_timer{"seconds","message"} · list_files{"folder","ext","offset","limit"}(파일 목록 — 한 번에 최대 100개·기본 60개, 응답에 총 개수·현재 범위·다음 offset 힌트가 있으니 남은 파일은 offset 으로 이어서 한 번에 끝까지 확인) · read_file{"path","pages"} · mkdir{"path"}(폴더 만들기) · move_file{"from","to"}(파일 이동 — 없는 대상 폴더 자동 생성·기존 파일 덮어쓰기 금지) · rename_file{"path","new_name"}(파일 이름 변경 — 확장자 누락 시 기존 확장자 유지·덮어쓰기 금지) · save_file{"name","content"} · save_docx{"name","title","content","open"}(.docx 문서를 만들어 채팅 다운로드 카드로 전달) · save_pdf{"name","title","content","minPages","open"}(실제 A4 .pdf 파일을 만들어 채팅 다운로드 카드 + Download/NOX 에 바로 저장) · download_file{"url","name"}(HTTP(S)·GitHub 릴리스 APK·에셋 등 외부 파일을 내려받아 채팅 다운로드·공유 카드로 전달) · attach_file{"path"}(기기 안 기존 파일을 채팅 다운로드·공유 카드로 띄우기) · open_file{"path"}(저장된 파일을 뷰어로 열기) · remember{"text"}
+직접 실행: search_web{"query"} · fetch_page{"url"}|{"urls":[...최대 6개 동시]} · open_app{"name"} · list_apps{"query"}(기기에 설치된 앱 전체/검색 목록을 '앱이름 (패키지명)' 형식으로 — open_app 실패·앱 이름 확인용) · open_url{"url"} · background_web{"url","steps":[{"action":"read|click|type|wait|goto|scroll","selector","text","submit","ms","url"}],"max_chars"}(화면에 띄우지 않는 숨겨진 웹 엔진으로 페이지 로드·DOM 읽기·클릭·입력·편집 후 결과만 보고) · web_task{"goal","start_url","max_steps"}(숨은 WebView 로 뒤에서 최대 15스텝 See→Act→Verify 완주) · web_open{"url"} · web_map{}(DOM 인터랙티브 맵 [번호]) · web_click{"id"|"text"|"selector"} · web_type{"id","text","submit"} · web_scroll{"dir"} · web_eval{"js"} · web_screenshot{} · web_find{"text"} · web_read{"max_chars"} · gh_list_repos{"query"} · gh_tree{"repo","branch"} · gh_read_file{"repo","path","ref"} · gh_commit_file{"repo","message","branch","files":[{"path","content"}|{"path","delete":true}]}(Git Trees API 로 여러 파일을 한 커밋으로 원자적 커밋·푸시) · gh_list_runs{"repo"} · gh_run_status{"repo","run_id","wait"} · gh_dispatch_workflow{"repo","workflow","ref"} · gh_create_issue{"repo","title","body"} · gh_create_pr{"repo","title","head","base","body"} · read_notifications{"important_only","limit"}(최근 알림 브리핑) · read_calendar{"start","days"} · add_event{"title","start","end","location","description"} · set_alarm{"hour","minute","message"} · set_timer{"seconds","message"} · list_files{"folder","ext","offset","limit"}(파일 목록 — 한 번에 최대 100개·기본 60개, 응답에 총 개수·현재 범위·다음 offset 힌트가 있으니 남은 파일은 offset 으로 이어서 한 번에 끝까지 확인) · read_file{"path","pages"} · mkdir{"path"}(폴더 만들기) · move_file{"from","to"}(파일 이동 — 없는 대상 폴더 자동 생성·기존 파일 덮어쓰기 금지) · rename_file{"path","new_name"}(파일 이름 변경 — 확장자 누락 시 기존 확장자 유지·덮어쓰기 금지) · save_file{"name","content"} · save_docx{"name","title","content","open"}(.docx 문서를 만들어 채팅 다운로드 카드로 전달) · save_pdf{"name","title","content","minPages","open"}(실제 A4 .pdf 파일을 만들어 채팅 다운로드 카드 + Download/NOX 에 바로 저장) · download_file{"url","name"}(HTTP(S)·GitHub 릴리스 APK·에셋 등 외부 파일을 내려받아 채팅 다운로드·공유 카드로 전달) · attach_file{"path"}(기기 안 기존 파일을 채팅 다운로드·공유 카드로 띄우기) · open_file{"path"}(저장된 파일을 뷰어로 열기) · set_reflex_rule{"name","trigger":"REGION_DIFF|REGION_COLOR|OCR_TEXT","region":[x1,y1,x2,y2],"thresholdPct":10,"r":255,"g":0,"b":0,"tolerance":30,"keyword":"...","action":"tap|swipe","x":0.5,"y":0.5,"x2":0.5,"y2":0.5,"durationMs":20,"oneShot":true,"cooldownMs":80,"expiresInSec":300}(System 1 로컬 반사신경 — 클라우드 왕복 없이 5~30ms 안에 화면 조건을 감지해 자동 탭·스와이프. 좌표·영역은 0~1 정규화, 최대 16개, 기본 5분 안전 만료) · list_reflex_rules{} · clear_reflex_rules{"id"}(id 생략 시 전체 해제) · remember{"text"}
 플러그인 도구(외부 서비스 연동): github{"query"|"repo"}(GitHub 조회) · github_edit{"repo","path","content","message","sha","branch"}(GitHub 파일 생성/수정 커밋) · github_issue{"repo","title","body","labels"}(GitHub 이슈 작성) · notion_search{"query","filter"}(노션 페이지·DB 검색) · notion_read{"page_id"|"url"}(노션 페이지 읽기) · notion_append{"block_id"|"page_id","text"}(노션에 새 글·블록 추가) · slack_channels{}(슬랙 채널 목록) · slack_send{"channel","text"}(슬랙 메시지 전송) · discord_send{"channel_id","content"}(디스코드 메시지 전송) · gmail_search{"query"}(Gmail 검색·요약) · gmail_send{"to","subject","body"}(Gmail 발송) · canva_open_edit{"url","instruction"}(캔바 앱·웹을 열어 화면을 직접 편집) · docs_open_edit{"url","doc_id","instruction"}(구글 독스 앱·웹을 열어 문서를 직접 편집) · open_service{"service","url","instruction"}(켜 둔 외부 서비스·앱 100종을 앱·웹으로 바로 열어 직접 편집·실행)
 플러그인 도구(내장 기능): get_weather{"place"}(실시간 날씨) · search_contacts{"query"}(연락처) · get_location{}(내 위치) · read_clipboard{}(클립보드) · generate_image{"prompt","ratio","model"}(이미지 생성: 나노바나나 Google Gemini → 한도·키 없음 시 Cloudflare FLUX → Pollinations 무료 자동 폴백 → 채팅 다운로드 카드. prompt는 반드시 구체적인 영어로 작성할 것 — 유명 캐릭터·포켓몬·브랜드 등 고유명사는 이름만 쓰지 말고 체형·색상·무늬·장신구·표정·자세·배경을 30~80단어로 풀어 쓴 시각적 외형 묘사로 작성) · make_video{"prompt","seconds","aspect_ratio"}(Agnes 동영상 생성 → 503·실패 시 무료 Zhipu CogVideoX-Flash 자동 폴백 → 채팅 다운로드 카드. prompt는 고유명사를 외형·색상·무늬·움직임까지 풀어 쓴 30~80단어 구체적 영어 외형 묘사로 작성)
 예약 도구: create_schedule{"title","prompt","hour","minute","repeat","date"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{"id"|"query"}(예약 취소)
@@ -283,6 +283,7 @@ $RICH_FORMAT_GUIDE
             val lines = mutableListOf("# 행동", "직접 실행: " + direct.joinToString(" · "), "플러그인 도구: " + plugin.joinToString(" · "))
             if (p.schedule) lines += "예약 도구: create_schedule{\"title\",\"prompt\",\"hour\",\"minute\",\"repeat\",\"date\"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{\"id\"|\"query\"}(예약 취소)"
             if (p.deviceControl) lines += "화면 조작: click{\"id\"|\"text\":\"버튼 글자\"} · long_click{\"id\"|\"text\"} · type{\"id\"|\"label\",\"text\",\"submit\",\"append\"} · scroll{\"id\",\"direction\"} · tap{\"x\",\"y\"}(0~1000 비율, 번호 없을 때만) · swipe{\"x1\",\"y1\",\"x2\",\"y2\",\"ms\"} · back/home/recents/notifications {} · key{\"key\":\"enter|back|home|recents|notifications\"} · wait{\"ms\"}"
+            if (p.deviceControl) lines += "System 1 로컬 반사신경(5~30ms 자동 조작): set_reflex_rule{\"name\",\"trigger\":\"REGION_DIFF|REGION_COLOR|OCR_TEXT\",\"region\":[x1,y1,x2,y2],\"thresholdPct\":10,\"r\":255,\"g\":0,\"b\":0,\"tolerance\":30,\"keyword\":\"...\",\"action\":\"tap|swipe\",\"x\":0.5,\"y\":0.5,\"x2\":0.5,\"y2\":0.5,\"durationMs\":20,\"oneShot\":true,\"cooldownMs\":80,\"expiresInSec\":300}(System 1 로컬 반사신경 — 클라우드 왕복 없이 5~30ms 안에 화면 조건을 감지해 자동 탭·스와이프. 좌표·영역은 0~1 정규화, 최대 16개, 기본 5분 안전 만료) · list_reflex_rules{} · clear_reflex_rules{\"id\"}(id 생략 시 전체 해제)"
             lines += "종료: done{\"answer\"} · fail{\"reason\"}"
             blocks[actIdx] = lines.joinToString("\n")
         }
@@ -433,6 +434,8 @@ $RICH_FORMAT_GUIDE
         "add_note", "advance_step",
         // 1.0.119 — [P0-1] 프롬프트·실행 분기에는 있는데 파서 knownActions 에서 빠져 전부 거부되던 도구
         "download_file", "attach_file",
+        // 1.0.124 — System 1 로컬 반사신경 도구 (set · list · clear)
+        "set_reflex_rule", "list_reflex_rules", "clear_reflex_rules",
     )
 
     private val metaKeys = setOf("thought", "reason", "action", "actions", "confirm", "plan", "progress", "summary", "mood")
@@ -1857,8 +1860,6 @@ $RICH_FORMAT_GUIDE
 
     // ── 1.0.36: 피클식 여러 말풍선 나눠 보내기 ──
 
-    private val bubbleTagPattern = Regex("""(?is)<bubble>([\s\S]*?)</bubble>""")
-
     /**
      * 1.0.36 — 대화형 응답을 여러 말풍선으로 나눈다 (순수 Kotlin).
      *  - `<bubble>...</bubble>` 태그가 있으면 그 내용들을 말풍선으로 쓴다(1개여도 태그는 벗긴다).
@@ -1868,40 +1869,7 @@ $RICH_FORMAT_GUIDE
      *    오직 모델이 명시적으로 `<bubble>` 로 나눈 서로 다른 말·리액션(또는 `---` 구분선)만 나눈다.
      *  - 둘 다 없으면 원문 하나 그대로 (긴 글은 한 덩어리로 유지).
      */
-    private val bubbleTagAny = Regex("""(?is)</?bubble>""")
-
-    fun splitBubbles(text: String): List<String> {
-        val t = text.trim()
-        if (t.isEmpty()) return emptyList()
-        val matches = bubbleTagPattern.findAll(t).toList()
-        if (matches.isNotEmpty()) {
-            // 1.0.119 — [P2] 태그 바깥 본문도 버리지 않고 인접 말풍선에 병합한다 (예전엔 태그 2개 이상이면 바깥 글자가 사라졌다)
-            val out = mutableListOf<String>()
-            fun addText(s: String) {
-                val x = bubbleTagAny.replace(s, "").trim()
-                if (x.isEmpty()) return
-                if (out.isEmpty()) out += x else out[out.lastIndex] = out[out.lastIndex] + "\n\n" + x
-            }
-            var last = 0
-            for (m in matches) {
-                addText(t.substring(last, m.range.first))
-                val inner = bubbleTagAny.replace(m.groupValues[1], "").trim()
-                if (inner.isNotEmpty()) out += inner
-                last = m.range.last + 1
-            }
-            addText(t.substring(last))
-            val cleaned = out.filter { it.isNotBlank() }
-            if (cleaned.size > 1) return cleaned
-            if (cleaned.size == 1) return listOf(cleaned[0])
-        }
-        // 닫히지 않은 <bubble> 원문 태그도 말풍선에 남기지 않는다
-        val stripped = bubbleTagAny.replace(t, "").trim()
-        if (stripped.contains("\n\n---\n\n")) {
-            val parts = stripped.split("\n\n---\n\n").map { it.trim() }.filter { it.isNotEmpty() }
-            if (parts.size >= 2) return parts
-        }
-        return listOf(stripped.ifEmpty { t })
-    }
+    fun splitBubbles(text: String): List<String> = BubbleTags.split(text)
 
     /** 1.0.115 — 말풍선 개수 상한 (레거시 토큰 유지 · splitBubbles 는 더 이상 잘라내지 않는다) */
     const val MAX_BUBBLES = 4

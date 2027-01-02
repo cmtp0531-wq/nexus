@@ -24,6 +24,10 @@ import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -32,6 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * NOX 1.0.122 — MediaProjection + ImageReader 고속 화면 변화 감지 스트림.
  * NOX 1.0.123 — 녹화 상시 유지: 화면 변화가 없어도 절대 멈추지 않고 계속 캡처·기록한다.
+ * NOX 1.0.124 — System 1 로컬 반사신경: 프레임 콜백에서 OCR·저장보다 먼저 [ReflexEngine.onFrame] 을 0ms 경로로 실행해
+ *               조건이 맞으면 클라우드 왕복 없이 [NexusAccessibilityService] 로 즉시 탭·스와이프한다.
  *
  *  - 사용자가 설정 > 권한 · 연동에서 `화면 공유` 에 **1회 동의**하면 [ScreenCaptureService](포그라운드 · mediaProjection)가
  *    `MediaProjection` + `ImageReader(RGBA_8888 · 최신 1장 acquireLatestImage)` 로 화면 프레임을 받는다.
@@ -50,6 +56,9 @@ object ScreenCaptureStream {
 
     /** 프레임 처리 최소 간격 (약 20fps 상한 — 변화 감지 자체는 1ms 미만) */
     const val MIN_PROCESS_INTERVAL_MS = 50L
+
+    /** 1.0.124 — System 1 로컬 반사신경 규칙이 활성일 때의 프레임 처리 최소 간격 (약 60fps · 5~30ms 반응용) */
+    const val REFLEX_MIN_PROCESS_INTERVAL_MS = 16L
 
     /** 썸네일 긴 변 최대 픽셀 */
     const val THUMBNAIL_MAX_SIDE = 320
@@ -79,6 +88,12 @@ object ScreenCaptureStream {
 
     /** 변화 감지된 프레임 OCR 전용 엔진 (스트림이 켜진 동안 ScreenOcrAssist 에 붙는다) */
     private val ocrEngine = MlKitScreenOcrEngine()
+
+    /** 1.0.124 — 최신 OCR 줄 텍스트 (OCR_TEXT 반사 규칙이 프레임 콜백에서 0ms 로 읽는다) */
+    @Volatile private var latestOcrText: List<String> = emptyList()
+
+    /** 1.0.124 — System 1 반사 실행 전용 코루틴 스코프 */
+    private val reflexScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val lock = Any()
 
@@ -188,6 +203,10 @@ object ScreenCaptureStream {
         ocrWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "nox-screen-ocr").apply { isDaemon = true } }
         ocrEngine.clearCache()
         ScreenOcrAssist.attach(ocrEngine)
+        latestOcrText = emptyList()
+        // 1.0.124 — System 1 로컬 반사신경: 새 세션의 프레임 기준선을 비우고 실행기를 설치한다
+        ReflexEngine.resetFrames()
+        installReflexExecutor()
         _running.value = true
         true
     }
@@ -214,6 +233,9 @@ object ScreenCaptureStream {
         runCatching { ocrWorker?.shutdownNow() }
         ocrWorker = null
         ocrBusy.set(false)
+        latestOcrText = emptyList()
+        // 1.0.124 — 화면 공유가 멈추면 반사 규칙도 안전 중지한다
+        runCatching { ReflexEngine.safeStop() }
         runCatching { ir?.setOnImageAvailableListener(null, null) }
         runCatching { vd?.release() }
         runCatching { ir?.close() }
@@ -224,7 +246,9 @@ object ScreenCaptureStream {
     /** ImageReader 콜백 — 최신 1장만 꺼내 비트맵으로 복사한 뒤 바로 닫는다 */
     private fun onImageAvailable(reader: ImageReader) {
         val now = SystemClock.uptimeMillis()
-        if (now - lastProcessMs < MIN_PROCESS_INTERVAL_MS) {
+        // 1.0.124 — System 1 반사 규칙이 활성일 때는 16ms 간격으로 프레임을 처리해 5~30ms 반응을 노린다
+        val intervalMs = if (ReflexEngine.hasEnabledRule()) REFLEX_MIN_PROCESS_INTERVAL_MS else MIN_PROCESS_INTERVAL_MS
+        if (now - lastProcessMs < intervalMs) {
             runCatching { reader.acquireLatestImage()?.close() }
             return
         }
@@ -269,6 +293,8 @@ object ScreenCaptureStream {
         val now = System.currentTimeMillis()
         totalCapturedFrames++
         lastCaptureAtMs = now
+        // 1.0.124 — System 1 로컬 반사신경: OCR·저장보다 먼저 최우선 0ms 경로로 규칙을 평가한다 (매치 시 즉시 탭·스와이프)
+        runCatching { ReflexEngine.onFrame(grid, gw, gh, latestOcrText, now) }
         val prev = prevGrid
         if (prev == null) {
             // 첫 프레임은 기준선 + 변화 0% 기록으로 녹화를 바로 시작한다
@@ -307,6 +333,7 @@ object ScreenCaptureStream {
             worker.execute {
                 try {
                     val ocr = runCatching { ocrEngine.recognizeBitmap(copy, copy.width, copy.height) }.getOrDefault(emptyList())
+                    if (ocr.isNotEmpty()) latestOcrText = ocr.map { it.text }
                     ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, ocr)
                 } finally {
                     runCatching { if (!copy.isRecycled) copy.recycle() }
@@ -325,6 +352,46 @@ object ScreenCaptureStream {
     private fun needsOcr(diff: FrameDiff): Boolean {
         if (diff.diffPercent < ScreenChangeStore.CHANGE_THRESHOLD) return false
         return true
+    }
+
+    // ─────────── 1.0.124 — System 1 로컬 반사신경 실행기 ───────────
+
+    /** 조건이 매치된 규칙을 접근성 서비스의 탭·스와이프로 즉시 실행하도록 연결한다 */
+    private fun installReflexExecutor() {
+        ReflexEngine.executor = { fire -> executeReflex(fire) }
+    }
+
+    /**
+     * 1.0.124 — System 1 반사 실행: 정규화 좌표(0~1)를 현재 화면 픽셀로 환산해
+     * [NexusAccessibilityService.tap] / [NexusAccessibilityService.swipe] 를 바로 보내고,
+     * `[System 1 반사] 규칙명 트리거 → 실행 완료 (Nms)` 를 진단 로그에 남긴다.
+     */
+    private fun executeReflex(fire: ReflexFire) {
+        reflexScope.launch {
+            val svc = NexusAccessibilityService.instance
+            var ok = false
+            if (svc != null) {
+                ok = runCatching {
+                    val (w, h) = svc.screenSize()
+                    val fw = w.coerceAtLeast(1).toFloat()
+                    val fh = h.coerceAtLeast(1).toFloat()
+                    val a = fire.action
+                    when (a.type) {
+                        ReflexActionType.TAP -> svc.tap(a.x * fw, a.y * fh, a.durationMs)
+                        ReflexActionType.SWIPE -> svc.swipe(a.x * fw, a.y * fh, a.x2 * fw, a.y2 * fh, a.durationMs)
+                    }
+                }.getOrDefault(false)
+            }
+            val elapsedMs = (System.currentTimeMillis() - fire.firedAtMs).coerceAtLeast(0L)
+            DiagnosticLog.record(
+                kind = if (ok) DiagnosticLog.Kind.TOOL else DiagnosticLog.Kind.WARN,
+                tool = "System 1 반사",
+                args = fire.rule.name,
+                ok = ok,
+                detail = ReflexEngine.logLine(fire.rule.name, elapsedMs) + if (ok) "" else " · 실행 실패(접근성 서비스 꺼짐)",
+                durationMs = elapsedMs,
+            )
+        }
     }
 
     /** 저용량 JPEG 썸네일 바이트 (긴 변 [THUMBNAIL_MAX_SIDE]px · [MAX_THUMBNAIL_BYTES] 이하) */

@@ -7,6 +7,41 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.124 — ⚡ System 1 로컬 반사신경(5~30ms) · 일반 대화 단일 응답 · 승인어 맥락 실행 · `<bubble>` 태그 완전 차단 · 요청 복창 제거
+
+> 사용자 지시: **"반응속도 5~30ms로"** · **"1초에?" 했는데 같은 답 두 번** · **`"ㅇ"` 승인했는데 실행 안 됨** · **`<bubble>…</bubble>` 원문 노출** · **`"~해 달라는 거구나"` 복창**
+
+### ① `System 1` 로컬 반사신경 엔진 (`agent/ReflexEngine.kt` 신규 · `agent/ScreenCaptureStream.kt` · `agent/AgentEngine.kt` · `agent/Prompt.kt` · `data/GemStore.kt`)
+- `MediaProjection` 프레임이 들어오는 즉시 클라우드 왕복(80~300ms+) 없이 로컬에서 5~30ms 안에 탭·스와이프를 실행한다. `ScreenCaptureStream.processFrame` 이 OCR·저장보다 먼저 `ReflexEngine.onFrame(grid, gw, gh, latestOcrText, now)` 을 **최우선 0ms 경로**로 호출하고, 반사 규칙이 활성일 때는 프레임 처리 간격을 `REFLEX_MIN_PROCESS_INTERVAL_MS = 16L`(약 60fps)로 낮춘다.
+- **`ReflexRule`** (순수 Kotlin · 최대 `MAX_RULES = 16`개 동시): `id` · `name` · `trigger` · `action` · `oneShot=true` · `cooldownMs=80L` · `enabled=true` · `expiresAtMs`(기본 `DEFAULT_TTL_MS = 300_000` = 5분 안전 만료).
+  - `REGION_DIFF` — 정규화 영역 `(x1,y1,x2,y2)` 의 픽셀 변화율(MAD %) `>= thresholdPct`
+  - `REGION_COLOR` — 영역 평균 RGB 와 목표 `(r,g,b)` 유클리드 거리 `<= tolerance` 로 **이전 프레임은 밖 → 이번 프레임 안** 진입할 때(edge trigger)
+  - `OCR_TEXT` — 최신 `[OCR]` 줄에 키워드 포함
+  - `action` — `TAP(x,y)` / `SWIPE(x1,y1,x2,y2,durationMs)` (0~1 정규화 좌표)
+- 조건 매치 시 `NexusAccessibilityService.tap/swipe` 로 즉시 실행하고 `DiagnosticLog` 에 **`[System 1 반사] 규칙명 트리거 → 실행 완료 (Nms)`** 를 남긴다.
+- AI 새 도구 3개: `set_reflex_rule`(규칙 등록 · 반환값에 `id` 포함) · `list_reflex_rules`(활성 규칙 목록) · `clear_reflex_rules`(전체 또는 지정 `id` 해제) — `Prompt.kt` 도구 설명·파서(`knownActions`)·실행(`AgentEngine.execute`)·`GemPermissions`(`GemPolicy.ACTION_PERMISSION.deviceControl`) 모두 등록.
+- `oneShot` 은 발화 즉시 정리하고, 작업 종료(`finish`) · 사용자 정지(`stop`) · 화면 공유 중지 시 `ReflexEngine.safeStop()` 으로 안전 중지한다.
+
+### ② 일반 대화 = 빠른 AI 1번만 응답 (이중 답변 근본 수리) (`agent/AgentEngine.kt`, `agent/FastDispatcher.kt`, `agent/TaskQuickAck.kt`)
+- `showDispatchQuickAck` 는 `decision.route == DispatchRoute.CHAT` 이면 즉시 돌아가고, `runAiRoute` 는 최종 경로가 `CHAT` 이 아닐 때만(`if (route != AiRoute.CHAT)`) 착수 버블을 띄운다. 일반 대화(pure chat) 경로의 `launchTaskQuickAck` 호출도 제거했다 — `"1초에?"` 같은 일반 대화는 `NOX 빠른 확인` 없이 빠른 AI 답변 1번으로 끝난다.
+- `withThinking` 은 `ThoughtPolicy.fromState` 를 통과한 복잡한 작업에만 '생각 과정' 카드를 붙여, 일반 대화에서 `생각 과정 · 완료` 가 시선을 끌지 않는다.
+
+### ③ `FastDispatcher` 직전 4~6턴 맥락 + 명시적 승인어 → EXECUTE (`agent/FastDispatcher.kt`, `agent/AgentEngine.kt`)
+- `CONTEXT_TURNS = 6` — 직전 6턴(특히 직전 AI 의 행동 제안·약속 문장)을 그대로 넘긴다.
+- `isApproval` · `hasActionProposal` · `approvalGoal` · `approvalDecision`: 명시적 승인어(`ㅇ` · `응` · `어` · `ㅇㅋ` · `오케이` · `해줘` · `해` · `고` · `진행` · `진행해` · `그래` · `좋아` · `다시` · `계속` · `맞아` · `ㄱㄱ` · `ok` · `yes`)가 직전 AI 의 행동 제안/약속(`~할게` · `~들어갈게` · `~해볼까` · `~진행할까` · `~열어볼게` · `~찾아볼게`) 뒤에 오면 `SOURCE_APPROVAL(EXECUTE)` · `DEVICE` 결정으로 **직전 제안 문장 맥락을 붙인 확정 목표**를 실행 엔진에 그대로 넘긴다.
+
+### ④ 공통 `<bubble>` 태그 파서·스트리퍼 (`agent/BubbleTags.kt` 신규 · `Prompt.splitBubbles` · `StreamText.view` · `AgentEngine.addChat/finish/finishChat/finishDeepThink`)
+- `<bubble>…</bubble>` 1개면 태그를 벗긴 본문만, 2개 이상이면 각각의 본문 말풍선으로 정상 분리한다. 닫히지 않은 `<bubble>` · 짝 없는 `</bubble>` · 스트리밍 중 부분 토큰(`<bub`…)까지 100% 제거한다.
+- 최종 AI 답변 · 스트리밍 조각 · `TaskQuickAck` · 일반 대화 · 기기 조작 `done.answer` · 저장·표시 경로(`addChat`) 모두 공통으로 거친다.
+
+### ⑤ `TaskQuickAck` 요청 복창 차단 + 짧은 확인·추임새 안전 가드 (`agent/TaskQuickAck.kt`, `agent/DegenerateTextGuard.kt`, `agent/AgentEngine.kt`)
+- `"~해 달라는 거구나"` · `"~하라는 거구나"` · `"~원하는 거구나"` · `"~테스트를 대신"` · `"~말한 거였구나"` 복창 패턴이면 `ACTION_NOTICE = "바로 시작할게."` 로 대체한다.
+- `ShortReplyGuard`: `"ㅇ"` · `"?"` · `"ㅋㅋ"` 같은 짧은 확인·추임새에서 빈 응답/퇴화 응답이면 `"지금 답이 제대로 만들어지지 않아서..."` 대신 자연스러운 짧은 답(`"응, 말해 줘."` · `"응? 왜?"` · `"ㅋㅋ 왜?"`)으로 폴백한다. `DegenerateTextGuard` 는 `ㅇㅇㅇㅇㅇ` 같은 정상 추임새를 퇴화로 잡지 않는다.
+
+### ⑥ 버전·테스트
+- `versionCode 124` · `versionName 1.0.124` · `Version1124Test.kt` (ReflexEngine 트리거·oneShot·cooldown·16개 상한·만료·500회 평가 < 10ms · 승인어 EXECUTE · 단일 응답 · `<bubble>` 단일·다중·미닫힘 제거 · 요청 복창 차단 · 도구 등록 · 런처 아이콘 불변식).
+- 1.0.123 불변식(`ModelHealthRegistry` 3상태 O(1) · 1000ms 목표 · `uiControlBalance` · `TaskCornerGlass` · `ScreenCaptureStream` 상시 녹화 · `ScreenChangeStore` 2탭 뷰어 · `StepLatency` · 무제한 단계 · 둥근 화살표 유리 커서 · UI 이모티콘 0개) 유지.
+
 ## NOX 1.0.123 — 녹화 상시 유지 · 속도↔정확도 슬라이더 · O(1) 모델 상태 머신(1000ms 목표) · 429 즉시 폴백 · 모서리 유리 굴절 · 구간별 지연 계측
 
 > 사용자 요청: **"녹화를 했을 때 변화 없어도 계속 하고 녹화를"** · **"상위 버전 쓰다가 한도 돼서 계속 정해진 상위 모델만 돌리면 당연히 안돼지"** · **"설정에서 화면 조작할 때 빠른 게 중요한지 정확도가 중요한지 슬라이드로"** · **"화면 조작 중엔 유리 굴절로 모서리만 하고 위에 가운데 표정 있는 거 지우고"** · **"클릭 속도는 빠른데 정확도가 낮아 일을 반복하게 됨. 잘 검색했다가 뒤로가기나 엉뚱한 곳 눌러서 다시 하기를 반복함"** · **"지금 반응 속도가 6000ms임"** · **"적어도 반응 속도 1000은 돼야지"** · **"모델을 사용 못하면 다시 검토하지 말고 좀 기다리면 되는 거나 지금 바로 가능한 걸로. 500개 정도 있는데 더 효율적으로"**

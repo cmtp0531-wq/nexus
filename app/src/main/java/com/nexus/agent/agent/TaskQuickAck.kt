@@ -69,6 +69,35 @@ object TaskQuickAck {
         return listOf("정리", "파일", "폴더", "다운로드", "저장소", "사진", "문서").any { g.contains(it) }
     }
 
+    // ─────────── 1.0.124 — 요청 복창("~해 달라는 거구나") 영구 차단 ───────────
+
+    /** 1.0.124 — 복창이 걸렸을 때 대신 보여 주는 깔끔한 짧은 행동 예고 */
+    const val ACTION_NOTICE = "바로 시작할게."
+
+    /**
+     * 1.0.124 — 사용자 요청을 되짚어 복창하는 패턴.
+     *  예: "연타 테스트를 대신 해 달라는 거구나. 지금 바로 연타 동작을 시작할게." · "~하라는 거구나" · "~원하는 거구나" · "~테스트를 대신" · "~말한 거였구나"
+     */
+    private val requestEchoRe = Regex(
+        "(?:해\\s*달라는\\s*거구나|해\\s*달라는\\s*거군|해\\s*달라는\\s*거야|해\\s*달라는\\s*건|" +
+            "하라는\\s*거구나|하라는\\s*거군|하라는\\s*거야|하라는\\s*건|" +
+            "라는\\s*거구나|라는\\s*거군|라는\\s*거야|라는\\s*건|" +
+            "원하는\\s*거구나|원하는\\s*거군|원하는\\s*거야|원하는\\s*건|" +
+            "바라는\\s*거구나|바라는\\s*거군|" +
+            "테스트를\\s*대신|대신\\s*해\\s*달라는|" +
+            "말한\\s*거였구나|말한\\s*거구나|말한\\s*거군|말한\\s*건|" +
+            "요청한\\s*거구나|요청한\\s*거군|요청하신\\s*거구나|요청하신\\s*거군|" +
+            "얘기한\\s*거구나|얘기한\\s*거군|이야기한\\s*거구나|" +
+            "뜻인\\s*거구나|뜻이었구나|의미인\\s*거구나|의미였구나|" +
+            "요청을\\s*복창|복창하고\\s*동은)"
+    )
+
+    /** 요청을 되짚어 복창하는 문구인가 */
+    fun echoesRequest(line: String): Boolean = line.isNotBlank() && requestEchoRe.containsMatchIn(line)
+
+    /** 복창 문구면 깔끔한 짧은 행동 예고([ACTION_NOTICE])로 바꾸고, 아니면 원문 그대로 */
+    fun filterRequestEcho(line: String): String = if (echoesRequest(line)) ACTION_NOTICE else line
+
     /** 성격·말투 지침이 비어 있으면 null (고정 문구로 대신하지 않고 말풍선을 띄우지 않는다) */
     fun buildSystemPrompt(agentName: String, personality: String): String? {
         val p = personality.trim()
@@ -85,7 +114,8 @@ object TaskQuickAck {
             "⑤ 이모지·머리말·설명 없이 말하듯 써라. " +
             "⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 분류·폴더 이동·이름 변경만 안내하라" +
             "(예: '문서와 이미지 종류별 폴더로 분류해서 옮겨 줄게'). " +
-            "⑦ 'ㅇㅇ'·'안녕'·'고마워' 같은 가벼운 인사에는 착수 말을 생략한다.\n\n" +
+            "⑦ 'ㅇㅇ'·'안녕'·'고마워' 같은 가벼운 인사에는 착수 말을 생략한다. " +
+            "⑧ 사용자의 요청을 '~해 달라는 거구나'·'~하라는 거구나'처럼 되풀이해 확인하지 말고, 곧바로 해 준다는 짧은 행동 예고만 한두 문장으로 써라(예: '바로 시작할게.').\n\n" +
             "# 말투·성격 (반드시 반영)\n" + p
     }
 
@@ -116,7 +146,8 @@ object TaskQuickAck {
      *  [localSafe] 가 true(온디바이스·로컬 초소형 모델)면 퇴화 응답을 [FALLBACK_ACK] 안전 문구로 대체한다.
      */
     fun sanitize(raw: String?, goal: String = "", localSafe: Boolean = false): String? {
-        val cleaned = InlineCommandParser.stripTags(raw?.trim().orEmpty()).trim()
+        // 1.0.124 — 착수 말에 섞여 온 <bubble> 태그도 공통 스트리퍼로 100% 제거한다
+        val cleaned = BubbleTags.strip(InlineCommandParser.stripTags(raw?.trim().orEmpty())).trim()
         if (cleaned.isEmpty()) return null
         if (cleaned.contains("```") || cleaned.contains("`")) return null
         if (cleaned.contains("http://") || cleaned.contains("https://")) return null
@@ -138,6 +169,9 @@ object TaskQuickAck {
         if (text.isBlank()) return null
         // 1.0.99 — 없는 삭제 기능을 약속하는 문구는 안전한 안내로 치환한다 (파일 정리·정리 요청에서)
         if (shouldGuardDeletion(goal)) text = filterDeletionPromise(text).trim()
+        if (text.isBlank()) return null
+        // 1.0.124 — "~해 달라는 거구나" 같은 요청 복창은 깔끔한 짧은 행동 예고로 대체한다
+        text = filterRequestEcho(text).trim()
         if (text.isBlank()) return null
         // 1.0.118 — 머리말·따옴표를 정리한 뒤에도 퇴화 응답이면 차단
         if (DegenerateTextGuard.isDegenerate(text)) return if (localSafe) LOCAL_SAFE_FALLBACK else null

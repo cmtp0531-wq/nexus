@@ -479,6 +479,8 @@ object GemPolicy {
             "canva_open_edit", "docs_open_edit", "open_service",
             // 1.0.119 — [P1-5] 빠져 있던 기기 조작·클립보드·알림·4층 두뇌 도구
             "list_apps", "paste_text", "set_text", "key", "read_notifications", "add_note", "advance_step",
+            // 1.0.124 — System 1 로컬 반사신경(화면 조작 권한에 포함): 규칙 등록·조회·해제
+            "set_reflex_rule", "list_reflex_rules", "clear_reflex_rules",
         ),
         // 1.0.96 — download_file · attach_file 로 외부/기기 파일을 채팅 다운로드·공유 카드로 전달
         // 1.0.119 — [P1-5] 파일 탐색·생성 도구도 fileCreate 권한으로 강제

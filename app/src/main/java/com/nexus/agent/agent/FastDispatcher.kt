@@ -75,6 +75,8 @@ data class DispatchDecision(
     companion object {
         const val SOURCE_FAST = "FAST_AI"
         const val SOURCE_FALLBACK = "FALLBACK"
+        /** 1.0.124 — 직전 AI 행동 제안 + 명시적 승인어 → EXECUTE(DEVICE) 강제 결정 */
+        const val SOURCE_APPROVAL = "EXECUTE"
     }
 }
 
@@ -84,8 +86,8 @@ object FastDispatcher {
     const val TIMEOUT_MS = 4_000L
     /** 출력 토큰 상한 — 한 줄 제한 없이 자연스러운 반응 + JSON 을 충분히 쓸 수 있는 넉넉한 값 */
     const val MAX_TOKENS = 512
-    /** 프롬프트에 함께 넘기는 직전 대화 턴 수 */
-    const val CONTEXT_TURNS = 4
+    /** 프롬프트에 함께 넘기는 직전 대화 턴 수 (1.0.124 — 4 → 6: 직전 AI 제안·약속 문장까지 반드시 포함) */
+    const val CONTEXT_TURNS = 6
     /** JSON 응답이 이 길이를 넘으면 오염으로 보고 무시한다 */
     const val MAX_REPLY_CHARS = 4_000
 
@@ -150,6 +152,8 @@ object FastDispatcher {
             append("⑥ 이 앱에는 파일 삭제·제거 도구가 없다 — 파일 정리 요청에서는 분류·폴더 이동·이름 변경만 안내하라. ")
             append("⑦ quick_ack 안에 JSON·따옴표·코드펜스·URL 은 쓰지 마라(JSON 문자열로 안전하게 이스케이프).\n")
             append("- 이전 대화는 참고용일 뿐이다. 새 화제라고 판단하면 이전 내용을 완전히 무시해라.\n")
+            append("- 직전 대화의 Assistant 메시지가 '~할게' · '~들어갈게' · '~해볼까' · '~진행할까' · '~열어볼게' · '~찾아볼게' 처럼 행동을 제안·약속했고, 지금 사용자 메시지가 'ㅇ' · '응' · '어' · 'ㅇㅋ' · '해줘' · '고' · '진행해' · '그래' · '좋아' · '다시' 같은 승인이면 route 는 반드시 DEVICE(EXECUTE) 다.\n")
+            append("- quick_ack 에는 사용자의 요청 문장을 '~해 달라는 거구나' 처럼 되풀이하지 말고, 곧바로 해 준다는 짧은 행동 예고만 써라(예: '바로 시작할게.').\n")
             if (p.isNotEmpty()) append("\n# 말투·성격 (quick_ack 에 반드시 반영)\n").append(p).append("\n")
         }
     }
@@ -157,12 +161,14 @@ object FastDispatcher {
     /** 직전 대화(+ 현재 메시지)를 넣은 사용자 프롬프트 */
     fun userPrompt(goal: String, recentTurns: List<Pair<String, String>> = emptyList()): String {
         val g = goal.trim().take(4_000)
+        // 1.0.124 — 직전 4~6턴(특히 직전 Assistant 의 행동 제안·약속 문장)을 그대로 넘긴다
         val recent = recentTurns.takeLast(CONTEXT_TURNS).takeIf { it.isNotEmpty() }?.joinToString("\n") { (who, text) ->
             val speaker = if (who.trim() == "사용자" || who.trim().equals("user", true)) "User" else "Assistant"
-            speaker + ": " + text.replace(Regex("\\s+"), " ").trim().take(240)
+            speaker + ": " + text.replace(Regex("\\s+"), " ").trim().take(300)
         }.orEmpty()
         return buildString {
             if (recent.isNotBlank()) append("Previous conversation (context only — ignore completely if the new message shifts topic):\n").append(recent).append("\n\n")
+            append("Check the last Assistant message: if it proposed or promised an action (e.g. ~할게 / ~들어갈게 / ~해볼까) and the current message is an approval (ㅇ / 응 / 어 / 해줘 / 고 / 진행해 / 그래 / 좋아 / 다시), choose DEVICE (EXECUTE).\n\n")
             append("Current user message:\n").append(g).append("\n\nReply with the JSON object only.")
         }
     }
@@ -274,6 +280,101 @@ object FastDispatcher {
         DispatchRoute.REMOTE -> AiRoute.REMOTE
         DispatchRoute.OPEN -> AiRoute.OPEN
     }
+
+    // ─────────── 1.0.124 — 직전 4~6턴 맥락 + 명시적 승인어 → EXECUTE 연결 ───────────
+
+    /**
+     * 명시적 승인어 — 직전 AI의 행동 제안/약속 뒤에 오면 무조건 EXECUTE(DEVICE)로 연결한다.
+     * "ㅇ" · "응" · "어" · "ㅇㅋ" · "오케이" · "해줘" · "해" · "고" · "진행" · "진행해" · "그래" · "좋아" · "다시" · "계속" · "맞아" · "ㄱㄱ" · "ok" · "yes" …
+     */
+    val APPROVAL_WORDS: Set<String> = setOf(
+        "ㅇ", "ㅇㅇ", "ㅇㅇㅇ", "응", "응응", "어", "어어", "ㅇㅋ", "오케이", "오키", "해줘", "해", "해봐", "고", "진행", "진행해", "진행시켜",
+        "그래", "그럼", "좋아", "다시", "계속", "계속해", "맞아", "맞아요", "ㄱㄱ", "ㄱ", "ok", "okay", "yes", "웅", "네", "예", "넵", "굿", "콜", "가자", "시작", "시작해",
+    )
+
+    private val approvalPunct = Regex("[\\s.,!~?？…\"'“”‘’()\\[\\]]")
+
+    private fun normalizeApproval(text: String): String = text.lowercase().replace(approvalPunct, "")
+
+    /** 명시적 승인어인가 — 질문("?")은 승인으로 보지 않는다 */
+    fun isApproval(text: String): Boolean {
+        val raw = text.trim()
+        if (raw.isEmpty() || raw.length > 24) return false
+        if (raw.endsWith("?") || raw.endsWith("？")) return false
+        val norm = normalizeApproval(raw)
+        if (norm.isNotEmpty() && norm in APPROVAL_WORDS) return true
+        if (DeviceHandoff.isContinuation(raw)) return true
+        val parts = raw.split(Regex("\\s+")).map { normalizeApproval(it) }.filter { it.isNotEmpty() }
+        if (parts.size in 2..3) return parts.all { it in APPROVAL_WORDS || it in setOf("계속", "진행", "해줘", "해", "시작", "이어서", "ㄱㄱ", "해봐", "빨리") }
+        return false
+    }
+
+    /** "~해볼까" · "~진행할까" · "~열어볼게" · "~찾아볼게" 같은 제안·질문형 약속 어미 */
+    private val proposalAskRe = Regex(
+        "(?:해|해\\s*)?볼까|(?:진행|시작|열어|찾아|들어가|넘어가|다시\\s*해|시도해|켜|틀어|보여)\\s*볼까|" +
+            "(?:진행|시작|열어|찾아|들어가|넘어가|시도|다시\\s*해)\\s*할까|" +
+            "(?:진행|시작|열어|찾아|들어가|넘어가|시도해|다시\\s*해)\\s*할게|" +
+            "(?:열어|찾아|들어가|넘어가|시도해|시작해|진행해|다시\\s*해|틀어|켜|보여|실행해|확인해|해)\\s*볼게"
+    )
+
+    /** 실제 행동 제안으로 볼 수 있는 동작 낱말 (설명·추천·잡담 약속은 제외) */
+    private val proposalCueRe = Regex(
+        "테스트|실행|시작|진행|들어가|넘어가|열어|찾아|검색|조작|확인|보여|틀어|재생|정리|분류|스캔|다운|설치|지워|삭제|이동|옮기|옮겨|만들|고쳐|시도|보내|다시|해\\s*볼게|해\\s*볼까|켜|설정|앱|화면|전화|문자"
+    )
+
+    /** 제안이 아니라 설명·질문·완료 보고·거절인 문장 */
+    private val noProposalRe = Regex(
+        "어떻게|뭐야|뭔가요|뭐예요|무엇|알려\\s*줘|알려줄게|방법|가르쳐|궁금|추천\\s*해|추천해|필요\\s*없|안\\s*해|하지\\s*마|하지마|했어|했어요|했습니다|했잖|할\\s*수\\s*없|못\\s*해"
+    )
+
+    /** 직전 AI 메시지가 행동 제안·약속을 했는가 (예: "연타 테스트로 다시 들어갈게." · "설정 열어볼게." · "더 빠르게 해볼까?") */
+    fun hasActionProposal(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        if (noProposalRe.containsMatchIn(t)) return false
+        val promise = DeviceHandoff.hasPromise(t) || proposalAskRe.containsMatchIn(t)
+        if (!promise) return false
+        return proposalCueRe.containsMatchIn(t)
+    }
+
+    private fun isUserTurn(who: String): Boolean {
+        val w = who.trim()
+        return w == "사용자" || w.equals("user", true) || w == "나" || w.equals("me", true)
+    }
+
+    /**
+     * 명시적 승인어 + 직전 AI 행동 제안/약속 → 실행 엔진(runDevice)에 그대로 넘길 확정 목표 문장.
+     *  - 최근 [CONTEXT_TURNS](6)턴 안의 **가장 최근 Assistant 메시지**가 행동을 제안·약속했어야 한다.
+     *  - 그 제안 뒤에 승인이 아닌 새 사용자 메시지나 다른 AI 메시지가 이어졌으면 지난 제안이므로 null.
+     *  - 목표에는 직전 사용자 요청과 직전 AI 제안 문장을 함께 붙여 맥락을 잃지 않게 한다.
+     * 승인어가 아니거나 직전 AI 제안이 없으면 null.
+     */
+    fun approvalGoal(goal: String, recentTurns: List<Pair<String, String>> = emptyList()): String? {
+        if (!isApproval(goal)) return null
+        val recent = recentTurns.takeLast(CONTEXT_TURNS)
+        if (recent.isEmpty()) return null
+        val aiIdx = recent.indexOfLast { !isUserTurn(it.first) }
+        if (aiIdx < 0) return null
+        val aiText = recent[aiIdx].second.trim()
+        if (aiText.isEmpty() || !hasActionProposal(aiText)) return null
+        val after = recent.subList(aiIdx + 1, recent.size)
+        if (after.any { isUserTurn(it.first) && !isApproval(it.second) }) return null
+        if (after.any { !isUserTurn(it.first) }) return null
+        val prevUser = recent.subList(0, aiIdx).lastOrNull { isUserTurn(it.first) && !isApproval(it.second) }?.second?.trim().orEmpty()
+        val proposal = aiText.replace(Regex("\\s+"), " ").trim().take(DeviceHandoff.MAX_PROMISE_CHARS)
+        val sb = StringBuilder()
+        sb.append("사용자가 방금 '").append(goal.trim().take(20)).append("'이라고 승인했다. ")
+        if (prevUser.isNotBlank()) sb.append("[직전 사용자 요청] ").append(prevUser.replace(Regex("\\s+"), " ").take(200)).append("\n")
+        sb.append("[직전 AI 제안] ").append(proposal)
+        sb.append("\n→ 직전 AI가 제안한 행동을 지금 이 기기에서 바로 실행하고, 실제로 한 일만 보고해.")
+        return sb.toString()
+    }
+
+    /** 승인어 + 직전 AI 행동 제안이면 EXECUTE(DEVICE) 결정을 돌려준다 (아니면 null) */
+    fun approvalDecision(goal: String, recentTurns: List<Pair<String, String>> = emptyList()): DispatchDecision? =
+        if (approvalGoal(goal, recentTurns) != null) {
+            DispatchDecision(route = DispatchRoute.DEVICE, topicShifted = false, quickAck = "", source = DispatchDecision.SOURCE_APPROVAL)
+        } else null
 
     /**
      * 안전 가드레일 — 과거에 실제로 오판 사고가 났던 요청(파일 정리·후속 재분류·앱 명령 삭제·백그라운드/깃허브·외부 파일 다운로드)은

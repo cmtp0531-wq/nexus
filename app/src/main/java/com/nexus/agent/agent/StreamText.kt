@@ -31,7 +31,9 @@ object StreamText {
 
     fun view(raw: String): View {
         var t = Prompt.stripMoodTags(com.nexus.agent.voice.VoiceTuning.splitDisplayAndScript(raw).displayText)
-        t = t.replace(Regex("\\[react:[^\\]\\n]*]"), "").replace(Regex("</?bubble>"), "\n")
+        t = t.replace(Regex("\\[react:[^\\]\\n]*]"), "")
+        // 1.0.124 — <bubble> 태그(완성·미완성 조각 포함)가 스트리밍 중에도 화면에 글자로 비치지 않는다
+        t = BubbleTags.stripStreaming(t.replace(Regex("(?i)</?bubble>"), "\n"))
         var pending = ""
         // 닫히지 않은 코드 블록은 접어 두고 몇 줄 썼는지만 알린다
         val fences = Regex("```").findAll(t).toList()
