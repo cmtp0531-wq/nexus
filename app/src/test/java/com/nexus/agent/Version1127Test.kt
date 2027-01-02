@@ -6,7 +6,9 @@ import com.nexus.agent.agent.NormalizedRect
 import com.nexus.agent.agent.OcrLine
 import com.nexus.agent.agent.Rgb
 import com.nexus.agent.agent.ScreenChangeStore
+import com.nexus.agent.agent.TaskStatusGlassPill
 import com.nexus.agent.agent.ViewIdMatcher
+import android.view.WindowManager
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,7 +29,9 @@ import java.io.File
  *  ③ ScreenModel — isVisibleToUser=false 여도 자식 재귀(walk) · ACTION_CLICK/ACTION_LONG_CLICK 인식 · TYPE_SYSTEM 필터 완화
  *  ④ ScreenChangeStore — MAX_FRAMES 120 · MAX_THUMBNAIL_FRAMES 60(오래된 프레임은 썸네일만 비움) · toPromptSummary 600자 유지 ·
  *      DiagnosticLogScreen "보관 120건(썸네일 최근 60건)" 안내
- *  ⑤ 버전 1.0.127 · README
+ *  ⑤ 하단 유리구슬 미표시 긴급 수리 — FLAG_BLUR_BEHIND/blurBehindRadius 예외 시 무블러 폴백 재시도 ·
+ *      hiddenDepth 고착 방지(작업 시작·attach 시 보정 + showWin) · 실패 시 attached=false 유지·DiagnosticLog 1회 기록
+ *  ⑥ 버전 1.0.127 · README
  */
 class Version1127Test {
 
@@ -333,7 +337,45 @@ class Version1127Test {
         assertTrue(hub.contains("ScreenChangeStore.clear()"))
     }
 
-    // ─────────── ⑤ 버전 · README ───────────
+    // ─────────── ⑤ 하단 유리구슬 미표시 긴급 수리 ───────────
+
+    @Test
+    fun glassPillMustShowWithBlurFallbackFor1127() {
+        // 무블러 폴백 플래그 — FLAG_BLUR_BEHIND 만 제거하고 터치/포커스 플래그는 유지
+        val withBlur = TaskStatusGlassPill.windowFlagsFor(31)
+        assertTrue((withBlur and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0)
+        val fallback = TaskStatusGlassPill.fallbackFlags(withBlur)
+        assertTrue("블러 플래그 제거", (fallback and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) == 0)
+        assertTrue((fallback and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0)
+        assertTrue((fallback and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN) != 0)
+        assertTrue((fallback and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) != 0)
+        assertEquals("블러 없는 플래그는 그대로", TaskStatusGlassPill.WINDOW_FLAGS, TaskStatusGlassPill.fallbackFlags(TaskStatusGlassPill.WINDOW_FLAGS))
+
+        // hiddenDepth 안전 보정 — 음수 고착 방지
+        assertEquals(0, TaskStatusGlassPill.safeHiddenDepth(-3))
+        assertEquals(0, TaskStatusGlassPill.safeHiddenDepth(0))
+        assertEquals(2, TaskStatusGlassPill.safeHiddenDepth(2))
+
+        // 소스 불변식 — 블러 예외 시 로그 + 무블러 재시도 · attached=false 유지 · hiddenDepth 보정 + showWin 보장
+        val o = mainSrc("agent/Overlay.kt")
+        assertTrue(o.contains("fun fallbackFlags(flags: Int): Int = flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()"))
+        assertTrue(o.contains("fun safeHiddenDepth(depth: Int): Int = depth.coerceAtLeast(0)"))
+        assertTrue("addView 실패를 삼키지 않고 예외를 잡는다", o.contains("val first = runCatching { wm.addView(w.view, w.params) }"))
+        assertTrue("첫 실패 예외 원인 기록", o.contains("val firstErr = errText(first.exceptionOrNull())"))
+        assertTrue("FLAG_BLUR_BEHIND 제거", o.contains("w.params.flags = TaskStatusGlassPill.fallbackFlags(w.params.flags)"))
+        assertTrue("blurBehindRadius = 0 (API 31+)", o.contains("if (android.os.Build.VERSION.SDK_INT >= 31) w.params.blurBehindRadius = 0"))
+        assertTrue("무블러 폴백 재시도", o.contains("val retry = runCatching { wm.addView(w.view, w.params) }"))
+        assertTrue("실패 사유를 DiagnosticLog 에 1회 기록", o.contains("DiagnosticLog.record(") && o.contains("attachFailLogged"))
+        assertTrue("실패 시 attached=false 유지", o.contains("w.attached = false"))
+        assertTrue("다음 render 에서 재시도 안내", o.contains("다음 render 에서 재시도"))
+        assertTrue("hiddenDepth 안전 보정", o.contains("hiddenDepth = TaskStatusGlassPill.safeHiddenDepth(hiddenDepth)"))
+        assertTrue("attach 성공 시 showWin 보장", o.contains("if (hiddenDepth > 0) hideWin(w) else showWin(w)"))
+        assertTrue("작업 시작 감지 prevRunning", o.contains("private var prevRunning = false") && o.contains("val justStarted = !prevRunning && showRun"))
+        assertTrue("작업 시작 시 hiddenDepth = 0 + showWin", o.contains("hiddenDepth = 0") && o.contains("pillWin?.let { showWin(it) }"))
+        assertTrue("onAttached 로 attached=true 공통 처리", o.contains("private fun onAttached(w: Win)"))
+    }
+
+    // ─────────── ⑥ 버전 · README ───────────
 
     @Test
     fun versionBumpedTo1127AndReadmeFor1127() {
@@ -351,6 +393,7 @@ class Version1127Test {
             "elementAtByIdOrViewId", "ViewIdMatcher", "key1", "id:key1",
             "hasClickAction", "hasLongClickAction", "ACTION_CLICK", "TYPE_SYSTEM",
             "MAX_THUMBNAIL_FRAMES", "MAX_FRAMES", "retentionLabel", "보관 120건(썸네일 최근 60건)", "Version1127Test.kt",
+            "fallbackFlags", "safeHiddenDepth", "hiddenDepth", "무블러 폴백", "blurBehindRadius = 0", "attachFailLogged",
         ).forEach { kw -> assertTrue("README 에 $kw", readme.contains(kw)) }
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1127Test.kt").isFile)
     }

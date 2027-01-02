@@ -7,7 +7,7 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
-## NOX 1.0.127 — 🚫 모델 캐시 실패 무한 루프 박멸 + `viewId` 문자열 id 자동 매칭 + 모든 앱 버튼 누락 수리 + 변화 프레임 보관 120건 확대
+## NOX 1.0.127 — 🚫 모델 캐시 실패 무한 루프 박멸 + `viewId` 문자열 id 자동 매칭 + 모든 앱 버튼 누락 수리 + 변화 프레임 보관 120건 확대 + 하단 유리구슬 미표시 긴급 수리
 
 > 사용자 제보 `DiagnosticLog`: **"click(id:key1) · 번호 key1 요소가 현재 화면에 없음 · 모델 캐시 · 모델 호출 0회 · 캐시 · 1ms" 가 2초 동안 50회 연속 폭주** · **"type(id:3,text:VAULT:google:PASSWORD,submit:true) 입력 실패" 가 캐시로 7회 재실행** — 실패한 캐시가 계속 재실행되어 작업을 망가뜨렸다.
 
@@ -38,7 +38,13 @@
 - **프롬프트 속도 영향 0**: `toPromptSummary()` 는 기존처럼 `MAX_SUMMARY_CHARS = 600` · 변화 프레임 최근 3건만 요약한다.
 - **진단 화면 안내**: `DiagnosticLogScreen` `변화 프레임` 탭 상단에 `ScreenChangeStore.retentionLabel()` — **"보관 120건(썸네일 최근 60건)"** 를 표시한다 (기존 `비우기` 버튼 유지).
 
-### ⑤ 버전 · 테스트
+### ⑤ 하단 유리구슬(`TaskStatusGlassPill`) 미표시 긴급 수리 (`agent/Overlay.kt`)
+- **사용자 제보**: `1.0.126`에서 작업 실행 중 하단 유리구슬이 아예 안 뜬다.
+- **`FLAG_BLUR_BEHIND` / `blurBehindRadius` 예외 시 무블러 폴백 재시도**: 일부 기기(삼성 One UI 등)의 `TYPE_ACCESSIBILITY_OVERLAY`에서 블러 파라미터가 `addView()` 예외를 던지면 기존 `runCatching` 이 조용히 삼켜 알약이 통째로 사라졌다. 이제 `attach()` 가 실패 시 예외 원인을 `DiagnosticLog`("오버레이")에 남기고, **즉시 `TaskStatusGlassPill.fallbackFlags()` 로 `FLAG_BLUR_BEHIND` 제거 + `blurBehindRadius = 0`(API 31+)으로 무블러 재시도**해 알약이 반드시 화면에 뜨게 한다.
+- **`hiddenDepth` 고착 방지**: 작업 시작(`!prevRunning && showRun`) 감지(`prevRunning`) 시 `hiddenDepth = 0` 으로 안전 보정하고 `showWin(w)` 를 보장하며, `attach()` 성공 직후에도 `TaskStatusGlassPill.safeHiddenDepth(hiddenDepth)` 로 음수를 보정하고 `hiddenDepth == 0` 이면 반드시 `showWin(w)` 로 `VISIBLE` · 터치 가능 상태를 보장해 `INVISIBLE` 영구 고착을 막는다.
+- **실패해도 다음 `render()` 에서 재시도**: 무블러 폴백까지 실패하면 `w.attached = false` 를 유지하고 실패 사유를 `DiagnosticLog` 에 1회만 기록(`attachFailLogged` 디덥)해, 다음 `render()` 에서 다시 `addView()` 를 시도한다.
+
+### ⑥ 버전 · 테스트
 - `versionCode 127` · `versionName 1.0.127` · 신규 `Version1127Test.kt` (캐시 실패 즉시 폐기 · 금고 액션 캐시 금지 · 연속 실패 차단 · `ViewIdMatcher` `"key1"`/`"id:key1"` 매칭 · `ScreenModel` 자식 재귀 · `ACTION_CLICK` 인식 · `ScreenChangeStore` 120건/썸네일 60건 보관).
 - 기존 버전 테스트의 버전 단언 `126 → 127` 및 `MAX_FRAMES` 120 갱신. 로컬 전체 Gradle 단위 테스트는 컨테이너 메모리 한도(OOM)로 실행하지 않고 파이썬 정적 대조만 수행했다.
 

@@ -99,6 +99,12 @@ object TaskStatusGlassPill {
     fun windowFlagsFor(sdkInt: Int): Int =
         if (sdkInt >= 31) WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_BLUR_BEHIND else WINDOW_FLAGS
 
+    /** 1.0.127 — addView 예외 시 FLAG_BLUR_BEHIND 만 제거한 무블러 폴백 플래그 */
+    fun fallbackFlags(flags: Int): Int = flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+
+    /** 1.0.127 — hiddenDepth 음수 고착 방지용 안전 보정 */
+    fun safeHiddenDepth(depth: Int): Int = depth.coerceAtLeast(0)
+
     /** 1.0.126 — 고정 폭(px): 280dp, 좁은 화면이면 좌우 32dp 를 남기고 클램프. 글자가 바뀌어도 절대 변하지 않는다 */
     fun pillWidthPx(screenWidthPx: Int, density: Float): Int {
         val d = if (density <= 0f) 1f else density
@@ -199,6 +205,10 @@ class Overlay(private val svc: AccessibilityService) {
     private var panelKey = ""
 
     private var hiddenDepth = 0
+    /** 1.0.127 — 직전 render 의 running (작업 시작 감지: !prevRunning && showRun) */
+    private var prevRunning = false
+    /** 1.0.127 — 같은 addView 실패 사유를 매 render 마다 반복 기록하지 않도록 1회만 남긴다 */
+    private val attachFailLogged = mutableSetOf<String>()
 
     private fun agentNameNow(): String =
         runCatching { NexusApp.instance.settings.agentName.ifBlank { "NOX" } }.getOrDefault("NOX")
@@ -312,12 +322,20 @@ class Overlay(private val svc: AccessibilityService) {
         val app = NexusApp.instance
         val base = app.settings.showOverlay && !s.chatting
         val showRun = base && s.running
+        // 1.0.127 — 작업 시작(!prevRunning && showRun) 감지: hiddenDepth 잔류·음수 고착 방지용
+        val justStarted = !prevRunning && showRun
+        prevRunning = s.running
         // 1.0.81 — "녹스 완료" 결과 배지/패널 제거: 화면 조작 후 화면 위에 완료 배지가 남지 않는다
         val showResult = false
 
         if (showRun) {
             // 1.0.126 — 하단 중앙 고정 유리 구슬 알약: 윗줄 실제 동작 · 아랫줄 모델명/모델 상태 (정지 버튼 ■)
             ensurePill()
+            // 1.0.127 — 작업 시작 시 hiddenDepth 를 0 으로 안전 보정하고 알약을 반드시 VISIBLE·터치 가능으로 되돌린다 (INVISIBLE 영구 고착 방지)
+            if (justStarted) {
+                hiddenDepth = 0
+                pillWin?.let { showWin(it) }
+            }
             val reflexActive = runCatching { ReflexEngine.hasEnabledRule() }.getOrDefault(false)
             val prettyModel = TaskStatusGlassPill.modelLabel(s.activeModel, reflexActive)
             val lines = TaskStatusGlassPill.splitOverlayStatus(s.status, prettyModel, lastPillAction)
@@ -362,13 +380,57 @@ class Overlay(private val svc: AccessibilityService) {
         runCatching { svc.startActivity(i) }
     }
 
+    private fun errText(e: Throwable?): String =
+        e?.let { "${it.javaClass.simpleName}: ${it.message.orEmpty().take(120)}" } ?: "알 수 없음"
+
+    private fun logAttachOnce(w: Win, ok: Boolean, msg: String) {
+        val key = "win:${System.identityHashCode(w.view)}|$ok|$msg"
+        if (!attachFailLogged.add(key)) return
+        runCatching {
+            DiagnosticLog.record(
+                kind = if (ok) DiagnosticLog.Kind.INFO else DiagnosticLog.Kind.ERROR,
+                tool = "오버레이",
+                ok = ok,
+                detail = "TaskStatusGlassPill · $msg",
+            )
+        }
+    }
+
+    /**
+     * 1.0.127 — 알약이 아예 안 뜨는 문제 박멸:
+     *  · 일부 기기(삼성 One UI 등)의 TYPE_ACCESSIBILITY_OVERLAY 에서 FLAG_BLUR_BEHIND + blurBehindRadius 가 addView 예외를 던진다.
+     *    실패를 조용히 삼키지 않고 예외 원인을 DiagnosticLog 에 남긴 뒤, 즉시 FLAG_BLUR_BEHIND 제거 + blurBehindRadius=0 으로
+     *    무블러 폴백 재시도해 알약이 반드시 화면에 뜨게 한다.
+     *  · 그래도 실패하면 w.attached = false 를 유지해 다음 render() 에서 다시 시도하고, 사유는 1회만 기록한다.
+     */
     private fun attach(w: Win) {
         if (w.attached) return
-        runCatching {
-            wm.addView(w.view, w.params)
-            w.attached = true
-            if (hiddenDepth > 0) hideWin(w)
+        val first = runCatching { wm.addView(w.view, w.params) }
+        if (first.isSuccess) {
+            onAttached(w)
+            return
         }
+        val firstErr = errText(first.exceptionOrNull())
+        // 무블러 폴백 파라미터로 즉시 재시도 (FLAG_BLUR_BEHIND 제거 · blurBehindRadius = 0)
+        w.params.flags = TaskStatusGlassPill.fallbackFlags(w.params.flags)
+        if (android.os.Build.VERSION.SDK_INT >= 31) w.params.blurBehindRadius = 0
+        val retry = runCatching { wm.addView(w.view, w.params) }
+        if (retry.isSuccess) {
+            logAttachOnce(w, ok = true, msg = "addView 실패($firstErr) → FLAG_BLUR_BEHIND 제거·blurBehindRadius=0 무블러 폴백으로 알약 표시 성공")
+            onAttached(w)
+            return
+        }
+        // 실패 시 w.attached = false 유지 → 다음 render() 에서 다시 시도
+        w.attached = false
+        logAttachOnce(w, ok = false, msg = "addView 실패 · $firstErr · 무블러 폴백 재시도도 실패: ${errText(retry.exceptionOrNull())} · 다음 render 에서 재시도")
+    }
+
+    /** addView 성공 직후 공통 처리 — hiddenDepth 보정 후 반드시 VISIBLE·터치 가능 상태로 보장 */
+    private fun onAttached(w: Win) {
+        w.attached = true
+        attachFailLogged.removeAll { it.startsWith("win:${System.identityHashCode(w.view)}|") }
+        hiddenDepth = TaskStatusGlassPill.safeHiddenDepth(hiddenDepth)
+        if (hiddenDepth > 0) hideWin(w) else showWin(w)
     }
 
     private fun detach(w: Win?) {
@@ -376,6 +438,7 @@ class Overlay(private val svc: AccessibilityService) {
         if (!w.attached) return
         runCatching { wm.removeView(w.view) }
         w.attached = false
+        attachFailLogged.removeAll { it.startsWith("win:${System.identityHashCode(w.view)}|") }
     }
 
     private fun hideWin(w: Win) {
