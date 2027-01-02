@@ -318,12 +318,15 @@ object ScreenReader {
         return parts.joinToString(" / ").replace('\n', ' ')
     }
 
+    /** 1.0.126 — RangeInfo.type 이 정의되지 않은 값 (플래트폼 상수 대신 숫자 0) */
+    private const val RANGE_TYPE_UNDEFINED = 0
+
     /** 1.0.126 — 슬라이더·진행률(RangeInfo)을 `값:현재/최대 (N%)` 로 읽는다 */
     private fun rangeTextOf(n: AccessibilityNodeInfo): String? {
         val ri = runCatching { n.rangeInfo }.getOrNull() ?: return null
         return runCatching {
             val type = ri.type
-            if (type == AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_UNDEFINED) return null
+            if (type == RANGE_TYPE_UNDEFINED) return null
             val cur = ri.current
             val maxV = ri.max
             val minV = ri.min
@@ -356,7 +359,7 @@ object ScreenReader {
     private fun roleOf(n: AccessibilityNodeInfo): String {
         val cls = n.className?.toString().orEmpty()
         val range = runCatching { n.rangeInfo }.getOrNull()
-        val hasRange = range != null && range.type != AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_UNDEFINED
+        val hasRange = range != null && range.type != RANGE_TYPE_UNDEFINED
         return when {
             n.isEditable -> "입력창"
             cls.endsWith("CheckBox") -> "체크박스"
