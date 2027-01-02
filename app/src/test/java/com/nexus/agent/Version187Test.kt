@@ -369,15 +369,15 @@ class Version187Test {
         assertTrue(ov.contains("val PROGRESS_COLOR = 0xFF60A5FA.toInt()"))
         assertTrue(ov.contains("val PROGRESS_TRACK_COLOR = 0xFFE4E4E7.toInt()"))
         assertTrue(ov.contains("canvas.drawArc(progressRect, -90f, 360f * progressLocal, false, progressArc)"))
-        assertTrue(ov.contains("drawCircle(cx, cy, dpf(CURSOR_RADIUS_DP), fill)"))
+        assertTrue("1.0.128 — Glide 렌더러로 커서 그리기", ov.contains("renderer.draw(canvas, cx, cy, spec)"))
     }
 
     // ─────────── ⑤ 버전 87 / 1.0.87 ───────────
 
     @Test fun versionBumpedTo187() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=127"))
-        assertTrue(props.contains("versionName=1.0.127"))
+        assertTrue(props.contains("versionCode=128"))
+        assertTrue(props.contains("versionName=1.0.128"))
         assertEquals(125, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))

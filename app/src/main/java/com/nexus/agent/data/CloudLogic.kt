@@ -130,6 +130,12 @@ data class SettingsSnapshot(
     val wakeCalibrationOffsetDb: Float = Settings.WAKE_CALIBRATION_OFFSET_DEFAULT,
     val voiceOnlyFilterEnabled: Boolean = Settings.VOICE_ONLY_FILTER_DEFAULT,
     val freeTeamRolesJson: String = "",
+    /** 1.0.128 — Glide 커서: 재질(glass 기본) · 느낌(smooth 기본) · 크기(1.0 · 0.5~3.0) · 지연 없음 · 클레이 색 */
+    val cursorMaterial: String = Settings.CURSOR_MATERIAL_DEFAULT,
+    val cursorFeel: String = Settings.CURSOR_FEEL_DEFAULT,
+    val cursorScale: Float = Settings.CURSOR_SCALE_DEFAULT,
+    val cursorNoDelay: Boolean = Settings.CURSOR_NO_DELAY_DEFAULT,
+    val cursorClayColor: String = Settings.CURSOR_CLAY_COLOR_DEFAULT,
 ) {
     /** 클라우드 문서에 넣을 설정 JSON 문자열 (키는 따로 map 으로 저장) */
     fun settingsJson(): String {
@@ -215,6 +221,11 @@ data class SettingsSnapshot(
             .put("wakeCalibrationOffsetDb", wakeCalibrationOffsetDb.toDouble())
             .put("voiceOnlyFilterEnabled", voiceOnlyFilterEnabled)
             .put("freeTeamRolesJson", freeTeamRolesJson)
+            .put("cursorMaterial", cursorMaterial)
+            .put("cursorFeel", cursorFeel)
+            .put("cursorScale", cursorScale.toDouble())
+            .put("cursorNoDelay", cursorNoDelay)
+            .put("cursorClayColor", cursorClayColor)
             .toString()
     }
 
@@ -256,6 +267,10 @@ data class SettingsSnapshot(
         handGestureMapJson = Settings.cleanHandGestureMap(handGestureMapJson),
         handCustomPosesJson = Settings.cleanHandCustomPoses(handCustomPosesJson),
         handScrollSensitivity = Settings.clampHandScrollSensitivity(handScrollSensitivity),
+        cursorMaterial = Settings.cleanCursorMaterial(cursorMaterial),
+        cursorFeel = Settings.cleanCursorFeel(cursorFeel),
+        cursorScale = Settings.clampCursorScale(cursorScale),
+        cursorClayColor = Settings.cleanCursorClayColor(cursorClayColor),
     )
 
     companion object {
@@ -350,6 +365,11 @@ data class SettingsSnapshot(
                 wakeCalibrationOffsetDb = Settings.clampWakeCalibrationOffset(o.optDouble("wakeCalibrationOffsetDb", Settings.WAKE_CALIBRATION_OFFSET_DEFAULT.toDouble()).toFloat()),
                 voiceOnlyFilterEnabled = o.optBoolean("voiceOnlyFilterEnabled", Settings.VOICE_ONLY_FILTER_DEFAULT),
                 freeTeamRolesJson = o.optString("freeTeamRolesJson", ""),
+                cursorMaterial = Settings.cleanCursorMaterial(o.optString("cursorMaterial", Settings.CURSOR_MATERIAL_DEFAULT)),
+                cursorFeel = Settings.cleanCursorFeel(o.optString("cursorFeel", Settings.CURSOR_FEEL_DEFAULT)),
+                cursorScale = Settings.clampCursorScale(o.optDouble("cursorScale", Settings.CURSOR_SCALE_DEFAULT.toDouble()).toFloat()),
+                cursorNoDelay = o.optBoolean("cursorNoDelay", Settings.CURSOR_NO_DELAY_DEFAULT),
+                cursorClayColor = Settings.cleanCursorClayColor(o.optString("cursorClayColor", Settings.CURSOR_CLAY_COLOR_DEFAULT)),
             ).sanitized()
         }
     }

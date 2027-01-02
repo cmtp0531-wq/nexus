@@ -120,6 +120,18 @@ object ScreenCaptureStream {
     @Volatile private var pxBuffer: IntArray? = null
     private val tinyPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
+    /** 1.0.128 — 유리 커서(GLASS) 굴절용 최신 저해상도 프레임 (화면 공유 중일 때만 · 더블 버퍼) */
+    @Volatile private var lensFrameBitmap: Bitmap? = null
+    @Volatile private var lensFrameAtMs: Long = 0L
+    @Volatile private var lensFrameW: Int = 0
+    @Volatile private var lensFrameH: Int = 0
+    private var lensBuffers: Array<Bitmap?>? = null
+    private var lensCanvases: Array<Canvas?>? = null
+    private var lensWriteIndex: Int = 0
+
+    /** 1.0.128 — 유리 커서 굴절용 화면 프레임이 이보다 오래되면 쓰지 않는다 (ms) */
+    const val LENS_FRAME_MAX_AGE_MS = 1_500L
+
     /** 1.0.125 — 썸네일 재사용 캐시: 마지막 JPEG 생성 시각과 바이트 */
     @Volatile private var lastThumbAtMs: Long = 0L
     @Volatile private var lastThumbBytes: ByteArray = ByteArray(0)
@@ -170,6 +182,65 @@ object ScreenCaptureStream {
 
     /** 1.0.125 — 유휴 절전으로 프레임 공급을 멈춘 상태인지 (조작 작업·반사 규칙이 시작되면 1초 안에 자동 재개) */
     fun isIdlePaused(): Boolean = paused
+
+    /**
+     * 1.0.128 — 유리 커서 굴절용 최신 저해상도 화면 프레임.
+     * 화면 공유 스트림이 살아 있고 프레임이 [maxAgeMs] 보다 새로울 때만 돌려준다. 아니면 null → 커서는 프레넬 유리 폴백.
+     * 반환된 Bitmap 은 읽기 전용으로만 쓰고 절대 recycle 하지 않는다 (스트림이 소유).
+     */
+    fun lensFrame(maxAgeMs: Long = LENS_FRAME_MAX_AGE_MS): Bitmap? {
+        if (!_running.value || paused) return null
+        val b = lensFrameBitmap ?: return null
+        if (b.isRecycled) return null
+        val at = lensFrameAtMs
+        if (at <= 0L || SystemClock.uptimeMillis() - at > maxAgeMs) return null
+        return b
+    }
+
+    /** 1.0.128 — [lensFrame] 의 캡처 프레임 크기 (px) */
+    fun lensFrameWidth(): Int = lensFrameW
+
+    fun lensFrameHeight(): Int = lensFrameH
+
+    /** 1.0.128 — 원본 화면 크기 (px · 굴절 좌표 매핑용) */
+    fun fullScreenWidth(): Int = screenFullW
+
+    fun fullScreenHeight(): Int = screenFullH
+
+    /**
+     * 1.0.128 — 캡처 스레드에서만 호출: 최신 프레임을 별도 더블 버퍼로 복사해 커서 굴절용으로 게시한다.
+     * 480px 저해상도 복사 1회(≈350ms 간격)라 렉 0 · 원본 프레임 버퍼와 분리되어 커서가 그리는 중에 덮어쓰지 않는다.
+     */
+    private fun publishLensFrame(frame: Bitmap) {
+        val w = frame.width
+        val h = frame.height
+        if (w <= 0 || h <= 0) return
+        var bufs = lensBuffers
+        if (bufs == null || bufs[0] == null || bufs[0]!!.isRecycled || bufs[0]!!.width != w || bufs[0]!!.height != h) {
+            runCatching { bufs?.forEach { it?.recycle() } }
+            val b0 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val b1 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bufs = arrayOf<Bitmap?>(b0, b1)
+            lensBuffers = bufs
+            lensCanvases = arrayOf<Canvas?>(Canvas(b0), Canvas(b1))
+        }
+        val idx = 1 - lensWriteIndex
+        val arr = bufs ?: return
+        val target = arr[idx] ?: return
+        val canvas = lensCanvases?.getOrNull(idx) ?: Canvas(target).also { c ->
+            val cs = lensCanvases ?: arrayOfNulls<Canvas>(2)
+            cs[idx] = c
+            lensCanvases = cs
+        }
+        runCatching {
+            canvas.drawBitmap(frame, 0f, 0f, null)
+            lensWriteIndex = idx
+            lensFrameBitmap = target
+            lensFrameAtMs = SystemClock.uptimeMillis()
+            lensFrameW = w
+            lensFrameH = h
+        }
+    }
 
     /**
      * 1.0.125 — 원본 화면 크기([fullW]×[fullH])에서 긴 변이 [MAX_CAPTURE_LONG_SIDE]px 이하가 되는
@@ -289,6 +360,14 @@ object ScreenCaptureStream {
         tinyBuffer = null
         tinyCanvas = null
         pxBuffer = null
+        lensFrameBitmap = null
+        lensFrameAtMs = 0L
+        lensFrameW = 0
+        lensFrameH = 0
+        runCatching { lensBuffers?.forEach { it?.recycle() } }
+        lensBuffers = null
+        lensCanvases = null
+        lensWriteIndex = 0
         ocrBusy.set(false)
         runCatching { ocrWorker?.shutdownNow() }
         ocrWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "nox-screen-ocr").apply { isDaemon = true } }
@@ -337,6 +416,14 @@ object ScreenCaptureStream {
         tinyBuffer = null
         tinyCanvas = null
         pxBuffer = null
+        lensFrameBitmap = null
+        lensFrameAtMs = 0L
+        lensFrameW = 0
+        lensFrameH = 0
+        runCatching { lensBuffers?.forEach { it?.recycle() } }
+        lensBuffers = null
+        lensCanvases = null
+        lensWriteIndex = 0
         // 1.0.124 — 화면 공유가 멈추면 반사 규칙도 안전 중지한다
         runCatching { ReflexEngine.safeStop() }
         runCatching { ir?.setOnImageAvailableListener(null, null) }
@@ -446,6 +533,7 @@ object ScreenCaptureStream {
                 cropped
             }
             lastProcessMs = now
+            publishLensFrame(frame)
             processFrame(frame)
         } catch (_: Throwable) {
             // 프레임 하나 처리 실패로 스트림이 죽지 않는다

@@ -334,6 +334,10 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 ) { app.settings.proactiveChat = it }
             }
 
+            // ── ②-b 화면 조작 · 커서 (1.0.128 Glide 스타일 액체 유리 마우스 커서) ──────────
+            SettingsSectionHeader("화면 조작 · 커서")
+            CursorGlideCard(app.settings, ver)
+
             // ── ③ 화면 및 접근성 ─────────────────────────────────────────────
             SettingsSectionHeader("화면 및 접근성")
             ThemeModeCard(app.settings, ver)
@@ -1394,6 +1398,127 @@ private fun rememberSaveFlash(): MutableState<Boolean> {
 @Composable
 private fun SaveFlashBadge(show: Boolean) {
     if (show) Badge("저장됐어요", NexusColors.Green)
+}
+
+/** 1.0.128 — Glide 커서: 재질 5종 · 느낌 3단계 · 크기 50~300% · 지연 없음 · 클레이 색 스와치 */
+@Composable
+private fun CursorGlideCard(settings: com.nexus.agent.data.Settings, ver: Int) {
+    val material = remember(ver) { com.nexus.agent.data.Settings.cleanCursorMaterial(settings.cursorMaterial) }
+    val feel = remember(ver) { com.nexus.agent.data.Settings.cleanCursorFeel(settings.cursorFeel) }
+    val scale = remember(ver) { com.nexus.agent.data.Settings.clampCursorScale(settings.cursorScale) }
+    val noDelay = remember(ver) { settings.cursorNoDelay }
+    val clay = remember(ver) { com.nexus.agent.data.Settings.cleanCursorClayColor(settings.cursorClayColor) }
+    var scaleDraft by remember { mutableFloatStateOf(scale) }
+    LaunchedEffect(scale) { if (kotlin.math.abs(scaleDraft - scale) > 0.001f) scaleDraft = scale }
+    val shape = RoundedCornerShape(18.dp)
+    val curMat = com.nexus.agent.gaze.CursorMaterial.fromId(material)
+
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).noxGlassSurface(shape).padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MonoIconBox(Glyph.TOUCH, size = 30.dp, icon = 15.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("마우스 커서 (Glide)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                Text("유리·메탈·잉크·클레이·고대비 재질과 탄성 있는 미끄러짐, 행동별 모양(화살표·I-빔·손바닥·돋보기·대기 링)을 설정해요. 클릭은 항상 정확한 좌표 (x, y)에 꽂혀요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Badge(curMat.label, NexusColors.Mist)
+        }
+
+        // ── 커서 재질 ──
+        Text("커서 재질", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            com.nexus.agent.gaze.CursorMaterial.ORDER.forEach { m ->
+                val on = material == m.id
+                Row(
+                    Modifier.noxGlassSurface(RoundedCornerShape(11.dp), cornerRadius = 11.dp, tint = if (on) NexusColors.Mist else NexusColors.Panel2)
+                        .noxA11y("nox_cursor_material_${m.id}", "커서 재질 ${m.label}")
+                        .bouncyClick { settings.cursorMaterial = m.id }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (on) {
+                        GlyphIcon(Glyph.CHECK, NexusColors.OnMist, size = 11.dp)
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(m.label, color = if (on) NexusColors.OnMist else NexusColors.Text, fontSize = 12.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        }
+
+        // ── 클레이 색상 (클레이 재질일 때만) ──
+        if (curMat == com.nexus.agent.gaze.CursorMaterial.CLAY) {
+            Text("클레이 색상", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp))
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.nexus.agent.gaze.CursorGlide.CLAY_SWATCHES.forEach { hex ->
+                    val on = clay.equals(hex, ignoreCase = true)
+                    Box(
+                        Modifier.size(28.dp).clip(RoundedCornerShape(50))
+                            .background(Color(android.graphics.Color.parseColor(hex)))
+                            .border(if (on) 2.dp else 1.dp, if (on) NexusColors.OnMist else NexusColors.Hairline, RoundedCornerShape(50))
+                            .noxA11y("nox_cursor_clay_$hex", "클레이 색상 $hex")
+                            .bouncyClick { settings.cursorClayColor = hex }
+                    )
+                }
+            }
+        }
+
+        // ── 커서 느낌 ──
+        Text("커서 느낌", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp))
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            com.nexus.agent.gaze.CursorFeel.ORDER.forEach { f ->
+                val on = feel == f.id
+                Row(
+                    Modifier.weight(1f).noxGlassSurface(RoundedCornerShape(11.dp), cornerRadius = 11.dp, tint = if (on) NexusColors.Mist else NexusColors.Panel2)
+                        .noxA11y("nox_cursor_feel_${f.id}", "커서 느낌 ${f.label}")
+                        .bouncyClick { settings.cursorFeel = f.id }
+                        .padding(vertical = 9.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (on) {
+                        GlyphIcon(Glyph.CHECK, NexusColors.OnMist, size = 11.dp)
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(f.label, color = if (on) NexusColors.OnMist else NexusColors.Text, fontSize = 12.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        }
+
+        // ── 커서 크기 (50% ~ 300%) ──
+        Text(
+            "커서 크기 ${kotlin.math.round(scaleDraft * 100).toInt()}% (50% ~ 300%)",
+            color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp),
+        )
+        Slider(
+            value = scaleDraft,
+            onValueChange = { v -> scaleDraft = (kotlin.math.round(v * 20f) / 20f).coerceIn(0.5f, 3.0f) },
+            valueRange = com.nexus.agent.data.Settings.CURSOR_SCALE_MIN..com.nexus.agent.data.Settings.CURSOR_SCALE_MAX,
+            onValueChangeFinished = { settings.cursorScale = com.nexus.agent.data.Settings.clampCursorScale(scaleDraft) },
+            modifier = Modifier.fillMaxWidth().noxA11y("nox_cursor_scale_slider", "커서 크기 슬라이더"),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf("50%", "100%", "200%", "300%").forEach { label ->
+                Text(label, color = NexusColors.Faint, fontSize = 10.sp, maxLines = 1)
+            }
+        }
+
+        // ── 지연 없음 ──
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("지연 없음", color = NexusColors.Text, fontSize = 14.sp, letterSpacing = (-0.15).sp)
+                Text("켜면 커서가 미끄러지지 않고 즉시 (x, y)에 꽂혀요. 모양만 살짝 액체처럼 눌렸다 풀려요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 1.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            NexusSwitch(noDelay) { settings.cursorNoDelay = it }
+        }
+    }
 }
 
 /** 1.0.39 — 설정 허브 맨 위 핵심 상태 카드 */

@@ -391,18 +391,19 @@ class Version1119Test {
     @Test
     fun glassCursorHasZeroBlurTwoRimsAndRippleFor1119() {
         val o = mainSrc("agent/TapIndicatorOverlay.kt")
+        val r = mainSrc("gaze/CursorRenderer.kt")
         assertEquals(0f, TapIndicatorOverlay.BLUR_RADIUS_DP, 0f)
         assertEquals(2, TapIndicatorOverlay.RIM_LAYER_COUNT)
         assertTrue(TapIndicatorOverlay.RIPPLE_DURATION_MS >= 300L)
         assertTrue(o.contains("BLUR_RADIUS_DP = 0f"))
         assertFalse("블러 금지", o.contains("BlurMaskFilter"))
         assertFalse("그림자 블러 금지", o.contains("setShadowLayer"))
-        assertTrue("맑은 유리 그라데이션(1.0.121 화살표 내부 굴절)", o.contains("RadialGradient(") && o.contains("LinearGradient("))
-        assertTrue("2중 림", o.contains("innerRimPaint") && o.contains("bouncePaint"))
+        assertTrue("맑은 유리 그라데이션(1.0.128 CursorRenderer 내부 굴절)", r.contains("RadialGradient(") && r.contains("LinearGradient("))
+        assertTrue("2중 프레넬 림", r.contains("innerRimPaint") && r.contains("canvas.drawPath(path, rimPaint)"))
         // 1.0.121 — 잔물결 제거: 애니메이터 없음 · 둥근 화살표 유리 커서 + 내부 굴절 클립
         assertFalse("1.0.121 잔물결 애니메이션 제거", o.contains("ValueAnimator"))
-        assertTrue("둥근 화살표 커서 경로", o.contains("buildArrowPath") && o.contains("CornerPathEffect("))
-        assertTrue("내부 굴절 클립", o.contains("canvas.clipPath(arrowPath)"))
+        assertTrue("둥근 화살표 커서 경로", o.contains("buildArrowPath") && r.contains("CornerPathEffect("))
+        assertTrue("내부 굴절 클립", r.contains("canvas.clipPath(path)"))
         assertTrue("터치 통과 플래그 유지", o.contains("FLAG_NOT_TOUCHABLE"))
         assertTrue("기존 라벨 유지", o.contains("canvas.drawText(text, left + padH, baseY, textPaint)"))
     }
@@ -443,10 +444,10 @@ class Version1119Test {
         assertTrue(p.contains("list_apps"))
 
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=127"))
-        assertTrue(props.contains("versionName=1.0.127"))
-        assertEquals("1.0.127", BuildConfig.VERSION_NAME)
-        assertEquals(127, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=128"))
+        assertTrue(props.contains("versionName=1.0.128"))
+        assertEquals("1.0.128", BuildConfig.VERSION_NAME)
+        assertEquals(128, BuildConfig.VERSION_CODE)
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.119"))
     }

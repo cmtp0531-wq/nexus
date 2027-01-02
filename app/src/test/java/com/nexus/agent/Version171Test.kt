@@ -452,8 +452,8 @@ class Version171Test {
     @Test
     fun version71AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=127"))
-        assertTrue(props.contains("versionName=1.0.127"))
+        assertTrue(props.contains("versionCode=128"))
+        assertTrue(props.contains("versionName=1.0.128"))
         assertEquals(125, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.71"))

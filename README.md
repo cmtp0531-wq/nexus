@@ -7,6 +7,40 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.128 — 🖱️ Glide 스타일 액체 유리 마우스 커서 전면 교체 (5재질 · 5모양 · 탄성 스트레치 · 클레이 색 · 고대비 반전)
+
+> 사용자가 유튜브 쇼츠(`https://youtube.com/shorts/T_QpPC6o5NU` → 공개 오픈소스 **`fr4gout/glide`**)를 보내며 **"이거 참고해서 녹스 마우스를 이걸로 다 바꿔줘"** — 시선·손 커서(`gaze/GazeCursorOverlay.kt`)와 화면 조작 클릭 커서(`agent/TapIndicatorOverlay.kt`)를 `glide` 디자인 언어로 전면 교체했다. 클릭 정확도·좌표 `(x, y)` 100% 보존 · 렉 0 · 이모티콘 0 · 블러 0.
+
+### ① 5가지 재질 — `CursorMaterial` (`gaze/CursorGlide.kt`, `gaze/CursorRenderer.kt`, `data/Settings.kt`)
+- **`GLASS`(기본값)**: 맑은 액체 유리 — 저불투명 유리 채움 + 내부 굴절 명암·광택 + 좌상단 스펙큘러 + 이중 프레넬 굴절 림(바깥 하이라이트 림 + 안쪽 꺾인 반사선) + 대각선 프리즘 스펙큘러, `blur=0`. **진짜 굴절**: 화면 공유 스트림(`ScreenCaptureStream.lensFrame()` — 1.0.128 더블 버퍼 저해상도 최신 프레임)이 살아 있으면 커서 모양 안쪽에 커서 주변 화면 패치를 클립해 그리고 중심 원 바깥 가장자리를 `1 + LENS_STRENGTH(0.32)` 배 확대한 패치를 한 겹 더 그려 유리가 배경을 **실제로 살짝 굽혀** 보여 준다(볼록 렌즈 모델 `CursorGlide.refract`). 스트림이 꺼져 있거나 프레임이 1.5초보다 오래되면 가벼운 프레넬 유리 폴백(렉 0).
+- **`METAL`**: 브러시드 메탈 그라데이션 + 가는 사선 결 + 선명한 메탈 림 + 밝은 상단 스펙큘러.
+- **`INK`**: 먹빛/순흑 잉크 채움 + 옅은 광택 + 얇은 흰 테두리.
+- **`CLAY`**: 부드러운 무광 클레이(위 왼쪽 밝고 아래 오른쪽 어두운 확산 음영, 낮은 대비 클레이 림) + **커스텀 색 팔레트**(기본 `#D9D3CC` · 파스텔 스와치 6종: `#D9D3CC` `#D9A7A0` `#A9C1A0` `#A3B4D4` `#D9C48F` `#B9A7D4`).
+- **`HIGH_CONTRAST`**: 두꺼운 흑백 대비 테두리(2.4dp) — 커서 주변 화면 밝기를 표본(5×5 · `CursorLens.luminanceAround` → `CursorGlide.contrastInverted`)해서 어두운 배경이면 밝은 커서+검은 테두리, 밝은 배경이면 검은 커서+흰 테두리로 **자동 반전**.
+- 재질은 `Settings.cursorMaterial`(SharedPreferences `cursor_material` · 계정 스냅샷 동기화)에 영구 저장된다.
+
+### ② 행동별 커서 모양 자동 변신 — `CursorShape` (`CursorGlide.shapeForKind`)
+- **`ARROW`**: 기본 클릭·이동(둥근 컴퓨터 화살표 · hotspot = 정확한 클릭 좌표 `(x, y)`). click · tap · long_click.
+- **`TEXT`**: `type` / `paste_text` / `set_text` / 입력창 포커스 시 **I-빔 텍스트 커서** + 입력 중(I-빔) 또는 복사·붙여넣기(겹친 종이 두 장) 미니 배지.
+- **`HAND`**: `drag` / `scroll` / `swipe` / 공중 손 제스처 드래그·스크롤 시 **손바닥·그랩 느낌** + 스크롤 방향 셰브론 배지와 **작은 구슬(scroll bead)** 이 손 옆을 굴러간다(`HandAirService` DragStart/DragEnd/Scroll/ScrollDelta → `setShape`·`setBadge` → 650ms 뒤 화살표 복귀).
+- **`ZOOM`**: `zoom` / `pinch` / 이미지 탐색 시 **돋보기**.
+- **`LOADING`**: 모델 대기·생각 중(`CursorGlide.agentBusy = s.running && !s.chatting`, `Overlay.render`)일 때 화살표가 은은한 **회전·호흡 링**으로 바뀐다 — 고정 60fps 폭주 없이 `LOADING_TICK_MS = 50ms`(20fps) 제한 주사율.
+
+### ③ 탄성·스트레치 모션 — `CursorFeel` + 크기 + 지연 없음 (`CursorSmoother.velX/velY` 연결)
+- **`CRISP`(깔끔) / `SMOOTH`(부드럽게 · 기본) / `LIQUID`(액체)** 3단계. 빠르게 이동할 때 이동 방향으로 살짝 늘어나고(`stretchFor` · `leanDegrees` · `stretchScaleX/Y`, 부피 보존 느낌으로 직교 방향 0.55 축소) **착지 순간 정확히 `(x, y)` 좌표에 꽂힌다**. 1.0.121 클릭 오버레이도 직전 커서 위치에서 대상까지 이징(`glideProgress`)으로 미끄러져 오며 스트레치한다.
+- **지연 없음(`cursorNoDelay`, 기본 `false`)** 토글: 켜면 보간기(`CursorSmoother`)를 즉시 스냅해 바로 `(x, y)` 에 꽂히고 모양만 살짝 액체처럼 눌렸다 풀린다(`PRESS_SQUASH`).
+- **크기 배율(`cursorScale`)**: `0.5f ~ 3.0f`(50% ~ 300% · 기본 100%) — `CursorGlide.clampScale`.
+- **작은 상태 배지**: 커서 우하단 미니 뱃지(Canvas 벡터 · 이모티콘 0) — 입력 중(I-빔) · 복사/붙여넣기(겹친 종이) · 스크롤 구슬(방향 셰브론 + 굴러가는 물방울).
+
+### ④ 설정 UI — `SettingsHub.kt` "화면 조작 · 커서" 섹션 (`CursorGlideCard`)
+- `커서 재질` 칩 5종(유리 / 메탈 / 잉크 / 클레이 / 고대비) · `커서 느낌` 칩 3종(깔끔 / 부드럽게 / 액체) · `커서 크기` 슬라이더(50%~300%, 5% 단위) · `지연 없음` 토글 · 클레이 선택 시 파스텔 색 스와치 6종.
+- 설정 키: `cursor_material` · `cursor_feel` · `cursor_scale` · `cursor_no_delay` · `cursor_clay_color` (Settings.kt + CloudLogic `SettingsSnapshot` 동기화).
+
+### ⑤ 버전·문서·테스트
+- `versionCode 127 → 128`, `versionName 1.0.127 → 1.0.128`, `README.md` 최상단 `## NOX 1.0.128`.
+- 신규 `Version1128Test.kt`: 5재질 · 5모양 매핑 · 3느낌 스트레치 수식 · 크기 클램프 · 지연 없음 · 모션 스트레치/기울기/이징/바운스 · 굴절 렌즈 수식 · 대기 링 회전·호흡 · 스크롤 구슬 · 고대비 밝기 반전 · 설정 키·소스 불변식.
+- `ScreenCaptureStream`: `publishLensFrame`(더블 버퍼 · 350ms 주기) · `lensFrame`/`lensFrameWidth`/`fullScreenWidth` 공개.
+
 ## NOX 1.0.127 — 🚫 모델 캐시 실패 무한 루프 박멸 + `viewId` 문자열 id 자동 매칭 + 모든 앱 버튼 누락 수리 + 변화 프레임 보관 120건 확대 + 하단 유리구슬 미표시 긴급 수리
 
 > 사용자 제보 `DiagnosticLog`: **"click(id:key1) · 번호 key1 요소가 현재 화면에 없음 · 모델 캐시 · 모델 호출 0회 · 캐시 · 1ms" 가 2초 동안 50회 연속 폭주** · **"type(id:3,text:VAULT:google:PASSWORD,submit:true) 입력 실패" 가 캐시로 7회 재실행** — 실패한 캐시가 계속 재실행되어 작업을 망가뜨렸다.

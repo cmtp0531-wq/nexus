@@ -2,12 +2,10 @@ package com.nexus.agent.agent
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.CornerPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -15,26 +13,39 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import com.nexus.agent.NexusApp
+import com.nexus.agent.gaze.CursorBadge
+import com.nexus.agent.gaze.CursorDrawSpec
+import com.nexus.agent.gaze.CursorFeel
+import com.nexus.agent.gaze.CursorGlide
+import com.nexus.agent.gaze.CursorLens
+import com.nexus.agent.gaze.CursorMaterial
+import com.nexus.agent.gaze.CursorRenderer
+import com.nexus.agent.gaze.CursorShape
+import com.nexus.agent.gaze.CursorStyle
+import kotlin.math.hypot
 
 /**
  * 1.0.62 — 클릭 통과 투명 오버레이.
- * 1.0.119 — [B-3] 사용자: "클릭할때 걍 유리로 굴절되는 마우스로 해줘 블러없는" → 블러 0 유리 렌즈.
+ * 1.0.119 — 사용자: "클릭할때 걍 유리로 굴절되는 마우스로 해줘 블러없는" → 블러 0 유리 렌즈.
  * 1.0.121 — 사용자: "마우스 커서 그 컴퓨터 커서랑 똑같이 만들고 둥글게 유리로 해. 주변에는 아무 효과 없게해"
- *            + "굴절은 있어야한다"
- *   · **둥근 모서리 컴퓨터 화살표 포인터**(macOS/데스크톱 실루엣 · `Path` + `CornerPathEffect` 둥근 꼭짓점)로 교체.
- *     화살표 끝(hotspot)이 정확히 클릭 좌표 (px, py)를 가리킨다.
- *   · **맑은 투명 유리(블러 0)** — 저불투명 흰빛 반투명 채움 + 얇고 선명한 하이라이트 림.
- *   · **굴절은 화살표 *내부*에만**: `clipPath(arrowPath)` 안쪽으로
- *       - 이중 프레넬 림(바깥 하이라이트 림 + 안쪽 꺾인 내측 반사선 2겹),
- *       - 미세 굴절 명암/광택 그라데이션(LinearGradient + 좌상단 라디얼 스펙큘러),
- *       - 좌측 엣지 안쪽 프리즘 하이라이트 선
- *     을 그려 맑은 유리 프리즘처럼 보이게 한다. (`BLUR_RADIUS_DP = 0f`)
- *   · **주변 효과 완전 0** — 잔물결(ripple) 없음, 바깥 글로우/링/그림자 블러 없음.
- *     (타 앱 위 `TYPE_APPLICATION_OVERLAY` 는 OS 제약상 배경 픽셀 샘플링이 불가하므로,
- *      내부 프레넬 림·스페큘러 광택·굴절 명암으로 광학적 굴절감을 표현한다.)
+ *            + "굴절은 있어야한다" → 둥근 모서리 컴퓨터 화살표 + 맑은 투명 유리(블러 0).
+ * 1.0.128 — **`fr4gout/glide` 디자인 언어로 전면 교체** (사용자: "이거 참고해서 녹스 마우스를 이걸로 다 바꿔줘"):
+ *   · 재질 5종([CursorMaterial]): 유리(기본) / 메탈 / 잉크 / 클레이(색 팔레트) / 고대비(배경 밝기 자동 반전).
+ *   · 행동별 모양([CursorShape]): click · tap · long_click → 화살표(ARROW, hotspot = 정확한 클릭 좌표 (x, y)) /
+ *     type · paste_text → I-빔(TEXT) / scroll → 손바닥·그랩(HAND) + 스크롤 구슬 / zoom · pinch → 돋보기(ZOOM) /
+ *     loading → 회전·호흡 링(LOADING).
+ *   · 탄성 느낌 3단계([CursorFeel]): 깔끔 / 부드럽게(기본) / 액체 — 직전 커서 위치에서 미끄러져 오며 이동 방향으로
+ *     살짝 늘어나고(stretch & lean) **착지 순간 정확히 (px, py) 좌표에 꽂힌다**. 지연 없음(cursorNoDelay)이면 즉시 도착해
+ *     모양만 살짝 눌였다 풀린다.
+ *   · 크기 50%~300%([cursorScale]) · 작은 상태 배지(입력 중 I-빔 · 복사/붙여넣기 · 스크롤 방향 셰브론 + 구슬).
+ *   · 유리 굴절: 화면 공유 스트림(ScreenCaptureStream)의 최신 저해상도 프레임이 살아 있으면 커서 모양 안쪽에
+ *     커서 주변 패치를 클립해 그리고 가장자리를 살짝 굽혀 보여 준다. 없으면 가벼운 프레넬 유리 폴백(렉 0 · 블러 0).
+ *   · 주변 효과(잔물결·바깥 글로우·그림자) 없음. 그리기 자체는 [CursorRenderer] 공용 렌더러가 한다.
  *
  * 반드시 TYPE_APPLICATION_OVERLAY + FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN 으로
  * 띄워 접근성 터치나 사용자 터치를 절대 가로채지 않는다. 다른 앱 위에 표시 권한(Settings.canDrawOverlays)이
@@ -59,7 +70,7 @@ class TapIndicatorOverlay(private val ctx: Context) {
         /** 1.0.119 — 유리 몸체 최대 하이라이트 알파 (레거시) */
         const val LENS_HIGHLIGHT_ALPHA = 0.22f
 
-        // 1.0.121 — 둥근 화살표 컴퓨터 커서 (macOS/데스크톱 포인터 실루엣 · dp)
+        // 1.0.121 — 둥근 화살표 컴퓨터 커서 (macOS/데스크톱 포인터 실루엣 · dp) — 1.0.128 도 같은 실루엣을 쓴다
         /** 화살표 커서 폭 (dp) */
         const val CURSOR_WIDTH_DP = 11.7f
         /** 화살표 커서 높이 (dp) */
@@ -94,7 +105,7 @@ class TapIndicatorOverlay(private val ctx: Context) {
         val GLASS_RIPPLE_COLOR = 0xB3FFFFFF.toInt()    // 1.0.121 잔물결 제거로 미사용(레거시)
         val GLASS_PILL_COLOR = 0xB3151518.toInt()      // 라벨 유리 알약 (70% 진회색)
 
-        // 1.0.121 — 화살표 유리 커서 내부 굴절 팔레트 (무채색)
+        // 1.0.121 — 화살표 유리 커서 내부 굴절 팔레트 (무채색 · 1.0.128 CursorRenderer 도 같은 톤)
         val CURSOR_GLASS_TOP_COLOR = 0x59FFFFFF.toInt()        // 화살표 위쪽 맑은 유리 채움 (35% 흰빛)
         val CURSOR_GLASS_BOTTOM_COLOR = 0x1FFFFFFF.toInt()     // 아래쪽으로 갈수록 더 투명 (12%)
         val CURSOR_REFRACTION_HIGHLIGHT = 0x4DFFFFFF.toInt()   // 내부 굴절 하이라이트 띠 (30%)
@@ -102,9 +113,8 @@ class TapIndicatorOverlay(private val ctx: Context) {
         val CURSOR_SHEEN_COLOR = 0x4DFFFFFF.toInt()            // 좌상단 라디얼 스펙큘러 시트 (30%)
 
         // 1.0.121 — 화살표 포인터 실루엣 (기준 좌표 · hotspot = (0,0), 단위 dp · 11.7 x 19.0)
-        //   끝(0,0) → 왼쪽 아래 엣지 → 안쪽 노치 → 꼬리 → 안쪽 오른쪽 모서리 → 오른쪽 날개 → 끝
-        internal val ARROW_X = floatArrayOf(0f, 0f, 4.15f, 7.0f, 9.3f, 6.55f, 11.7f)
-        internal val ARROW_Y = floatArrayOf(0f, 16.9f, 13.0f, 19.0f, 17.85f, 12.1f, 12.1f)
+        internal val ARROW_X = CursorGlide.ARROW_X
+        internal val ARROW_Y = CursorGlide.ARROW_Y
 
         /** 화살표 포인터 Path 를 (ox, oy) 기준으로 [scale] 배율·[d] 밀도로 만든다. 끝점(0,0)이 hotspot. */
         internal fun buildArrowPath(path: Path, ox: Float, oy: Float, scale: Float, d: Float) {
@@ -115,6 +125,24 @@ class TapIndicatorOverlay(private val ctx: Context) {
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             path.close()
+        }
+
+        /** 1.0.128 — 직전에 표시한 커서 위치 (다음 클릭 커서가 여기서 미끄러져 온다) */
+        @Volatile
+        private var lastCursorX = Float.NaN
+        @Volatile
+        private var lastCursorY = Float.NaN
+
+        /** 1.0.128 — 설정에서 Glide 커서 스타일 읽기 (설정 값이 없으면 기본값) */
+        internal fun readStyle(): CursorStyle {
+            val s = runCatching { NexusApp.instance.settings }.getOrNull() ?: return CursorStyle()
+            return CursorStyle(
+                material = CursorMaterial.fromId(s.cursorMaterial),
+                feel = CursorFeel.fromId(s.cursorFeel),
+                scale = CursorGlide.clampScale(s.cursorScale),
+                noDelay = s.cursorNoDelay,
+                clayColor = CursorGlide.parseClayColor(s.cursorClayColor),
+            )
         }
     }
 
@@ -133,7 +161,12 @@ class TapIndicatorOverlay(private val ctx: Context) {
     private fun attach(x: Float, y: Float, label: String, kind: String, bounds: Rect?, durationMs: Long) {
         runCatching {
             detachInternal()
-            val v = IndicatorView(ctx).apply { set(x, y, label, kind, bounds) }
+            val style = readStyle()
+            val fromX = if (lastCursorX.isNaN()) x else lastCursorX
+            val fromY = if (lastCursorY.isNaN()) y else lastCursorY
+            val v = IndicatorView(ctx).apply { set(x, y, label, kind, bounds, fromX, fromY, style, durationMs) }
+            lastCursorX = x
+            lastCursorY = y
             val p = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -168,68 +201,56 @@ class TapIndicatorOverlay(private val ctx: Context) {
     }
 }
 
-/** 클릭 위치를 둥근 화살표 유리 커서로 그리는 투명 뷰 (터치 불가 · 블러 0 · 주변 효과 0 · 내부 굴절만) */
+/**
+ * 1.0.128 — Glide 스타일 커서 뷰.
+ *  · 커서 그리기는 공용 [CursorRenderer] 에 맡기고, 이 뷰는 **미끄러지는 모션(스프링·스트레치)** 과
+ *    대상 영역 테두리·라벨 알약만 관리한다. 터치 불가 · 블러 0 · 주변 효과 0.
+ *  · 도착(t=1)하면 그리기 좌표를 정확히 (px, py) 로 고정하고 애니메이션 콜백을 멈춘다.
+ */
 private class IndicatorView(ctx: Context) : View(ctx) {
 
     private val density = resources.displayMetrics.density
+    private val renderer = CursorRenderer(density)
+
     private var px = 0f
     private var py = 0f
     private var label = ""
     private var kind = "click"
     private var box: Rect? = null
 
-    private val arrowPath = Path()
-    private val innerPath = Path()
-    private val corner = CornerPathEffect(TapIndicatorOverlay.CURSOR_CORNER_RADIUS_DP * density)
+    // 1.0.128 — 미끄러지는 모션 상태
+    private var style = CursorStyle()
+    private var shape = CursorShape.ARROW
+    private var badge = CursorBadge.NONE
+    private var fromX = 0f
+    private var fromY = 0f
+    private var animStart = 0L
+    private var animMs = 170
+    private var animating = false
+    private var renderX = 0f
+    private var renderY = 0f
+    private var lastFrameX = 0f
+    private var lastFrameY = 0f
+    private var lastFrameAt = 0L
+    private var curStretch = 0f
+    private var curLean = 0f
+    private var curPress = 0f
+    private var showAt = 0L
 
-    // 1.0.121 — 화살표 유리 몸체: 맑은 저불투명 흰빛 그라데이션 채움 (블러 0)
-    private val arrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        pathEffect = corner
+    private val frameRunnable = object : Runnable {
+        override fun run() = stepAnim()
     }
-    // 내부 굴절 명암·광택 그라데이션 (화살표 안쪽에만)
-    private val refractionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+
+    private val boxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        pathEffect = corner
+        color = 0x14FFFFFF
     }
-    // 좌상단 라디얼 스펙큘러 시트 (화살표 안쪽에만)
-    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        pathEffect = corner
-    }
-    // 바깥 프레넬 하이라이트 림 — 얇고 선명한 유리 테두리 (1겹째)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = TapIndicatorOverlay.GLASS_RIM_COLOR
         strokeWidth = TapIndicatorOverlay.CURSOR_RIM_DP * density
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
-        pathEffect = corner
-    }
-    // 안쪽에 꺾인 내측 반사선 (2겹째 · 내부 프레넬)
-    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = TapIndicatorOverlay.GLASS_INNER_RIM_COLOR
-        strokeWidth = 0.9f * density
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        color = TapIndicatorOverlay.GLASS_SPECULAR_COLOR
-        strokeWidth = 1.5f * density
-    }
-    private val bouncePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-        color = TapIndicatorOverlay.GLASS_BOUNCE_COLOR
-        strokeWidth = 1.1f * density
-    }
-    private val boxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = 0x14FFFFFF.toInt()
     }
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -246,19 +267,88 @@ private class IndicatorView(ctx: Context) : View(ctx) {
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
-    fun set(x: Float, y: Float, label: String, kind: String, bounds: Rect?) {
+    init {
+        setBackgroundColor(0x00000000)
+    }
+
+    fun set(x: Float, y: Float, label: String, kind: String, bounds: Rect?, startX: Float, startY: Float, st: CursorStyle, durationMs: Long) {
         px = x; py = y
         this.label = label.trim().take(18)
         this.kind = kind
         box = bounds
+        style = st
+        shape = CursorGlide.shapeForKind(kind)
+        badge = CursorGlide.badgeForKind(kind, label)
+        val now = SystemClock.uptimeMillis()
+        showAt = now
+        val far = hypot(x - startX, y - startY) > 600f
+        val noDelay = st.noDelay
+        fromX = if (noDelay || far) x else startX
+        fromY = if (noDelay || far) y else startY
+        renderX = fromX
+        renderY = fromY
+        lastFrameX = fromX
+        lastFrameY = fromY
+        lastFrameAt = now
+        animStart = now
+        animMs = if (noDelay) 120 else st.feel.glideMs.coerceAtLeast(60)
+        curStretch = 0f
+        curLean = 0f
+        curPress = 0f
+        animating = true
+        removeCallbacks(frameRunnable)
+        postOnAnimation(frameRunnable)
         invalidate()
+    }
+
+    private fun stepAnim() {
+        if (!animating) return
+        val now = SystemClock.uptimeMillis()
+        val t = ((now - animStart).toFloat() / animMs.toFloat()).coerceIn(0f, 1f)
+        val e = CursorGlide.glideProgress(t)
+        val x = fromX + (px - fromX) * e
+        val y = fromY + (py - fromY) * e
+        val dtSec = ((now - lastFrameAt).coerceAtLeast(1L)).toFloat() / 1000f
+        val vx = (x - lastFrameX) / dtSec
+        val vy = (y - lastFrameY) / dtSec
+        val speed = hypot(vx, vy)
+        val noDelay = style.noDelay
+        // 이동 방향으로 살짝 늘어남 — 도착에 가까워질수록 0 으로 줄여 정확히 (px, py) 에 꽂힌다
+        curStretch = CursorGlide.stretchFor(speed, style.feel, noDelay) * (1f - t)
+        curLean = if (curStretch > 0.0005f) CursorGlide.leanDegrees(vx, vy) else 0f
+        // 지연 없음이어도 모양만 살짝 액체 눌림(t 0→1 로 풀림)
+        curPress = if (noDelay) CursorGlide.PRESS_SQUASH * (1f - e) else 0f
+        lastFrameX = x
+        lastFrameY = y
+        lastFrameAt = now
+        renderX = x
+        renderY = y
+        invalidate()
+        if (t < 1f) {
+            postOnAnimation(frameRunnable)
+        } else {
+            animating = false
+            curStretch = 0f
+            curLean = 0f
+            curPress = 0f
+            renderX = px
+            renderY = py
+            invalidate()
+        }
+    }
+
+    private fun currentLens(): CursorLens? {
+        val bmp = runCatching { ScreenCaptureStream.lensFrame() }.getOrNull() ?: return null
+        if (bmp.isRecycled) return null
+        val sw = ScreenCaptureStream.fullScreenWidth()
+        val sh = ScreenCaptureStream.fullScreenHeight()
+        if (sw <= 0 || sh <= 0) return null
+        return CursorLens(bmp, bmp.width, bmp.height, sw, sh)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val d = density
-        val cw = TapIndicatorOverlay.CURSOR_WIDTH_DP * d
-        val ch = TapIndicatorOverlay.CURSOR_HEIGHT_DP * d
 
         // 입력창·스크롤 대상이 있으면 그 영역을 맑은 유리 테두리로 표시 (짙은 채움 없음)
         box?.let { b ->
@@ -270,57 +360,29 @@ private class IndicatorView(ctx: Context) : View(ctx) {
             }
         }
 
-        // 1.0.121 — 둥근 화살표 컴퓨터 커서: 끝(hotspot)이 정확히 클릭 좌표 (px, py)
-        TapIndicatorOverlay.buildArrowPath(arrowPath, px, py, 1f, d)
-        TapIndicatorOverlay.buildArrowPath(innerPath, px + 1.7f * d, py + 2.8f * d, TapIndicatorOverlay.CURSOR_INNER_SCALE, d)
-
-        // ① 화살표 몸체 + 내부 굴절(클립 안쪽에만) — 바깥으로 새는 효과 없음
-        arrowFillPaint.shader = LinearGradient(
-            px, py, px + cw, py + ch,
-            intArrayOf(TapIndicatorOverlay.CURSOR_GLASS_TOP_COLOR, TapIndicatorOverlay.CURSOR_GLASS_BOTTOM_COLOR),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
+        // 1.0.128 — Glide 커서 (재질·모양·탄성·배지). hotspot 은 정확히 (renderX, renderY) = 최종 (px, py)
+        val now = SystemClock.uptimeMillis()
+        val lens = currentLens()
+        val highContrastInverted = if (style.material == CursorMaterial.HIGH_CONTRAST) {
+            val r = CursorGlide.BRIGHTNESS_SAMPLE_RADIUS_DP * d * CursorGlide.clampScale(style.scale)
+            val lum = lens?.luminanceAround(renderX, renderY, r) ?: 0f
+            CursorGlide.contrastInverted(lum)
+        } else true
+        val spec = CursorDrawSpec(
+            style = style,
+            shape = shape,
+            badge = badge,
+            stretch = curStretch,
+            leanDeg = curLean,
+            pressSquash = curPress,
+            timeMs = now,
+            accentColor = TapIndicatorOverlay.GLASS_RIM_COLOR,
+            highContrastInverted = highContrastInverted,
+            lens = lens,
         )
-        canvas.save()
-        canvas.clipPath(arrowPath)
-        canvas.drawPath(arrowPath, arrowFillPaint)
+        renderer.draw(canvas, renderX, renderY, spec)
 
-        // 미세 굴절 명암·광택 그라데이션 (좌상단 밝음 → 중간 투명 → 우하단 옅은 굴절 명암)
-        refractionPaint.shader = LinearGradient(
-            px, py, px + 6f * d, py + 13f * d,
-            intArrayOf(
-                TapIndicatorOverlay.CURSOR_REFRACTION_HIGHLIGHT,
-                0x00FFFFFF,
-                TapIndicatorOverlay.CURSOR_REFRACTION_SHADE,
-            ),
-            floatArrayOf(0f, 0.52f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawPath(arrowPath, refractionPaint)
-
-        // 좌상단 라디얼 스펙큘러 시트 (맑은 유리 광택)
-        sheenPaint.shader = RadialGradient(
-            px + 2.6f * d, py + 3.4f * d, 7.5f * d,
-            intArrayOf(TapIndicatorOverlay.CURSOR_SHEEN_COLOR, 0x00FFFFFF),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawPath(arrowPath, sheenPaint)
-
-        // ② 이중 프레넬 내부 반사선 — 안쪽에 꺾인 내측 반사선 2겹 (innerRimPaint + bouncePaint)
-        canvas.drawPath(innerPath, innerRimPaint)
-        canvas.save()
-        canvas.translate(0.7f * d, 0.9f * d)
-        canvas.drawPath(innerPath, bouncePaint)
-        canvas.restore()
-
-        // ③ 좌측 엣지 안쪽 프리즘 스펙큘러 하이라이트 선
-        canvas.drawLine(px + 1.5f * d, py + 2.6f * d, px + 1.5f * d, py + 10.2f * d, specPaint)
-        canvas.restore()
-
-        // ④ 바깥 하이라이트 림 (얇고 선명 · 블러 0)
-        canvas.drawPath(arrowPath, ringPaint)
-
+        // 라벨 알약 (대상 이름 — 예: "검색" · "스크롤 ↓")
         val text = when {
             label.isNotEmpty() -> label
             kind == "long_click" -> "길게 누르기"
@@ -338,8 +400,9 @@ private class IndicatorView(ctx: Context) : View(ctx) {
         val ph = th + padV * 2
         val screenW = width.toFloat().coerceAtLeast(1f)
         val left = (px - pw / 2f).coerceIn(4f * d, (screenW - pw - 4f * d).coerceAtLeast(4f * d))
-        val above = py - ch - 8f * d - ph
-        val top = if (above >= 4f * d) above else (py + ch + 8f * d).coerceAtMost((height - ph - 4f * d).coerceAtLeast(4f * d))
+        val cursorH = TapIndicatorOverlay.CURSOR_HEIGHT_DP * d * CursorGlide.clampScale(style.scale)
+        val above = py - cursorH - 8f * d - ph
+        val top = if (above >= 4f * d) above else (py + cursorH + 8f * d).coerceAtMost((height - ph - 4f * d).coerceAtLeast(4f * d))
         val pill = RectF(left, top, left + pw, top + ph)
         val rad = ph / 2f
         canvas.drawRoundRect(pill, rad, rad, pillPaint)

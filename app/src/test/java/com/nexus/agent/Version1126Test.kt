@@ -349,7 +349,7 @@ class Version1126Test {
         assertFalse(d2.off)
         val d3 = ModelAutoOffPolicy.onFailure(d2.errorStreak, ErrType.EMPTY)
         assertTrue("오류 3회로 자동 OFF", d3.off)
-        assertTrue(d3.reason.contains("3회"), d3.reason)
+        assertTrue("사유에 3회 포함: ${d3.reason}", d3.reason.contains("3회"))
 
         // 429/한도는 쿨다운만 — 스위치 OFF 금지 · 연속 카운트 그대로
         val rl = ModelAutoOffPolicy.onFailure(2, ErrType.RATE_LIMIT)
@@ -365,7 +365,7 @@ class Version1126Test {
         assertEquals(1, s1.slowStreak)
         val s2 = ModelAutoOffPolicy.onSuccess(s1.slowStreak, 7_500L)
         assertTrue("지연 6초+ 연속 2회 OFF", s2.off)
-        assertTrue(s2.reason.contains("지연 6초+"), s2.reason)
+        assertTrue("사유에 지연 6초+ 포함: ${s2.reason}", s2.reason.contains("지연 6초+"))
 
         // 최종 사유 칩 문구
         assertEquals("오류 3회로 자동 꺼짐", ModelAutoOffPolicy.chipLabel("오류 3회로 자동 꺼짐"))
@@ -400,10 +400,10 @@ class Version1126Test {
     @Test
     fun versionBumpedTo1126AndReadmeFor1126() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=127"))
-        assertTrue(props.contains("versionName=1.0.127"))
-        assertEquals("1.0.127", BuildConfig.VERSION_NAME)
-        assertEquals(127, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=128"))
+        assertTrue(props.contains("versionName=1.0.128"))
+        assertEquals("1.0.128", BuildConfig.VERSION_NAME)
+        assertEquals(128, BuildConfig.VERSION_CODE)
 
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.126"))

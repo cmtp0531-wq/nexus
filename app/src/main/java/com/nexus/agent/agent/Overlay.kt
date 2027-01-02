@@ -25,6 +25,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.nexus.agent.NexusApp
 import com.nexus.agent.ai.ModelSkills
+import com.nexus.agent.gaze.CursorGlide
 import com.nexus.agent.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -320,6 +321,8 @@ class Overlay(private val svc: AccessibilityService) {
 
     fun render(s: AgentState) {
         val app = NexusApp.instance
+        // 1.0.128 — 모델 대기·생각 중이면 Glide 커서가 은은한 회전·호흡 링(LOADING)으로 바뀐다
+        CursorGlide.agentBusy = s.running && !s.chatting
         val base = app.settings.showOverlay && !s.chatting
         val showRun = base && s.running
         // 1.0.127 — 작업 시작(!prevRunning && showRun) 감지: hiddenDepth 잔류·음수 고착 방지용

@@ -660,8 +660,8 @@ class Version181Test {
         val tap = mainSrc("agent/TapIndicatorOverlay.kt")
         assertFalse("푸른빛 제거", tap.contains("Color.rgb(86, 224, 255)"))
         // 1.0.121 — 원형 렌즈 → 둥근 화살표 유리 커서
-        assertTrue(tap.contains("canvas.drawPath(arrowPath, arrowFillPaint)"))
-        assertTrue(tap.contains("canvas.drawPath(arrowPath, ringPaint)"))
+        assertTrue("1.0.128 — Glide 렌더러로 커서 그리기", tap.contains("renderer.draw(canvas, renderX, renderY, spec)"))
+        assertTrue(tap.contains("canvas.drawRoundRect(rf, rad, rad, ringPaint)"))
         assertTrue(tap.contains("canvas.drawRoundRect(rf, rad, rad, boxFillPaint)"))
         assertTrue(tap.contains("canvas.drawRoundRect(pill, rad, rad, pillPaint)"))
 
@@ -678,8 +678,8 @@ class Version181Test {
     @Test
     fun versionBumpedTo181() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=127"))
-        assertTrue(props.contains("versionName=1.0.127"))
+        assertTrue(props.contains("versionCode=128"))
+        assertTrue(props.contains("versionName=1.0.128"))
         assertEquals(125, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.81"))

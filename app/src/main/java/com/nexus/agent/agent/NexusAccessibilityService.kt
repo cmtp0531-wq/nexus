@@ -601,10 +601,13 @@ class NexusAccessibilityService : AccessibilityService() {
         var target: AccessibilityNodeInfo = el?.node
             ?: runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
             ?: return false to "글을 넣을 입력창을 찾지 못함. 먼저 입력창을 눌러라."
-        el?.let { showTapIndicator(it.bounds.exactCenterX(), it.bounds.exactCenterY(), it.text.ifBlank { "입력" }.take(15), "type", it.bounds) }
+        // 1.0.128 — Glide 커서: 긴 글·문서는 붙여넣기(paste_text → I-빔 + 붙여넣기 배지), 짧은 입력은 type(I-빔 + 입력 배지)
+        val preferPaste = pasteFirst || text.length >= PASTE_MIN_CHARS || text.contains('\n')
+        val indicatorKind = if (preferPaste) "paste_text" else "type"
+        el?.let { showTapIndicator(it.bounds.exactCenterX(), it.bounds.exactCenterY(), it.text.ifBlank { "입력" }.take(15), indicatorKind, it.bounds) }
             ?: runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()?.let { f ->
                 val r = Rect(); f.getBoundsInScreen(r)
-                if (r.width() > 2 && r.height() > 2) showTapIndicator(r.exactCenterX(), r.exactCenterY(), "입력", "type", r)
+                if (r.width() > 2 && r.height() > 2) showTapIndicator(r.exactCenterX(), r.exactCenterY(), "입력", indicatorKind, r)
             }
         // 1.0.37 — 비밀번호 입력창에는 금고(VaultStore)에서 내부 복호화한 값(vaultSecret=true)만 넣는다.
         // 평문으로 비밀번호를 넣으려는 호출은 그대로 차단한다.
@@ -630,7 +633,6 @@ class NexusAccessibilityService : AccessibilityService() {
 
         // 2) ACTION_SET_TEXT 시도 + 실제 반영 검증
         // 1.0.85 — 긴 글·문서 입력은 처음부터 클립보드 + ACTION_PASTE 로 한 번에 붙여넣는다
-        val preferPaste = pasteFirst || text.length >= PASTE_MIN_CHARS || text.contains('\n')
         val before = freshText(target)
         val full = if (append) before + text else text
         val setRet = if (preferPaste) false else setNodeText(target, full)

@@ -646,6 +646,33 @@ class Settings(context: Context) {
         get() = cleanGazeClickMode(p.getString("gaze_click_mode", GAZE_CLICK_MODE_DEFAULT))
         set(v) { p.edit().putString("gaze_click_mode", cleanGazeClickMode(v)).apply(); bump() }
 
+    // ───────── 1.0.128: Glide 스타일 액체 유리 마우스 커서 (재질·느낌·크기·지연 없음·클레이 색) ─────────
+
+    /** 1.0.128 — 커서 재질: glass(기본 유리) / metal / ink / clay / high_contrast */
+    var cursorMaterial: String
+        get() = cleanCursorMaterial(p.getString("cursor_material", CURSOR_MATERIAL_DEFAULT))
+        set(v) { p.edit().putString("cursor_material", cleanCursorMaterial(v)).apply(); bump() }
+
+    /** 1.0.128 — 커서 느낌: crisp(깔끔) / smooth(부드럽게 · 기본) / liquid(액체) */
+    var cursorFeel: String
+        get() = cleanCursorFeel(p.getString("cursor_feel", CURSOR_FEEL_DEFAULT))
+        set(v) { p.edit().putString("cursor_feel", cleanCursorFeel(v)).apply(); bump() }
+
+    /** 1.0.128 — 커서 크기 배율 (0.5f~3.0f · 50%~300% · 기본 1.0f) */
+    var cursorScale: Float
+        get() = clampCursorScale(p.getFloat("cursor_scale", CURSOR_SCALE_DEFAULT))
+        set(v) { p.edit().putFloat("cursor_scale", clampCursorScale(v)).apply(); bump() }
+
+    /** 1.0.128 — 지연 없음 (기본 꺼짐). 켜면 즉시 (x, y) 에 꽂히고 모양만 살짝 액체 변형 */
+    var cursorNoDelay: Boolean
+        get() = p.getBoolean("cursor_no_delay", CURSOR_NO_DELAY_DEFAULT)
+        set(v) { p.edit().putBoolean("cursor_no_delay", v).apply(); bump() }
+
+    /** 1.0.128 — 클레이 재질 색 ("#RRGGBB" · 기본 #D9D3CC) */
+    var cursorClayColor: String
+        get() = cleanCursorClayColor(p.getString("cursor_clay_color", CURSOR_CLAY_COLOR_DEFAULT))
+        set(v) { p.edit().putString("cursor_clay_color", cleanCursorClayColor(v)).apply(); bump() }
+
     /**
      * 1.0.88 — 공중 손 제스처 (에어 마우스 · 기본 꺼짐).
      * 시선 마우스(gazeCursorEnabled)와 완전히 별개 토글이다. 켜면 전면 카메라를 미리보기 없이 백그라운드로 켜서
@@ -888,6 +915,11 @@ class Settings(context: Context) {
             wakeCalibrationOffsetDb = wakeCalibrationOffsetDb,
             voiceOnlyFilterEnabled = voiceOnlyFilterEnabled,
             freeTeamRolesJson = freeTeamRolesJson,
+            cursorMaterial = cursorMaterial,
+            cursorFeel = cursorFeel,
+            cursorScale = cursorScale,
+            cursorNoDelay = cursorNoDelay,
+            cursorClayColor = cursorClayColor,
         )
     }
 
@@ -975,6 +1007,11 @@ class Settings(context: Context) {
         e.putFloat("wake_calibration_offset_db", clampWakeCalibrationOffset(c.wakeCalibrationOffsetDb))
         e.putBoolean("voice_only_filter_enabled", c.voiceOnlyFilterEnabled)
         e.putString("free_team_roles", c.freeTeamRolesJson.trim())
+        e.putString("cursor_material", cleanCursorMaterial(c.cursorMaterial))
+        e.putString("cursor_feel", cleanCursorFeel(c.cursorFeel))
+        e.putFloat("cursor_scale", clampCursorScale(c.cursorScale))
+        e.putBoolean("cursor_no_delay", c.cursorNoDelay)
+        e.putString("cursor_clay_color", cleanCursorClayColor(c.cursorClayColor))
         p.all.keys.filter { it.startsWith("catalog_") }.forEach { e.remove(it) }
         c.catalogs.forEach { (id, json) -> if (runCatching { JSONObject(json) }.isSuccess) e.putString("catalog_$id", json) }
         e.apply()
@@ -1123,6 +1160,20 @@ class Settings(context: Context) {
             GAZE_CLICK_MODE_BLINK -> "눈 2번 깜박임"
             else -> "응시 클릭"
         }
+
+        /** 1.0.128 — Glide 커서 기본값: 재질 유리 · 느낌 부드럽게 · 크기 100% · 지연 없음 꺼짐 · 클레이 #D9D3CC */
+        const val CURSOR_MATERIAL_DEFAULT = "glass"
+        const val CURSOR_FEEL_DEFAULT = "smooth"
+        const val CURSOR_SCALE_DEFAULT = 1.0f
+        const val CURSOR_SCALE_MIN = 0.5f
+        const val CURSOR_SCALE_MAX = 3.0f
+        const val CURSOR_NO_DELAY_DEFAULT = false
+        const val CURSOR_CLAY_COLOR_DEFAULT = "#D9D3CC"
+        fun clampCursorScale(v: Float): Float =
+            if (v.isNaN() || v.isInfinite()) CURSOR_SCALE_DEFAULT else v.coerceIn(CURSOR_SCALE_MIN, CURSOR_SCALE_MAX)
+        fun cleanCursorMaterial(v: String?): String = com.nexus.agent.gaze.CursorGlide.cleanMaterialId(v)
+        fun cleanCursorFeel(v: String?): String = com.nexus.agent.gaze.CursorGlide.cleanFeelId(v)
+        fun cleanCursorClayColor(v: String?): String = com.nexus.agent.gaze.CursorGlide.cleanClayColor(v)
 
         /** 1.0.88 — 공중 손 제스처(에어 마우스) 기본 꺼짐 — 설정에서 켜거나 `hand on` / `손마우스 켜` 인라인 명령으로 켠다 */
         const val HAND_AIR_GESTURE_ENABLED_DEFAULT = false

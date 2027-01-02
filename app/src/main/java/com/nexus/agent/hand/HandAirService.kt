@@ -43,6 +43,8 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.nexus.agent.NexusApp
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.data.Settings
+import com.nexus.agent.gaze.CursorBadge
+import com.nexus.agent.gaze.CursorShape
 import com.nexus.agent.gaze.GazeCursorOverlay
 import com.nexus.agent.gaze.GazeSnap
 import com.nexus.agent.gaze.ScreenPoint
@@ -270,6 +272,24 @@ class HandAirService : Service() {
     private var snapCachedAt = 0L
     @Volatile private var snapTargets: List<SnapTarget> = emptyList()
     private val restoreGesture = Runnable { FloatingVoiceOverlay.setGestureHidden(false) }
+
+    /** 1.0.128 — 스크롤·드래그가 끝나면 커서를 다시 화살표(ARROW)로 되돌리는 타이머 */
+    private val restoreCursorShape = Runnable {
+        for (ov in listOf(leftOverlay, rightOverlay)) {
+            runCatching { ov?.setShape(CursorShape.ARROW); ov?.setBadge(CursorBadge.NONE) }
+        }
+    }
+
+    /** 1.0.128 — Glide 커서 모양·배지를 잠시 바꿨다가 [holdMs] 뒤 화살표로 복귀 */
+    private fun pulseCursorShape(ov: GazeCursorOverlay?, shape: CursorShape, badge: CursorBadge, holdMs: Long) {
+        if (ov == null) return
+        runCatching {
+            ov.setShape(shape)
+            ov.setBadge(badge)
+            mainHandler.removeCallbacks(restoreCursorShape)
+            mainHandler.postDelayed(restoreCursorShape, holdMs)
+        }
+    }
 
     // ── 카메라 분석 ──
     private var lastAnalyzeAt = 0L
@@ -776,13 +796,16 @@ class HandAirService : Service() {
                 doubleClickAt(at.x, at.y)
             }
             is HandAction.DragStart -> {
-                // 길게 집고 이동하기 시작 — 그 손의 커서에 드래그 중 표시(호박색 링)
+                // 길게 집고 이동하기 시작 — 그 손의 커서에 드래그 중 표시(호박색 링) + Glide HAND(손바닥·그랩) 모양
                 lastActionSide = side; lastActionAt = now
                 ov?.setWaiting(true)
+                ov?.setShape(CursorShape.HAND)
             }
             is HandAction.DragEnd -> {
                 lastActionSide = side; lastActionAt = now
                 ov?.setWaiting(false)
+                ov?.setShape(CursorShape.ARROW)
+                ov?.setBadge(CursorBadge.NONE)
                 dragAt(action.x1, action.y1, action.x2, action.y2)
             }
             is HandAction.LongPress -> {
@@ -792,11 +815,14 @@ class HandAirService : Service() {
             }
             is HandAction.Scroll -> {
                 lastActionSide = side; lastActionAt = now
+                // 1.0.128 — 스크롤 중 HAND 모양 + 스크롤 방향 구슬 배지 (650ms 뒤 화살표 복귀)
+                pulseCursorShape(ov, CursorShape.HAND, if (action.direction >= 0) CursorBadge.SCROLL_DOWN else CursorBadge.SCROLL_UP, 650L)
                 scrollBy(action.direction)
             }
             is HandAction.ScrollDelta -> {
-                // 1.0.94 — 노트북 터치패드식 거리 비례 연속 스크롤
+                // 1.0.94 — 노트북 터치패드식 거리 비례 연속 스크롤 (+1.0.128 모양·구슬 배지)
                 lastActionSide = side; lastActionAt = now
+                pulseCursorShape(ov, CursorShape.HAND, if (action.dyPx >= 0f) CursorBadge.SCROLL_DOWN else CursorBadge.SCROLL_UP, 650L)
                 performTouchpadScroll(action.x, action.y, action.dyPx)
             }
             HandAction.Back -> {

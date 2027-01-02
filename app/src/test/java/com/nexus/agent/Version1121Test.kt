@@ -184,40 +184,32 @@ class Version1121Test {
         assertEquals(TapIndicatorOverlay.ARROW_X.size, TapIndicatorOverlay.ARROW_Y.size)
 
         val o = mainSrc("agent/TapIndicatorOverlay.kt")
-        // 기존 원형 렌즈 · 460ms 잔물결 제거
+        val r = mainSrc("gaze/CursorRenderer.kt")
+        // 1.0.128 — 1.0.121 유리 커서의 시각 불변식은 공용 렌더러(CursorRenderer)로 계승된다
         assertFalse("원형 렌즈 그리기 제거", o.contains("drawCircle(px, py, r"))
         assertFalse("잔물결 애니메이션 제거", o.contains("ValueAnimator"))
         assertFalse(o.contains("rippleAnim"))
         assertFalse(o.contains("startRipple"))
         assertFalse(o.contains("ripplePaint"))
         assertFalse("바깥 글로우/그림자 블러 없음", o.contains("BlurMaskFilter") || o.contains("setShadowLayer"))
+        assertFalse("렌더러에도 블러·그림자 없음", r.contains("BlurMaskFilter") || r.contains("setShadowLayer"))
         assertTrue("블러 0 상수", o.contains("BLUR_RADIUS_DP = 0f"))
 
-        // 둥근 화살표 Path + CornerPathEffect · hotspot (px, py) 배치
-        assertTrue(o.contains("CornerPathEffect("))
-        assertTrue(o.contains("buildArrowPath(arrowPath, px, py, 1f, d)"))
-        assertTrue(o.contains("buildArrowPath(innerPath,"))
-        assertTrue("바깥 하이라이트 림", o.contains("canvas.drawPath(arrowPath, ringPaint)"))
-        assertTrue("화살표 채움", o.contains("canvas.drawPath(arrowPath, arrowFillPaint)"))
-
-        // 내부 굴절은 화살표 안쪽 클립에만: 이중 프레넬 림 + 굴절 명암/광택 그라데이션 + 프리즘 하이라이트
-        assertTrue("화살표 안쪽 클립", o.contains("canvas.clipPath(arrowPath)"))
-        val clipIdx = o.indexOf("canvas.clipPath(arrowPath)")
-        val rimIdx = o.indexOf("canvas.drawPath(arrowPath, ringPaint)")
-        val inside = o.substring(clipIdx, rimIdx)
-        assertTrue("내부 굴절 그라데이션", inside.contains("refractionPaint.shader = LinearGradient("))
-        assertTrue("내부 스펙큘러 시트", inside.contains("sheenPaint.shader = RadialGradient("))
-        assertTrue("안쪽 꺾인 내측 반사선 1", inside.contains("canvas.drawPath(innerPath, innerRimPaint)"))
-        assertTrue("안쪽 꺾인 내측 반사선 2", inside.contains("canvas.drawPath(innerPath, bouncePaint)"))
-        assertTrue("프리즘 하이라이트 선", inside.contains("canvas.drawLine(px + 1.5f * d, py + 2.6f * d, px + 1.5f * d, py + 10.2f * d, specPaint)"))
-        // 림·채움 외에 바깥으로 퍼지는 원/링을 그리지 않는다 (주변 효과 0)
+        // 둥근 화살표 · CornerPathEffect · hotspot (0,0) 기준
+        assertTrue(o.contains("buildArrowPath"))
+        assertTrue(r.contains("CornerPathEffect("))
+        assertTrue("화살표 안쪽 클립", r.contains("canvas.clipPath(path)"))
+        assertTrue("유리 내부 굴절 그라데이션", r.contains("refractionPaint.shader = LinearGradient("))
+        assertTrue("유리 내부 스펙큘러 시트", r.contains("sheenPaint.shader = RadialGradient("))
+        assertTrue("이중 프레넬 림", r.contains("innerRimPaint") && r.contains("canvas.drawPath(path, rimPaint)"))
+        // 주변 효과 0 — 커서 오버레이 뷰(IndicatorView)는 바깥으로 퍼지는 원/링을 그리지 않는다 (박스·라벨 알약·Glide 렌더러뿐)
         assertFalse(o.contains("drawCircle"))
 
         // 터치 통과 · 라벨 유지
         assertTrue(o.contains("FLAG_NOT_TOUCHABLE"))
         assertTrue(o.contains("canvas.drawText(text, left + padH, baseY, textPaint)"))
         // 라벨은 화살표 위/아래로 피해서 배치
-        assertTrue(o.contains("val above = py - ch - 8f * d - ph"))
+        assertTrue(o.contains("val above = py - cursorH - 8f * d - ph"))
     }
 
     // ─────────── ②-c GPU 렉 최적화 — 시각 효과는 0% 축소 없이 캐시·스킵만 ───────────
@@ -312,10 +304,10 @@ class Version1121Test {
     @Test
     fun versionBumpedTo1121AndReadmeAndInvariantsFor1121() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=127"))
-        assertTrue(props.contains("versionName=1.0.127"))
-        assertEquals("1.0.127", BuildConfig.VERSION_NAME)
-        assertEquals(127, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=128"))
+        assertTrue(props.contains("versionName=1.0.128"))
+        assertEquals("1.0.128", BuildConfig.VERSION_NAME)
+        assertEquals(128, BuildConfig.VERSION_CODE)
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.121"))
         assertTrue("1.0.121 이 1.0.120 위에 있다", readme.indexOf("## NOX 1.0.121") in 0 until readme.indexOf("## NOX 1.0.120"))

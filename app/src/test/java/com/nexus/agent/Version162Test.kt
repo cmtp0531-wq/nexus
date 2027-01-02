@@ -76,7 +76,7 @@ class Version162Test {
         assertTrue(o.contains("main.postDelayed(removeTask, durationMs.coerceIn(150L, 1500L))"))
         assertTrue(o.contains("wm.removeViewImmediate(v)"))
         // 1.0.121 — 둥근 화살표 유리 커서 + 박스 + 짧은 라벨
-        assertTrue(o.contains("canvas.drawPath(arrowPath, arrowFillPaint)"))
+        assertTrue("1.0.128 — Glide 공용 렌더러로 커서 그리기", o.contains("renderer.draw(canvas, renderX, renderY, spec)"))
         assertTrue(o.contains("canvas.drawRoundRect(rf, rad, rad, ringPaint)"))
         assertTrue(o.contains("canvas.drawText(text, left + padH, baseY, textPaint)"))
 
@@ -99,7 +99,7 @@ class Version162Test {
         assertTrue(scrollPart.contains("showTapIndicator("))
         assertTrue(scrollPart.contains("\"스크롤 \$arrow\""))
         // type 은 smartType 안에서 입력창 위치를 표시한다
-        assertTrue(a.contains("showTapIndicator(it.bounds.exactCenterX(), it.bounds.exactCenterY(), it.text.ifBlank { \"입력\" }.take(15), \"type\", it.bounds)"))
+        assertTrue(a.contains("showTapIndicator(it.bounds.exactCenterX(), it.bounds.exactCenterY(), it.text.ifBlank { \"입력\" }.take(15), indicatorKind, it.bounds)"))
     }
 
     // ─────────── ③ 무변화여도 다른 동작이면 계속 진행 ───────────
@@ -237,8 +237,8 @@ class Version162Test {
     @Test fun versionIs162() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=127"))
-        assertTrue(props.contains("versionName=1.0.127"))
+        assertTrue(props.contains("versionCode=128"))
+        assertTrue(props.contains("versionName=1.0.128"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.62"))
         assertTrue(readme.contains("Version162Test.kt"))
