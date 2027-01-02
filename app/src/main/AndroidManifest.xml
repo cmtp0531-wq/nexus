@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 1.0.85 — 시선 마우스: 미리보기 없이 전면 카메라로 눈동자를 읽는 포그라운드 서비스(camera) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- 1.0.122 — 고속 화면 변화 감지: MediaProjection + ImageReader 포그라운드 서비스(mediaProjection) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
@@ -135,6 +137,13 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="camera" />
+
+        <!-- 1.0.122 — 고속 화면 변화 감지: 사용자가 화면 공유를 1회 동의하면 MediaProjection 으로 바뀐 프레임만 저장·OCR -->
+        <service
+            android:name=".agent.ScreenCaptureService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- 1.0.88 — 공중 손 제스처(에어 마우스): ImageAnalysis 만 전면 카메라 · MediaPipe HandLandmarker(미리보기 없음) -->
         <service

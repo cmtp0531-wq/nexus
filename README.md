@@ -7,6 +7,38 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.122 — MediaProjection 고속 변화 감지 링 버퍼 + 진짜 한글·영어 ML Kit 온디바이스 OCR + 화면 변화 저장소
+
+> 사용자 승인: **NOX 1.0.122** — 화면에서 바뀐 부분만 빠르게 감지해 최근 20건을 메모리 링 버퍼로 보관하고, 바뀐 프레임만 온디바이스 한글·영어 OCR로 읽어 `진단 로그 > 변화 프레임` 탭에서 눈으로 확인한다.
+
+### ① 진짜 온디바이스 한글·영어 OCR (`app/build.gradle.kts`, `agent/MlKitScreenOcrEngine.kt`, `agent/OcrCoordinateMapper.kt`)
+- `com.google.mlkit:text-recognition-korean:16.0.1` 의존성 추가 (모델 내장 · 오프라인 · Play Services 불필요).
+- `MlKitScreenOcrEngine : ScreenOcrEngine` — 입력 `Bitmap`을 **절반 크기(`DOWNSCALE = 0.5f`)** 로 줄여 `KoreanTextRecognizerOptions`로 한글+영어 글자와 바운딩 박스를 읽고, `OcrCoordinateMapper`로 **원본 화면 픽셀 좌표로 역환산**한다.
+- `ScreenOcrAssist`(400ms 스로틀)에 붙어 최근 OCR 줄이 `ScreenSnapshot`의 `[OCR] 글자 @(x,y)` 줄로 자동 병합된다.
+- 실패·타임아웃(`OCR_TIMEOUT_MS = 900L`)·닫힘 상태에서는 크래시 없이 빈 목록을 돌려준다.
+
+### ② `MediaProjection` + `ImageReader` 고속 변화 감지 링 버퍼 (`agent/ScreenChangeStore.kt`, `agent/ScreenCaptureStream.kt`)
+- **`ScreenChangeStore`** (순수 Kotlin · Android 의존성 없음 · 단위 테스트 대상):
+  - **변화 있는 프레임만 저장**하는 메모리 링 버퍼 — 최근 `MAX_FRAMES = 20`건, 디스크 저장 0.
+  - `ChangedFrame` — `id · timestampMs · diffPercent · changedRegion(정규화 0~1) · avgRgb · ocrLines · thumbnailBytes(64KB 상한)`.
+  - `computeFrameDiff(prev, curr, gridW = 16, gridH = 16)` — 16×16 그리드 평균 절대 차이(MAD, 1ms 미만)로 `diffPercent`(0~100%), 바뀐 셀 바운딩 박스 `changedRegion`, 바뀐 영역 `avgRgb` 계산.
+  - `diffPercent < CHANGE_THRESHOLD(2.0%)` 인 똑같은 화면은 즉시 버림 — 저장 0 · OCR 0 · 뷰어 0.
+  - `toPromptSummary(limit = 3)` — AI가 비전 없이도 볼 수 있는 최근 변화 타임라인(`시각 · 변화율% · 바뀐 영역 · 평균 RGB · OCR 요약`). `ScreenModel.capture()` 가 `ScreenSnapshot` 텍스트 끝에 덧붙이고, 뷰어의 `요약 복사` 버튼도 이 텍스트를 복사한다.
+- **`ScreenCaptureStream` + `ScreenCaptureService`**:
+  - `MediaProjection` + `ImageReader(RGBA_8888 · acquireLatestImage)` 로 고속 프레임 스트림 유지(`MIN_PROCESS_INTERVAL_MS = 50L`), `FOREGROUND_SERVICE_MEDIA_PROJECTION` 포그라운드 서비스.
+  - 사용자가 설정 > `권한 · 연동` > **`고속 화면 변화 감지 (화면 공유)`** 에서 `화면 공유 시작`을 1회 동의하면 동작. 미동의·해제·지원 불가·오류 시 기존 `takeScreenshot()`으로 자동 graceful fallback.
+  - **변화 감지된 프레임만** `ScreenChangeStore`에 저장 + `MlKitScreenOcrEngine` 실행 (변화 없는 화면 OCR 0).
+  - 시스템·사용자가 화면 공유를 중지하면(`MediaProjection.Callback.onStop`) 즉시 `MediaProjection.stop()` · `ImageReader.close()` 로 정리.
+
+### ③ `화면 변화 저장소` 뷰어 (`ui/SettingsHub.kt`)
+- `진단 로그` 화면 상단에 2개 탭: **`실행 로그`** (기존 150건) / **`변화 프레임`** (신규).
+- 변화 프레임 카드: 썸네일 이미지(백그라운드 디코딩 캐시 · `noxGlassSurface`), 시각(`HH:mm:ss.SSS`), 변화율(%), 바뀐 영역, 평균 RGB, `[OCR]` 글자 목록.
+- `비우기` 버튼(확인 `AlertDialog`) · `요약 복사` · 이모티콘 0개 · WCAG AA 대비 · 접근성 `testTag`(`nox_diag_tab_*` · `nox_btn_frames_*` · `nox_change_frame_*`).
+
+### ④ 버전 · 검증
+- `versionCode 121 → 122`, `versionName 1.0.121 → 1.0.122`.
+- **검증** — `Version1122Test.kt` 신규(변화 없는 프레임 100% 필터링 · 변화 프레임만 최근 20건 링 버퍼 · `changedRegion`/`avgRgb`/`diffPercent` 정확성 · `toPromptSummary()` 포맷 · `clear()` · OCR 좌표 역환산 및 `ScreenSnapshot` `[OCR]` 병합 · `DiagnosticLogScreen` 2탭/비우기 확인 팝업 · 이전 불변식) · GitHub Actions 온라인 CI 빌드로 `text-recognition-korean:16.0.1` 해석·컴파일 확인. 실기기 `MediaProjection` 동의 흐름·프레임 속도·한글 OCR 정확도는 미검증.
+
 ## NOX 1.0.121 — ⚡ 완전 무제한 단계 + 초고속 클릭 패치
 
 > 사용자 승인: **"걍 완전 무제한으로해"** · **"클릭속도 테스트 해서 얼마 나오는지 봐봐" → "1.0.121 초고속 클릭 패치"**

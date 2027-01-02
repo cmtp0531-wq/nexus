@@ -173,6 +173,8 @@ dependencies {
     implementation("androidx.camera:camera-view:1.4.2")
     implementation("com.google.mlkit:image-labeling:17.0.9")
     implementation("com.google.mlkit:face-detection:16.1.7")
+    // 1.0.122 — 진짜 온디바이스 한글·영어 OCR (ML Kit · 모델 내장 · 오프라인 · Play Services 불필요)
+    implementation("com.google.mlkit:text-recognition-korean:16.0.1")
     // 1.0.69 — 온디바이스 딥러닝 얼굴 임베딩(MobileFaceNet TFLite · 112×112 RGB → 192차원)
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
     // CameraX ProcessCameraProvider 가 돌려주는 ListenableFuture 를 Kotlin 컴파일 시점에 읽기 위해 필요

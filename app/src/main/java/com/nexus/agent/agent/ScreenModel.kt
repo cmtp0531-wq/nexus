@@ -165,8 +165,12 @@ object ScreenReader {
                 elements += rawElements[sid].withIndex(pos + ScreenSnapshotFormatter.FIRST_INDEX)
             }
         }
+        // 1.0.122 — 변화 프레임 저장소가 비어 있지 않으면 AI 가 비전 없이도 최근 화면 변화 타임라인을 읽을 수 있게 덧붙인다
+        val changeNote = runCatching {
+            if (ScreenChangeStore.size() > 0) "\n" + ScreenChangeStore.toPromptSummary(3) else ""
+        }.getOrDefault("")
         return ScreenSnapshot(
-            elements, formatted.text, frontPkg, formatted.signature, screenW, screenH, ownFront,
+            elements, formatted.text + changeNote, frontPkg, formatted.signature, screenW, screenH, ownFront,
             keyboardVisible = formatted.keyboardVisible,
             popupCount = formatted.popupCount,
         )

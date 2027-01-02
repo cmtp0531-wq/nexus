@@ -1,9 +1,15 @@
 package com.nexus.agent.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -45,6 +51,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -56,6 +64,8 @@ import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.AgnesApi
 import com.nexus.agent.agent.DiagnosticLog
 import com.nexus.agent.agent.NexusAccessibilityService
+import com.nexus.agent.agent.ScreenCaptureStream
+import com.nexus.agent.agent.ScreenChangeStore
 import com.nexus.agent.agent.VideoRouting
 import com.nexus.agent.agent.ZhipuVideoApi
 import com.nexus.agent.ai.CloudflareImageApi
@@ -135,6 +145,17 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
         }
     }
     val scroll = rememberScrollState()
+    // 1.0.122 — 고속 화면 변화 감지 (MediaProjection · 화면 공유): 사용자가 1회 동의하면 켜지고, 아니면 기존 takeScreenshot 경로로 동작
+    val screenStreamOn by ScreenCaptureStream.running.collectAsState()
+    val screenShareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val data = res.data
+        if (res.resultCode == Activity.RESULT_OK && data != null) {
+            val ok = ScreenCaptureStream.start(activity, res.resultCode, data)
+            activity.toast(if (ok) "고속 화면 변화 감지를 시작했어요" else "화면 공유를 시작하지 못했어요 — 기존 화면 캡처로 계속 동작해요")
+        } else {
+            activity.toast("화면 공유를 취소했어요 — 기존 화면 캡처로 계속 동작해요")
+        }
+    }
     val agnesFocus = remember { FocusRequester() }
     var agnesKey by remember { mutableStateOf("") }
     var agnesHighlight by remember { mutableStateOf(false) }
@@ -325,6 +346,47 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 GroupRow(Glyph.PLUGIN, NexusColors.Dim, "플러그인", "${app.plugins.states.collectAsState().value.count { it.value }}개 켜짐") { go(Screen.PLUGINS) }
                 // 1.0.120 — 진단 로그: 최근 실행 이벤트 150건(도구·차단·오류·모델 역할)을 눈으로 확인
                 GroupRow(Glyph.LIST, NexusColors.Mist, "진단 로그", "최근 ${DiagnosticLog.size()}건 · 도구·차단 기록", testTag = "nox_settings_row_diagnostics") { go(Screen.DIAGNOSTICS) }
+                // 1.0.122 — 고속 화면 변화 감지 (MediaProjection · 화면 공유): 1회 동의 후 바뀐 프레임만 링 버퍼(최근 20건) + 한글·영어 OCR
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(NexusColors.Panel2),
+                            contentAlignment = Alignment.Center,
+                        ) { GlyphIcon(Glyph.CAMERA, NexusColors.Mist, size = 16.dp) }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("고속 화면 변화 감지 (화면 공유)", color = NexusColors.Text, fontSize = 14.sp, letterSpacing = (-0.15).sp)
+                                Badge(if (screenStreamOn) "켜짐" else "꺼짐", if (screenStreamOn) NexusColors.Green else NexusColors.Faint)
+                            }
+                            Text("화면 공유를 한 번 동의하면 고속 프레임에서 바뀐 화면만 골라 최근 20건을 메모리에 보관하고, 바뀐 프레임만 한글·영어 OCR을 읽어요. 동의하지 않으면 기존 화면 캡처로 그대로 동작해요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (screenStreamOn) {
+                            ClaudeButton("화면 공유 중지", {
+                                ScreenCaptureStream.stop(activity)
+                                activity.toast("고속 화면 변화 감지를 멈췄어요")
+                            }, compact = true, glyph = Glyph.STOP, testTag = "nox_btn_screen_stream_stop")
+                        } else {
+                            ClaudeButton("화면 공유 시작", {
+                                val mgr = activity.getSystemService(MediaProjectionManager::class.java)
+                                val intent = mgr?.createScreenCaptureIntent()
+                                if (intent != null) {
+                                    runCatching { screenShareLauncher.launch(intent) }.onFailure { activity.toast("화면 공유를 열지 못했어요") }
+                                } else {
+                                    activity.toast("이 기기에서는 화면 공유를 지원하지 않아요")
+                                }
+                            }, compact = true, primary = true, glyph = Glyph.CAMERA, testTag = "nox_btn_screen_stream_start")
+                        }
+                        ClaudeButton("변화 프레임 보기", {
+                            DiagnosticTabRequest.requestFrames()
+                            go(Screen.DIAGNOSTICS)
+                        }, compact = true, glyph = Glyph.LIST, testTag = "nox_btn_screen_stream_view")
+                    }
+                }
+                Box(Modifier.fillMaxWidth().padding(start = 54.dp).height(0.5.dp).background(NexusColors.Hairline))
                 // 1.0.120 — 작업 중 화면 꺼짐 방지 (기본 켜짐): DEVICE 작업 동안만 창 유지 + WakeLock, 끝나면 finally 해제
                 SettingsToggleRow(
                     glyph = Glyph.SUN,
@@ -894,17 +956,28 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     }
 }
 
+/** 1.0.122 — 설정 화면의 '변화 프레임 보기'가 진단 로그 화면을 변화 프레임 탭으로 열도록 요청 */
+object DiagnosticTabRequest {
+    @Volatile private var framesRequested = false
+    fun requestFrames() { framesRequested = true }
+    fun consumeFrames(): Boolean { val v = framesRequested; framesRequested = false; return v }
+}
+
 /**
- * 1.0.120 — 진단 로그 화면: 최근 실행 이벤트 150건(도구 이름·인자 요약·성공/차단 사유·open_app 매칭 결과·모델명·역할·소요시간)을
- * 스크롤 목록으로 보여 주고, 필터(전체/차단/오류) · 복사 · 비우기(확인 AlertDialog)를 제공한다.
- *  - 단일 유리 코드 noxGlassSurface · 이모티콘 0개 · WCAG AA 대비 · 접근성 testTag(nox_diag_* / nox_btn_diag_*) 준수
+ * 1.0.122 — 진단 로그 화면: 상단 2개 탭으로 나눈다.
+ *  · 실행 로그 탭 — 1.0.120 그대로: 최근 실행 이벤트 150건(도구·차단·모델 역할·소요시간) + 필터(전체/차단/오류) · 복사 · 비우기
+ *  · 변화 프레임 탭 — ScreenChangeStore 의 변화된 프레임만(최근 20건 · 디스크 저장 0): 썸네일 · 시각(HH:mm:ss.SSS) · 변화율(%) ·
+ *    바뀐 영역 · 평균 RGB · 추출된 [OCR] 글자 목록 + 비우기(확인 AlertDialog)
+ *  - 단일 유리 코드 noxGlassSurface · 이모티콘 0개 · WCAG AA 대비 · 접근성 testTag(nox_diag_* / nox_btn_diag_* / nox_diag_tab_*)
  */
 @Composable
 fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
     val context = LocalContext.current
+    var tab by remember { mutableStateOf(if (DiagnosticTabRequest.consumeFrames()) 1 else 0) }
     var filter by remember { mutableStateOf(DiagnosticLog.Filter.ALL) }
     var tick by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmClearFrames by remember { mutableStateOf(false) }
     // 기록은 작업 중 계속 쌓이므로 화면을 보는 동안 주기적으로 새로 읽는다
     LaunchedEffect(Unit) {
         while (true) {
@@ -914,109 +987,221 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
     }
     val events = remember(tick, filter) { DiagnosticLog.snapshot(filter) }
     val total = remember(tick) { DiagnosticLog.size() }
+    val frames = remember(tick) { ScreenChangeStore.snapshot() }
+    val framesTotal = remember(tick) { ScreenChangeStore.size() }
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxSize().noxA11y("nox_diagnostics_root", "진단 로그 화면")) {
         ClaudePageHeader(
             "진단 로그",
-            "최근 실행 이벤트 ${DiagnosticLog.MAX_EVENTS}건까지 기록해요 — 도구 호출·차단 사유·open_app 매칭 결과·모델명과 상위(생각)/빠름(조작) 역할·소요시간을 확인할 수 있어요.",
+            "최근 실행 이벤트 ${DiagnosticLog.MAX_EVENTS}건까지 기록해요 — 도구 호출·차단 사유·open_app 매칭 결과·모델명과 상위(생각)/빠름(조작) 역할·소요시간을 확인하고, [변화 프레임] 탭에서 바뀐 화면만 골라 저장한 최근 ${ScreenChangeStore.MAX_FRAMES}건과 한글·영어 OCR을 볼 수 있어요.",
         )
+        // 1.0.122 — 2개 탭: 실행 로그 / 변화 프레임
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            DiagnosticLog.Filter.values().forEach { f ->
-                val selected = filter == f
+            listOf("실행 로그" to "nox_diag_tab_logs", "변화 프레임" to "nox_diag_tab_frames").forEachIndexed { i, (label, tag) ->
+                val selected = tab == i
                 Box(
                     Modifier.clip(RoundedCornerShape(50))
                         .then(if (selected) Modifier.noxGlassSurface(RoundedCornerShape(50), cornerRadius = 24.dp, tint = NexusColors.Mist.copy(alpha = 0.22f)) else Modifier)
-                        .noxA11y("nox_diag_filter_${f.name.lowercase()}", "진단 로그 필터 ${f.ko}")
-                        .bouncyClick { filter = f }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .noxA11y(tag, if (i == 0) "실행 로그 탭" else "변화 프레임 탭")
+                        .bouncyClick { tab = i }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(f.ko, color = if (selected) NexusColors.Text else NexusColors.Dim, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(label, color = if (selected) NexusColors.Text else NexusColors.Dim, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
             Spacer(Modifier.weight(1f))
-            Text("${events.size}건 / 전체 ${total}건", color = NexusColors.Dim, fontSize = 11.5.sp)
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ClaudeButton(
-                text = "복사", onClick = {
-                    val cm = context.getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newPlainText("NOX 진단 로그", DiagnosticLog.formatAll(filter)))
-                    activity.toast("진단 로그를 복사했어요")
-                },
-                compact = true, glyph = Glyph.COPY, enabled = events.isNotEmpty(), testTag = "nox_btn_diag_copy",
-            )
-            ClaudeButton(
-                text = "비우기", onClick = { confirmClear = true },
-                compact = true, glyph = Glyph.TRASH, enabled = total > 0, testTag = "nox_btn_diag_clear",
+            Text(
+                if (tab == 0) "${events.size}건 / 전체 ${total}건" else "${frames.size}건 / 전체 ${framesTotal}건",
+                color = NexusColors.Dim, fontSize = 11.5.sp,
             )
         }
-        if (events.isEmpty()) {
-            Box(
-                Modifier.fillMaxWidth().weight(1f).noxGlassSurface(RoundedCornerShape(18.dp)).padding(18.dp),
-                contentAlignment = Alignment.Center,
+        if (tab == 0) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    if (total == 0) "아직 기록된 실행 이벤트가 없어요." else "이 필터에 맞는 실행 이벤트가 없어요.",
-                    color = NexusColors.Dim, fontSize = 13.sp,
+                DiagnosticLog.Filter.values().forEach { f ->
+                    val selected = filter == f
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .then(if (selected) Modifier.noxGlassSurface(RoundedCornerShape(50), cornerRadius = 24.dp, tint = NexusColors.Mist.copy(alpha = 0.22f)) else Modifier)
+                            .noxA11y("nox_diag_filter_${f.name.lowercase()}", "진단 로그 필터 ${f.ko}")
+                            .bouncyClick { filter = f }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(f.ko, color = if (selected) NexusColors.Text else NexusColors.Dim, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ClaudeButton(
+                    text = "복사", onClick = {
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("NOX 진단 로그", DiagnosticLog.formatAll(filter)))
+                        activity.toast("진단 로그를 복사했어요")
+                    },
+                    compact = true, glyph = Glyph.COPY, enabled = events.isNotEmpty(), testTag = "nox_btn_diag_copy",
+                )
+                ClaudeButton(
+                    text = "비우기", onClick = { confirmClear = true },
+                    compact = true, glyph = Glyph.TRASH, enabled = total > 0, testTag = "nox_btn_diag_clear",
                 )
             }
-        } else {
-            LazyColumn(
-                Modifier.fillMaxWidth().weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp),
-            ) {
-                items(events.asReversed(), key = { it.seq }) { e ->
-                    val tint = when {
-                        e.ok && !e.kind.blocked && !e.kind.error && e.kind != DiagnosticLog.Kind.WARN -> NexusColors.Mist
-                        e.ok -> NexusColors.Amber
-                        else -> NexusColors.Red
-                    }
-                    Column(
-                        Modifier.fillMaxWidth().noxGlassSurface(shape, cornerRadius = 14.dp)
-                            .noxA11y("nox_diag_event_${e.seq}", "${e.kind.ko} ${e.tool}")
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Badge(e.kind.ko, tint)
-                            if (e.tool.isNotBlank()) {
-                                Text(e.tool, color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            if (events.isEmpty()) {
+                Box(
+                    Modifier.fillMaxWidth().weight(1f).noxGlassSurface(RoundedCornerShape(18.dp)).padding(18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (total == 0) "아직 기록된 실행 이벤트가 없어요." else "이 필터에 맞는 실행 이벤트가 없어요.",
+                        color = NexusColors.Dim, fontSize = 13.sp,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp),
+                ) {
+                    items(events.asReversed(), key = { it.seq }) { e ->
+                        val tint = when {
+                            e.ok && !e.kind.blocked && !e.kind.error && e.kind != DiagnosticLog.Kind.WARN -> NexusColors.Mist
+                            e.ok -> NexusColors.Amber
+                            else -> NexusColors.Red
+                        }
+                        Column(
+                            Modifier.fillMaxWidth().noxGlassSurface(shape, cornerRadius = 14.dp)
+                                .noxA11y("nox_diag_event_${e.seq}", "${e.kind.ko} ${e.tool}")
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Badge(e.kind.ko, tint)
+                                if (e.tool.isNotBlank()) {
+                                    Text(e.tool, color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                                if (e.role.isNotBlank()) Badge(e.role, NexusColors.Mist)
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    DiagnosticLog.formatTime(e.timeMs) + if (e.durationMs > 0L) " · ${e.durationMs}ms" else "",
+                                    color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1,
+                                )
                             }
-                            if (e.role.isNotBlank()) Badge(e.role, NexusColors.Mist)
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                DiagnosticLog.formatTime(e.timeMs) + if (e.durationMs > 0L) " · ${e.durationMs}ms" else "",
-                                color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1,
-                            )
+                            if (e.args.isNotBlank()) {
+                                Text(
+                                    e.args, color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 3.dp),
+                                )
+                            }
+                            if (e.detail.isNotBlank()) {
+                                Text(
+                                    e.detail, color = NexusColors.Text.copy(alpha = 0.88f), fontSize = 12.sp, lineHeight = 17.sp,
+                                    maxLines = 4, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            if (e.model.isNotBlank()) {
+                                Text(
+                                    "모델 ${e.model}", color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
                         }
-                        if (e.args.isNotBlank()) {
-                            Text(
-                                e.args, color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 3.dp),
-                            )
-                        }
-                        if (e.detail.isNotBlank()) {
-                            Text(
-                                e.detail, color = NexusColors.Text.copy(alpha = 0.88f), fontSize = 12.sp, lineHeight = 17.sp,
-                                maxLines = 4, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                        if (e.model.isNotBlank()) {
-                            Text(
-                                "모델 ${e.model}", color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
-                            )
+                    }
+                }
+            }
+        } else {
+            // ── 변화 프레임 탭: 바뀐 화면만 저장한 링 버퍼(최근 20건) ──
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ClaudeButton(
+                    text = "요약 복사", onClick = {
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("NOX 변화 프레임", ScreenChangeStore.toPromptSummary(ScreenChangeStore.MAX_FRAMES)))
+                        activity.toast("변화 프레임 요약을 복사했어요")
+                    },
+                    compact = true, glyph = Glyph.COPY, enabled = frames.isNotEmpty(), testTag = "nox_btn_frames_copy",
+                )
+                ClaudeButton(
+                    text = "비우기", onClick = { confirmClearFrames = true },
+                    compact = true, glyph = Glyph.TRASH, enabled = framesTotal > 0, testTag = "nox_btn_frames_clear",
+                )
+                Spacer(Modifier.weight(1f))
+                Text("같은 화면(변화 ${ScreenChangeStore.CHANGE_THRESHOLD}% 미만)은 저장 안 함", color = NexusColors.Faint, fontSize = 10.5.sp, maxLines = 1)
+            }
+            if (frames.isEmpty()) {
+                Box(
+                    Modifier.fillMaxWidth().weight(1f).noxGlassSurface(RoundedCornerShape(18.dp)).padding(18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "아직 저장된 변화 프레임이 없어요.\n설정 > 권한 · 연동에서 [화면 공유 시작]을 누르면 바뀐 화면만 골라 저장하고 OCR을 읽어요.",
+                        color = NexusColors.Dim, fontSize = 13.sp, lineHeight = 19.sp, textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp),
+                ) {
+                    items(frames.asReversed(), key = { it.id }) { f ->
+                        Column(
+                            Modifier.fillMaxWidth().noxGlassSurface(shape, cornerRadius = 14.dp)
+                                .noxA11y("nox_change_frame_${f.id}", "변화 프레임 ${f.id} · ${ScreenChangeStore.percentLabel(f.diffPercent)}")
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FrameThumbnail(f.thumbnailBytes, Modifier.width(104.dp).height(66.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Badge("변화 ${ScreenChangeStore.percentLabel(f.diffPercent)}", NexusColors.Mist)
+                                        Spacer(Modifier.weight(1f))
+                                        Text(ScreenChangeStore.formatTime(f.timestampMs), color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1)
+                                    }
+                                    Text(
+                                        "바뀐 영역 ${ScreenChangeStore.regionLabel(f.changedRegion)}",
+                                        color = NexusColors.Text.copy(alpha = 0.88f), fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(top = 3.dp),
+                                    )
+                                    Text(
+                                        "평균 ${ScreenChangeStore.rgbLabel(f.avgRgb)}",
+                                        color = NexusColors.Dim, fontSize = 11.sp,
+                                        modifier = Modifier.padding(top = 1.dp),
+                                    )
+                                }
+                            }
+                            if (f.ocrLines.isEmpty()) {
+                                Text("추출된 OCR 글자 없음", color = NexusColors.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
+                            } else {
+                                Column(Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    f.ocrLines.take(8).forEach { o ->
+                                        Text(
+                                            "[OCR] ${o.text} @(${(o.left + o.right) / 2},${(o.top + o.bottom) / 2})",
+                                            color = NexusColors.Text.copy(alpha = 0.9f), fontSize = 11.5.sp, lineHeight = 16.sp,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (f.ocrLines.size > 8) {
+                                        Text("외 ${f.ocrLines.size - 8}줄", color = NexusColors.Faint, fontSize = 10.5.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1042,6 +1227,47 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 TextButton(onClick = { confirmClear = false }) { Text("취소", color = NexusColors.Mist, fontSize = 14.5.sp) }
             },
         )
+    }
+    if (confirmClearFrames) {
+        AlertDialog(
+            onDismissRequest = { confirmClearFrames = false },
+            containerColor = NexusColors.Panel,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("변화 프레임을 비울까요?", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text) },
+            text = { Text("지금까지 저장된 변화 프레임 ${framesTotal}건이 모두 지워져요.", fontSize = 13.5.sp, lineHeight = 19.sp, color = NexusColors.Dim) },
+            confirmButton = {
+                TextButton(onClick = {
+                    ScreenChangeStore.clear()
+                    confirmClearFrames = false
+                    tick++
+                    activity.toast("변화 프레임을 비웠어요")
+                }) { Text("비우기", color = NexusColors.Red, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearFrames = false }) { Text("취소", color = NexusColors.Mist, fontSize = 14.5.sp) }
+            },
+        )
+    }
+}
+
+/** 1.0.122 — 변화 프레임 썸네일 이미지 (저장된 JPEG 바이트를 백그라운드에서 디코딩 · 없으면 자리 표시) */
+@Composable
+private fun FrameThumbnail(bytes: ByteArray, modifier: Modifier = Modifier) {
+    val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, bytes) {
+        value = if (bytes.isEmpty()) null else withContext(Dispatchers.Default) {
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    Box(
+        modifier.clip(RoundedCornerShape(8.dp)).background(NexusColors.Panel2),
+        contentAlignment = Alignment.Center,
+    ) {
+        val img = image
+        if (img != null) {
+            Image(bitmap = img, contentDescription = "변화 프레임 썸네일", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Text("썸네일 없음", color = NexusColors.Faint, fontSize = 10.sp)
+        }
     }
 }
 

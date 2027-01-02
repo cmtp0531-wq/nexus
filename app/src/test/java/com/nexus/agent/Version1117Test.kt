@@ -575,10 +575,10 @@ class Version1117Test {
     fun versionBumpedTo1117AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(121, code)
-        assertTrue(props.contains("versionName=1.0.121"))
-        assertEquals(121, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.121", BuildConfig.VERSION_NAME)
+        assertEquals(122, code)
+        assertTrue(props.contains("versionName=1.0.122"))
+        assertEquals(122, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.122", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.117"))
         assertTrue("1.0.117 이 1.0.116 위에 있다", readme.indexOf("## NOX 1.0.117") in 0 until readme.indexOf("## NOX 1.0.116"))

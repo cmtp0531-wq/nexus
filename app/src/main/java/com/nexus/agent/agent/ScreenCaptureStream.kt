@@ -1,0 +1,358 @@
+package com.nexus.agent.agent
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.SystemClock
+import android.view.WindowManager
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.io.ByteArrayOutputStream
+
+/**
+ * NOX 1.0.122 — MediaProjection + ImageReader 고속 화면 변화 감지 스트림.
+ *
+ *  - 사용자가 설정 > 권한 · 연동에서 `화면 공유` 에 **1회 동의**하면 [ScreenCaptureService](포그라운드 · mediaProjection)가
+ *    `MediaProjection` + `ImageReader(RGBA_8888 · 최신 1장 acquireLatestImage)` 로 화면 프레임을 받는다.
+ *  - 16×16 그리드로 요약해 직전 저장 프레임과 비교([ScreenChangeStore.computeFrameDiff], 1ms 미만)하고,
+ *    **변화율이 [ScreenChangeStore.CHANGE_THRESHOLD](2.0%) 이상인 프레임만**
+ *      · 온디바이스 ML Kit 한글·영어 OCR([MlKitScreenOcrEngine.recognizeBitmap])
+ *      · 저용량 JPEG 썸네일(긴 변 320px · 64KB 상한)
+ *    을 만들어 [ScreenChangeStore] 링 버퍼(최근 20건 · 디스크 저장 0)에 넣는다. 똑같은 화면은 OCR 도 저장도 하지 않는다.
+ *  - 스트림이 켜져 있는 동안 [ScreenOcrAssist] 에 [MlKitScreenOcrEngine] 을 붙여, 400ms 스로틀로 최근 OCR 줄이
+ *    [ScreenSnapshot] 의 `[OCR]` 줄로 자동 병합되게 한다.
+ *  - 동의하지 않았거나 해제·지원 불가·오류가 나면 조용히 멈추고, 기존 `takeScreenshot()` 기반 화면 읽기가 그대로 동작한다(graceful fallback).
+ *  - 시스템이 화면 공유를 중지하면([MediaProjection.Callback.onStop]) 즉시 `MediaProjection.stop()` · `ImageReader.close()` 로 정리한다.
+ */
+object ScreenCaptureStream {
+
+    /** 프레임 처리 최소 간격 (약 20fps 상한 — 변화 감지 자체는 1ms 미만) */
+    const val MIN_PROCESS_INTERVAL_MS = 50L
+
+    /** 썸네일 긴 변 최대 픽셀 */
+    const val THUMBNAIL_MAX_SIDE = 320
+
+    /** 썸네일 JPEG 기본 품질 */
+    const val THUMBNAIL_QUALITY = 55
+
+    /** 썸네일 바이트 상한 (ScreenChangeStore 와 동일) */
+    const val MAX_THUMBNAIL_BYTES = ScreenChangeStore.MAX_THUMBNAIL_BYTES
+
+    const val ACTION_START = "com.nexus.agent.action.SCREEN_STREAM_START"
+    const val ACTION_STOP = "com.nexus.agent.action.SCREEN_STREAM_STOP"
+    const val EXTRA_RESULT_CODE = "screen_stream_result_code"
+    const val EXTRA_DATA = "screen_stream_result_data"
+
+    private val _running = MutableStateFlow(false)
+    /** 지금 화면 공유 스트림이 살아 있는지 (설정 화면 버튼이 구독) */
+    val running: StateFlow<Boolean> = _running
+
+    /** 변화 감지된 프레임 OCR 전용 엔진 (스트림이 켜진 동안 ScreenOcrAssist 에 붙는다) */
+    private val ocrEngine = MlKitScreenOcrEngine()
+
+    private val lock = Any()
+
+    @Volatile private var projection: MediaProjection? = null
+    @Volatile private var virtualDisplay: VirtualDisplay? = null
+    @Volatile private var imageReader: ImageReader? = null
+    @Volatile private var workerThread: HandlerThread? = null
+    @Volatile private var prevGrid: IntArray? = null
+    @Volatile private var lastProcessMs: Long = 0L
+    @Volatile private var screenW: Int = 0
+    @Volatile private var screenH: Int = 0
+
+    fun isActive(): Boolean = _running.value
+
+    /**
+     * 화면 공유 동의 결과([resultCode] · [data])로 포그라운드 스트림 서비스를 시작한다.
+     * 동의가 취소됐거나 서비스 시작이 거부되면 false — 이 경우 기존 takeScreenshot 경로가 그대로 동작한다.
+     */
+    fun start(context: Context, resultCode: Int, data: Intent): Boolean {
+        if (resultCode != Activity.RESULT_OK) return false
+        val app = context.applicationContext
+        val intent = Intent(app, ScreenCaptureService::class.java).apply {
+            action = ACTION_START
+            putExtra(EXTRA_RESULT_CODE, resultCode)
+            putExtra(EXTRA_DATA, data)
+        }
+        return runCatching { ContextCompat.startForegroundService(app, intent) }.isSuccess
+    }
+
+    /** 화면 공유 스트림을 멈추고 MediaProjection · ImageReader 를 안전하게 정리한다 */
+    fun stop(context: Context) {
+        val app = context.applicationContext
+        runCatching { app.stopService(Intent(app, ScreenCaptureService::class.java)) }
+        stopSession()
+    }
+
+    /**
+     * 서비스가 포그라운드 전환을 마친 뒤 호출한다. MediaProjection · ImageReader · VirtualDisplay 를 만들고
+     * 프레임 수신을 시작한다. 성공하면 true.
+     */
+    internal fun startSession(context: Context, resultCode: Int, data: Intent): Boolean = synchronized(lock) {
+        stopSessionLocked()
+        if (resultCode != Activity.RESULT_OK) return false
+        val mgr = runCatching { context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager }.getOrNull()
+            ?: return false
+        val mp = runCatching { mgr.getMediaProjection(resultCode, data) }.getOrNull() ?: return false
+        val metrics = runCatching {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val b = wm.currentWindowMetrics.bounds
+            b.width() to b.height()
+        }.getOrNull() ?: (context.resources.displayMetrics.widthPixels to context.resources.displayMetrics.heightPixels)
+        val w = metrics.first.coerceAtLeast(1)
+        val h = metrics.second.coerceAtLeast(1)
+        val dpi = context.resources.displayMetrics.densityDpi.coerceAtLeast(1)
+        val thread = HandlerThread("nox-screen-stream").apply { start() }
+        val handler = Handler(thread.looper)
+        val reader = runCatching { ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2) }.getOrNull()
+        if (reader == null) {
+            runCatching { thread.quitSafely() }
+            runCatching { mp.stop() }
+            return false
+        }
+        runCatching {
+            mp.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    // 시스템·사용자가 화면 공유를 중지했을 때 즉시 정리하고 서비스를 내린다
+                    stopSession()
+                    runCatching { context.stopService(Intent(context, ScreenCaptureService::class.java)) }
+                }
+            }, handler)
+        }
+        runCatching { reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, handler) }
+        val vd = runCatching {
+            mp.createVirtualDisplay(
+                "nox-screen-stream", w, h, dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface, null, handler,
+            )
+        }.getOrNull()
+        if (vd == null) {
+            runCatching { reader.close() }
+            runCatching { mp.stop() }
+            runCatching { thread.quitSafely() }
+            return false
+        }
+        projection = mp
+        virtualDisplay = vd
+        imageReader = reader
+        workerThread = thread
+        screenW = w
+        screenH = h
+        prevGrid = null
+        lastProcessMs = 0L
+        ocrEngine.clearCache()
+        ScreenOcrAssist.attach(ocrEngine)
+        _running.value = true
+        true
+    }
+
+    /** 스트림을 멈추고 자원을 모두 정리한다 (여러 번 불러도 안전) */
+    internal fun stopSession() {
+        synchronized(lock) { stopSessionLocked() }
+    }
+
+    private fun stopSessionLocked() {
+        _running.value = false
+        // 콜백(onStop)이 다시 stopSession() 을 불러도 재귀하지 않도록 참조를 먼저 떼어 둔다
+        val mp = projection
+        val vd = virtualDisplay
+        val ir = imageReader
+        val th = workerThread
+        projection = null
+        virtualDisplay = null
+        imageReader = null
+        workerThread = null
+        prevGrid = null
+        if (ScreenOcrAssist.engine === ocrEngine) ScreenOcrAssist.attach(null)
+        ocrEngine.clearCache()
+        runCatching { ir?.setOnImageAvailableListener(null, null) }
+        runCatching { vd?.release() }
+        runCatching { ir?.close() }
+        runCatching { mp?.stop() }
+        runCatching { th?.quitSafely() }
+    }
+
+    /** ImageReader 콜백 — 최신 1장만 꺼내 비트맵으로 복사한 뒤 바로 닫는다 */
+    private fun onImageAvailable(reader: ImageReader) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastProcessMs < MIN_PROCESS_INTERVAL_MS) {
+            runCatching { reader.acquireLatestImage()?.close() }
+            return
+        }
+        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
+        try {
+            val w = screenW
+            val h = screenH
+            if (w <= 0 || h <= 0) return
+            val plane = image.planes.firstOrNull() ?: return
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            if (pixelStride <= 0 || rowStride <= 0) return
+            val rowPadding = rowStride - pixelStride * w
+            val paddedW = w + (rowPadding / pixelStride).coerceAtLeast(0)
+            val padded = Bitmap.createBitmap(paddedW, h, Bitmap.Config.ARGB_8888)
+            padded.copyPixelsFromBuffer(plane.buffer)
+            val frame = if (paddedW == w) padded else Bitmap.createBitmap(padded, 0, 0, w, h)
+            if (frame !== padded) padded.recycle()
+            lastProcessMs = now
+            processFrame(frame)
+            frame.recycle()
+        } catch (_: Throwable) {
+            // 프레임 하나 처리 실패로 스트림이 죽지 않는다
+        } finally {
+            runCatching { image.close() }
+        }
+    }
+
+    /** 16×16 그리드로 요약 → 직전 저장 프레임과 비교 → 변화 있는 프레임만 OCR·썸네일·저장 */
+    private fun processFrame(frame: Bitmap) {
+        val gw = ScreenChangeStore.GRID_W
+        val gh = ScreenChangeStore.GRID_H
+        val tiny = runCatching { Bitmap.createScaledBitmap(frame, gw, gh, true) }.getOrNull() ?: return
+        val px = IntArray(gw * gh)
+        tiny.getPixels(px, 0, gw, 0, 0, gw, gh)
+        if (tiny !== frame) runCatching { tiny.recycle() }
+        val grid = PixelChange.gridFromArgb(px, gw, gh, gw)
+        val prev = prevGrid
+        if (prev == null) {
+            // 첫 프레임은 기준선으로만 잡는다 (저장하지 않는다)
+            prevGrid = grid
+            return
+        }
+        val diff = ScreenChangeStore.computeFrameDiff(prev, grid)
+        if (diff.diffPercent < ScreenChangeStore.CHANGE_THRESHOLD) return // 똑같은 화면 — OCR·저장 안 함
+        val ocr = runCatching { ocrEngine.recognizeBitmap(frame, frame.width, frame.height) }.getOrDefault(emptyList())
+        val thumb = encodeThumbnail(frame)
+        ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, ocr)
+        prevGrid = grid
+    }
+
+    /** 저용량 JPEG 썸네일 바이트 (긴 변 [THUMBNAIL_MAX_SIDE]px · [MAX_THUMBNAIL_BYTES] 이하) */
+    private fun encodeThumbnail(frame: Bitmap): ByteArray {
+        val maxSide = maxOf(frame.width, frame.height).coerceAtLeast(1)
+        val scale = THUMBNAIL_MAX_SIDE.toFloat() / maxSide.toFloat()
+        val tw = if (scale < 1f) (frame.width * scale).toInt().coerceAtLeast(1) else frame.width
+        val th = if (scale < 1f) (frame.height * scale).toInt().coerceAtLeast(1) else frame.height
+        val scaled = if (scale < 1f) runCatching { Bitmap.createScaledBitmap(frame, tw, th, true) }.getOrNull() else frame
+        if (scaled == null) return ByteArray(0)
+        try {
+            for (q in intArrayOf(THUMBNAIL_QUALITY, 40, 28)) {
+                val bos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, q, bos)
+                val bytes = bos.toByteArray()
+                if (bytes.size <= MAX_THUMBNAIL_BYTES) return bytes
+            }
+            return ByteArray(0)
+        } catch (_: Throwable) {
+            return ByteArray(0)
+        } finally {
+            if (scaled !== frame) runCatching { scaled.recycle() }
+        }
+    }
+}
+
+/**
+ * NOX 1.0.122 — 화면 공유 스트림을 유지하는 포그라운드 서비스(mediaProjection).
+ *  - onStartCommand 진입 즉시 startForeground(FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) 를 호출한 뒤
+ *    [ScreenCaptureStream.startSession] 으로 MediaProjection 을 시작한다 (Android 14+ 규칙).
+ *  - 중지·오류·시스템 해제 시 포그라운드를 내리고 스스로 종료한다.
+ */
+class ScreenCaptureService : Service() {
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            ScreenCaptureStream.stopSession()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        val fg = runCatching {
+            startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        }.isSuccess
+        if (!fg) {
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
+        val data: Intent? = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_DATA)
+        }
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        val started = ScreenCaptureStream.startSession(applicationContext, resultCode, data)
+        if (!started) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelfResult(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        ScreenCaptureStream.stopSession()
+        super.onDestroy()
+    }
+
+    private fun ensureChannel() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+        val ch = NotificationChannel(CHANNEL_ID, "화면 변화 감지", NotificationManager.IMPORTANCE_LOW)
+        ch.description = "화면 공유로 바뀐 화면만 골라 최근 20건을 메모리에 보관하고 한글·영어 OCR을 읽습니다."
+        ch.setShowBadge(false)
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun buildNotification(): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, com.nexus.agent.ui.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("화면 변화 감지 중")
+            .setContentText("바뀐 화면만 골라 저장하고 한글·영어 OCR을 읽어요")
+            .setOngoing(true)
+            .setContentIntent(open)
+            .build()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "nox_screen_capture"
+        const val NOTIF_ID = 41854
+        const val ACTION_STOP = "com.nexus.agent.action.SCREEN_STREAM_STOP"
+        const val EXTRA_RESULT_CODE = "screen_stream_result_code"
+        const val EXTRA_DATA = "screen_stream_result_data"
+    }
+}
