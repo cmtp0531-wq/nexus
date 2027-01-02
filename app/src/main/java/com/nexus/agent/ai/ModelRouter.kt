@@ -264,12 +264,14 @@ class ModelRouter(private val app: NexusApp) {
         // 1.0.86 — 코딩·화면 조작에서는 allam-2-7b 같은 저성능 소형 모델(1~9B)을 아예 후보에서 빼고 최상위 가용 모델을 직결한다
         val nowMs = System.currentTimeMillis()
         val premiumPath = online && (intent == IntentKind.DEVICE || intent == IntentKind.CODING || effDomain == TaskDomain.CODING)
+        // 1.0.120 — PLAN(상위 생각: 계획·복구·최종 판단)도 최상위 온라인 모델 우선 경로로 보낸다
+        val premiumOrPlan = premiumPath || (online && intent == IntentKind.PLAN)
         val noWeak = if (premiumPath) FastIntentRouter.dropWeakSmall(byIntent) else byIntent
         val tuned = when {
             online && intent == IntentKind.DEVICE -> FastIntentRouter.orderDevice(noWeak, ewmaMs, slowUntil, nowMs)
             // 1.0.98 — 코딩 경로는 Claude → GPT 상위 → Gemini Pro → DeepSeek/Qwen Coder/Codestral/Devstral → 기타 순으로 고정하고 일반 gemma 는 후보에서 뺀다
             premiumPath && (effDomain == TaskDomain.CODING || intent == IntentKind.CODING) -> FastIntentRouter.orderCoding(noWeak)
-            premiumPath -> FastIntentRouter.orderPremium(noWeak)
+            premiumOrPlan -> FastIntentRouter.orderPremium(noWeak)
             else -> noWeak
         }
         // 1.0.52 — 방금 첫 글자가 늦었던 모델은 일반 대화에서 잠시 뒤로 미룬다

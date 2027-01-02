@@ -1,10 +1,14 @@
 package com.nexus.agent.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +23,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -38,6 +45,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
 import com.nexus.agent.agent.AgnesApi
+import com.nexus.agent.agent.DiagnosticLog
 import com.nexus.agent.agent.NexusAccessibilityService
 import com.nexus.agent.agent.VideoRouting
 import com.nexus.agent.agent.ZhipuVideoApi
@@ -314,6 +323,24 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 GroupRow(Glyph.TOUCH, if (connected) NexusColors.Green else NexusColors.Red, "화면 제어 권한", if (connected) "켜짐" else "꺼짐") { go(Screen.DEVICE) }
                 GroupRow(Glyph.PIN, if (faceLockOn && faceProfile != null) NexusColors.Green else NexusColors.Amber, "자체 얼굴인식 · 내 얼굴 학습", faceSummary) { go(Screen.FACE_ENROLL) }
                 GroupRow(Glyph.PLUGIN, NexusColors.Dim, "플러그인", "${app.plugins.states.collectAsState().value.count { it.value }}개 켜짐") { go(Screen.PLUGINS) }
+                // 1.0.120 — 진단 로그: 최근 실행 이벤트 150건(도구·차단·오류·모델 역할)을 눈으로 확인
+                GroupRow(Glyph.LIST, NexusColors.Mist, "진단 로그", "최근 ${DiagnosticLog.size()}건 · 도구·차단 기록", testTag = "nox_settings_row_diagnostics") { go(Screen.DIAGNOSTICS) }
+                // 1.0.120 — 작업 중 화면 꺼짐 방지 (기본 켜짐): DEVICE 작업 동안만 창 유지 + WakeLock, 끝나면 finally 해제
+                SettingsToggleRow(
+                    glyph = Glyph.SUN,
+                    tint = NexusColors.Mist,
+                    title = "작업 중 화면 꺼짐 방지",
+                    desc = "화면 조작 작업을 하는 동안 기기 화면이 자동으로 꺼지거나 잠기지 않게 유지해요 (작업이 끝나면 바로 해제)",
+                    checked = app.settings.keepScreenOnDuringTask,
+                ) { app.settings.keepScreenOnDuringTask = it }
+                // 1.0.120 — 작업 중 최저 밝기 · 더 어둡게 (기본 꺼짐): 창 밝기 0.01f + OLED '더 어둡게' 막, 끝나면 원복
+                SettingsToggleRow(
+                    glyph = Glyph.SUN,
+                    tint = NexusColors.Amber,
+                    title = "작업 중 최저 밝기 · 더 어둡게",
+                    desc = "화면 조작 작업을 하는 동안 화면은 켜 둔 채 밝기를 최저로 낮추고 검은 막으로 더 어둡게 유지해요 (작업이 끝나면 원래 밝기로 돌아와요)",
+                    checked = app.settings.dimScreenDuringTask,
+                ) { app.settings.dimScreenDuringTask = it }
                 // 1.0.116 — 반복 차단 무시: 같은 도구를 여러 번 써도 자동으로 멈추지 않게 한다 (정지·600단계·권한 안내는 유지)
                 SettingsToggleRow(
                     glyph = Glyph.BOLT,
@@ -864,6 +891,157 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
             )
         }
+    }
+}
+
+/**
+ * 1.0.120 — 진단 로그 화면: 최근 실행 이벤트 150건(도구 이름·인자 요약·성공/차단 사유·open_app 매칭 결과·모델명·역할·소요시간)을
+ * 스크롤 목록으로 보여 주고, 필터(전체/차단/오류) · 복사 · 비우기(확인 AlertDialog)를 제공한다.
+ *  - 단일 유리 코드 noxGlassSurface · 이모티콘 0개 · WCAG AA 대비 · 접근성 testTag(nox_diag_* / nox_btn_diag_*) 준수
+ */
+@Composable
+fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
+    val context = LocalContext.current
+    var filter by remember { mutableStateOf(DiagnosticLog.Filter.ALL) }
+    var tick by remember { mutableIntStateOf(0) }
+    var confirmClear by remember { mutableStateOf(false) }
+    // 기록은 작업 중 계속 쌓이므로 화면을 보는 동안 주기적으로 새로 읽는다
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(900)
+            tick++
+        }
+    }
+    val events = remember(tick, filter) { DiagnosticLog.snapshot(filter) }
+    val total = remember(tick) { DiagnosticLog.size() }
+    val shape = RoundedCornerShape(14.dp)
+    Column(Modifier.fillMaxSize().noxA11y("nox_diagnostics_root", "진단 로그 화면")) {
+        ClaudePageHeader(
+            "진단 로그",
+            "최근 실행 이벤트 ${DiagnosticLog.MAX_EVENTS}건까지 기록해요 — 도구 호출·차단 사유·open_app 매칭 결과·모델명과 상위(생각)/빠름(조작) 역할·소요시간을 확인할 수 있어요.",
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DiagnosticLog.Filter.values().forEach { f ->
+                val selected = filter == f
+                Box(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .then(if (selected) Modifier.noxGlassSurface(RoundedCornerShape(50), cornerRadius = 24.dp, tint = NexusColors.Mist.copy(alpha = 0.22f)) else Modifier)
+                        .noxA11y("nox_diag_filter_${f.name.lowercase()}", "진단 로그 필터 ${f.ko}")
+                        .bouncyClick { filter = f }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(f.ko, color = if (selected) NexusColors.Text else NexusColors.Dim, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text("${events.size}건 / 전체 ${total}건", color = NexusColors.Dim, fontSize = 11.5.sp)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ClaudeButton(
+                text = "복사", onClick = {
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("NOX 진단 로그", DiagnosticLog.formatAll(filter)))
+                    activity.toast("진단 로그를 복사했어요")
+                },
+                compact = true, glyph = Glyph.COPY, enabled = events.isNotEmpty(), testTag = "nox_btn_diag_copy",
+            )
+            ClaudeButton(
+                text = "비우기", onClick = { confirmClear = true },
+                compact = true, glyph = Glyph.TRASH, enabled = total > 0, testTag = "nox_btn_diag_clear",
+            )
+        }
+        if (events.isEmpty()) {
+            Box(
+                Modifier.fillMaxWidth().weight(1f).noxGlassSurface(RoundedCornerShape(18.dp)).padding(18.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (total == 0) "아직 기록된 실행 이벤트가 없어요." else "이 필터에 맞는 실행 이벤트가 없어요.",
+                    color = NexusColors.Dim, fontSize = 13.sp,
+                )
+            }
+        } else {
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp),
+            ) {
+                items(events.asReversed(), key = { it.seq }) { e ->
+                    val tint = when {
+                        e.ok && !e.kind.blocked && !e.kind.error && e.kind != DiagnosticLog.Kind.WARN -> NexusColors.Mist
+                        e.ok -> NexusColors.Amber
+                        else -> NexusColors.Red
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().noxGlassSurface(shape, cornerRadius = 14.dp)
+                            .noxA11y("nox_diag_event_${e.seq}", "${e.kind.ko} ${e.tool}")
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Badge(e.kind.ko, tint)
+                            if (e.tool.isNotBlank()) {
+                                Text(e.tool, color = NexusColors.Text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            if (e.role.isNotBlank()) Badge(e.role, NexusColors.Mist)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                DiagnosticLog.formatTime(e.timeMs) + if (e.durationMs > 0L) " · ${e.durationMs}ms" else "",
+                                color = NexusColors.Dim, fontSize = 10.5.sp, maxLines = 1,
+                            )
+                        }
+                        if (e.args.isNotBlank()) {
+                            Text(
+                                e.args, color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 3.dp),
+                            )
+                        }
+                        if (e.detail.isNotBlank()) {
+                            Text(
+                                e.detail, color = NexusColors.Text.copy(alpha = 0.88f), fontSize = 12.sp, lineHeight = 17.sp,
+                                maxLines = 4, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        if (e.model.isNotBlank()) {
+                            Text(
+                                "모델 ${e.model}", color = NexusColors.Dim, fontSize = 11.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = NexusColors.Panel,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("진단 로그를 비울까요?", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text) },
+            text = { Text("지금까지 기록된 진단 로그 ${total}건이 모두 지워져요.", fontSize = 13.5.sp, lineHeight = 19.sp, color = NexusColors.Dim) },
+            confirmButton = {
+                TextButton(onClick = {
+                    DiagnosticLog.clear()
+                    confirmClear = false
+                    tick++
+                    activity.toast("진단 로그를 비웠어요")
+                }) { Text("비우기", color = NexusColors.Red, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("취소", color = NexusColors.Mist, fontSize = 14.5.sp) }
+            },
+        )
     }
 }
 

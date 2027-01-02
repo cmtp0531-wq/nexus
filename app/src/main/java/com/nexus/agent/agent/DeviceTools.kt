@@ -84,14 +84,38 @@ object DeviceTools {
     private fun selfPackage(ctx: Context): String =
         runCatching { ctx.packageName }.getOrNull().orEmpty().ifBlank { AppMatcher.SELF_PACKAGE }
 
+    /**
+     * 1.0.120 — open_app 재호출이 현재 화면에 이미 열려 있는 앱을 다시 열려 할 때 돌려주는 명확한 안내 문구 (순수 로직 · 단위 테스트 대상).
+     *  사용자 제보: "녹스 쓰고 피클 보고" 처럼 앱을 오가며 반복하는 작업에서 open_app 재호출이 조용히 성공 처리돼
+     *  모델이 같은 앱을 계속 다시 열려 하던 문제.
+     */
+    fun alreadyOpenMessage(label: String, pkg: String): String =
+        "이미 '${label.trim().ifBlank { pkg }}'($pkg) 앱이 현재 화면에 열려 있습니다. 다시 열 필요 없이 바로 이 화면에서 조작하세요."
+
+    /** 1.0.120 — open_app 관찰 결과가 '이미 현재 화면에 열려 있음' 안내인지 (AgentEngine 이 무진행으로 세지 않게 판별) */
+    fun isAlreadyOpenObservation(observation: String): Boolean =
+        observation.contains("앱이 현재 화면에 열려 있습니다")
+
+    /** 1.0.120 — 지금 화면의 포그라운드 패키지 (접근성 서비스 우선 · 앱 UI 포그라운드면 자기 패키지) */
+    private fun foregroundPackage(ctx: Context): String {
+        val fromSvc = runCatching { NexusAccessibilityService.instance?.currentForegroundPackage().orEmpty() }.getOrDefault("")
+        if (fromSvc.isNotBlank()) return fromSvc
+        return if (NexusApp.isAppInForeground) selfPackage(ctx) else ""
+    }
+
     /** 점수 기반으로 가장 잘 맞는 앱을 찾아 실행한다. 비슷한 앱을 잘못 여는 문제를 막는다. */
     fun openApp(ctx: Context, name: String): Pair<Boolean, String> {
         val apps = launchableApps(ctx)
         if (name.isBlank()) return false to "앱 이름이 비어 있습니다."
         // 1.0.118 — 자기 자신(NOX)을 부를 때는 설치 목록을 뒤지거나 플레이스토어로 헤매지 않는다
         val selfPkg = selfPackage(ctx)
+        val frontPkg = foregroundPackage(ctx)
         if (AppMatcher.isSelfAppName(name) || name.trim().equals(selfPkg, ignoreCase = true)) {
-            if (NexusApp.isAppInForeground) return true to "이미 NOX 앱 화면에 있습니다."
+            // 1.0.120 — 이미 NOX 화면이 열려 있으면 다시 띄우지 않고 명확한 '이미 열려 있음' 안내를 돌려준다
+            if (NexusApp.isAppInForeground || frontPkg == selfPkg) {
+                val selfLabel = apps.firstOrNull { it.pkg == selfPkg }?.label ?: "NOX"
+                return true to alreadyOpenMessage(selfLabel, selfPkg)
+            }
             val selfApp = apps.firstOrNull { it.pkg == selfPkg } ?: AppInfo("NOX", selfPkg)
             val brought = launchApp(ctx, selfApp)
             if (brought.first) return true to "이미 실행 중인 NOX 앱 화면을 앞으로 가져왔습니다."
@@ -99,6 +123,10 @@ object DeviceTools {
         }
         val best = AppMatcher.find(name, apps)
             ?: return false to openAppNotFoundMessage(name, apps)
+        // 1.0.120 — 요청한 앱이 이미 현재 화면(포그라운드)에 열려 있으면 다시 실행하지 않고 명확한 피드백을 돌려준다
+        if (frontPkg.isNotBlank() && frontPkg == best.app.pkg) {
+            return true to alreadyOpenMessage(best.app.label, best.app.pkg)
+        }
         return launchApp(ctx, best.app)
     }
 

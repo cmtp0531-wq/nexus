@@ -18,6 +18,8 @@ enum class IntentKind(val label: String) {
     WRITING("글쓰기·문서"),
     /** 1.0.54 — 화면 조작: 정적 속도 등급 + 실측 지연(ewmaMs)으로 가장 빠른 모델을 쓴다 */
     DEVICE("화면 조작"),
+    /** 1.0.120 — 상위(생각): 체크리스트 계획·막힌 상황 복구·최종 보고 판단은 최상위 온라인 모델(fast=false)이 맡는다 */
+    PLAN("계획·복구"),
     UNKNOWN("미정"),
 }
 
@@ -360,6 +362,8 @@ object FastIntentRouter {
             }
             // 1.0.54 — 화면 조작: 기본은 정적 속도 등급 순. 실측 지연까지 반영하는 정밀 정렬은 [orderDevice] 가 한다
             IntentKind.DEVICE -> -speedScore(item.providerId, item.modelId)
+            // 1.0.120 — 상위(생각): 최상위 추론 모델(Gemini Pro → Claude → GPT → Flash) 순
+            IntentKind.PLAN -> premiumTier(item)
             IntentKind.UNKNOWN -> 0
         }
         return items.sortedWith(compareBy<ChainItem> { tier(it) })
@@ -524,6 +528,7 @@ object FastIntentRouter {
         IntentKind.CODING -> TaskDomain.CODING
         IntentKind.WRITING -> TaskDomain.WRITING
         IntentKind.DEVICE -> TaskDomain.FAST
+        IntentKind.PLAN -> TaskDomain.GENERAL
         IntentKind.UNKNOWN -> TaskDomain.GENERAL
     }
 
@@ -534,6 +539,7 @@ object FastIntentRouter {
         IntentKind.CODING -> "코딩 전문 AI(${ModelSkills.shortName(model.modelId)}) 선택"
         IntentKind.WRITING -> "글쓰기 AI(${ModelSkills.shortName(model.modelId)}) 선택"
         IntentKind.DEVICE -> "화면 조작 AI(${ModelSkills.shortName(model.modelId)}) 선택"
+        IntentKind.PLAN -> "상위 추론 AI(${ModelSkills.shortName(model.modelId)}) 선택"
         IntentKind.UNKNOWN -> ModelSkills.selectionReason(TaskDomain.GENERAL, model)
     }
 }

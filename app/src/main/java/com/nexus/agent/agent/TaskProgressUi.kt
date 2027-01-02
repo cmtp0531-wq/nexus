@@ -92,6 +92,16 @@ object TaskProgressUi {
     }
 
     /**
+     * 1.0.120 — 상단 진행 배너 한 줄: `[단계 2/3] 제목 · 메모 4건` (이모티콘 0개 · 1.0.117 체크리스트의 ACTIVE 단계 기준).
+     */
+    fun bannerText(stepId: Int, total: Int, title: String, notesCount: Int): String {
+        val t = title.replace(Regex("\\s+"), " ").trim().ifBlank { DEFAULT_TITLE }.let {
+            if (it.length > 40) it.take(39).trimEnd() + "…" else it
+        }
+        return "[단계 $stepId/$total] $t · 메모 ${notesCount}건"
+    }
+
+    /**
      * 진행 카드의 현재 상태 줄 — "1. 아키텍처 설계 중…" 처럼 코딩 단계 번호가 붙은 문구는 번호를 떼고
      * 이미 "…중" 으로 끝나면 그대로, 아니면 "… 중…" 을 붙여 한 줄로 정리한다.
      */

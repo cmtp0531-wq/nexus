@@ -9,14 +9,19 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -156,6 +161,10 @@ class NexusAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // 1.0.120 — 사용자가 화면을 직접 만지면 OLED '더 어둡게' 막을 즉시 걷는다 (터치는 막이 가로채지 않으므로 이벤트로 감지)
+        if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START && dimOverlayView != null) {
+            hideDimOverlay()
+        }
         if (event.packageName?.toString() == packageName) return
         lastEventAt = SystemClock.uptimeMillis()
         // 1.0.114 — 이벤트를 버리지 않고 실시간으로 링 버퍼에 기록한다 (폴링 없음 · 전부 runCatching 으로 크래시 금지)
@@ -396,6 +405,8 @@ class NexusAccessibilityService : AccessibilityService() {
     }
 
     private fun cleanup() {
+        // 1.0.120 — 서비스가 꺼질 때 '더 어둡게' 막이 화면에 남아 먹통이 되지 않게 반드시 걷는다
+        hideDimOverlay()
         if (instance === this) instance = null
         _connected.value = false
         scope?.cancel(); scope = null
@@ -416,6 +427,71 @@ class NexusAccessibilityService : AccessibilityService() {
     fun snapshot(): ScreenSnapshot {
         val (w, h) = screenSize()
         return ScreenReader.capture(windows ?: emptyList(), rootInActiveWindow, packageName, w, h)
+    }
+
+    /**
+     * 1.0.120 — 지금 화면(활성 창)의 포그라운드 패키지. open_app 이 이미 열려 있는 앱을 다시 여는지 판별하는 데 쓴다.
+     *  - 활성 창 루트의 packageName 우선, 비어 있으면 활성/포커스된 애플리케이션 창의 루트 packageName.
+     */
+    fun currentForegroundPackage(): String {
+        val active = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+        if (active.isNotBlank()) return active
+        return runCatching {
+            (windows ?: emptyList())
+                .sortedByDescending { runCatching { it.layer }.getOrDefault(0) }
+                .firstOrNull { w ->
+                    runCatching { w.type }.getOrDefault(-1) == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        runCatching { w.isActive || w.isFocused }.getOrDefault(false)
+                }
+                ?.let { w -> runCatching { w.root?.packageName?.toString().orEmpty() }.getOrDefault("") }
+                .orEmpty()
+        }.getOrDefault("")
+    }
+
+    // ─────────── 1.0.120 — OLED '더 어둡게' 오버레이 (작업 중 최저 밝기) ───────────
+
+    /** 1.0.120 — 지금 떠 있는 '더 어둡게' 검은 막 뷰 (없으면 null) */
+    @Volatile
+    private var dimOverlayView: View? = null
+
+    /**
+     * 1.0.120 — 일반 앱이 켤 수 없는 시스템 '더 어둡게'(WRITE_SECURE_SETTINGS 필요) 대신,
+     * 접근성 오버레이(TYPE_ACCESSIBILITY_OVERLAY)로 검은 반투명 막을 0.01초 만에 얹어 OLED 픽셀 발광을 줄인다.
+     *  - FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN → 터치·제스처를 100% 그대로 통과시킨다.
+     *  - 작업이 끝나거나 정지·취소(finally) 또는 사용자가 화면을 만지면 [hideDimOverlay] 로 즉시 제거한다.
+     */
+    @Suppress("DEPRECATION")
+    fun showDimOverlay(alpha: Float = TaskScreenGuard.DIM_OVERLAY_ALPHA) {
+        // 1.0.120 — WindowManager 조작은 반드시 메인 스레드에서 (AgentEngine 코루틴 스레드에서 불려도 안전하게)
+        Handler(Looper.getMainLooper()).post {
+            if (dimOverlayView != null) return@post
+            runCatching {
+                val wm = getSystemService(WindowManager::class.java) ?: return@post
+                val v = View(this)
+                v.setBackgroundColor(Color.BLACK)
+                v.alpha = alpha.coerceIn(0f, 1f)
+                val p = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT,
+                )
+                wm.addView(v, p)
+                dimOverlayView = v
+            }
+        }
+    }
+
+    /** 1.0.120 — '더 어둡게' 막을 즉시 제거한다 (두 번 불러도 안전 · 메인 스레드로) */
+    fun hideDimOverlay() {
+        Handler(Looper.getMainLooper()).post {
+            val v = dimOverlayView ?: return@post
+            dimOverlayView = null
+            runCatching { getSystemService(WindowManager::class.java)?.removeViewImmediate(v) }
+        }
     }
 
     /** 행동 뒤 화면 변화가 잠잠해질 때까지 기다린다. */

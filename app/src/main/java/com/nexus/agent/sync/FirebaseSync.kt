@@ -1231,8 +1231,8 @@ class FirebaseSync(private val app: NexusApp) {
                         return@launch
                     }
                 }
-                // 실행 중인데 16분 넘게 끝나지 않으면 실패 처리 (대상 기기의 에이전트 제한 15분)
-                delay(16 * 60_000L)
+                // 1.0.120 — 작업 시간 제한(15분) 제거: 실행 중인 원격 명령은 장시간 작업과 충돌하지 않게 12시간까지 기다린다
+                delay(REMOTE_RUNNING_TIMEOUT_MS)
                 if (!finished.get() && latest.get().status == "running") {
                     markTimeout("${target.deviceName}에서 작업이 제한 시간 안에 끝나지 않았어.")
                     finish(latest.get())
@@ -1348,6 +1348,8 @@ class FirebaseSync(private val app: NexusApp) {
 
         /** 1.0.113 — 로그아웃 전 로컬→클라우드 강제 백업 최대 대기 시간 */
         const val SIGNOUT_BACKUP_TIMEOUT_MS = 8_000L
+        /** 1.0.120 — 원격 명령이 running 인 채 이 시간을 넘으면 실패 처리 (장시간 작업 대응 · 12시간) */
+        const val REMOTE_RUNNING_TIMEOUT_MS = 12 * 60 * 60_000L
 
         /**
          * 1.0.65 — 구글 로그인에 붙는 추가 OAuth 파라미터.

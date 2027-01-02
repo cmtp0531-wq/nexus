@@ -112,6 +112,8 @@ enum class Screen(val title: String, val depth: Int) {
     MEMORY("기억", 2),
     HISTORY("기록", 2),
     TASKS("작업 단계", 2),
+    // 1.0.120 — 최근 실행 이벤트(도구·차단·오류·모델 역할) 150건을 보는 진단 로그 화면
+    DIAGNOSTICS("진단 로그", 2),
     CLOUD("구글 계정 · 원격 제어", 2),
     CODE("아티팩트 편집", 1),
     ARTIFACTS("아티팩트 보관함", 1),
@@ -197,6 +199,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 1.0.120 — 작업 중 화면 유지·최저 밝기 제어용 현재 Activity 참조
+        current = java.lang.ref.WeakReference(this)
         // 1.0.97 — 답장 알림을 눌러 앱이 열린 경우 그 채팅방으로 이동
         handleReplyNotificationIntent(intent)
         // 1.0.56 — 호출어로 깨어난 경우 잠금화면 위에서도 바로 보이고 화면이 켜지게
@@ -423,11 +427,53 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        // 1.0.120 — 창 밝기 override 가 남지 않게 원복하고 Activity 참조를 지운다
+        runCatching { if (taskDimSavedBrightness != null) setTaskDim(false) }
+        if (current?.get() === this) current = null
         cancelRestartListen()
         cancelGate()
         gateScope.cancel()
         speech.destroy()
         super.onDestroy()
+    }
+
+    /** 1.0.120 — 작업 중 최저 밝기 원복용 원래 창 밝기 (BRIGHTNESS_OVERRIDE_NONE = -1f 포함) */
+    private var taskDimSavedBrightness: Float? = null
+
+    /** 1.0.120 — 화면 조작 작업 중 화면 꺼짐 방지: 창에 FLAG_KEEP_SCREEN_ON 을 걸거나 해제한다 (어느 스레드에서 불러도 UI 스레드로) */
+    fun setKeepScreenOn(on: Boolean) {
+        runOnUiThread {
+            runCatching {
+                if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    /**
+     * 1.0.120 — 작업 중 최저 밝기: 창 밝기를 [TaskScreenGuard.DIM_BRIGHTNESS](0.01f)로 낮추고,
+     * 해제 시 원래 값(없었으면 BRIGHTNESS_OVERRIDE_NONE)으로 100% 원복한다.
+     */
+    fun setTaskDim(on: Boolean) {
+        runOnUiThread {
+            runCatching {
+                val attrs = window.attributes
+                if (on) {
+                    if (taskDimSavedBrightness == null) taskDimSavedBrightness = attrs.screenBrightness
+                    attrs.screenBrightness = com.nexus.agent.agent.TaskScreenGuard.DIM_BRIGHTNESS
+                } else {
+                    attrs.screenBrightness = taskDimSavedBrightness ?: android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    taskDimSavedBrightness = null
+                }
+                window.attributes = attrs
+            }
+        }
+    }
+
+    /** 1.0.120 — 사용자가 화면을 직접 만지면 진행 중인 OLED '더 어둡게' 막을 즉시 걷는다 */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        runCatching { com.nexus.agent.agent.NexusAccessibilityService.instance?.hideDimOverlay() }
     }
 
     fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -619,6 +665,11 @@ class MainActivity : FragmentActivity() {
         @Volatile var listeningActive: Boolean = false
         /** 1.0.56 — 마지막으로 ACTION_WAKE 를 받은 시각 (화면 밖 폴백 판단용) */
         @Volatile var lastWakeHandledAt: Long = 0L
+        /**
+         * 1.0.120 — 지금 살아 있는 MainActivity 약한 참조.
+         * 화면 조작 작업 중 화면 꺼짐 방지(FLAG_KEEP_SCREEN_ON)와 최저 밝기(screenBrightness)를 창에 걸고 finally 에서 원복하는 데 쓴다.
+         */
+        @Volatile var current: java.lang.ref.WeakReference<MainActivity>? = null
     }
 }
 
@@ -948,6 +999,7 @@ private fun ScreenBody(activity: MainActivity, s: Screen, go: (Screen) -> Unit) 
         Screen.MEMORY -> LoginRequiredScreen(activity, AccountAccess.MEMORY, go) { MemoryScreen(activity) }
         Screen.HISTORY -> HistoryScreen(activity, go)
         Screen.TASKS -> TasksScreen(activity)
+        Screen.DIAGNOSTICS -> DiagnosticLogScreen(activity, go)
         Screen.CLOUD -> CloudScreen(activity)
         Screen.CODE -> StudioScreen(activity, s, go)
         Screen.ARTIFACTS -> StudioScreen(activity, s, go)

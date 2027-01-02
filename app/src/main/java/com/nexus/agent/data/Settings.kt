@@ -439,6 +439,24 @@ class Settings(context: Context) {
         set(v) { p.edit().putBoolean("ignore_tool_loop_guard", v).apply(); bump() }
 
     /**
+     * 1.0.120 — 화면 조작 작업 중 화면 꺼짐 방지 (기본 true).
+     * DEVICE 루프가 도는 동안 MainActivity 창 FLAG_KEEP_SCREEN_ON + SCREEN_DIM_WAKE_LOCK(최대 30분)으로
+     * 화면이 자동으로 꺼지거나 잠기지 않게 유지하고, 작업이 끝나거나 정지·취소되면 finally 에서 즉시 해제한다.
+     */
+    var keepScreenOnDuringTask: Boolean
+        get() = p.getBoolean("keep_screen_on_during_task", KEEP_SCREEN_ON_DURING_TASK_DEFAULT)
+        set(v) { p.edit().putBoolean("keep_screen_on_during_task", v).apply(); bump() }
+
+    /**
+     * 1.0.120 — 작업 중 최저 밝기 · 더 어둡게 (기본 false · 사용자가 켤 때만).
+     * DEVICE 루프가 도는 동안 창 밝기 0.01f + (WRITE_SETTINGS 권한 시) 시스템 밝기 최저 + OLED '더 어둡게' 접근성 오버레이로
+     * 화면은 켜져 있는 채 가장 어둡게 유지해 배터리 소모를 줄이고, 작업이 끝나면 원래 밝기로 100% 원복한다.
+     */
+    var dimScreenDuringTask: Boolean
+        get() = p.getBoolean("dim_screen_during_task", DIM_SCREEN_DURING_TASK_DEFAULT)
+        set(v) { p.edit().putBoolean("dim_screen_during_task", v).apply(); bump() }
+
+    /**
      * 1.0.35 — 대화형 이미지 만들기 기본 비율 (1:1 | 3:4 | 4:3 | 9:16 | 16:9, 기본 "1:1").
      * 채팅 입력창 위 배지의 컴팩트 칩과 사이드바 `이미지` 화면의 고급 설정에서 바꾼다.
      */
@@ -787,6 +805,8 @@ class Settings(context: Context) {
             smartRouting = smartRouting,
             proactiveChat = proactiveChat,
             ignoreToolLoopGuard = ignoreToolLoopGuard,
+            keepScreenOnDuringTask = keepScreenOnDuringTask,
+            dimScreenDuringTask = dimScreenDuringTask,
             personalityPreset = personalityPreset,
             personalityCustom = personalityCustom,
             themeMode = themeMode,
@@ -872,6 +892,8 @@ class Settings(context: Context) {
         e.putBoolean("smart_routing", c.smartRouting)
         e.putBoolean("proactive_chat", c.proactiveChat)
         e.putBoolean("ignore_tool_loop_guard", c.ignoreToolLoopGuard)
+        e.putBoolean("keep_screen_on_during_task", c.keepScreenOnDuringTask)
+        e.putBoolean("dim_screen_during_task", c.dimScreenDuringTask)
         e.putString("personality_preset", c.personalityPreset)
         e.putString("personality_custom", c.personalityCustom)
         e.putString("theme_mode", c.themeMode)
@@ -1127,6 +1149,10 @@ class Settings(context: Context) {
         const val PROACTIVE_CHAT_DEFAULT = false // 1.0.111 — 기본 꺼짐: 사용자가 설정에서 켤 때만 선톡 (몇 분마다 오는 폭주 차단)
         /** 1.0.116 — 반복 차단 무시 기본값 (기본 꺼짐 = 기존 반복·무진행 안전장치 그대로 동작) */
         const val IGNORE_TOOL_LOOP_GUARD_DEFAULT = false
+        /** 1.0.120 — 작업 중 화면 꺼짐 방지 기본값 (기본 켜짐) */
+        const val KEEP_SCREEN_ON_DURING_TASK_DEFAULT = true
+        /** 1.0.120 — 작업 중 최저 밝기 · 더 어둡게 기본값 (기본 꺼짐 — 사용자가 설정에서 켠다) */
+        const val DIM_SCREEN_DURING_TASK_DEFAULT = false
 
         /** 1.0.37 — 알림 감시 브리핑 기본 켜짐 */
         const val NOTIFICATION_WATCH_DEFAULT = true

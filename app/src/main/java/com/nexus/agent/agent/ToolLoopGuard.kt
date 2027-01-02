@@ -22,6 +22,12 @@ import org.json.JSONObject
  *     수십 번 연속 불리는 것이 정상이라 ToolLoopGuard 반복 추적에서 제외한다. 같은 버튼 재클릭 차단은 기존 [LoopGuard] 가 맡는다.
  *   - `promptBlock()` 은 도구 이름만이 아니라 인자까지 포함한 짧은 서명(예: `list_files(folder=download)`)을 보여 주고,
  *     절대 `# 반복 금지: click` 처럼 도구 하나를 통째로 금지하는 문구를 만들지 않는다.
+ *
+ * 1.0.120 — 단계 전환 리셋 · 정상 반복 허용 (사용자 제보 "녹스 쓰고 피클 보고" 처럼 앱을 오가며 반복하는 작업):
+ *   - [PHASE_EXEMPT_TOOLS] `list_apps` · `add_note` · `advance_step` 은 반복 추적에서 제외한다(앱 목록 조회·메모 기록·단계 전환은 여러 번 불리는 게 정상).
+ *   - `advance_step` 이 성공하면 [History.resetForNextPhase] 로 이전 단계에서 쌓인 반복 카운트를 모두 지운다 —
+ *     전 단계에서 열었던 앱(open_app)을 다음 단계에서 다시 열어도 경고·차단 없이 정상 동작한다.
+ *   - 같은 단계 안에서 똑같은 도구+인자를 무의미하게 연달아 부르는 진짜 무한루프는 기존대로 2회 경고 · 3회 차단으로 보호한다.
  */
 object ToolLoopGuard {
 
@@ -66,6 +72,19 @@ object ToolLoopGuard {
         // 1.0.116 —想起 1.0.102 목록에서 빠져 있던 화면 보조 도구를 추가 (연속 호출이 정상인 UI 보조 동작)
         "drag", "pinch", "read_screen", "screenshot", "wait_for",
     )
+
+    /**
+     * 1.0.120 — 단계 보조 도구. 여러 번 불리는 것이 정상이라 반복 추적(경고·차단)에서 제외한다.
+     *  - list_apps : 설치 앱 목록을 이름·패키지로 여러 번 조회
+     *  - add_note : 단계마다 발견한 오류·결과를 여러 개 기록
+     *  - advance_step : 단계 전환 자체 (성공 시 resetForNextPhase 로 이전 단계 카운트 초기화)
+     */
+    val PHASE_EXEMPT_TOOLS: Set<String> = setOf("list_apps", "add_note", "advance_step")
+
+    /** 이 도구가 단계 보조 도구(반복 추적 제외)인가 (대소문자·공백 무시) */
+    fun isPhaseExempt(name: String): Boolean = name.trim().lowercase() in PHASE_EXEMPT_TOOLS
+
+    fun isPhaseExempt(action: AgentAction): Boolean = isPhaseExempt(action.name)
 
     /** 이 도구가 화면 조작 도구인가 (대소문자·공백 무시) */
     fun isUiAction(name: String): Boolean = name.trim().lowercase() in UI_ACTION_TOOLS
@@ -183,6 +202,8 @@ object ToolLoopGuard {
         fun beforeCall(sig: String): Decision {
             // 1.0.102 — 화면 조작 도구는 직접 호출해도 반복 횟수를 세지 않는다 (LoopGuard 몫)
             if (isUiAction(toolName(sig))) return Decision(Verdict.OK, 0)
+            // 1.0.120 — list_apps · add_note · advance_step 은 정상 반복이라 추적하지 않는다
+            if (isPhaseExempt(toolName(sig))) return Decision(Verdict.OK, 0)
             // 1.0.116 — 반복 차단 무시 설정: 경고·차단 없이 통과시킨다
             if (ignoreGuard) return Decision(Verdict.OK, 0)
             val n = (counts[sig] ?: 0) + 1
@@ -206,6 +227,8 @@ object ToolLoopGuard {
         fun afterCall(sig: String, ok: Boolean, observation: String): Decision {
             // 1.0.102 — 화면 조작 도구의 실패(재클릭 금지 · 화면 변화 없음 등)는 ToolLoopGuard 실패로 집계하지 않는다
             if (isUiAction(toolName(sig))) return Decision(Verdict.OK, 0)
+            // 1.0.120 — 단계 보조 도구(list_apps · add_note · advance_step)도 실패 집계에서 제외한다
+            if (isPhaseExempt(toolName(sig))) return Decision(Verdict.OK, 0)
             // 1.0.116 — 반복 차단 무시: 실패 3회 자동 중단도 건너뛴다. 다만 '모든 파일 접근' 권한 부족은 그대로 안내한다
             if (ignoreGuard) {
                 if (!ok && isUnrecoverableFailure(observation)) {
@@ -238,6 +261,7 @@ object ToolLoopGuard {
         fun promptBlock(): String {
             if (ignoreGuard) return ""
             val repeated = counts.filter { it.value >= WARN_AT && !isUiAction(toolName(it.key)) }
+                .filterKeys { k -> !isPhaseExempt(toolName(k)) }
                 .keys.map { shortSign(it) }.distinct()
             if (repeated.isEmpty()) return ""
             return "\n\n# 반복 금지 (이미 실행한 도구·인자)\n- " + repeated.joinToString(", ") +
@@ -247,7 +271,20 @@ object ToolLoopGuard {
         /** 1.0.104 — 지금까지 반복(2회 이상)된 도구+인자 서명 목록 (다음 제보 진단용) */
         fun repeatedSigns(): List<String> =
             counts.filter { it.value >= WARN_AT && !isUiAction(toolName(it.key)) }
+                .filterKeys { k -> !isPhaseExempt(toolName(k)) }
                 .keys.map { shortSign(it) }.distinct()
+
+        /**
+         * 1.0.120 — 단계 전환(advance_step 성공) 시 호출: 현재 단계에서 쌓인 반복 카운트·실패 카운트·연속 차단을 모두 지운다.
+         * 이전 단계에서 열었던 앱(open_app)을 다음 단계에서 다시 열어도 경고·차단 없이 정상 재호출할 수 있다.
+         * totalBlocks(누적 차단 횟수)는 진단용으로 유지한다.
+         */
+        @Synchronized
+        fun resetForNextPhase() {
+            counts.clear()
+            failCounts.clear()
+            consecutiveBlocks = 0
+        }
     }
 
     /**

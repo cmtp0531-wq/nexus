@@ -7,6 +7,54 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.120 — 🔁 단계별 반복 리셋 + 점검 1차 수리 + 진단 로그·진행 배너 + 작업 중 화면 유지·최저 밝기 + 상위(생각)/빠름(조작) 모델 분리
+
+> 사용자 피드백: **"녹스 쓰고 피클 보고"처럼 앱을 오가며 반복하는 작업에서 같은 도구 반복 차단으로 멈춤** · **화면 조작 때 하단 `[검색 켜짐 ×]` 칩이 마지막 출처 줄을 가림** · **"화면 조작할때 생각은 상위가 하고 조작은 빠른 ai가 하게 해"** · **"화면 조작 작업 중 화면 꺼짐 방지"** · **"밝기 사용자가 사용안할때는 완전 최저로 하고 더 어둡게를 빨리… 켜져는 있지만 가장 어둡게해서 배터리 소모를 막는거지"**
+
+### ① `ToolLoopGuard` 단계 전환 리셋 & 정상 반복 허용
+- `PHASE_EXEMPT_TOOLS` — `list_apps` · `add_note` · `advance_step` 은 반복 추적(경고·차단·실패 집계·`promptBlock`)에서 제외.
+- `History.resetForNextPhase()` — `advance_step` 성공 시 이전 단계의 반복·실패 카운트를 전부 지워, 전 단계에서 열었던 앱(`open_app`)을 다음 단계에서 다시 열어도 경고·차단 없이 정상 동작. 같은 단계 안의 무의미한 동일 호출 반복은 기존대로 2회 경고 · 3회 차단으로 보호.
+- 재호출된 `open_app` 이 이미 현재 화면이면 실패·무진행으로 세지 않고 다음 스텝 진전으로 인정.
+
+### ② `open_app` 재호출 명확 피드백
+- `NexusAccessibilityService.currentForegroundPackage()` 신규(활성 창 루트 packageName → 활성 APPLICATION 창 순).
+- `DeviceTools.openApp` 이 요청 앱이 이미 포그라운드(또는 NOX 자기 자신이 앞)이면 실행하지 않고 `"이미 '앱이름'(패키지) 앱이 현재 화면에 열려 있습니다. 다시 열 필요 없이 바로 이 화면에서 조작하세요."` 반환 (`alreadyOpenMessage` · `isAlreadyOpenObservation`).
+
+### ③ `PhaseGate` 차단 메시지 구조화
+- `stageBlockMessage` — 현재 단계 번호·제목(`현재 [1단계: …] 미완료`) + 빠진 완료 조건(`완료 조건: …`) + 현재 메모 건수(`현재 notes: N건`) + 다음 행동 1-2-3(`add_note` → `advance_step(step_id, evidence)` → 그다음 다음 앱 열기)을 명확히 돌려 AI 헛돌림 방지.
+
+### ④ 채팅 입력창 · 하단 칩 겹침 · 스크롤/서식 수리
+- `ChatTypography.BOTTOM_CONTENT_GAP_DP = 18` · 활성 모드 칩 영역 높이(`abilityChipPx`)를 `contentPadding(bottom)` 계산에 정확히 반영하고, 칩이 켜져 하단 여백이 커지면 목록이 맨 아래를 보던 중일 때 마지막 말풍선·출처 줄을 아래로 다시 고정(`LaunchedEffect(bottomPad, abilityChipPx, state.running)`).
+- `InputBar` 하단 여백 10dp → 12dp, 멀티라인 입력은 `maxLines = 5` 유지 + `heightIn(max = 132.dp)` 내부 스크롤로 매끄럽게.
+
+### ⑤ 진행 배너 + `진단 로그` 화면
+- **`agent/DiagnosticLog.kt` 신규(순수 Kotlin 링 버퍼)** — 최근 150건: 도구 이름/인자 요약 · 성공/차단 사유 · PhaseGate 차단 · ToolLoopGuard 경고 · `open_app` 매칭 결과 · 모델명 · **역할(상위(생각)/빠름(조작))** · 소요시간(ms). `Filter`(전체/차단/오류) · `formatLine`/`formatAll` · `clear`.
+- **`SettingsHub` → `진단 로그` 화면** (`Screen.DIAGNOSTICS`, `DiagnosticLogScreen`) — 스크롤 목록 · 필터 칩(전체/차단/오류) · `복사`(클립보드) · `비우기`(확인 `AlertDialog`), 단일 유리 `noxGlassSurface` · 이모티콘 0개 · 접근성 `testTag`(`nox_diag_*`·`nox_btn_diag_*`) · WCAG AA 대비.
+- **상단 한 줄 진행 배너** `ProgressBanner`(`nox_task_banner`) — 실행 중 `[단계 N/M] 제목 · 메모 K건`(`TaskProgressUi.bannerText`), 탭하면 하단 상세 `TaskProgressCard` 펼침(펼침 상태 공유).
+
+### ⑥ 상위 모델(생각) + 빠른 모델(조작) 역할 분리
+- `IntentKind.PLAN("계획·복구")` 신규 · `ModelRouter.premiumPath` 에 포함 → 최상위 온라인 모델 우선(`FastIntentRouter.orderPremium`: Gemini Pro → Claude → GPT → Gemini Flash).
+- `planChecklist`(체크리스트 최초 계획) `fast = true` → **`fast = false` · `IntentKind.PLAN`**.
+- `DeviceModelPolicy.shouldUseSmart` — 직전 스텝 실패 · 연속 실패 · PhaseGate/ToolLoopGuard 차단·경고 직후 복구 스텝 · 체크리스트 전 단계 완료 후 최종 `done` 보고 스텝은 **상위 모델(`fast = false`, `IntentKind.PLAN`, 4096토큰)** 로 승격. 일반 1스텝 조작은 기존 **빠른 모델(`fast = true`, `IntentKind.DEVICE`, 320토큰)** 유지.
+- `DiagnosticLog` 각 이벤트에 `상위(생각)` / `빠름(조작)` 역할 기록.
+
+### ⑦ 작업 중 화면 꺼짐 방지 · 최저 밝기(배터리 절약)
+- **`Settings.kt`** — `keepScreenOnDuringTask`(기본 **true**) · `dimScreenDuringTask`(기본 **false**) + SharedPreferences 영구 저장 + `CloudLogic` 스냅샷 직렬화·파싱.
+- **`SettingsHub` 권한 · 연동** — `작업 중 화면 꺼짐 방지` · `작업 중 최저 밝기 · 더 어둡게` 토글(`SettingsToggleRow` · 이모티콘 0개 · `noxGlassSurface`).
+- **`TaskScreenGuard`**(신규) + `MainActivity` + `AgentEngine.runDevice`:
+  - 화면 유지: `window.addFlags(FLAG_KEEP_SCREEN_ON)` + `PowerManager.SCREEN_DIM_WAKE_LOCK`(WAKE_LOCK 권한 확인 · 안전 상한 12시간).
+  - 최저 밝기: 창 `attributes.screenBrightness = 0.01f`(해제 시 원래 값/`BRIGHTNESS_OVERRIDE_NONE` 원복) · `WRITE_SETTINGS` 권한이 있으면 시스템 밝기 `1` 로 내렸다 원복(없으면 크래시 없이 건너뜀) · **OLED '더 어둡게'** 접근성 오버레이(`TYPE_ACCESSIBILITY_OVERLAY` · `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN` · 검정 `alpha = 0.80f`) — 터치 100% 통과, 사용자가 화면을 만지거나 작업 종료·정지·취소 시 즉시 제거.
+  - `finally { lease.release() }` — 정지 버튼·타임아웃·예외·취소 어느 경로에서도 반드시 해제(참조 카운트 · 두 번 불러도 안전). PIN/패턴/지문 자동 해제는 보안상 시도하지 않는다.
+### ⑧ 작업 시간 제한(15분) 제거
+- `AgentEngine.run` 의 `withTimeout(15 * 60_000L)` 제거 · `"작업 시간(15분)을 넘겨 멈췄습니다."` 안내 제거 — 사용자가 `정지`를 누르거나 단계 안전 상한(무진행 8스텝 · 반복 차단 · 최대 600단계)에 닿을 때만 멈춘다.
+- `CODING_LIMIT_MS` 15분 → `Long.MAX_VALUE`(무제한).
+- `TaskScreenGuard.MAX_TIMEOUT_MS` 30분 → 12시간(장시간 작업 중 WakeLock 이 조용히 풀리지 않게 · 작업 종료 시 `finally` 즉시 해제).
+- `FirebaseSync` 원격 명령 `running` 자동 실패 판정 16분 → `REMOTE_RUNNING_TIMEOUT_MS = 12시간`.
+### ⑨ 채팅방 간 `codingMode` 누출 수리
+- `AgentEngine.newSession()` — 새 대화 생성 시 `app.settings.clearAbilities()` 로 일반 모드에서 깨끗하게 시작.
+- `AgentEngine.switchSession(id)` — 방을 옮길 때 먼저 `clearAbilities()` 로 이전 방 능력을 전부 끄고, 그 방의 `mode`만 정확히 복원(`MODE_CODING`→`codingMode`, `MODE_WRITING`→`writingMode`, `MODE_LEARNING`→`learningMode`, `MODE_SEARCH`/`MODE_DEEP`→`searchMode`, 일반 방은 모두 꺼짐).
+- **검증** — `Version1120Test.kt` 신규(ToolLoopGuard 예외·리셋·동일 반복 차단 유지 · open_app 안내 문구 · PhaseGate 구조화 메시지 · DiagnosticLog 150건/필터/포맷/역할 · 상위/빠름 분기 · keepScreenOn/dim 설정 기본값·클라우드 · finally 해제·디밍 오버레이 플래그·밝기 원복) · `./gradlew --offline :app:testDebugUnitTest` 전체 통과 · 실기기 미검증 항목은 정직 보고.
+
 ## NOX 1.0.119 — 🛠️ 전수 감사 P0·P1 전면 수리 + AI 화면 스냅샷 개편 + 접근성 ID + 블러 0 유리 커서 + 자연스러운 1050ms 리플
 
 > 사용자 피드백: **"NOX 앱 실행 시 접근성 UI 요소가 전혀 감지되지 않아 기능 테스트가 불가능해. 각 기능에 contentDescription이나 ID를 부여해서 자동 조작이 가능하도록 수정해줘."** · **"지금 비전 모드로 안하면 디은 앱같은데가 클릭을 잘 못해. 터치키보드가 켜져있는것도 감지가 가능해?"** · **"지금 ai가 보는화면이 너무 알아보기 힘들어. 환경을 개선해야 정확도가 올라가"** · **"근데 카톡처럼 메세지를 꾹누르면 생기는 그런건 어떻게해?"** · **"그리고 클릭할때 걍 유리로 굴절되는 마우스로 해줘 블러없는"** · **"그리고 터치했을 때 물결 그거 너무 빠르고 부자연스러워 자연스럽게 해줘"**

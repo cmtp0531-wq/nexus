@@ -723,6 +723,8 @@ object ChatTypography {
     const val TURN_GAP_DP = 22
     /** 1.0.115 — 상단 `자동 >` 알약·오버레이와 첫 말풍선(생각 과정 카드)이 겹치지 않게 넉넉히 띄우는 상단 여백 */
     const val TOP_CONTENT_GAP_DP = 28
+    /** 1.0.120 — 하단 오버레이(입력창·활성 칩·카드)와 마지막 말풍선·출처 줄 사이 최소 여유 — 칩이 켜져도 절대 가려지지 않게 */
+    const val BOTTOM_CONTENT_GAP_DP = 18
     const val READING_MAX_WIDTH_DP = 760
     const val LATEST_ACTIONS_VISIBLE = true
     /** 가장 최신 AI 답변일 때만 액션 줄을 기본으로 펼친다 (이전 메시지는 탭/길게 누르면 펼침) */
@@ -900,9 +902,23 @@ private fun ChatColumn(
     val density = LocalDensity.current
     var topOverlayPx by remember { mutableIntStateOf(0) }
     var bottomOverlayPx by remember { mutableIntStateOf(0) }
+    // 1.0.120 — InputBar 위 활성 모드 칩(검색 켜짐·코딩 모드 등) 영역 높이를 따로 잰다
+    var abilityChipPx by remember { mutableIntStateOf(0) }
     // 1.0.115 — 상단 모델 필(`자동 >`)·에이전트 배지와 `생각 과정 · 완료` 카드가 겹치던 문제: contentPadding.top 여백을 넉넉히(28dp) 띄운다
     val topPad = topInset + with(density) { topOverlayPx.toDp() } + ChatTypography.TOP_CONTENT_GAP_DP.dp
-    val bottomPad = with(density) { bottomOverlayPx.toDp() } + 14.dp
+    // 1.0.120 — 하단 오버레이 높이 + 활성 모드 칩 높이를 contentPadding(bottom) 계산에 정확히 반영하고 여유 패딩(18dp)을 더한다.
+    //           어떤 칩이 켜져도 마지막 말풍선·출처 줄이 절대 가려지지 않는다.
+    val bottomPad = with(density) { (bottomOverlayPx + abilityChipPx).toDp() } + ChatTypography.BOTTOM_CONTENT_GAP_DP.dp
+    // 1.0.120 — 칩이 켜져 하단 여백(bottomPad)이 커졌을 때 목록이 맨 아래를 보고 있었으면
+    //           마지막 말풍선·출처 줄이 칩 뒤로 가려지지 않게 맨 아래로 다시 고정한다 (위쪽을 읽는 중이면 건드리지 않는다)
+    LaunchedEffect(bottomPad, abilityChipPx, state.running) {
+        if (chat.isNotEmpty() && listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index == chat.lastIndex) {
+            listState.animateScrollToItem(chat.lastIndex)
+        }
+    }
+    // 1.0.120 — 상단 진행 배너(탭 → 펼침)와 하단 상세 TaskProgressCard 가 같은 펼침 상태를 공유한다
+    var taskCardExpanded by remember(state.startedAt) { mutableStateOf(true) }
+    LaunchedEffect(state.running, state.finishedAt) { if (!state.running) taskCardExpanded = false }
 
     // 1.0.104 — 전체 화면 Box: ① 스크롤 컨텐츠(전체 화면 · 백드롭 소스) ② 상단 배지 오버레이 ③ 하단 유리 컴포저 오버레이
     Box(Modifier.fillMaxSize()) {
@@ -1023,6 +1039,14 @@ private fun ChatColumn(
                     Text("인터넷이 끊겨도 로컬 AI로만 답해요", color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            // 1.0.120 — 상단 얇은 한 줄 진행 배너: 실행 중인 [단계 N/M] … · 메모 K건 (탭하면 하단 상세 TaskProgressCard 펼침)
+            val activeBannerStep = state.checklist.firstOrNull { it.status == StepStatus.ACTIVE }
+            if (state.running && activeBannerStep != null) {
+                ProgressBanner(
+                    text = TaskProgressUi.bannerText(activeBannerStep.id, state.checklist.size, activeBannerStep.title, state.notesCount),
+                    onClick = { taskCardExpanded = true },
+                )
+            }
         }
 
         // ③ 하단 오버레이 — 안내·카드·칩 + 플로팅 유리 컴포저(뒤로 지나가는 메시지를 실제 블러로 비춘다)
@@ -1067,7 +1091,7 @@ private fun ChatColumn(
             enter = fadeIn(tween(NexusMotion.SHEET_DURATION_MS, easing = NexusMotion.AppleEase)) + expandVertically(NexusMotion.appleSpring()),
             exit = fadeOut(tween(200, easing = NexusMotion.AppleEase)) + shrinkVertically(NexusMotion.appleSpring()),
         ) {
-            TaskProgressCard(state, activeModel) { app.agent.stop() }
+            TaskProgressCard(state, activeModel, expanded = taskCardExpanded, onExpandedChange = { taskCardExpanded = it }) { app.agent.stop() }
         }
 
         // 실패했을 때: 다시 시도 (입력은 지우지 않는다)
@@ -1095,7 +1119,8 @@ private fun ChatColumn(
         val chatAbilityOn = codingMode || deepThink || writingMode || searchMode == "search" || searchMode == "deep" || learningMode
         if (chatAbilityOn) {
             FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)
+                    .onSizeChanged { abilityChipPx = it.height },
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -2370,11 +2395,13 @@ private fun ChatThinkingCard(log: String, running: Boolean, failed: Boolean = fa
 
 /** 요청 정리 · 추론 · 단계별 실행 / 코딩 4단계 진행 카드 (테두리 없는 단일 패널) */
 @Composable
-private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () -> Unit) {
-    var expanded by remember(state.startedAt) { mutableStateOf(true) }
-    LaunchedEffect(state.running, state.finishedAt) {
-        if (!state.running) expanded = false
-    }
+private fun TaskProgressCard(
+    state: AgentState,
+    activeModel: String,
+    expanded: Boolean = true,
+    onExpandedChange: (Boolean) -> Unit = {},
+    onStop: () -> Unit,
+) {
     val deep = state.deepThink && state.deepSteps.isNotEmpty()
     val coding = state.coding && state.codingSteps.isNotEmpty()
     val shape = RoundedCornerShape(22.dp)
@@ -2397,7 +2424,7 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
             .noxGlassSurface(shape, cornerRadius = 22.dp)
-            .clickable { expanded = !expanded }
+            .clickable { onExpandedChange(!expanded) }
             .animateContentSize(NexusMotion.springBouncy())
     ) {
         Row(
@@ -2532,6 +2559,34 @@ private fun TaskProgressCard(state: AgentState, activeModel: String, onStop: () 
                 }
             }
         }
+    }
+}
+
+/**
+ * 1.0.120 — 상단 얇은 한 줄 진행 배너: `[단계 N/M] 제목 · 메모 K건`
+ *  - TaskProgressCard 가 접혀 있어도 지금 몇 단계인지 한눈에 보이고, 탭하면 상세 카드를 펼친다.
+ *  - 단일 유리 코드 noxGlassSurface 유지 · 이모티콘 0개 · 접근성 testTag(nox_task_banner)
+ */
+@Composable
+private fun ProgressBanner(text: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+            .noxGlassSurface(shape, cornerRadius = 50.dp)
+            .testTag("nox_task_banner")
+            .semantics { contentDescription = "작업 진행 배너 · $text" }
+            .bouncyClick(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(Glyph.LIST, NexusColors.Mist, size = 12.dp)
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text, color = NexusColors.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(6.dp))
+        GlyphIcon(Glyph.CHEVRON, NexusColors.Dim, size = 12.dp)
     }
 }
 
@@ -2728,7 +2783,8 @@ fun InputBar(
         animationSpec = tween(320, easing = NexusMotion.EaseOut), label = "composerActionFg",
     )
     Row(
-        Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp).fillMaxWidth().heightIn(min = 52.dp)
+        // 1.0.120 — 하단 여백을 12dp 로 정돈해 멀티라인 입력창이 여러 줄로 늘어나도 아래 칩·내비게이션 바와 겹치지 않게 한다
+        Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp).fillMaxWidth().heightIn(min = 52.dp)
             // 1.0.38 — 입력창 높이 변화(여러 줄)도 탄성 스프링으로 부드럽게 늘어난다
             .animateContentSize(NexusMotion.springBouncy())
             // 1.0.104 — 실제 백드롭 블러 레이어를 먼저 깔고 → Liquid Glass 필(초투명 틴트) → 2.2dp 화이트-실버 빔
@@ -2764,7 +2820,9 @@ fun InputBar(
                     else -> onInput(next)
                 }
             },
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp)
+            // 1.0.120 — maxLines = 5 를 넘는 멀티라인 입력은 BasicTextField 내부 스크롤로 매끄럽게 이어지고,
+            //           높이 상한(heightIn max)을 두어 입력창이 화면을 잡아먹지 않게 한다
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp).heightIn(max = 132.dp)
                 .testTag("nox_input_message")
                 .semantics { contentDescription = "메시지 입력" }
                 .onFocusChanged {

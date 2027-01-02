@@ -854,6 +854,8 @@ class AgentEngine(private val app: NexusApp) {
         consecutiveProactiveCount = 0
         lastProactiveAt = 0L
         parkState()
+        // 1.0.120 — 새 대화는 항상 일반 모드로 깨끗하게 시작한다: 이전 방에서 켠 codingMode 등 능력이 새 채팅으로 새지 않게
+        app.settings.clearAbilities()
         // 1.0.51 — 새 대화는 빈 말풍선 목록으로 시작한다 (자동 시작 인사 말풍선 없음)
         val s = app.sessionStore.create(emptyList(), projectId = projectId, gemId = gemId)
         // 1.0.49 — 새 방 ID 를 먼저 바꿔 이전 방 작업의 늦은 addChat·set 이 새 방을 덮지 않게 한다 (작업은 취소하지 않음)
@@ -1226,6 +1228,16 @@ class AgentEngine(private val app: NexusApp) {
         parkState()
         _activeSessionId.value = id // 1.0.49 — 대상 방 ID 를 먼저 바꾼다 (이전 방 작업은 취소하지 않고 배경 계속)
         currentMode = ChatSession.cleanMode(s.mode)
+        // 1.0.120 — 채팅방 간 codingMode 누출 수리: 이전 방에서 켠 능력을 전부 끄고, 이 방의 mode 만 정확히 복원한다
+        app.settings.clearAbilities()
+        when (currentMode) {
+            ChatSession.MODE_CODING -> app.settings.codingMode = true
+            ChatSession.MODE_WRITING -> app.settings.writingMode = true
+            ChatSession.MODE_LEARNING -> app.settings.learningMode = true
+            ChatSession.MODE_SEARCH -> app.settings.searchMode = Settings.SEARCH_QUICK
+            ChatSession.MODE_DEEP -> app.settings.searchMode = Settings.SEARCH_DEEP
+            else -> { /* clearAbilities() 로 이미 일반 모드로 초기화됨 */ }
+        }
         currentLocalOnly = s.isLocalOnly
         // 1.0.51 — 빈 대화방은 빈 목록 그대로 유지한다 (전환할 때마다 인사 말풍선을 다시 넣지 않는다)
         _chat.value = s.messages
@@ -2319,7 +2331,21 @@ class AgentEngine(private val app: NexusApp) {
         set { it.copy(screenControl = true) }
         set { it.copy(taskTitle = TaskProgressUi.taskTitle(goal, _state.value.requestSummary, "화면 조작")) }
         if (screenLock.isLocked) set { it.copy(status = "다른 대화방의 화면 작업이 끝나길 기다리는 중…") }
-        screenLock.withLock { run(goal, conversation, maxSteps, backgroundHint = backgroundWeb) }
+        screenLock.withLock {
+            // 1.0.120 — 화면 조작 작업 동안 화면 꺼짐 방지 + (설정 시) 최저 밝기·더 어둡게.
+            //           작업 종료·정지·예외·취소 어느 경로로 빠져나가도 finally 에서 반드시 해제해 화면·배터리를 원복한다.
+            val lease = TaskScreenGuard.acquire(
+                app,
+                keepScreenOn = app.settings.keepScreenOnDuringTask,
+                dimScreen = app.settings.dimScreenDuringTask,
+                backgroundWeb = backgroundWeb,
+            )
+            try {
+                run(goal, conversation, maxSteps, backgroundHint = backgroundWeb)
+            } finally {
+                lease.release()
+            }
+        }
     }
 
     /** 1.0.85 — 네이티브 앱 화면 전환 전 사용자 확인: 채팅으로 한마디 묻고 목표를 기억한다 */
@@ -5117,7 +5143,8 @@ class AgentEngine(private val app: NexusApp) {
         const val DEEP_READ_PAGES = 10
         /** 보고서를 자료와 대조하고 고치는 데 쓰는 최대 시간 */
         const val REPORT_CHECK_MS = 180_000L
-        const val CODING_LIMIT_MS = 15 * 60_000L
+        /** 1.0.120 — 코딩 작업 시간 제한 해제 (15분 → 무제한): 사용자가 정지 버튼을 누를 때까지 계속한다 */
+        const val CODING_LIMIT_MS = Long.MAX_VALUE
         /** 이 시간이 지나면 검수를 더 시작하지 않고 지금까지의 완성본을 준다 */
         const val CODING_QA_UNTIL_MS = 7 * 60_000L
 
@@ -5326,11 +5353,12 @@ class AgentEngine(private val app: NexusApp) {
     private suspend fun planChecklist(goal: String): ChecklistPlan {
         val raw = withTimeoutOrNull(ChecklistPlan.PLAN_TIMEOUT_MS) {
             runCatching {
+                // 1.0.120 — 체크리스트 계획은 상위(생각) 모델이 세운다: fast=false + IntentKind.PLAN(최상위 온라인 모델 우선)
                 app.router.complete(
-                    hedgeAfterMs = 300L,
+                    hedgeAfterMs = 600L,
                     attemptTimeoutMs = ChecklistPlan.PLAN_TIMEOUT_MS,
-                    domain = TaskDomain.FAST,
-                    intent = IntentKind.SMALL_TALK,
+                    domain = TaskDomain.GENERAL,
+                    intent = IntentKind.PLAN,
                 ) {
                     LlmRequest(
                         system = ChecklistPlan.plannerSystem(app.settings.agentNameOr()),
@@ -5338,7 +5366,7 @@ class AgentEngine(private val app: NexusApp) {
                         temperature = 0.1,
                         maxTokens = ChecklistPlan.PLAN_MAX_TOKENS,
                         json = true,
-                        fast = true,
+                        fast = false,
                     )
                 }.text
             }.getOrElse { if (it is CancellationException) throw it; null }
@@ -5396,6 +5424,10 @@ class AgentEngine(private val app: NexusApp) {
         toolGuard.ignoreGuard = ignoreLoopGuard
         val progressTracker = ToolLoopGuard.ProgressTracker().apply { begin(maxSteps) }
         progressTracker.ignoreNonProgress = ignoreLoopGuard
+        // 1.0.120 — 상위(생각) 모델 승격 신호: 직전 차단/경고 여부 · 연속 실패 횟수
+        var consecutiveFailures = 0
+        var afterBlockPrev = false
+        var afterWarnPrev = false
         // 1.0.117 — 4층 뇌 구조: 작업 메모장(2층)과 직전 0ms 빠른 검증 결과(4층)
         val notes = AgentNotes()
         var lastFastVerify: FastActVerify.Result? = null
@@ -5414,7 +5446,7 @@ class AgentEngine(private val app: NexusApp) {
         val outFiles = mutableListOf<GeneratedFileAttachment>()
 
         try {
-            withTimeout(15 * 60_000L) {
+            run {
                 // 0) 화면이 꺼져 있으면 깨우고, 잠금 화면이면 아래→위로 한 번 조용히 밀어 올린다.
                 //    사용자에게 "핸드폰 열어달라 / 잠금 풀어달라 / 깨워달라"고 묻지 않는다.
                 runCatching { DeviceTools.prepareScreen(app, NexusAccessibilityService.instance, unlockPin = app.secure.getDeviceUnlockPin()) }
@@ -5427,7 +5459,7 @@ class AgentEngine(private val app: NexusApp) {
                     publishSteps(steps)
                     finalText = msg
                     status = "done"
-                    return@withTimeout
+                    return@run
                 }
 
                 // 간단한 명령은 AI 없이 바로
@@ -5438,7 +5470,7 @@ class AgentEngine(private val app: NexusApp) {
                         finalText = fast.answer
                         status = "done"
                         leftApp = cmd is FastPath.Cmd.OpenApp
-                        return@withTimeout
+                        return@run
                     }
                 }
                 // 1.0.53 (zip 1.0.52 QuickCommands·QuickDevice 이식) — 뒤로·홈·알림·빠른설정·스크린샷·잠금·스크롤·볼륨·재생·손전등·입력·앱 검색은 AI 없이 0초에 실행
@@ -5452,7 +5484,7 @@ class AgentEngine(private val app: NexusApp) {
                         finalText = done.answer
                         status = "done"
                         leftApp = done.leftApp
-                        return@withTimeout
+                        return@run
                     }
                 }
                 app.router.prewarm()
@@ -5463,6 +5495,15 @@ class AgentEngine(private val app: NexusApp) {
                 val phaseGate = PhaseGate(checklist, ignoreGuard = ignoreLoopGuard)
                 set { it.copy(checklist = checklist.steps(), notesCount = 0) }
                 think("체크리스트 ${checklist.steps().size}단계: " + checklist.summaryLines().joinToString(" / "))
+                DiagnosticLog.record(
+                    kind = DiagnosticLog.Kind.INFO,
+                    tool = "계획 수립",
+                    args = DiagnosticLog.argsBrief(goal),
+                    ok = true,
+                    detail = checklist.summaryLines().joinToString(" / "),
+                    model = _state.value.activeModel,
+                    role = DeviceModelPolicy.ROLE_SMART,
+                )
 
                 var n = 0
                 while (n < progressTracker.currentLimit()) {
@@ -5545,6 +5586,18 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.54 — 선계획·연속실행: 남은 계획이 있으면 AI 를 다시 부르지 않고 다음 명령을 바로 실행한다
                     val fromPlan = pendingPlan.isNotEmpty()
                     if (fromPlan) cachedRun = false
+                    // 1.0.120 — 상위(생각) + 빠른(조작) 모델 역할 분리:
+                    //   · 직전 실패·연속 실패·PhaseGate/ToolLoopGuard 차단·경고 직후 복구 스텝 → 상위 모델(fast=false · IntentKind.PLAN)
+                    //   · 체크리스트 모든 단계가 끝나 최종 done 보고를 쓸 차례 → 상위 모델
+                    //   · 일반 단순 1스텝 조작(click·type·scroll 등) → 빠른 모델(fast=true · IntentKind.DEVICE) 유지
+                    val useSmartModel = DeviceModelPolicy.shouldUseSmart(
+                        lastFailed = last?.ok == false,
+                        consecutiveFailures = consecutiveFailures,
+                        afterBlock = afterBlockPrev,
+                        afterWarn = afterWarnPrev,
+                        finalReport = checklist.allDone(),
+                    )
+                    var stepRole = DeviceModelPolicy.roleLabel(useSmartModel)
                     var replyText: String
                     var replyMs: Long
                     var modelLabel: String
@@ -5554,12 +5607,57 @@ class AgentEngine(private val app: NexusApp) {
                         replyMs = 0L
                         val pa = pendingPlan.first()
                         modelLabel = "계획 ${planDone + 1}/$planTotal"
+                        stepRole = "계획 실행"
                         set { it.copy(status = "계획 ${planDone + 1}/$planTotal 실행 · ${PlanFirst.actionLabel(pa)}", stageMood = Mood.WORKING) }
                     } else if (cachedRoute != null) {
                         replyText = cachedRoute.toModelJson()
                         replyMs = 0L
                         modelLabel = "캐시 · 모델 호출 0회"
+                        stepRole = "캐시"
                         set { it.copy(status = "반복 화면 · 저장된 동작 바로 실행", stageMood = Mood.WORKING) }
+                    } else if (useSmartModel) {
+                        // 1.0.120 — 상위(생각) 모델: 막힌 상황 복구·최종 보고 판단은 fast=false + IntentKind.PLAN(최상위 온라인 모델 우선)
+                        val replySmart = app.router.complete(
+                            prefer = gemPrefer(),
+                            visionFirst = wantShot,
+                            hedgeAfterMs = DeviceModelPolicy.SMART_HEDGE_MS,
+                            attemptTimeoutMs = if (wantShot) DeviceModelPolicy.SMART_VISION_TIMEOUT_MS else DeviceModelPolicy.SMART_TIMEOUT_MS,
+                            domain = TaskDomain.GENERAL,
+                            intent = IntentKind.PLAN,
+                            onPick = { reason -> set { it.copy(status = reason) } },
+                            onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
+                        ) { item ->
+                            set { it.copy(stageMood = Mood.THINKING) }
+                            val img = if (item.vision && wantShot) shotLock.withLock {
+                                if (!shotTried) {
+                                    shotTried = true
+                                    shot = svc?.screenshotJpegB64(FAST_SHOT_MAX_DIM, FAST_SHOT_QUALITY, snap?.elements.orEmpty())
+                                    if (shot != null) shotTaken = true
+                                }
+                                shot
+                            } else null
+                            LlmRequest(
+                                system = Prompt.deviceStepSystem(
+                                    Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem),
+                                    n, app.settings.agentNameOr(), app.settings.personalityInstruction(),
+                                ) + vaultPromptSuffix(),
+                                user = if (img != null) userPrompt.replace(
+                                    "\n다음 행동을 JSON 으로 출력하라.",
+                                    "\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지는 화면 요소 번호와 같고 이미지 좌표도 0~1000 비율로 생각한다. 라벨 없는 버튼·아이콘(+ 등)·타임라인 클립·게임 버튼은 이미지에서 실제 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 눌러라.)\n다음 행동을 JSON 으로 출력하라."
+                                ) else userPrompt,
+                                imagesJpegB64 = listOfNotNull(img),
+                                maxTokens = DeviceModelPolicy.SMART_MAX_TOKENS,
+                                fast = false,
+                            )
+                        }
+                        sticky = null
+                        stickyVision = false
+                        stepRole = DeviceModelPolicy.ROLE_SMART
+                        modelLabel = app.catalog.labelFor(replySmart.item)
+                        replyText = replySmart.text
+                        replyMs = replySmart.ms
+                        actionTruncated = replySmart.truncated
+                        set { it.copy(activeModel = replySmart.item.modelId) }
                     } else {
                     // 1.0.54 — 초고속 화면 조작: DEVICE 의도(가장 빠른 모델 최우선 · 실측 지연 반영) + hedge 1.2초 + 경량 캡처(960·55) + 짧은 JSON(1024토큰)
                     //    스크린샷을 첨부하는 스텝(wantShot)은 비전 모델을 먼저 쓰고, 텍스트 트리만으로 충분한 스텝은 비전 없는 초고속 모델까지 앞에 둔다
@@ -5618,9 +5716,10 @@ class AgentEngine(private val app: NexusApp) {
                             actionRetryUsed = true
                             val bigReply = runCatching {
                                 app.router.complete(
-                                    prefer = sticky, hedgeAfterMs = 800L,
+                                    prefer = if (useSmartModel) gemPrefer() else sticky, hedgeAfterMs = 800L,
                                     attemptTimeoutMs = if (wantShot) 20_000L else 16_000L,
-                                    domain = TaskDomain.FAST, intent = IntentKind.DEVICE,
+                                    domain = if (useSmartModel) TaskDomain.GENERAL else TaskDomain.FAST,
+                                    intent = if (useSmartModel) IntentKind.PLAN else IntentKind.DEVICE,
                                     onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
                                 ) { item ->
                                     LlmRequest(
@@ -5631,6 +5730,7 @@ class AgentEngine(private val app: NexusApp) {
                                         user = userPrompt,
                                         imagesJpegB64 = if (item.vision && shot != null) listOfNotNull(shot) else emptyList(),
                                         maxTokens = FAST_ACTION_RETRY_MAX_TOKENS,
+                                        fast = !useSmartModel,
                                     )
                                 }
                             }.getOrNull()
@@ -5677,7 +5777,7 @@ class AgentEngine(private val app: NexusApp) {
                             // 다음 루프에서 이 1단계를 실행하고, 실행 직후 화면을 새로 읽어 다시 판단한다
                             if (progressTracker.record(false) >= ToolLoopGuard.MAX_NON_PROGRESS) {
                                 finalText = progressTracker.nonProgressStopMessage(progress, steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" })
-                                status = "failed"; finalMood = Mood.TIRED; return@withTimeout
+                                status = "failed"; finalMood = Mood.TIRED; return@run
                             }
                             continue
                         }
@@ -5704,7 +5804,7 @@ class AgentEngine(private val app: NexusApp) {
                             finalText = plain
                             finalMood = tagMood ?: Mood.COMPLETE
                             status = "done"
-                            return@withTimeout
+                            return@run
                         }
                         if (refusal) {
                             // 'AI라서 화면을 조작할 수 없다'는 거절은 어떤 경우에도 완료로 받지 않고 경고를 넣어 재시도
@@ -5714,10 +5814,10 @@ class AgentEngine(private val app: NexusApp) {
                             publishSteps(steps)
                             warnings.clear()
                             warnings += refusalWarning(backgroundHint)
-                            if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@withTimeout }
+                            if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@run }
                             if (progressTracker.record(false) >= ToolLoopGuard.MAX_NON_PROGRESS) {
                                 finalText = progressTracker.nonProgressStopMessage(progress, steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" })
-                                status = "failed"; finalMood = Mood.TIRED; return@withTimeout
+                                status = "failed"; finalMood = Mood.TIRED; return@run
                             }
                             continue
                         }
@@ -5728,7 +5828,7 @@ class AgentEngine(private val app: NexusApp) {
                             finalText = plain
                             finalMood = tagMood ?: Mood.INTERESTED
                             status = "done"
-                            return@withTimeout
+                            return@run
                         }
                         parseFails++
                         steps += StepLog(n, "", "형식오류", "", "응답이 JSON 행동 형식이 아님: ${plainDisplay.take(200)}", modelLabel, replyMs, false)
@@ -5737,14 +5837,14 @@ class AgentEngine(private val app: NexusApp) {
                         warnings += "직전 응답이 형식에 맞지 않았다. 반드시 {\"summary\":...,\"thought\":...,\"action\":...,\"args\":{...}} JSON 하나만 출력하라."
                         if (parseFails >= 3) {
                             // 대화형 답을 JSON 없이 준 경우라면 그대로 답으로 쓴다
-                            if (steps.size <= 3 && plainDisplay.length > 2) { finalText = plain; finalMood = tagMood ?: Mood.PONDERING; status = "done"; return@withTimeout }
+                            if (steps.size <= 3 && plainDisplay.length > 2) { finalText = plain; finalMood = tagMood ?: Mood.PONDERING; status = "done"; return@run }
                             finalText = "모델 응답을 해석하지 못해 작업을 멈췄습니다."
                             finalMood = Mood.APOLOGETIC
-                            return@withTimeout
+                            return@run
                         }
                         if (progressTracker.record(false) >= ToolLoopGuard.MAX_NON_PROGRESS) {
                             finalText = progressTracker.nonProgressStopMessage(progress, steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" })
-                            status = "failed"; finalMood = Mood.TIRED; return@withTimeout
+                            status = "failed"; finalMood = Mood.TIRED; return@run
                         }
                         continue
                     }
@@ -5831,6 +5931,8 @@ class AgentEngine(private val app: NexusApp) {
                         val phaseBlock = if (!loopBlocked && !toolBlocked && prev == null && action.name in PhaseGate.APP_OPEN_TOOLS) {
                             phaseGate.checkOpen(action.name, action.args, notes)
                         } else PhaseGate.Decision(false)
+                        // 1.0.120 — 진단 로그용 도구 실행 소요 시간 측정 시작
+                        val toolStartMs = System.currentTimeMillis()
                         var result = if (loopBlocked) {
                             // 1.0.85 — A→B→A 왕복·동일 요소 반복은 실행하지 않고 재클릭 금지 목록에 남긴다
                             forceVisionNext = true
@@ -5868,6 +5970,8 @@ class AgentEngine(private val app: NexusApp) {
                             if (advanced.ok) {
                                 if (evidence.isNotBlank()) notes.add(evidence, AgentNotes.TAG_RESULT, logN)
                                 phaseGate.onStepAdvanced()
+                                // 1.0.120 — 단계 전환: 이전 단계에서 쌓인 open_app 등 반복 카운트를 모두 지워 다음 단계에서 정상 재호출 허용
+                                toolGuard.resetForNextPhase()
                                 set { it.copy(checklist = checklist.steps(), notesCount = notes.size) }
                             }
                             ExecResult(advanced.ok, advanced.message)
@@ -6029,6 +6133,9 @@ class AgentEngine(private val app: NexusApp) {
                         publishSteps(steps)
                         if (!result.ok && !result.terminal) set { it.copy(stageMood = Mood.CAUTIOUS) }
 
+                        // 1.0.120 — open_app 이 '이미 현재 화면에 열려 있음' 안내를 돌려준 경우 실패·무진행으로 세지 않는다
+                        val alreadyOpenApp = action.name == "open_app" && result.ok && DeviceTools.isAlreadyOpenObservation(obs)
+
                         // 1.0.99 — 도구 실행 결과 기록: 권한 부족 1회 즉시 종료 · 연속 차단 2회 · 같은 도구 실패 3회면 루프 종료
                         if (trackTool) {
                             // 반복 차단된 호출도 '실패'로 기록한다 — 같은 실패 3회면 즉시 종료 (성공하면 연속 차단 초기화)
@@ -6042,15 +6149,45 @@ class AgentEngine(private val app: NexusApp) {
                                 finalText = stopMsg
                                 status = "failed"
                                 finalMood = if (ToolLoopGuard.isUnrecoverableFailure(stopMsg)) Mood.APOLOGETIC else Mood.TIRED
-                                return@withTimeout
+                                return@run
                             }
                             // 진전 판정: 화면 변화 · 새 파일 변경 성공 · 처음 성공한 새 도구
+                            // 1.0.120 — 이미 열려 있던 앱 open_app · 성공한 add_note/advance_step 도 진전으로 센다 (무진행 오중단 방지)
                             if (result.ok && !loopBlocked && !toolBlocked &&
-                                (changedAfterAction || action.name in ToolLoopGuard.PROGRESS_TOOLS || toolDecision.seen == 1)
+                                (changedAfterAction || action.name in ToolLoopGuard.PROGRESS_TOOLS || toolDecision.seen == 1 ||
+                                    alreadyOpenApp || action.name == "add_note" || action.name == "advance_step")
                             ) stepProgressed = true
                         } else if (action.name !in setOf("done", "fail") && result.ok && !loopBlocked && changedAfterAction) {
                             // 1.0.102 — 화면 조작 도구는 ToolLoopGuard 반복 집계에서 빠지지만, 화면이 실제로 바뀐 UI 조작은 진전으로 센다
                             stepProgressed = true
+                        }
+
+                        // 1.0.120 — 진단 로그 기록 + 다음 스텝 상위(생각) 모델 승격 신호 갱신
+                        //   (도구·인자·성공/차단 사유·open_app 매칭 결과·모델명·역할·소요시간을 최근 150건 링 버퍼에 남긴다)
+                        val stepBlocked = loopBlocked || toolBlocked || phaseBlock.blocked
+                        val stepWarned = toolDecision.verdict == ToolLoopGuard.Verdict.WARN
+                        afterBlockPrev = stepBlocked
+                        afterWarnPrev = stepWarned
+                        consecutiveFailures = if (result.ok && !stepBlocked) 0 else consecutiveFailures + 1
+                        val diagKind = when {
+                            loopBlocked || toolBlocked -> DiagnosticLog.Kind.BLOCK
+                            phaseBlock.blocked -> DiagnosticLog.Kind.PHASE
+                            stepWarned -> DiagnosticLog.Kind.WARN
+                            action.name == "open_app" -> DiagnosticLog.Kind.OPEN_APP
+                            !result.ok -> DiagnosticLog.Kind.ERROR
+                            else -> DiagnosticLog.Kind.TOOL
+                        }
+                        runCatching {
+                            DiagnosticLog.record(
+                                kind = diagKind,
+                                tool = action.name,
+                                args = DiagnosticLog.argsBrief(action.args.toString()),
+                                ok = result.ok,
+                                detail = obs,
+                                model = modelLabel,
+                                role = stepRole,
+                                durationMs = System.currentTimeMillis() - toolStartMs,
+                            )
                         }
 
                         // 같은 행동 반복 감지
@@ -6075,7 +6212,7 @@ class AgentEngine(private val app: NexusApp) {
                                 publishSteps(steps)
                                 warnings.clear()
                                 warnings += refusalWarning(backgroundHint)
-                                if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@withTimeout }
+                                if (refusalCount >= 3) { finalText = "모델이 실행을 거절해 작업을 멈췄습니다."; finalMood = Mood.APOLOGETIC; return@run }
                                 break
                             }
                             // 1.0.36 — 도구 미호출 거짓 done 차단: open_url/open_app 등 실제 조작 없이 "열었습니다" 보고면 수락하지 않고 재시도
@@ -6094,7 +6231,7 @@ class AgentEngine(private val app: NexusApp) {
                                 finalText = "실제로 실행하지 못한 채 완료 보고만 반복했어요(도구 호출 0회). 앱/웹 제어 권한과 화면 상태를 확인한 뒤 다시 시도해 줘."
                                 status = "failed"
                                 finalMood = Mood.APOLOGETIC
-                                return@withTimeout
+                                return@run
                             }
                             // 1.0.84 — 마지막 탭 계열 시도가 검증 실패(화면 변화 없음)인데 done 으로 완료 보고하면 받지 않는다 (거짓 완료 차단)
                             if (action.name == "done" && ScreenVerify.blocksDoneAfterUnverified(steps.dropLast(1))) {
@@ -6112,14 +6249,14 @@ class AgentEngine(private val app: NexusApp) {
                                 finalText = ScreenVerify.unverifiedStopMessage(steps.dropLast(1))
                                 status = "failed"
                                 finalMood = Mood.APOLOGETIC
-                                return@withTimeout
+                                return@run
                             }
                             finalText = ans
                             status = if (action.name == "done") "done" else "failed"
                             finalMood = tagMood ?: Prompt.moodOf(action.mood)
                                 ?: if (action.name == "done") Mood.COMPLETE else Mood.APOLOGETIC
                             leftApp = steps.dropLast(1).lastOrNull()?.action in setOf("open_app", "open_url")
-                            return@withTimeout
+                            return@run
                         }
 
                         // 1.0.84 — 화면 변화가 검증되지 않는 탭이 연속으로 이어지면 더 붙잡지 않고 정직하게 실패로 멈춘다 (거짓 완료 없음)
@@ -6127,7 +6264,7 @@ class AgentEngine(private val app: NexusApp) {
                             finalText = ScreenVerify.unverifiedStopMessage(steps)
                             status = "failed"
                             finalMood = Mood.APOLOGETIC
-                            return@withTimeout
+                            return@run
                         }
 
                         // 1.0.54 — 선계획 실행 판정: 성공하면 다음 계획 단계를 AI 재호출 없이 이어서, 실패·미발견·반복 무변화면 AI 재계획
@@ -6230,7 +6367,7 @@ class AgentEngine(private val app: NexusApp) {
                         finalText = progressTracker.nonProgressStopMessage(progress, steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" })
                         status = "failed"
                         finalMood = Mood.TIRED
-                        return@withTimeout
+                        return@run
                     }
                     n += (executed - 1).coerceAtLeast(0)
                     // 1.0.99 — 진전이 있는 동안에는 maxSteps 한도에 닿아도 자동으로 50씩 늘려 일하다 끊기지 않게 한다
@@ -6240,10 +6377,8 @@ class AgentEngine(private val app: NexusApp) {
                     (progress.ifBlank { steps.takeLast(3).joinToString(" / ") { "${it.action} → ${it.observation.take(60)}" } })
                 finalMood = Mood.TIRED
             }
-        } catch (e: TimeoutCancellationException) {
-            finalText = "작업 시간(15분)을 넘겨 멈췄습니다."
-            finalMood = Mood.APOLOGETIC
         } catch (e: CancellationException) {
+            // 1.0.120 — 작업 시간 제한(15분) 제거: 사용자가 정지를 누르거나 취소될 때만 여기로 온다
             status = "stopped"
             finalText = "작업을 중지했습니다."
             finalMood = Mood.PAUSED
@@ -6274,6 +6409,18 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.37 — 답변에 금고 비밀번호 평문이 섞이면 •••• 로 정화
         // 1.0.99 — 실패에는 실제 원인 한 줄을 그대로 붙인다 (예: 요청 시간 초과 · API 한도 초과(429) · 오프라인 상태)
         val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
+        // 1.0.120 — 작업 단위 결과 요약도 진단 로그에 남긴다 (완료/실패/정지를 필터로 바로 확인)
+        runCatching {
+            DiagnosticLog.record(
+                kind = if (status == "failed") DiagnosticLog.Kind.ERROR else DiagnosticLog.Kind.INFO,
+                tool = "작업 $status",
+                args = DiagnosticLog.argsBrief(goal),
+                ok = status == "done",
+                detail = clean.take(200),
+                model = _state.value.activeModel,
+                durationMs = System.currentTimeMillis() - startedAt,
+            )
+        }
         val answer = app.vault.scrub(parts.displayText).let { Prompt.stripMoodTags(it) }.ifBlank { if (status == "done") "완료했습니다." else "작업을 끝내지 못했습니다." }
             .let { RichBlockParser.stripStrayBoxMarkers(it) }
             // 1.0.101 — 파일 정리 작업인데 실제 성공한 move_file·rename_file 이 0건인데도 "이동 완료"·"분류 완료"·"정리했어" 라고

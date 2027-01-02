@@ -86,16 +86,25 @@ class PhaseGate(
             if (reportBlock) {
                 return Decision(
                     true,
-                    "작업 메모(notes)가 비어 있어 [${matchedLater.id}단계: ${matchedLater.title}] 보고·전송 단계 앱으로 넘어갈 수 없다. " +
-                        (if (active != null) "아직 [${active.id}단계: ${active.title}]가 완료되지 않았다면 먼저 완료 조건(${active.doneWhen.ifBlank { active.title }})을 달성하고 " else "") +
-                        "발견한 오류·결과를 add_note{\"text\":...,\"tag\":\"error|result\"} 로 기록한 뒤 advance_step{\"step_id\":${active?.id ?: (matchedLater.id - 1)},\"evidence\":\"...\"} 로 넘어가라.",
+                    stageBlockMessage(
+                        active = active,
+                        targetStep = matchedLater,
+                        notes = notes,
+                        overrideStepId = active?.id ?: (matchedLater.id - 1),
+                        reason = "작업 메모(notes)가 비어 있어 [${matchedLater.id}단계: ${matchedLater.title}] 보고·전송 단계 앱으로 넘어갈 수 없다. 발견한 오류·결과를 먼저 기록하라.",
+                    ),
                     CODE_EMPTY_NOTES,
                 )
             }
             if (active != null && active.status != StepStatus.DONE) {
                 return Decision(
                     true,
-                    "아직 [${active.id}단계: ${active.title}]가 완료되지 않았다. 먼저 완료 조건(${active.doneWhen.ifBlank { active.title }})을 달성하고 add_note → advance_step 한 뒤 다음 앱으로 이동하라.",
+                    stageBlockMessage(
+                        active = active,
+                        targetStep = matchedLater,
+                        notes = notes,
+                        reason = "아직 [${active.id}단계: ${active.title}] 완료 조건을 달성하지 못했다. add_note → advance_step 한 뒤 다음 앱으로 이동하라.",
+                    ),
                     CODE_PHASE,
                 )
             }
@@ -105,13 +114,49 @@ class PhaseGate(
             if (isReportStep(active) && notes.isEmpty()) {
                 return Decision(
                     true,
-                    "보고·전송 단계([${active.id}단계: ${active.title}]) 앱으로 넘어가려는데 작업 메모(notes)가 비어 있다. " +
-                        "이전 단계에서 확인한 오류·결과를 add_note{\"text\":...,\"tag\":\"error|result\"} 로 먼저 기록하라. 메모가 있으면 이전 앱을 다시 열지 않고 그 내용으로 보고하라.",
+                    stageBlockMessage(
+                        active = active,
+                        notes = notes,
+                        reason = "보고·전송 단계([${active.id}단계: ${active.title}]) 앱으로 넘어가려는데 작업 메모(notes)가 비어 있다. 이전 단계에서 확인한 오류·결과를 먼저 기록하고, 메모가 있으면 이전 앱을 다시 열지 않고 그 내용으로 보고하라.",
+                    ),
                     CODE_EMPTY_NOTES,
                 )
             }
         }
         return Decision(false)
+    }
+
+    /** 1.0.120 — PhaseGate 차단 메시지를 구조화한다: 현재 단계 번호·제목 + 완료 조건 + 메모 건수 + 다음 행동 1-2-3 (순수 로직 · 단위 테스트 대상) */
+    fun stageBlockMessage(
+        active: PlanStep?,
+        targetStep: PlanStep? = null,
+        notes: AgentNotes? = null,
+        notesCount: Int = notes?.size ?: 0,
+        overrideStepId: Int? = null,
+        reason: String = "",
+    ): String {
+        val sb = StringBuilder()
+        if (active != null) {
+            sb.append("현재 [${active.id}단계: ${active.title}] 미완료")
+            if (targetStep != null) {
+                sb.append(" — 다음 단계 [${targetStep.id}단계: ${targetStep.title}]")
+                if (targetStep.targetApp.isNotBlank()) sb.append(" 앱(${targetStep.targetApp})")
+                sb.append("으로 넘어가기 전에 이 단계를 끝내야 한다.")
+            } else sb.append(".")
+            val cond = active.doneWhen.ifBlank { active.title }
+            sb.append("\n완료 조건: ").append(cond)
+            sb.append("\n현재 notes: ").append(notesCount).append("건")
+            if (notesCount == 0) sb.append(" (비어 있음 — 결과·오류를 먼저 기록해야 한다)") else sb.append(" (기록됨)")
+            val stepId = overrideStepId ?: active.id
+            sb.append("\n다음 행동: 1) add_note{\"text\":\"발견/결과\",\"tag\":\"error|fact|result|summary\"} 로 결과 기록 → 2) advance_step{\"step_id\":")
+                .append(stepId)
+                .append(",\"evidence\":\"완료 근거 한 줄\"} 호출 → 3) 그다음 다음 앱 열기")
+        } else {
+            sb.append("현재 단계를 확인할 수 없다 · 현재 notes: ").append(notesCount).append("건")
+            sb.append("\n다음 행동: 1) add_note 로 발견한 결과 기록 → 2) advance_step{\"step_id\":0,\"evidence\":\"완료 근거\"} 호출 → 3) 그다음 다음 앱 열기")
+        }
+        if (reason.isNotBlank()) sb.append("\n").append(reason)
+        return sb.toString()
     }
 
     /** 다음 스텝 프롬프트에 붙이는 핑퐁 브레이커 경고 블록 */
