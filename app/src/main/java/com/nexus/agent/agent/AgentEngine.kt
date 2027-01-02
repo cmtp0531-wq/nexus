@@ -5593,9 +5593,26 @@ class AgentEngine(private val app: NexusApp) {
                     // 1) 현재 화면 읽기
                     val svc = NexusAccessibilityService.instance
                     val snapReadStart = SystemClock.uptimeMillis()
-                    val snap = preSnap ?: svc?.let { runCatching { it.snapshot() }.getOrNull() }
+                    var snap = preSnap ?: svc?.let { runCatching { it.snapshot() }.getOrNull() }
                     if (preSnap == null) captureMs += SystemClock.uptimeMillis() - snapReadStart
                     preSnap = null
+                    // 1.0.126 — 희소 화면(WebView·이미지·게임·캔버스) 즉석 OCR 보조:
+                    //   의미 있는 요소가 8개 이하이고 캐시된 OCR 이 비어 있을 때만 1초+ 스로틀로 1회
+                    //   원본 캡처 → ML Kit OCR → 재스냅샷으로 글자·좌표를 채운다. 평상시에는 이 블록을 지나지 않아 0ms.
+                    if (snap != null && svc != null) {
+                        val ocrT0 = SystemClock.uptimeMillis()
+                        val sinceOnDemand = if (ScreenOcrAssist.lastOnDemandAtMs <= 0L) Long.MAX_VALUE else ocrT0 - ScreenOcrAssist.lastOnDemandAtMs
+                        if (OcrOnDemandPolicy.shouldRun(snap.elements.size, snap.ownAppInFront, ScreenOcrAssist.hasCached(), sinceOnDemand)) {
+                            ScreenOcrAssist.markOnDemand()
+                            val bmp = runCatching { svc.screenshotBitmapForOcr() }.getOrNull()
+                            if (bmp != null) {
+                                runCatching { ScreenOcrAssist.recognizeNow(bmp, bmp.width, bmp.height) }
+                                runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                                runCatching { svc.snapshot() }.getOrNull()?.let { fresh -> if (fresh.text.contains(" OCR ")) snap = fresh }
+                            }
+                            captureMs += SystemClock.uptimeMillis() - ocrT0
+                        }
+                    }
                     // 1.0.125 — 이 스냅샷을 읽은 시각 (verifyTargetFresh 캐시 우선 판정 · 이 시각 이후 화면 이벤트가 없으면 재수집 0ms)
                     val snapAtMs = SystemClock.uptimeMillis()
                     val screenText = when {
@@ -6030,7 +6047,7 @@ class AgentEngine(private val app: NexusApp) {
                         val toolDecision = if (trackTool) toolGuard.beforeCall(toolSig) else ToolLoopGuard.Decision()
                         val toolBlocked = toolDecision.verdict == ToolLoopGuard.Verdict.BLOCK
                         val actId = LoopGuard.optId(action)
-                        if (action.name in setOf("click", "long_click", "type", "scroll") && LoopGuard.isInvalidId(actId, curSnap?.elements?.size ?: 0)) {
+                        if (action.name in setOf("click", "long_click", "type", "scroll") && LoopGuard.isInvalidId(actId, curSnap?.maxElementIndex() ?: 0)) {
                             // 없는 번호(예: 1000)를 찍었다 → 다음 스텝은 Vision 스크린샷을 첨부해 실제 버튼 위치를 보게 한다
                             forceVisionNext = true
                         }
@@ -6107,7 +6124,7 @@ class AgentEngine(private val app: NexusApp) {
                                 action, curSnap?.signature, planBaseSig,
                                 idEditableNow = action.name == "type" && run {
                                     val sid = action.args.optString("id").trim().toDoubleOrNull()?.toInt()
-                                    sid != null && (curSnap?.elements?.firstOrNull { it.index == sid } ?: curSnap?.elements?.getOrNull(sid))?.editable == true
+                                    sid != null && curSnap?.elements?.firstOrNull { it.index == sid }?.editable == true
                                 },
                             )) {
                             // 1.0.54 — 화면이 바뀌어 [번호]가 다른 요소를 가리킬 수 있으면 누르지 않고 재계획을 요청한다
@@ -6481,7 +6498,7 @@ class AgentEngine(private val app: NexusApp) {
                                         val snapAfter = after
                                         val cid = action.args.optString("id").trim().toDoubleOrNull()?.toInt()
                                         val tid = next.args.optString("id").trim().toDoubleOrNull()?.toInt()
-                                        val nel = tid?.let { id -> snapAfter.elements.firstOrNull { it.index == id } ?: snapAfter.elements.getOrNull(id) }
+                                        val nel = tid?.let { id -> snapAfter.elements.firstOrNull { it.index == id } }
                                         if (tid == null || nel?.editable == true || (tid == cid && snapAfter.elements.any { it.editable })) allow = true
                                     } else if (next.name == "wait" && after.packageName == curSnap?.packageName) {
                                         // 스크롤·클릭 뒤 잠깐 기다리는 것은 그대로 진행
@@ -6493,8 +6510,9 @@ class AgentEngine(private val app: NexusApp) {
                             }
                             // 남은 행동이 번호를 참조하는데 새 화면에서 그 번호가 사라졌으면 멈춘다
                             val nid = next.args.optString("id").trim().toDoubleOrNull()?.toInt()
+                            // 1.0.126 — OCR 번호(ocrPoints)도 유효한 번호로 인정하고, elements 배열 인덱스가 아니라 표시 번호 index 로 확인한다
                             if (nid != null && next.name in setOf("click", "long_click", "type", "scroll") &&
-                                nextSnap != null && nid !in nextSnap.elements.indices) break
+                                nextSnap != null && nextSnap.elements.none { it.index == nid } && nid !in nextSnap.ocrPoints.keys) break
                             curSnap = nextSnap
                         }
                     }
@@ -6656,8 +6674,10 @@ class AgentEngine(private val app: NexusApp) {
 
     private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? {
         if (snap == null || id == null) return null
-        // 1.0.119 — 화면 스냅샷 번호는 [1]부터 시작한다. (예전 0-based 번호도 호환)
-        return snap.elements.firstOrNull { it.index == id } ?: snap.elements.getOrNull(id)
+        // 1.0.119 — 화면 스냅샷 번호는 [1]부터 시작한다.
+        // 1.0.126 — 0-based 로 추측해 엉뚱한 요소를 누르던 위험한 getOrNull(id) 폴백을 제거했다. (index == id 정확 일치만)
+        if (id < 1) return null
+        return snap.elements.firstOrNull { it.index == id }
     }
 
     /** 안전선: 1.0.14부터는 중간 차단·승인이 없다 (Safety 가 항상 ALLOW). */
@@ -7400,15 +7420,29 @@ class AgentEngine(private val app: NexusApp) {
                     needSvc()?.let { return it }
                     // 1.0.54 — 번호(id) 뿐 아니라 글자 라벨(text·label·hint)로도 현재 화면에서 찾아 누른다
                     val label = strArg("text", "label", "hint", "target")
-                    val idEl = elementAt(snap, intArg("id", "index"))
+                    val idArg = intArg("id", "index")
+                    val idEl = elementAt(snap, idArg)
+                    // 1.0.126 — OCR 번호(ocrPoints)는 접근성 노드가 없어도 저장된 정확한 픽셀 좌표를 즉시 탭한다
+                    val ocrPt = if (idEl == null && idArg != null) snap?.ocrPoints?.get(idArg) else null
+                    if (ocrPt != null) {
+                        val elLong = a.name == "long_click"
+                        svc!!.showTapIndicator(ocrPt.x.toFloat(), ocrPt.y.toFloat(), ocrPt.text.ifBlank { "OCR" }.take(15), if (a.name == "click") "click" else "long_click", null)
+                        val tapT0 = SystemClock.uptimeMillis()
+                        val ok = if (elLong) svc.longPress(ocrPt.x.toFloat(), ocrPt.y.toFloat()) else svc.tap(ocrPt.x.toFloat(), ocrPt.y.toFloat())
+                        val tapMs = (SystemClock.uptimeMillis() - tapT0).coerceAtLeast(0L)
+                        ExecResult(ok, if (ok) "[$idArg] OCR \"${ocrPt.text.take(40)}\" ${if (a.name == "click") "누름" else "길게 누름"}" else "누르기 실패", uiAction = true, tapMs = tapMs)
+                    } else {
                     val foundEl = if (idEl == null && label.isNotBlank()) ScreenActions.awaitLabel(svc!!, label, snap, PLAN_LABEL_WAIT_MS) else null
                     val el = idEl ?: foundEl?.second
                         ?: return ExecResult(
                             false,
                             if (label.isNotBlank()) "'$label' 요소를 현재 화면에서 찾지 못함. 현재 화면 목록의 번호나 글자를 다시 확인하라."
-                            else if (LoopGuard.isInvalidId(intArg("id", "index"), snap?.elements?.size ?: 0))
+                            else if ((snap?.maxElementIndex() ?: 0) <= 0 && (snap?.elements?.isEmpty() ?: true))
+                                // 1.0.126 — 읽힌 요소가 하나도 없는 화면은 범위 안내 대신 정직하게 알린다
+                                "현재 화면에 읽힌 요소가 없음 — 다음 스텝은 현재 화면 스크린샷을 함께 보고, 이미지에서 실제 버튼(+, ⋮, 아이콘)의 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 누르라."
+                            else if (LoopGuard.isInvalidId(intArg("id", "index"), snap?.maxElementIndex() ?: 0))
                                 // 1.0.85 — 없는 번호(예: 1000)를 찍은 경우: 다음 스텝에 Vision 스크린샷을 첨부하고 좌표 탭을 안내
-                                "번호 ${args.opt("id")} 은(는) 현재 화면 범위를 벗어남 — 현재 화면 요소는 [0]~[${(snap?.elements?.size ?: 1) - 1}]. 다음 스텝은 현재 화면 스크린샷을 함께 보니, 이미지에서 실제 버튼(+, ⋮, 아이콘)의 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 누르라."
+                                "번호 ${args.opt("id")} 은(는) 현재 화면 범위를 벗어남 — 현재 화면 요소 번호는 [1]~[${snap?.maxElementIndex() ?: 0}]. 다음 스텝은 현재 화면 스크린샷을 함께 보니, 이미지에서 실제 버튼(+, ⋮, 아이콘)의 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 누르라."
                             else "번호 ${args.opt("id")} 요소가 현재 화면에 없음. 현재 화면 목록의 번호를 다시 확인하라.",
                             targetMissing = label.isNotBlank(),
                         )
@@ -7437,6 +7471,7 @@ class AgentEngine(private val app: NexusApp) {
                     }
                     val tapMs = (SystemClock.uptimeMillis() - tapT0).coerceAtLeast(0L)
                     ExecResult(ok, if (ok) "[${el.index}] ${el.role} \"${el.text.take(40)}\" ${if (a.name == "click") "누름" else "길게 누름"}" else "누르기 실패", uiAction = true, tapMs = tapMs)
+                    }
                 }
                 "tap" -> {
                     needSvc()?.let { return it }
@@ -7446,7 +7481,11 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.96 — 비전 탭 좌표 자석 스냅: 1000 초과 픽셀 좌표는 비율로 역산하고, 반경 44px 안의 버튼·입력칸이면 중심으로 당긴다
                     val boxes = snap?.elements.orEmpty()
                         .filter { it.clickable || it.editable }
-                        .map { TapCoordinateResolver.Box(it.index, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, it.clickable, it.editable, it.text) }
+                        .map { TapCoordinateResolver.Box(it.index, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, it.clickable, it.editable, it.text) } +
+                        snap?.ocrPoints.orEmpty().map { (num, pt) ->
+                            // 1.0.126 — OCR 글자 좌표도 자석 스냅 대상 (희소 화면에서 글자 위 탭이 정확히 잡힌다)
+                            TapCoordinateResolver.Box(num, pt.x - 24, pt.y - 24, pt.x + 24, pt.y + 24, clickable = true, editable = false, label = pt.text)
+                        }
                     val resolved = TapCoordinateResolver.resolve(rawX, rawY, w, h, boxes)
                     val px = resolved.px
                     val py = resolved.py
@@ -7668,6 +7707,12 @@ class AgentEngine(private val app: NexusApp) {
                 val id = intArg("id", "index")
                 val label = strArg("text", "label", "hint", "target")
                 if (id == null && label.isBlank()) return null
+                // 1.0.126 — OCR 번호(ocrPoints)로 표시된 항목이면 그 좌표가 그대로 있으므로 통과 (라벨이 있으면 글자도 확인)
+                val ocrPt = if (id != null) fresh.ocrPoints[id] else null
+                if (ocrPt != null) {
+                    val lab = label.trim()
+                    if (lab.isBlank() || ocrPt.text.contains(lab) || lab.contains(ocrPt.text)) return null
+                }
                 val targets = fresh.elements.map { UiControlPolicy.TargetInfo(it.index, it.text, it.clickable, it.editable) }
                 if (!UiControlPolicy.clickTargetStillValid(id, label, targets)) {
                     val what = if (label.isNotBlank()) "'$label'" else "번호 $id"
@@ -7691,6 +7736,9 @@ class AgentEngine(private val app: NexusApp) {
                 val (w, h) = svc.screenSize()
                 val boxes = fresh.elements.filter { it.clickable || it.editable }.map {
                     TapCoordinateResolver.Box(it.index, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, it.clickable, it.editable, it.text)
+                } + fresh.ocrPoints.map { (num, pt) ->
+                    // 1.0.126 — OCR 글자 좌표도 누를 수 있는 대상으로 인정 (희소 화면·이미지 버튼 위 탭이 재확인에서 막히지 않게)
+                    TapCoordinateResolver.Box(num, pt.x - 24, pt.y - 24, pt.x + 24, pt.y + 24, clickable = true, editable = false, label = pt.text)
                 }
                 if (!UiControlPolicy.tapTargetStillValid(intArg("x") ?: 500, intArg("y") ?: 500, w, h, boxes)) {
                     return ExecResult(false, "실행 직전 탭 좌표 재확인 실패(그 자리에 누를 요소가 없음) — 스크린샷으로 좌표 재탐색 필요", targetMissing = true)

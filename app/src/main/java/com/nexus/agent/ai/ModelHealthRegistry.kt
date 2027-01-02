@@ -36,6 +36,72 @@ data class ModelHealthRecord(
 data class HealthCounts(val available: Int = 0, val cooldown: Int = 0, val disabled: Int = 0)
 
 /**
+ * 1.0.126 — 자동 스위치 OFF 판정 결과 (순수 Kotlin · 단위 테스트 대상).
+ *  · [off] = true 면 이 모델의 스위치(Settings.chain 의 enabled)를 끄고 [reason] 을 사유 칩으로 보여 준다.
+ */
+data class ModelAutoOffDecision(
+    val off: Boolean,
+    val reason: String = "",
+    val errorStreak: Int = 0,
+    val slowStreak: Int = 0,
+)
+
+/**
+ * 1.0.126 — 사용자 지시: "모델 ai엔진 그거 요청오류나 많이 기다려야하면 자동으로 스위치 꺼놔".
+ *
+ *  자동 스위치 OFF 조건 (순수 함수):
+ *   · 치명적/반복 요청 오류: 401(AUTH)·403·404(NOT_FOUND)·키 없음(NO_KEY) → [FATAL_ERROR_LIMIT](1회) 즉시 OFF
+ *   · 일반 요청 오류(400·500·502·503·타임아웃·번 응답) 연속 [ERROR_STREAK_LIMIT](3회) → OFF
+ *   · 과도한 지연: 연속 [SLOW_STREAK_LIMIT](2회) 이상 avgLatencyMs >= [SLOW_LATENCY_MS](6000ms) → OFF
+ *   · 429/일 한도([ModelAutoOffPolicy.isTemporaryLimit]) 는 기존처럼 COOLDOWN 만 — 스위치 OFF 금지 (진짜 고장·느림만 끔)
+ *   · 안전장치: 활성화된 마지막 1개 모델은 절대 자동 OFF 하지 않는다 (호출부 [ModelRouter.tryAutoOff] 가 검사)
+ */
+object ModelAutoOffPolicy {
+    const val FATAL_ERROR_LIMIT = 1
+    const val ERROR_STREAK_LIMIT = 3
+    const val SLOW_LATENCY_MS = 6_000L
+    const val SLOW_STREAK_LIMIT = 2
+
+    /** 429/일 한도 — 일시적 쿨다운만, 스위치 OFF 안 함 */
+    fun isTemporaryLimit(type: ErrType): Boolean = type == ErrType.RATE_LIMIT || type == ErrType.DAILY_LIMIT
+
+    /** 치명적 오류 — 1회만 나도 즉시 OFF (401·403·404·키 없음) */
+    fun isFatalType(type: ErrType): Boolean = type == ErrType.AUTH || type == ErrType.NOT_FOUND || type == ErrType.NO_KEY
+
+    /** 실패 1회 반영 → 자동 OFF 판정. [prevStreak] 는 연속 오류 횟수(성공하면 0 으로 초기화) */
+    fun onFailure(prevStreak: Int, type: ErrType, latencyMs: Long = 0L): ModelAutoOffDecision {
+        if (isTemporaryLimit(type)) return ModelAutoOffDecision(false, errorStreak = prevStreak)
+        val streak = prevStreak.coerceAtLeast(0) + 1
+        val limit = if (isFatalType(type)) FATAL_ERROR_LIMIT else ERROR_STREAK_LIMIT
+        if (streak < limit) return ModelAutoOffDecision(false, "", errorStreak = streak)
+        val reason = when (type) {
+            ErrType.NOT_FOUND -> "404 지원 안 함"
+            ErrType.AUTH -> "인증 오류로 자동 꺼짐"
+            ErrType.NO_KEY -> "키 없음으로 자동 꺼짐"
+            ErrType.NETWORK -> if (latencyMs >= SLOW_LATENCY_MS) "지연 6초+로 자동 꺼짐" else "오류 ${streak}회로 자동 꺼짐"
+            else -> "오류 ${streak}회로 자동 꺼짐"
+        }
+        return ModelAutoOffDecision(true, reason, errorStreak = streak)
+    }
+
+    /** 성공 1회 반영 → 과도한 지연 연속 횟수 판정. 6000ms 이상이 연속 2회면 OFF */
+    fun onSuccess(prevSlowStreak: Int, latencyMs: Long): ModelAutoOffDecision {
+        if (latencyMs >= SLOW_LATENCY_MS) {
+            val s = prevSlowStreak.coerceAtLeast(0) + 1
+            val off = s >= SLOW_STREAK_LIMIT
+            return ModelAutoOffDecision(off, if (off) "지연 6초+로 자동 꺼짐" else "", slowStreak = s)
+        }
+        return ModelAutoOffDecision(false, "", slowStreak = 0)
+    }
+
+    /** 모델 목록 옆에 보여 줄 짧은 사유 칩 문구 (최대 24자) */
+    fun chipLabel(reason: String): String {
+        val one = reason.replace(Regex("\\s+"), " ").trim()
+        return if (one.length <= 24) one else one.take(23).trimEnd() + "…"
+    }
+}
+
+/**
  * 1.0.123 — 초고속 O(1) 모델 상태 머신 `ModelHealthRegistry` (순수 Kotlin · Android 의존성 없음 · 단위 테스트 대상).
  *
  *  사용자 요청: "모델을 사용못하면 다시 검토하지 말고 좀 기다리면 되는거나 지금 바로 가능한 걸로 돌려야지. 500개 정도 있는데 더 효율적으로"
@@ -485,5 +551,19 @@ class ModelHealthRegistry(private val clock: () -> Long = { System.currentTimeMi
         records.clear()
         buckets.clear()
         revSeq = 0L
+    }
+
+    /**
+     * 1.0.126 — 사용자가 꺼졌던 모델 스위치를 다시 켜면 그 모델의 상태·사유·실패 카운트를 초기화한다.
+     */
+    fun resetModel(key: String, now: Long = clock()): Boolean = synchronized(lock) {
+        val cur = records[key] ?: return false
+        val back = cur.copy(
+            state = ModelHealthState.AVAILABLE, untilMs = 0L, reason = "", lastType = null,
+            avgLatencyMs = 0L, samples = 0, ok = 0, fail = 0, rev = ++revSeq,
+        )
+        records[key] = back
+        push(back)
+        true
     }
 }

@@ -21,6 +21,9 @@ interface ScreenOcrEngine {
 
     /** 1.0.123 — 이미 계산해 둔 OCR 결과를 기다림 없이 즉시 돌려준다 (없으면 null). 호출 스레드를 절대 블로킹하지 않는다 */
     fun cachedNow(): List<OcrLine>? = null
+
+    /** 1.0.126 — 희소 화면 즉석 OCR: 스크린샷 비트맵을 바로 읽는다 (엔진이 지원하면) */
+    fun recognizeOnDemand(bitmap: android.graphics.Bitmap, originalW: Int, originalH: Int): List<OcrLine>? = null
 }
 
 object ScreenOcrAssist {
@@ -33,6 +36,15 @@ object ScreenOcrAssist {
 
     @Volatile
     private var lastRunMs: Long = 0L
+
+    /** 1.0.126 — 즉석 OCR 을 마지막으로 호출한 시각 (uptimeMs · 1초+ 스로틀) */
+    @Volatile
+    var lastOnDemandAtMs: Long = 0L
+        private set
+
+    /** 1.0.126 — 스트림이 꺼져 있을 때 즉석 OCR 용으로 지연 생성하는 ML Kit 엔진 */
+    @Volatile
+    private var onDemandEngine: ScreenOcrEngine? = null
 
     @Volatile
     private var cached: List<OcrLine> = emptyList()
@@ -69,7 +81,12 @@ object ScreenOcrAssist {
      */
     fun lines(nowMs: Long = SystemClock.uptimeMillis(), blockOnMiss: Boolean = true): List<OcrLine> {
         val t0 = SystemClock.uptimeMillis()
-        val e = engine ?: return emptyList()
+        val e = engine
+        if (e == null) {
+            // 1.0.126 — 스트림이 꺼져 있어도 즉석 OCR 캐시가 있으면 0ms 로 돌려준다
+            lastReadMs = (SystemClock.uptimeMillis() - t0).coerceAtLeast(0L)
+            return cached
+        }
         val fast = e.cachedNow()
         if (fast != null) {
             cached = fast
@@ -96,5 +113,32 @@ object ScreenOcrAssist {
         lastRunMs = 0L
         lastReadMs = 0L
         lastOcrWorkMs = 0L
+        lastOnDemandAtMs = 0L
+    }
+
+    // ─────────── 1.0.126 — 희소 화면 즉석 OCR 보조 ───────────
+
+    /** 0ms 캐시 읽기 — 속도 우선 모드에서도 희소 화면이면 이 캐시를 스냅샷에 합친다 */
+    fun cachedLines(): List<OcrLine> = cached
+
+    /** 캐시된 OCR 이 하나라도 있는가 */
+    fun hasCached(): Boolean = cached.isNotEmpty()
+
+    /** 즉석 OCR 을 지금 호출했다고 표시 (1초+ 스로틀 기준 시각) */
+    fun markOnDemand() {
+        lastOnDemandAtMs = SystemClock.uptimeMillis()
+    }
+
+    /**
+     * 1.0.126 — 희소 화면(WebView·이미지·게임·캔버스) 즉석 OCR 1회.
+     * 스트림이 꺼져 있어도 ML Kit 엔진([MlKitScreenOcrEngine])을 지연 생성해 읽고, 결과를 [cached] 에 남긴다.
+     * 호출자가 넘긴 [bitmap] 은 재활용하지 않는다 (호출자가 recycle).
+     */
+    fun recognizeNow(bitmap: android.graphics.Bitmap, originalW: Int, originalH: Int): List<OcrLine> {
+        val e = engine ?: onDemandEngine ?: runCatching { MlKitScreenOcrEngine().also { onDemandEngine = it } }.getOrNull() ?: return emptyList()
+        val out = runCatching { e.recognizeOnDemand(bitmap, originalW, originalH) }.getOrNull().orEmpty()
+        lastRunMs = SystemClock.uptimeMillis()
+        if (out.isNotEmpty()) cached = out
+        return out
     }
 }

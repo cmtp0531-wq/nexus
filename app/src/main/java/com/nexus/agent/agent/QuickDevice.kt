@@ -135,7 +135,8 @@ object ScreenActions {
         }
         return LabelMatcher.best(label, items, strict)?.let { hit ->
             // 1.0.119 — UiElement.index 는 [1]부터 시작하는 표시 번호다
-            snap.elements.firstOrNull { it.index == hit.index } ?: snap.elements.getOrNull(hit.index)
+            // 1.0.126 — 0-based 로 추측하던 getOrNull 오클릭 폴백 제거: index == hit.index 정확 일치만
+            snap.elements.firstOrNull { it.index == hit.index }
         }
     }
 

@@ -322,7 +322,22 @@ object LiquidGlassTokens {
     val SCROLL_EDGE_BLUR_RADIUS = 20.dp
     const val SCROLL_EDGE_BLUR_RADIUS_DP = 20f
     const val SCROLL_EDGE_TINT_ALPHA = 0.20f
+    /**
+     * 1.0.126 — 상·하단 ScrollEdgeFade 가 스크롤 중 매 프레임 전체 화면 백드롭을 다시 기록·블러하지 않도록
+     * 레이어 재기록을 이 간격(ms) 이상으로 스로틀한다 (약 11fps · 최신 프레임은 그대로 보이며 비용만 1/3 이하).
+     */
+    const val SCROLL_EDGE_BLUR_RECORD_MS = 90L
 }
+
+/**
+ * 1.0.126 — 스크롤 리스트(LazyColumn · verticalScroll) 안의 정적 유리 카드·행 전용 경량 모드 플래그.
+ *
+ *  true 면 [noxGlassSurface] 가 **매 프레임 backdrop 캡처 + 12dp 블러 + AGSL 굴절**을 건너뛰고
+ *  시각적 유리 룩(이중 프레넬 굴절 림 · 스펙큘러 · 대각선 림 · 무채색 저불투명 틴트)은 그대로 그린다.
+ *  상단 헤더·하단 InputBar 처럼 실제 배경이 바뀌는 곳은 이 플래그 밖에서 풀 유리(블러+굴절)를 유지한다.
+ */
+val LocalScrollLiteGlass: androidx.compose.runtime.ProvidableCompositionLocal<Boolean> =
+    compositionLocalOf { false }
 
 /** Liquid Glass 팔레트 — 다크/라이트 한 벌씩 */
 data class LiquidGlassPalette(
@@ -544,6 +559,11 @@ fun ScrollEdgeFade(edge: ScrollEdge, modifier: Modifier = Modifier) {
     val maskStops = scrollEdgeMaskStops(edge)
     val blurLayer = rememberGraphicsLayer()
     var origin by remember { mutableStateOf(Offset.Zero) }
+    // 1.0.126 — 그라데이션 색 정지 배열을 remember 로 캐시 (스크롤 프레임마다 배열·문자열 할당 제거)
+    val tintStopsCached = remember(edge, bg) { tintStops.map { (pos, alpha) -> pos to bg.copy(alpha = alpha) }.toTypedArray() }
+    val maskStopsCached = remember(edge) { maskStops.map { (pos, alpha) -> pos to Color.Black.copy(alpha = alpha) }.toTypedArray() }
+    // 1.0.126 — 백드롭 재기록 스로틀 시각 (drawBehind 안에서 갱신 · 매 스크롤 픽셀마다 전체 화면 재블러 금지)
+    val lastRecordAt = remember { longArrayOf(0L) }
     Box(
         modifier
             .onGloballyPositioned { origin = it.positionInRoot() }
@@ -551,17 +571,22 @@ fun ScrollEdgeFade(edge: ScrollEdge, modifier: Modifier = Modifier) {
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawBehind {
                 // ① 배경 소스 레이어를 같은 화면 위치에 기록하고 BlurEffect 로 뿌옇게 흐린다
-                val dx = backdrop.origin.x - origin.x
-                val dy = backdrop.origin.y - origin.y
-                blurLayer.record {
-                    translate(left = dx, top = dy) { drawLayer(backdrop.layer) }
+                //    1.0.126 — [SCROLL_EDGE_BLUR_RECORD_MS] 간격으로만 재기록해 스크롤 중 비용을 대폭 줄인다
+                val now = android.os.SystemClock.uptimeMillis()
+                if (lastRecordAt[0] == 0L || now - lastRecordAt[0] >= LiquidGlassTokens.SCROLL_EDGE_BLUR_RECORD_MS) {
+                    lastRecordAt[0] = now
+                    val dx = backdrop.origin.x - origin.x
+                    val dy = backdrop.origin.y - origin.y
+                    blurLayer.record {
+                        translate(left = dx, top = dy) { drawLayer(backdrop.layer) }
+                    }
+                    blurLayer.renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
                 }
-                blurLayer.renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
                 drawLayer(blurLayer)
                 // ② 아주 얇은 배경색 틴트(가독성 보조 · 0.20)만 살짝 더한다 — 검은 벽 아님
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colorStops = tintStops.map { (pos, alpha) -> pos to bg.copy(alpha = alpha) }.toTypedArray(),
+                        colorStops = tintStopsCached,
                         startY = 0f,
                         endY = size.height,
                     ),
@@ -569,7 +594,7 @@ fun ScrollEdgeFade(edge: ScrollEdge, modifier: Modifier = Modifier) {
                 // ③ DstIn 수직 알파 마스크 — 끝단 alpha 1.0(블러 유지) → 0.0(원래 선명한 화면) 으로 서서히 풀어 준다
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colorStops = maskStops.map { (pos, alpha) -> pos to Color.Black.copy(alpha = alpha) }.toTypedArray(),
+                        colorStops = maskStopsCached,
                         startY = 0f,
                         endY = size.height,
                     ),
@@ -809,6 +834,8 @@ fun Modifier.noxGlassSurface(
     backdropOverride: BackdropBlurState? = null,
     elevation: Dp = 8.dp,
     surfaceAlpha: Float = 1f,
+    /** 1.0.126 — 스크롤 리스트 안 정적 아이템 경량 모드: backdrop 캡처·블러·AGSL 굴절을 건너뛰고 유리 룩(림·틴트)만 유지 */
+    liteInScroll: Boolean = false,
 ): Modifier {
     val palette = liquidGlassPalette(NexusColors.isDark)
     val backdrop = backdropOverride ?: LocalBackdropBlurState.current
@@ -908,10 +935,14 @@ fun Modifier.noxGlassSurface(
         )
         rimBrushes.diagonalRim = diagonalRim
     }
-    val lens = if (backdrop != null) {
+    // 1.0.126 — 스크롤 리스트 안(또는 liteInScroll=true)에서는 매 프레임 backdrop 캡처 + 12dp 블러 + AGSL 굴절을 건너뛴다
+    val scrollLite = liteInScroll || LocalScrollLiteGlass.current
+    val lens = if (backdrop != null && !scrollLite) {
         Modifier.liquidTouchRipple(ripple, enabled = enableRipple && !reduceMotion)
             .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)
     } else Modifier
+    // 1.0.126 — 스크롤 아이템은 graphicsLayer(clip) 로 카드 단위 분리해 스크롤 시 재합성 범위를 격리한다
+    val liteLayer = if (scrollLite) Modifier.graphicsLayer { clip = true } else Modifier
     return this
         .then(lens)
         .shadow(
@@ -941,6 +972,7 @@ fun Modifier.noxGlassSurface(
             ),
             shape = shape,
         )
+        .then(liteLayer)
         .drawWithContent {
             // 1.0.121 — 0 크기(IntSize.Zero)·비가시 유리는 스크림·림 패스를 아예 타지 않는다
             if (size.width <= 0f || size.height <= 0f) return@drawWithContent

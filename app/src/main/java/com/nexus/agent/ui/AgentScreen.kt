@@ -146,7 +146,7 @@ private fun AgentList(
                 verticalArrangement = Arrangement.spacedBy(9.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp),
             ) {
-                items(gems, key = { it.id }) { g ->
+                items(gems, key = { it.id }, contentType = { "agent-card" }) { g ->
                     AgentCard(
                         gem = g,
                         active = g.id == activeGemId,
@@ -172,7 +172,7 @@ private fun AgentCard(
     onDelete: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(14.dp))
+        Modifier.fillMaxWidth().noxGlassSurface(RoundedCornerShape(14.dp), liteInScroll = true)
             .then(if (active) Modifier.border(0.9.dp, NexusColors.Mist.copy(alpha = 0.55f), RoundedCornerShape(14.dp)) else Modifier)
             .padding(14.dp)
     ) {
@@ -497,7 +497,7 @@ private fun GemEditor(
                     val options = if (preferredModelKey.isNotBlank() && modelOptions.none { it.first == preferredModelKey }) {
                         modelOptions + (preferredModelKey to modelLabelOf(preferredModelKey))
                     } else modelOptions
-                    items(options, key = { it.first }) { (key, label) ->
+                    items(options, key = { it.first }, contentType = { "model-option" }) { (key, label) ->
                         Column(Modifier.fillMaxWidth().clickable {
                             preferredModelKey = key
                             modelDialog = false

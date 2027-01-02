@@ -894,8 +894,8 @@ class Version176Test {
 
         // 버전 76 / 1.0.76
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=125"))
-        assertTrue(props.contains("versionName=1.0.125"))
+        assertTrue(props.contains("versionCode=126"))
+        assertTrue(props.contains("versionName=1.0.126"))
         assertEquals(125, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.76"))
@@ -906,7 +906,7 @@ class Version176Test {
         assertTrue(readme.contains("ParallelWorkerPool"))
         assertTrue(readme.indexOf("## NOX 1.0.76") < readme.indexOf("## NOX 1.0.75"))
         // 이전 버전 단언 테스트도 76 으로 갱신됨
-        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionCode=125"))
-        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionName=1.0.125"))
+        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionCode=126"))
+        assertTrue(src("src/test/java/com/nexus/agent/Version175Test.kt").contains("versionName=1.0.126"))
     }
 }

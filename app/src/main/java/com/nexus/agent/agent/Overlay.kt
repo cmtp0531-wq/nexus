@@ -9,12 +9,15 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.text.TextPaint
+import android.text.TextUtils
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
@@ -26,36 +29,41 @@ import com.nexus.agent.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlin.math.ceil
 
 /**
- * 1.0.125 — 화면 조작 중 오버레이: **하단 중앙 시리(Siri)풍 황금비율 유리 구슬 알약**.
- *
- *  사용자 요청: "화면 조작 중엔 하단 가운데에 시리처럼 유리 구슬 모양 알약으로 지금 뭐 하는 중인지랑 쓰고 있는 모델 보여 줘"
- *   - 1.0.123 의 네 모서리 유리 굴절(모서리 4조각)은 완전히 삭제했다.
- *   - 화면 하단 중앙(`Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL`, 하단 여백 [TaskStatusGlassPill.BOTTOM_MARGIN_DP]dp — 제스처 바 안 겹침)에
- *     가로가 더 긴 황금비율(`width : height >= 1.618 : 1`) 캡슐형 투명 유리 알약을 띄운다.
- *   - 블러 0(GPU 렉 0) — 클립패스 내부에 이중 프레넬 굴절 림 + 상단·대각선 미세 스펙큘러 하이라이트 + 하단 엣지 얇은 내측 반사선
- *     + 은은한 저불투명 무채색 틴트로만 유리를 표현한다 (주변 글로우·그림자 블러 없음).
- *   - 두 줄 표시: 윗줄 = 지금 하는 동작(예: `검색창 클릭 중` · `화면 분석 중` · `대기 중`), 아랫줄 = 쓰는 모델명(예: `Gemini Flash Lite` · `System 1 반사`).
- *     이모티콘 0개 · 고대비 선명한 글씨. 글자가 바뀔 때만 다시 그린다(초당 재그리기 0).
- *   - 모든 오버레이 창은 `FLAG_NOT_TOUCHABLE` 로 터치가 100% 통과한다 (중지 버튼은 앱 화면·플로팅 버튼·알림에서).
- *   - 접근성 오버레이(TYPE_ACCESSIBILITY_OVERLAY)라 별도 권한이 필요 없다.
- *   - hiddenWhile 동안에는 모든 오버레이를 즉시 투명·터치 불가로 숨겨 제스처·화면 캡처를 방해하지 않는다.
+ * 1.0.125 — 화면 조작 중 오버레이: **하단 중앙 시리(Siri)풍 유리 구슬 알약**.
+ * 1.0.126 — 전면 개선:
+ *   · 채팅바(noxGlassSurface)와 같은 유리 질감 — 아주 살짝 블러 [SUBTLE_BLUR_RADIUS_DP](5dp, Android 12+ blurBehindRadius) ·
+ *     이중 프레넬 림 + 스펙큘러 + 대각선 림 + 저불투명 무채색 틴트(FLOATING 0.06) + 중앙 스크림(0.24) 을
+ *     LiquidGlass.kt 의 색상·알파·곡선 수식 그대로 맞췄다. (Android 11 이하: 틴트 + 굴절 림 폴백)
+ *   · 양옆 길이(width) 완전 고정 [FIXED_WIDTH_DP](280dp · 좁은 화면은 화면폭-32dp 로 클램프) — 글자가 바뀌어도
+ *     창 크기가 절대 움직이지 않는다 (가변 폭 계산·이동 애니메이션 제거 · 긴 글자는 TextUtils.TruncateAt.END · maxLines=1)
+ *   · 오른쪽 끝에 정지 버튼(■ Canvas 사각형 · 이모티콘 0개) 추가 — 탭하면 즉시 AgentEngine.stop().
+ *     알약은 하단 중앙의 작은 고정 박스라 FLAG_NOT_TOUCHABLE 을 제거하고 FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_IN_SCREEN |
+ *     FLAG_NOT_TOUCH_MODAL 만 유지한다 (알약 바깥 화면 95%+ 는 뒤 앱으로 100% 터치 통과, 알약 위 정지 버튼만 눌린다).
+ *   · 윗줄(동작)·아랫줄(모델/모델 상태) 엄격 분리 — 모델 전환·429·한도·폴백·재시도 문구는 윗줄을 덮어쓰지 않고
+ *     아랫줄에만 표시한다 ([TaskProgressUi.splitOverlayStatus] 순수 필터).
+ *   · 반복 애니메이션 루프(ValueAnimator/postDelayed/infinite) 없음 · invalidate 는 글자·정지 눌림 상태가 실제로 바뀔 때만.
  */
 object TaskStatusGlassPill {
-    /** 가로 : 세로 황금비율 — 콘텐츠가 짧아도 이 비율보다 좁아지지 않는다 */
+    /** (하위호환) 가로:세로 황금비율 — 1.0.126 부터는 [FIXED_WIDTH_DP] 고정 폭을 쓴다 */
     const val GOLDEN_RATIO = 1.618f
     /** 알약 높이 (dp) — 두 줄(동작 + 모델명)이 넉넉히 들어가는 높이 */
     const val HEIGHT_DP = 64
-    /** 최소 폭 (dp) = 높이 × 황금비율 (64 × 1.618 ≈ 104) */
+    /** (하위호환) 최소 폭 — 1.0.126 부터는 [FIXED_WIDTH_DP] 고정 폭 */
     const val MIN_WIDTH_DP = 104
+    /** 1.0.126 — 양옆 길이 완전 고정 (흔들림·어지러움 제거) */
+    const val FIXED_WIDTH_DP = 280
+    /** 1.0.126 — 좁은 화면에서 남기는 좌우 여백 (화면폭 - 32dp 로 클램프) */
+    const val SIDE_MARGIN_DP = 32
     /** 화면 하단 여백 (dp) — 제스처 바·내비게이션 영역과 겹치지 않게 */
     const val BOTTOM_MARGIN_DP = 24
     /** 좌우 콘텐츠 여백 (dp) */
     const val HORIZONTAL_PADDING_DP = 26f
-    /** 블러 0 — 유리 굴절은 클립패스 내부의 프레넬 림·하이라이트·내측 반사선으로만 표현한다 */
-    const val BLUR_RADIUS_DP = 0f
+    /** 1.0.126 — 채팅바 유리와 같은 아주 살짝 블러 (Android 12+ WindowManager blurBehindRadius · 정적) */
+    const val SUBTLE_BLUR_RADIUS_DP = 5f
+    /** 1.0.125 호환 이름 — 1.0.126 부터 0 이 아니라 [SUBTLE_BLUR_RADIUS_DP](5dp) 를 가리킨다 */
+    const val BLUR_RADIUS_DP = SUBTLE_BLUR_RADIUS_DP
     /** 바깥 프레넬 굴절 림 두께 (dp) */
     const val RIM_STROKE_DP = 1.4f
     /** 안쪽 프레넬 반사 림 두께 (dp) — 이중 림 */
@@ -66,15 +74,55 @@ object TaskStatusGlassPill {
     const val INNER_RIM_ALPHA = 0.30f
     /** 상단·대각선 스펙큘러 하이라이트 알파 (0~1) */
     const val HIGHLIGHT_ALPHA = 0.42f
-    /** 은은한 저불투명 무채색 틴트 알파 (0~1) */
-    const val TINT_ALPHA = 0.16f
+    /** 1.0.126 — 채팅바 FLOATING 틴트 알파와 같은 저불투명 무채색 틴트 (다크 0.06) */
+    const val TINT_ALPHA = 0.06f
+    /** 1.0.126 — 채팅바 하단 림(어두운) 알파 — noxGlassSurface rim = lerp(surface, rim, 0.05) 근사 */
+    const val BOTTOM_TINT_ALPHA = 0.05f
+    /** 1.0.126 — 채팅바 스펙큘러·메니스커스 토큰 (LiquidGlassTokens 와 동일 값) */
+    const val SPECULAR_TOP_ALPHA = 0.26f
+    const val SPECULAR_MID_ALPHA = 0.10f
+    const val BOTTOM_RIM_ALPHA = 0.16f
+    const val DIAGONAL_TOP_ALPHA = 0.30f
+    const val DIAGONAL_BOTTOM_ALPHA = 0.18f
+    const val DIAGONAL_RIM_STROKE_DP = 1.2f
+    /** 1.0.126 — 유리 위 글자 가독성 보호 중앙 스크림 알파 (다크 0.24 — 채팅바와 동일) */
+    const val SCRIM_ALPHA = 0.24f
     /** 무채색 유리 림 색 (순수 흰색 — 파랑·보라 색조 없음) */
     val RIM_COLOR: Int = 0xFFFFFFFF.toInt()
 
-    /** 터치 100% 통과 · 포커스 없음 · 화면 좌표 그대로 (FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN) */
+    /** 1.0.126 — 터치: 알약 위 정지 버튼만 받고 바깥은 100% 통과 (NOT_TOUCHABLE 제거 · NOT_TOUCH_MODAL) */
     val WINDOW_FLAGS: Int = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+
+    /** 1.0.126 — Android 12(API 31)+ 에서는 FLAG_BLUR_BEHIND 를 더해 blurBehindRadius(5dp)를 켠다 */
+    fun windowFlagsFor(sdkInt: Int): Int =
+        if (sdkInt >= 31) WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_BLUR_BEHIND else WINDOW_FLAGS
+
+    /** 1.0.126 — 고정 폭(px): 280dp, 좁은 화면이면 좌우 32dp 를 남기고 클램프. 글자가 바뀌어도 절대 변하지 않는다 */
+    fun pillWidthPx(screenWidthPx: Int, density: Float): Int {
+        val d = if (density <= 0f) 1f else density
+        val fixed = (FIXED_WIDTH_DP * d).toInt().coerceAtLeast(1)
+        val maxFit = (screenWidthPx - (SIDE_MARGIN_DP * d).toInt()).coerceAtLeast(1)
+        return minOf(fixed, maxFit)
+    }
+
+    /** 1.0.126 — 오른쪽 끝 정지 버튼(■) 크기·여백 (dp) */
+    const val STOP_SIZE_DP = 36f
+    const val STOP_MARGIN_DP = 10f
+    /** 정지 버튼 왼쪽 경계(px) */
+    fun stopLeftPx(widthPx: Int, density: Float): Float =
+        widthPx - (STOP_MARGIN_DP + STOP_SIZE_DP) * density
+    /** 정지 버튼 위에 닿았는가 (터치 판정) */
+    fun isStopHit(x: Float, y: Float, widthPx: Int, heightPx: Int, density: Float): Boolean {
+        val size = STOP_SIZE_DP * density
+        val left = stopLeftPx(widthPx, density)
+        val top = heightPx / 2f - size / 2f
+        return x >= left && x <= left + size && y >= top && y <= top + size
+    }
+
+    /** (단위 테스트용) 가로:세로 비 */
+    fun aspectRatio(widthPx: Int, heightPx: Int): Float = if (heightPx <= 0) 0f else widthPx.toFloat() / heightPx.toFloat()
 
     /** 윗줄(현재 동작) 최대 글자 수 */
     const val ACTION_MAX_CHARS = 24
@@ -118,18 +166,12 @@ object TaskStatusGlassPill {
         return truncate(pretty.ifBlank { short }, MODEL_MAX_CHARS)
     }
 
-    /**
-     * 알약 폭(px) — 황금비율 하한(높이 × [GOLDEN_RATIO])과 콘텐츠 폭 + 좌우 여백 중 넓은 쪽.
-     * 즉 `width : height >= 1.618 : 1` 을 항상 지키면서 글자가 길면 콘텐츠에 맞춰 유연하게 넓어진다.
-     */
-    fun pillWidthPx(contentWidthPx: Float, horizontalPaddingPx: Float, heightPx: Float): Int {
-        val golden = heightPx * GOLDEN_RATIO
-        val content = contentWidthPx + horizontalPaddingPx * 2f
-        return ceil(maxOf(golden, content)).toInt().coerceAtLeast(1)
-    }
+    /** 1.0.126 — 모델 전환·429·한도·폴백·재시도 상태 문구인가 (아랫줄 전용) */
+    fun isModelStatusText(status: String): Boolean = TaskProgressUi.isModelStatusText(status)
 
-    /** 가로:세로 비 (단위 테스트용) */
-    fun aspectRatio(widthPx: Int, heightPx: Int): Float = if (heightPx <= 0) 0f else widthPx.toFloat() / heightPx.toFloat()
+    /** 1.0.126 — 윗줄(동작) · 아랫줄(모델) 엄격 분리 순수 필터 (TaskProgressUi 위임) */
+    fun splitOverlayStatus(status: String, model: String, lastAction: String): TaskProgressUi.OverlayLines =
+        TaskProgressUi.splitOverlayStatus(status, model, lastAction)
 }
 
 /** 다른 앱 위에 떠 있는 실행 중 오버레이 (하단 중앙 유리 구슬 알약 + 완료 패널 [showResult=false]). */
@@ -147,6 +189,8 @@ class Overlay(private val svc: AccessibilityService) {
     private var pillWin: Win? = null
     private var pillView: TaskStatusPillView? = null
     private var panelWin: Win? = null
+    /** 1.0.126 — 마지막으로 알약 윗줄에 표시한 실제 동작 (모델 상태 문구가 와도 윗줄을 유지하는 기준) */
+    private var lastPillAction: String = ""
 
     private var panelTitle: TextView? = null
     private var panelBody: TextView? = null
@@ -159,42 +203,44 @@ class Overlay(private val svc: AccessibilityService) {
     private fun agentNameNow(): String =
         runCatching { NexusApp.instance.settings.agentName.ifBlank { "NOX" } }.getOrDefault("NOX")
 
-    // ─────────── 실행 중: 하단 중앙 황금비율 유리 구슬 알약 (터치 통과) ───────────
+    // ─────────── 실행 중: 하단 중앙 고정 유리 구슬 알약 (정지 버튼만 터치) ───────────
 
     private fun ensurePill() {
         if (pillWin != null) return
-        val view = TaskStatusPillView(svc)
+        val view = TaskStatusPillView(svc).apply {
+            setOnStop { runCatching { NexusApp.instance.agent.stop() } }
+        }
+        val sw = svc.resources.displayMetrics.widthPixels
+        val sdk = android.os.Build.VERSION.SDK_INT
         val p = WindowManager.LayoutParams(
-            dp(TaskStatusGlassPill.MIN_WIDTH_DP),
+            TaskStatusGlassPill.pillWidthPx(sw, density),
             dp(TaskStatusGlassPill.HEIGHT_DP),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            TaskStatusGlassPill.WINDOW_FLAGS,
+            TaskStatusGlassPill.windowFlagsFor(sdk),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             x = 0
             y = dp(TaskStatusGlassPill.BOTTOM_MARGIN_DP)
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
+            if (sdk >= 31) {
+                // 1.0.126 — 채팅바 유리와 같은 아주 살짝 블러(5dp). 정적이라 다시 계산하지 않는다 (렉 0)
+                blurBehindRadius = dpf(TaskStatusGlassPill.SUBTLE_BLUR_RADIUS_DP).toInt()
+            }
+            if (sdk >= 30) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
         pillView = view
-        pillWin = Win(view, p, alwaysNotTouchable = true)
+        pillWin = Win(view, p, alwaysNotTouchable = false)
     }
 
     /**
-     * 알약 두 줄(동작 · 모델명)을 갱신한다. 글자가 그대로면 다시 그리지 않고(초당 재그리기 0),
-     * 콘텐츠 폭이 바뀌면 황금비율 하한을 지키는 폭으로만 창을 넓힌다.
+     * 1.0.126 — 알약 두 줄(동작 · 모델명/모델 상태)을 갱신한다.
+     * 폭·높이는 고정이라 창 크기를 절대 바꾸지 않는다 (updateViewLayout 0회) · 글자가 그대로면 다시 그리지도 않는다.
      */
     private fun updatePill(action: String, model: String) {
         val view = pillView ?: return
-        if (!view.setTexts(action, model)) return
-        val win = pillWin ?: return
-        val wantW = view.desiredWidthPx()
-        if (win.params.width != wantW) {
-            win.params.width = wantW
-            if (win.attached) runCatching { wm.updateViewLayout(win.view, win.params) }
-        }
+        view.setTexts(action, model)
     }
 
     // ─────────── 완료 결과 패널 (1.0.81 부터 showResult=false 로 쓰이지 않음) ───────────
@@ -270,17 +316,18 @@ class Overlay(private val svc: AccessibilityService) {
         val showResult = false
 
         if (showRun) {
-            // 1.0.125 — 하단 중앙 황금비율 유리 구슬 알약: 윗줄 현재 동작 · 아랫줄 사용 중인 모델명 (터치 100% 통과)
+            // 1.0.126 — 하단 중앙 고정 유리 구슬 알약: 윗줄 실제 동작 · 아랫줄 모델명/모델 상태 (정지 버튼 ■)
             ensurePill()
             val reflexActive = runCatching { ReflexEngine.hasEnabledRule() }.getOrDefault(false)
-            updatePill(
-                TaskStatusGlassPill.actionLabel(s.status, s.running),
-                TaskStatusGlassPill.modelLabel(s.activeModel, reflexActive),
-            )
+            val prettyModel = TaskStatusGlassPill.modelLabel(s.activeModel, reflexActive)
+            val lines = TaskStatusGlassPill.splitOverlayStatus(s.status, prettyModel, lastPillAction)
+            lastPillAction = lines.action
+            updatePill(lines.action, lines.model)
             pillWin?.let { attach(it) }
             detach(panelWin)
         } else {
             detach(pillWin)
+            lastPillAction = ""
         }
 
         if (showResult) {
@@ -353,6 +400,7 @@ class Overlay(private val svc: AccessibilityService) {
         detach(pillWin)
         detach(panelWin)
         panelKey = ""
+        lastPillAction = ""
     }
 
     /** 제스처·화면 캡처 동안 잠깐 모든 오버레이를 숨긴다 (터치 가로채기·캡처 방해 금지). */
@@ -378,12 +426,12 @@ class Overlay(private val svc: AccessibilityService) {
 }
 
 /**
- * 1.0.125 — 하단 중앙 황금비율 유리 구슬 알약 뷰 (터치 불가 · 블러 0 · 정적).
- *  - 캡슐(반지름 = 높이 절반) 둥근 네모박스 클립패스 안쪽에만 굴절 표현을 그리고,
- *    ① 은은한 저불투명 무채색 틴트(위 밝음 → 아래 어두움) ② 이중 프레넬 굴절 림(바깥 림 + 안쪽 림)
- *    ③ 상단 가로 스펙큘러 하이라이트 + 대각선 미세 하이라이트 ④ 하단 엣지 얇은 내측 반사선
- *    을 그린 뒤 윗줄(현재 동작)·아랫줄(사용 중인 모델명) 글자를 선명하게 그린다.
- *  - 블러·그림자·넓은 글로우 없음. 애니메이션·주기적 invalidate 없음 — 글자가 바뀔 때만 다시 그린다 (GPU 부하 0).
+ * 1.0.126 — 하단 중앙 고정 폭 유리 구슬 알약 뷰.
+ *  · 채팅바(noxGlassSurface)와 같은 무채색 유리 수식: FLOATING 틴트(0.06) 위에 중앙 스크림(0.24) ·
+ *    상단 스펙큘러(0.26 → 0.10) · 대각선 프레넬 림(0.30 → 0.10 → 0 → 0.10 → 0.18) · 하단 다크 림(0.16) ·
+ *    이중 프레넬 굴절 림(바깥 + 안쪽).
+ *  · 폭·높이 고정 · 긴 글자는 TextUtils.ellipsize(END) · 반복 애니메이션 0 (invalidate 는 글자·정지 눌림이 바뀔 때만).
+ *  · 오른쪽 끝 정지 버튼(■ Canvas 사각형)만 터치를 받는다.
  */
 private class TaskStatusPillView(context: Context) : View(context) {
     private val density = context.resources.displayMetrics.density
@@ -393,6 +441,10 @@ private class TaskStatusPillView(context: Context) : View(context) {
         private set
     var modelText: String = TaskStatusGlassPill.MODEL_FALLBACK
         private set
+
+    private var onStop: (() -> Unit)? = null
+    private var stopPressed = false
+    private var downOnStop = false
 
     private val actionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt()
@@ -412,8 +464,10 @@ private class TaskStatusPillView(context: Context) : View(context) {
     private val clipPath = Path()
     private val rect = RectF()
     private val innerRect = RectF()
+    private val stopRect = RectF()
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = TaskStatusGlassPill.RIM_STROKE_DP * density
@@ -426,16 +480,27 @@ private class TaskStatusPillView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.6f * density
+        strokeWidth = 1f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val diagonalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = TaskStatusGlassPill.DIAGONAL_RIM_STROKE_DP * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val bottomRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
         strokeCap = Paint.Cap.ROUND
     }
-    private val reflectPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.1f * density
-        strokeCap = Paint.Cap.ROUND
-    }
+    private val stopBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val stopGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = 0xFFFFFFFF.toInt() }
+
+    fun setOnStop(l: () -> Unit) { onStop = l }
 
     /** 두 줄 글자를 바꾼다. 바뀐 게 있으면 true (그때만 invalidate) */
     fun setTexts(action: String, model: String): Boolean {
@@ -446,11 +511,52 @@ private class TaskStatusPillView(context: Context) : View(context) {
         return true
     }
 
-    /** 콘텐츠(가장 넓은 줄 + 좌우 여백)와 황금비율 하한 중 넓은 쪽 = 원하는 알약 폭(px) */
-    fun desiredWidthPx(): Int {
-        val content = maxOf(actionPaint.measureText(actionText), modelPaint.measureText(modelText))
-        val h = dpf(TaskStatusGlassPill.HEIGHT_DP.toFloat())
-        return TaskStatusGlassPill.pillWidthPx(content, dpf(TaskStatusGlassPill.HORIZONTAL_PADDING_DP), h)
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val w = width
+        val h = height
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downOnStop = TaskStatusGlassPill.isStopHit(event.x, event.y, w, h, density)
+                if (downOnStop) {
+                    stopPressed = true
+                    invalidate()
+                }
+                return downOnStop
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (stopPressed) {
+                    val inside = TaskStatusGlassPill.isStopHit(event.x, event.y, w, h, density)
+                    if (inside != downOnStop) { downOnStop = inside; invalidate() }
+                }
+                return stopPressed
+            }
+            MotionEvent.ACTION_UP -> {
+                val wasPressed = stopPressed && downOnStop && TaskStatusGlassPill.isStopHit(event.x, event.y, w, h, density)
+                stopPressed = false
+                downOnStop = false
+                invalidate()
+                if (wasPressed) {
+                    performClick()
+                    onStop?.invoke()
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (stopPressed || downOnStop) { stopPressed = false; downOnStop = false; invalidate() }
+                return false
+            }
+        }
+        return false
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    private fun fit(text: String, paint: TextPaint, maxWidth: Float): String {
+        if (maxWidth <= 0f) return ""
+        return TextUtils.ellipsize(text, paint, maxWidth, TextUtils.TruncateAt.END).toString()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -460,7 +566,6 @@ private class TaskStatusPillView(context: Context) : View(context) {
         if (w <= 0f || h <= 0f) return
         val d = density
         val inset = 1.6f * d
-        // 캡슐(가로가 더 긴 둥근 네모박스) — 반지름 = 높이 절반
         val radius = ((h - inset * 2f) / 2f).coerceAtLeast(1f)
         rect.set(inset, inset, w - inset, h - inset)
         path.reset()
@@ -468,15 +573,14 @@ private class TaskStatusPillView(context: Context) : View(context) {
         clipPath.reset()
         clipPath.set(path)
 
-        // ① 은은한 저불투명 무채색 틴트 — 위 밝음 → 가운데 투명 → 아래 어두움 (블러 0)
+        // ① 채팅바 FLOATING 틴트와 같은 저불투명 무채색 수직 그라데이션 (위 highlight 0.03 섞음 → surface → 아래 rim 0.05)
+        val tintTop = withAlpha(TaskStatusGlassPill.RIM_COLOR, ((TaskStatusGlassPill.TINT_ALPHA + 0.03f) * 255).toInt())
+        val tintMid = withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.TINT_ALPHA * 255).toInt())
+        val tintBottom = withAlpha(0xFF000000.toInt(), (TaskStatusGlassPill.BOTTOM_TINT_ALPHA * 255).toInt())
         fillPaint.shader = LinearGradient(
             0f, 0f, 0f, h,
-            intArrayOf(
-                withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.TINT_ALPHA * 0.9f * 255).toInt()),
-                0x00FFFFFF,
-                withAlpha(0xFF000000.toInt(), 0x1E),
-            ),
-            floatArrayOf(0f, 0.52f, 1f),
+            intArrayOf(tintTop, tintMid, tintBottom),
+            floatArrayOf(0f, 0.38f, 1f),
             Shader.TileMode.CLAMP,
         )
         canvas.drawPath(path, fillPaint)
@@ -484,7 +588,20 @@ private class TaskStatusPillView(context: Context) : View(context) {
         canvas.save()
         canvas.clipPath(clipPath)
 
-        // ② 이중 프레넬 굴절 림 — 바깥 림(상단 밝고 하단 어둡게) + 한 겹 안쪽 림
+        // ② 가독성 보호 중앙 스크림 (채팅바와 같은 다크 0.24 · 가운데 → 가장자리 0)
+        scrimPaint.shader = RadialGradient(
+            w / 2f, h / 2f, kotlin.math.max(w, h) * 0.62f,
+            intArrayOf(
+                withAlpha(0xFF000000.toInt(), (TaskStatusGlassPill.SCRIM_ALPHA * 255).toInt()),
+                withAlpha(0xFF000000.toInt(), (TaskStatusGlassPill.SCRIM_ALPHA * 0.72f * 255).toInt()),
+                0x00000000,
+            ),
+            floatArrayOf(0f, 0.62f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawPath(path, scrimPaint)
+
+        // ③ 이중 프레넬 굴절 림 — 바깥 림(상단 밝고 하단 어둡게) + 한 겹 안쪽 림
         rimPaint.shader = LinearGradient(
             0f, 0f, 0f, h,
             intArrayOf(
@@ -513,10 +630,10 @@ private class TaskStatusPillView(context: Context) : View(context) {
         )
         canvas.drawPath(innerPath, innerRimPaint)
 
-        // ③ 상단 미세 스펙큘러 하이라이트 — 가운데가 밝고 양끝으로 사라지는 얇은 선
-        val topY = inset + 3.4f * d
-        highlightPaint.shader = LinearGradient(
-            w * 0.20f, 0f, w * 0.80f, 0f,
+        // ④ 채팅바 스펙큘러 상단 하이라이트 — 좌상단 → 상단, 가운데가 밝고 양끝으로 사라지는 얇은 선
+        val topY = inset + 3.2f * d
+        specularPaint.shader = LinearGradient(
+            w * 0.18f, 0f, w * 0.82f, 0f,
             intArrayOf(
                 0x00FFFFFF,
                 withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.HIGHLIGHT_ALPHA * 255).toInt()),
@@ -525,54 +642,58 @@ private class TaskStatusPillView(context: Context) : View(context) {
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP,
         )
-        canvas.drawLine(w * 0.22f, topY, w * 0.78f, topY, highlightPaint)
+        canvas.drawLine(w * 0.20f, topY, w * 0.80f, topY, specularPaint)
 
-        // 대각선 미세 하이라이트 — 왼쪽 위 모서리를 따라 짧게 비스듬히
-        highlightPaint.shader = LinearGradient(
-            w * 0.10f, h * 0.34f, w * 0.22f, h * 0.12f,
+        // ⑤ 대각선 이원 프레넬 림 (채팅바와 같은 색 정지점: 0.30 → 0.10 → 투명 → 0.10 → 0.18)
+        diagonalPaint.shader = LinearGradient(
+            0f, 0f, w, h,
             intArrayOf(
-                withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.HIGHLIGHT_ALPHA * 200).toInt()),
+                withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.DIAGONAL_TOP_ALPHA * 255).toInt()),
+                withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.SPECULAR_MID_ALPHA * 255).toInt()),
                 0x00FFFFFF,
+                withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.SPECULAR_MID_ALPHA * 255).toInt()),
+                withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.DIAGONAL_BOTTOM_ALPHA * 255).toInt()),
             ),
+            floatArrayOf(0f, 0.20f, 0.50f, 0.80f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawPath(path, diagonalPaint)
+
+        // ⑥ 하단 미세 다크 림 (채팅바 rim: 좌하 → 하단, 투명 → 검정 0.16)
+        bottomRimPaint.shader = LinearGradient(
+            w * 0.25f, h * 0.5f, w * 0.5f, h,
+            intArrayOf(0x00000000, withAlpha(0xFF000000.toInt(), (TaskStatusGlassPill.BOTTOM_RIM_ALPHA * 255).toInt())),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP,
         )
-        canvas.drawLine(w * 0.115f, h * 0.30f, w * 0.205f, h * 0.125f, highlightPaint)
-        // 오른쪽 위 대각선 — 더 옅게 한 줄
-        highlightPaint.shader = LinearGradient(
-            w * 0.90f, h * 0.32f, w * 0.80f, h * 0.14f,
-            intArrayOf(
-                withAlpha(TaskStatusGlassPill.RIM_COLOR, (TaskStatusGlassPill.HIGHLIGHT_ALPHA * 110).toInt()),
-                0x00FFFFFF,
-            ),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawLine(w * 0.895f, h * 0.29f, w * 0.815f, h * 0.145f, highlightPaint)
-
-        // ④ 하단 엣지 얇은 내측 반사선 — 가운데가 밝고 양끝으로 사라지는 짧은 선
-        val bottomY = h - inset - 3.2f * d
-        reflectPaint.shader = LinearGradient(
-            w * 0.26f, 0f, w * 0.74f, 0f,
-            intArrayOf(
-                0x00FFFFFF,
-                withAlpha(TaskStatusGlassPill.RIM_COLOR, (0.34f * 255).toInt()),
-                0x00FFFFFF,
-            ),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawLine(w * 0.27f, bottomY, w * 0.73f, bottomY, reflectPaint)
+        canvas.drawPath(path, bottomRimPaint)
 
         canvas.restore()
 
-        // ⑤ 글자 — 윗줄(현재 동작) 굵게 · 아랫줄(모델명) 또렷하게, 고대비 흰색
+        // ⑦ 정지 버튼 (오른쪽 끝 · ■ Canvas 사각형 · 이모티콘 0개)
+        val size = dpf(TaskStatusGlassPill.STOP_SIZE_DP)
+        val left = TaskStatusGlassPill.stopLeftPx(width, density)
+        val top = h / 2f - size / 2f
+        stopRect.set(left, top, left + size, top + size)
+        val stopBgAlpha = if (stopPressed && downOnStop) 0.26f else 0.10f
+        stopBgPaint.color = withAlpha(TaskStatusGlassPill.RIM_COLOR, (stopBgAlpha * 255).toInt())
+        canvas.drawRoundRect(stopRect, size / 2f, size / 2f, stopBgPaint)
+        val glyph = size * 0.30f
+        canvas.drawRect(left + size / 2f - glyph / 2f, h / 2f - glyph / 2f, left + size / 2f + glyph / 2f, h / 2f + glyph / 2f, stopGlyphPaint)
+
+        // ⑧ 글자 — 윗줄(실제 동작)굵게 · 아랫줄(모델명/모델 상태) 또렷하게 · 오른쪽 정지 버튼 자리는 비워 둔다
+        val textLeft = inset + 10f * d
+        val textRight = left - 8f * d
+        val cx = (textLeft + textRight) / 2f
+        val maxW = (textRight - textLeft).coerceAtLeast(1f)
+        val shownAction = fit(actionText, actionPaint, maxW)
+        val shownModel = fit(modelText, modelPaint, maxW)
         val fmA = actionPaint.fontMetrics
-        val yA = h * 0.355f - (fmA.ascent + fmA.descent) / 2f
+        val yA = h * 0.36f - (fmA.ascent + fmA.descent) / 2f
         val fmM = modelPaint.fontMetrics
         val yM = h * 0.685f - (fmM.ascent + fmM.descent) / 2f
-        canvas.drawText(actionText, w / 2f, yA, actionPaint)
-        canvas.drawText(modelText, w / 2f, yM, modelPaint)
+        canvas.drawText(shownAction, cx, yA, actionPaint)
+        canvas.drawText(shownModel, cx, yM, modelPaint)
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int =

@@ -70,14 +70,14 @@ object ScreenCaptureStream {
     /** 1.0.125 — 캡처 해상도 상한: VirtualDisplay·ImageReader 자체를 긴 변 이 값 이하로 만든다 (원본 대비 ~1/5 · 픽셀 수 ~25배 감소) */
     const val MAX_CAPTURE_LONG_SIDE = 480
 
-    /** 1.0.125 — 평상시 프레임 처리 최소 간격: 250ms (4fps) — 녹화·변화 감지 유지, 부하는 거의 0 */
-    const val MIN_PROCESS_INTERVAL_MS = 250L
+    /** 1.0.125 — 평상시 프레임 처리 최소 간격: 250ms (4fps) — 1.0.126 — 350ms (약 2.8fps) 로 더 완화해 잔여 렉을 줄인다 */
+    const val MIN_PROCESS_INTERVAL_MS = 350L
 
-    /** 1.0.124 — System 1 로컬 반사신경 규칙이 활성일 때의 프레임 처리 최소 간격. 1.0.125 — 16ms → 50ms (20fps) 로 정상화 */
-    const val REFLEX_MIN_PROCESS_INTERVAL_MS = 50L
+    /** 1.0.124 — System 1 로컬 반사신경 규칙이 활성일 때의 프레임 처리 최소 간격. 1.0.126 — 50ms → 80ms (12.5fps) */
+    const val REFLEX_MIN_PROCESS_INTERVAL_MS = 80L
 
-    /** 1.0.125 — 썸네일 JPEG 은 마지막 생성 후 이 간격 이상일 때만 새로 굽는다 (무변화 프레임은 절대 재압축하지 않는다) */
-    const val THUMBNAIL_MIN_INTERVAL_MS = 500L
+    /** 1.0.125 — 썸네일 JPEG 은 마지막 생성 후 이 간격 이상일 때만 새로 굽는다 (1.0.126 — 500ms → 700ms) */
+    const val THUMBNAIL_MIN_INTERVAL_MS = 700L
 
     /** 1.0.125 — 유휴 절전: 반사 규칙·조작 작업이 모두 없고 이 시간 이상 조용하면 가상 디스플레이 프레임 공급을 멈춘다 */
     const val IDLE_PAUSE_AFTER_MS = 20_000L
@@ -405,6 +405,7 @@ object ScreenCaptureStream {
             return
         }
         // 1.0.125 — 기본 250ms(4fps) · System 1 반사 규칙이 활성일 때만 50ms(20fps)
+        // 1.0.126 — 기본 350ms · 반사 활성 시 80ms 로 더 완화 (잔여 렉 절감 · 모든 처리는 전용 HandlerThread 에서 수행, 메인 스레드 UI 갱신 0)
         val intervalMs = if (ReflexEngine.hasEnabledRule()) REFLEX_MIN_PROCESS_INTERVAL_MS else MIN_PROCESS_INTERVAL_MS
         if (now - lastProcessMs < intervalMs) {
             runCatching { reader.acquireLatestImage()?.close() }

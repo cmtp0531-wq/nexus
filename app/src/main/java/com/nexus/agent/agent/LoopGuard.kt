@@ -12,8 +12,8 @@ package com.nexus.agent.agent
  *  - 존재하지 않는 번호를 찍었거나 차단이 걸렸으면 다음 스텝에서 Vision 스크린샷을 첨부하도록 표시한다.
  */
 object LoopGuard {
-    /** 화면 요소 최대 개수 (ScreenReader.MAX_ELEMENTS 와 동일) */
-    const val MAX_ELEMENTS = 160
+    /** 화면 요소 최대 개수 (ScreenReader.MAX_ELEMENTS · ScreenSnapshotFormatter.MAX_NODES 와 동일 · 1.0.126 160 → 200) */
+    const val MAX_ELEMENTS = 200
     const val MAX_HISTORY = 12
     /** 최근 이 횟수 이상 누른 동일 요소는 다시 선택하지 못하게 차단 */
     const val BLOCK_AFTER_COUNT = 2
@@ -35,14 +35,16 @@ object LoopGuard {
     }
 
     /**
-     * 화면 요소 범위를 벗어난 번호인가 — 1.0.119부터 요소 번호는 [1]부터 시작하며 최대 160개다.
-     * (elementCount 가 0 이면 아직 스냅샷이 없다는 뜻이라 0 은 통과시킨다)
+     * 1.0.126 — 화면 요소 범위를 벗어난 번호인가.
+     *  [maxIndex] 는 `snap.maxElementIndex()` (접근성 요소 + OCR 항목을 포함한 **실제 최대 표시 번호**)를 넘긴다.
+     *  예전에는 elements.size(구멍 있는 목록 길이)를 넘겨 OCR 항목이 있는 화면에서 뒷번호가 범위 초과로 오판됐다.
+     *  (maxIndex 가 0 이면 아직 스냅샷이 없다는 뜻이라 MAX_ELEMENTS 상한만 본다)
      */
-    fun isInvalidId(id: Int?, elementCount: Int): Boolean {
+    fun isInvalidId(id: Int?, maxIndex: Int): Boolean {
         if (id == null) return false
         if (id < 0) return true
-        if (elementCount <= 0) return id > MAX_ELEMENTS
-        return id < 1 || id > MAX_ELEMENTS || id > elementCount
+        if (maxIndex <= 0) return id > MAX_ELEMENTS
+        return id < 1 || id > maxIndex
     }
 
     /** 클릭 계열 행동의 대상 라벨 (text/label/hint/target) */

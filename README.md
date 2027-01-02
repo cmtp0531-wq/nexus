@@ -7,6 +7,49 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.126 — 🔍 화면 추출 전면 강화 + 버튼 번호·OCR 좌표 오류 박멸 · 하단 유리구슬 개선(고정 폭·정지 ■·살짝 블러) · 스크롤 렉 근본 제거 · 오류/느린 모델 자동 스위치 OFF
+
+> 사용자 제보: **"지금 글이나 버튼을 추출하는게 문제인듯. 모델은 빠른데 정보가 별로 없어"** · **"버튼 번호를 모르겠다고 자꾸 오류가 뜨더라고"** · **"모델 ai엔진 그거 요청오류나 많이 기다려야하면 자동으로 스위치 꺼놔"**
+
+### ① 버튼 번호 불일치·"없는 번호" 오류 완전 박멸 (`agent/ScreenSnapshot.kt`, `agent/ScreenModel.kt`, `agent/AgentEngine.kt`, `agent/LoopGuard.kt`, `agent/QuickDevice.kt`)
+- **OCR 번호 구멍(`sid < 0`) 원인 제거**: `ScreenSnapshot` 에 **`ocrPoints: Map<Int, ScreenPoint>`**(표시 번호 → 픽셀 좌표 `(x, y, text)`)를 저장한다. `ScreenSnapshotFormatter.format()` 이 OCR 표시 번호마다 좌표를 기록하고, `ScreenModel.capture()` 가 그대로 스냅샷에 싣는다.
+- **`AgentEngine` click·long_click**: `elementAt(snap, id)` 가 null 이어도 `snap.ocrPoints[id]` 가 있으면 **그 정확한 픽셀 좌표를 즉시 탭/롱프레스**(`svc.tap`/`svc.longPress` + 탭 인디케이터)한다.
+- **위험한 0-based 폴백 제거**: `elementAt()` 의 `?: snap.elements.getOrNull(id)` 를 삭제하고 1-based `index == id` 정확 일치만 허용한다(`id < 1` 은 null). `QuickDevice.kt` `ScreenActions.find()` · 배치 진행 판정 · `sid` 편집 가능 판정도 `getOrNull` 을 제거하고 `index == id` 로 통일.
+- **`LoopGuard.isInvalidId(id, maxIndex)`**: `elements.size` 대신 **`snap.maxElementIndex()`**(접근성 요소 + OCR 항목 포함 실제 최대 표시 번호)를 넘겨 OCR 항목이 있을 때 뒷번호가 범위 초과로 오판되지 않는다. `MAX_ELEMENTS` 160 → 200.
+- **범위 안내 수정**: `"[0]~[size-1]"` → **`"[1]~[maxElementIndex]"`**, 읽힌 요소가 0개면 **"현재 화면에 읽힌 요소가 없음"** 으로 정직하게 안내한다.
+- **배치 유효성 · 실행 직전 재확인**: `nextSnap.elements.none { it.index == nid } && nid !in nextSnap.ocrPoints.keys` 로 OCR 번호를 유효하게 인정하고, `verifyTargetFresh()` 도 `ocrPoints` 번호면 통과(라벨이 있으면 글자도 확인), `tap` 재확인·자석 스냅 박스에 OCR 글자 좌표(±24px)를 포함한다.
+
+### ② 글·버튼 추출 정보량·정확도 전면 강화 (`agent/ScreenModel.kt`, `agent/ScreenSnapshot.kt`, `agent/ScreenOcrAssist.kt`, `agent/MlKitScreenOcrEngine.kt`, `agent/AgentEngine.kt`)
+- **창별 예산 분리 · 단일 320 컷오프 제거**: `ScreenReader.RAW_LIMIT_MAIN = 640` · `RAW_LIMIT_POPUP = 120` · `RAW_LIMIT_KEYBOARD = 100`. 메인 창이 아무리 커도 팝업·키보드는 각자 예산으로 반드시 수집한다.
+- **포매터 상한 확대**: `ScreenSnapshotFormatter.MAX_NODES` 160 → **200** · `MAX_TEXT` 70 → **120**. 구역별 보장 예산(`MAX_POPUP_NODES = 80` · `MAX_BOTTOM_NODES = 64` · `MAX_TOP_NODES = 64` · `MAX_KEYBOARD_NODES = 48`)을 먼저 확보하고 본문이 남은 자리를 쓴다. 상한을 넘으면 **조작 요소(버튼·입력창·길게누르기) 우선 보존**.
+- **NOX 자기 화면(ownPkg)도 실제로 수집**: `ScreenReader.capture()` 의 ownPkg MAIN 스킵을 제거해 자체 점검·테스트에서도 NOX 화면 버튼·글자를 본다 (`ownAppInFront` 헤더·안내 문구는 유지).
+- **누락 접근성 필드 전면 수집**: `labelOf` 가 `stateDescription`(Android 11+ · `상태:…`) · `tooltipText`(Android 9+ · 아이콘 버튼 실제 이름) · `paneTitle`(다이얼로그·시트·화면 제목) · `error`(입력창 검증 오류) · `rangeInfo`(슬라이더·진행률 `값:현재/최대 (N%)`) 까지 읽는다. `SnapNode` 에 `selected` · `enabled` · `heading` 을 추가해 `line()` 에 `[선택됨]` · `[비활성]` · `[제목]` · `[상태:…]` · `[툴팁:…]` · `[패널:…]` · `[오류:…]` · `[범위:…]` 로 반영.
+- **역할 정규화 확장**: `roleOf` 가 `hintRole` 을 활용해 **스위치 / 체크박스 / 라디오 / 슬라이더 / 탭 / 입력창 / 말풍선 / 버튼 / 제목 / 이미지 / 목록 / OCR / 글자** 로 구분한다. 같은 글자("더보기"·"삭제"·"취소" …)가 2개 이상이면 viewId 가 있는 요소에 **`id:xxx`** 를 붙여 모델이 정확히 구별한다.
+- **희소 화면 즉석 OCR 보조**: `OcrOnDemandPolicy`(요소 8개 이하 · NOX 화면 제외 · 캐시 OCR 없음 · **1초+ 스로틀**)면 `AgentEngine` 스냅샷 루프에서 `NexusAccessibilityService.screenshotBitmapForOcr()` → `ScreenOcrAssist.recognizeNow()`(ML Kit `recognizeOnDemand`) → 재스냅샷으로 글자·좌표를 채운다. `ScreenOcrAssist.lines()` 는 스트림이 꺼져 있어도 캐시를 0ms 로 돌려준다 (평상시 0ms 비블로킹 유지).
+
+### ③ 하단 유리구슬(`TaskStatusGlassPill`) 전면 개선 (`agent/Overlay.kt`, `agent/TaskProgressUi.kt`, `agent/AgentEngine.kt`)
+- **채팅바와 같은 유리 질감**: 아주 살짝 블러 **`SUBTLE_BLUR_RADIUS_DP = 5f`** (Android 12+ `WindowManager.LayoutParams.blurBehindRadius` + `FLAG_BLUR_BEHIND`, 정적이라 재계산 없음 · Android 11 이하 틴트+굴절 림 폴백). FLOATING 틴트 0.06 · 중앙 스크림 0.24 · 스펙큘러 0.26/0.10 · 대각선 이원 프레넬 림 0.30/0.10/0.18 (1.2dp) · 하단 다크 림 0.16 · 이중 프레넬 굴절 림을 `LiquidGlass.kt` 의 `noxGlassSurface` 와 같은 색·알파·곡선 수식으로 맞췄다.
+- **양옆 길이 완전 고정**: `FIXED_WIDTH_DP = 280`, 좁은 화면은 `SIDE_MARGIN_DP = 32` 남기고 클램프 (`pillWidthPx(screenWidthPx, density)`). 가변 폭 계산·창 크기 `updateViewLayout`·이동 애니메이션 제거 · 긴 글자는 `TextUtils.TruncateAt.END` · `maxLines = 1`.
+- **우측 정지 버튼(■)**: `STOP_SIZE_DP = 36` 둥근 배경 + Canvas 사각형 아이콘(이모티콘 0개) · 탭하면 즉시 `AgentEngine.stop()`. `WINDOW_FLAGS = FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_IN_SCREEN | FLAG_NOT_TOUCH_MODAL` (`FLAG_NOT_TOUCHABLE` 제거 — 알약 바깥 화면 95%+ 는 뒤 앱으로 터치 통과, 정지 버튼만 눌린다 · `isStopHit`).
+- **두 줄 역할 엄격 분리**: 순수 필터 **`TaskProgressUi.splitOverlayStatus(status, model, lastAction)`** — `"모델"`·`"전환"`·`"429"`·`"한도"`·`"폴백"`·`"재시도"` 등 모델 상태 문구가 들어오면 윗줄 `actionLabel` 을 덮어쓰지 않고 직전 동작을 유지하며 아랫줄 `modelLabel` 에만 `모델 전환 → …` / `한도 폴백 중 · …` 로 표시한다.
+
+### ④ 잔여 렉 추가 절감 (`agent/ScreenCaptureStream.kt`, `agent/Overlay.kt`)
+- `MIN_PROCESS_INTERVAL_MS` 250 → **350ms** · `REFLEX_MIN_PROCESS_INTERVAL_MS` 50 → **80ms** · `THUMBNAIL_MIN_INTERVAL_MS` 500 → **700ms**. 캡처·OCR·기록은 전용 `HandlerThread` 에서만 돌고 메인 스레드 UI 갱신(StateFlow·invalidate)을 유발하지 않음을 점검했다.
+- `TaskStatusPillView` 는 `actionLabel`/`modelLabel`/정지 눌림 상태가 **실제로 바뀔 때만** `invalidate()` · `ValueAnimator`/`postDelayed`/`rememberInfiniteTransition` 반복 루프 없음.
+
+### ⑤ UI 스크롤 렉 근본 제거 (`ui/LiquidGlass.kt`, `ui/HomeScreen.kt`, `ui/SettingsHub.kt`, `ui/AgentScreen.kt`, `ui/ModelsScreen.kt`)
+- **`LocalScrollLiteGlass` 경량 모드**: 스크롤 리스트(`verticalScroll`·`LazyColumn`) 안의 정적 유리 카드·행은 매 프레임 `backdropSource` + 12dp 블러 + AGSL `RuntimeShader` 굴절을 건너뛰고, **시각적 유리 룩(이중 프레넬 굴절 림 · 스펙큘러 · 대각선 림 · 무채색 저불투명 틴트)** 은 그대로 유지한다. 각 아이템은 `graphicsLayer { clip = true }` 로 카드 단위 분리. 실제 배경이 바뀌는 상단 헤더·하단 `InputBar` 는 이 플래그 밖에서 풀 유리(블러+굴절)를 유지한다.
+- **`ScrollEdgeFade` 재블러 스로틀**: `SCROLL_EDGE_BLUR_RECORD_MS = 90L`(약 11fps) 간격으로만 백드롭 레이어를 다시 기록하고, 그라데이션 색 정지 배열은 `remember` 로 캐시한다.
+- **`LazyColumn` `contentType` 추가**: 채팅 말풍선(`chat-bubble`) · 세션(`session`) · 내비게이션(`nav`) · 설정 진단 로그(`diag-event`/`diag-frame`) · 에이전트 카드(`agent-card`) · 모델 옵션(`model-option`) · 제공업체(`provider`) · 모델 선택(`model-pick`).
+
+### ⑥ 오류/느린 AI 모델 스위치 자동 OFF (`ai/ModelHealthRegistry.kt`, `ai/ModelRouter.kt`, `data/Settings.kt`, `ui/ModelsScreen.kt`)
+- 순수 정책 **`ModelAutoOffPolicy`**: `401`/`403`/`404`/키 없음(치명) → **1회 즉시 OFF** · 일반 요청 오류(400/500/502/503/타임아웃/빈 응답) 연속 **3회** → OFF · 과도한 지연 `avgLatencyMs >= 6000ms` 연속 **2회** → OFF. **429/일 한도는 기존처럼 COOLDOWN 만 — 스위치 OFF 금지**. **활성화된 마지막 1개 모델은 절대 자동 OFF 하지 않는다**(안전장치).
+- **영구 저장 + 사유**: `Settings.chain` 의 `enabled=false` 로 영구 저장하고 `Settings.autoOffReasons`(모델 key → 사유)에 `오류 3회로 자동 꺼짐` / `지연 6초+로 자동 꺼짐` / `404 지원 안 함` 을 남기며 `DiagnosticLog` 에 **`자동 비활성화: <모델명> (사유)`** 를 기록한다.
+- **`ModelsScreen`**: 꺼진 모델 옆에 짧은 사유 칩(Amber Badge)을 보여 주고, 사용자가 스위치를 다시 켜면 `ModelRouter.onModelEnabledByUser(key)` 가 사유·연속 실패 카운트·`ModelHealthRegistry.resetModel(key)` 를 초기화한다.
+
+### ⑦ 버전 · 검증
+- `versionCode 126` · `versionName 1.0.126` · `Version1126Test.kt` · 기존 버전 테스트의 버전 단언 및 1.0.125 오버레이·캡처 상수 단언 갱신.
+
 ## NOX 1.0.125 — 🧊 전체 렉 박멸(저해상도 480px·4fps 캡처 + 유휴 절전) · 하단 중앙 황금비율 유리 구슬 알약 · 클릭 지연 해소
 
 > 사용자 긴급 제보: **"1.0.124에서 핸드폰 전체가 심하게 렉 걸리고 클릭도 느려진다"** · **"화면 조작 중엔 하단 가운데 시리처럼 유리 구슬 알약으로 지금 하는 동작이랑 쓰는 모델 보여 줘"**

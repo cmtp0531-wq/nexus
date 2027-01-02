@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.nexus.agent.NexusApp
+import com.nexus.agent.agent.DiagnosticLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -417,6 +418,12 @@ class ModelRouter(private val app: NexusApp) {
         val now = System.currentTimeMillis()
         // 1.0.123 — 429/한도는 0ms 즉시 쿨다운 마킹, 404·인증·키 없음은 영구 제외(DISABLED) — 다음 순위 모델로 즉시 폴백
         val rec = health.onFailure(item.key, type, cooldownMs = cd, retryAfterSec = retryAfterSec, now = now)
+        // 1.0.126 — 오류·느린 모델 자동 스위치 OFF (401·403·404 1회 즉시 · 일반 오류 연속 3회 · 429/한도는 쿨다운만)
+        if (!ModelAutoOffPolicy.isTemporaryLimit(type)) {
+            val prev = autoErrStreak[item.key] ?: 0
+            val decision = ModelAutoOffPolicy.onFailure(prev, type)
+            if (decision.off) tryAutoOff(item, decision.reason) else autoErrStreak[item.key] = decision.errorStreak
+        }
         val until = if (rec.state == ModelHealthState.COOLDOWN) rec.untilMs else now + cd
         update(item.key) {
             it.copy(
@@ -424,6 +431,58 @@ class ModelRouter(private val app: NexusApp) {
                 rateLimit = type == ErrType.RATE_LIMIT || type == ErrType.DAILY_LIMIT,
             )
         }
+    }
+
+    // ─────────── 1.0.126 — 오류·느린 모델 자동 스위치 OFF ───────────
+
+    /** 모델 key 별 연속 오류 횟수 (성공하면 0 으로 초기화) */
+    private val autoErrStreak = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** 모델 key 별 연속 느린 응답(>=6초) 횟수 */
+    private val autoSlowStreak = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * 1.0.126 — 모델 스위치를 실제로 끈다: Settings.chain 의 enabled=false 영구 저장 + 사유 저장 + 진단 로그.
+     *  · 안전장치: 켜져 있는 마지막 1개 모델은 절대 끄지 않는다 (전부 꺼져 먹통 사고 방지).
+     *  반환: 실제로 꼈으면 true.
+     */
+    private fun tryAutoOff(item: ChainItem, reason: String): Boolean {
+        val s = app.settings
+        val chain = s.chain
+        val idx = chain.indexOfFirst { it.key == item.key && it.enabled }
+        if (idx < 0) return false
+        val chip = ModelAutoOffPolicy.chipLabel(reason)
+        if (chain.count { it.enabled } <= 1) {
+            // 마지막 한 개 모델은 켜 둔다 — 사유만 저장하고 카운트를 리셋해 다음 기회에 다시 판단한다
+            if (chip.isNotBlank()) runCatching { s.autoOffReasons = s.autoOffReasons + (item.key to chip) }
+            autoErrStreak.remove(item.key)
+            autoSlowStreak.remove(item.key)
+            return false
+        }
+        val updated = chain.toMutableList().also { it[idx] = it[idx].copy(enabled = false) }
+        s.chain = updated
+        s.autoOffReasons = s.autoOffReasons + (item.key to chip)
+        autoErrStreak.remove(item.key)
+        autoSlowStreak.remove(item.key)
+        val name = runCatching { app.catalog.labelFor(item) }.getOrDefault(item.key)
+        runCatching {
+            DiagnosticLog.record(
+                kind = DiagnosticLog.Kind.WARN,
+                tool = "모델 자동 비활성화",
+                ok = true,
+                detail = "자동 비활성화: $name ($chip)",
+                model = item.modelId,
+            )
+        }
+        return true
+    }
+
+    /** 1.0.126 — 사용자가 모델 스위치를 다시 켰을 때: 사유·연속 실패 카운트·모델 상태를 초기화한다 */
+    fun onModelEnabledByUser(key: String) {
+        autoErrStreak.remove(key)
+        autoSlowStreak.remove(key)
+        val s = app.settings
+        if (key in s.autoOffReasons) s.autoOffReasons = s.autoOffReasons - key
+        health.resetModel(key)
     }
 
     /** 모델 하나에 한 번 요청한다. 취소 말고는 예외를 밖으로 던지지 않는다. */
@@ -449,6 +508,12 @@ class ModelRouter(private val app: NexusApp) {
             val ms = System.currentTimeMillis() - t0
             noteLatency(item.key, ms)
             health.onSuccess(item.key, ms)
+            // 1.0.126 — 성공: 오류 연속 카운트 초기화 + 과도한 지연(>=6초) 연속 2회면 자동 OFF
+            autoErrStreak.remove(item.key)
+            val slowDecision = ModelAutoOffPolicy.onSuccess(autoSlowStreak[item.key] ?: 0, ms)
+            if (slowDecision.off) tryAutoOff(item, slowDecision.reason)
+            else if (slowDecision.slowStreak > 0) autoSlowStreak[item.key] = slowDecision.slowStreak
+            else autoSlowStreak.remove(item.key)
             update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null, rateLimit = false) }
             app.settings.addUsage(item.key)
             Attempt.Ok(text, item, ms, isTruncatedFinish(finish))

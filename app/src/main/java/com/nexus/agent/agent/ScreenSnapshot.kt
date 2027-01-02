@@ -15,9 +15,23 @@ import kotlin.math.min
  *   ③ 겹치는 **빈 컨테이너·중복 텍스트를 제거**
  *   ④ **구역을 자동 분리**: [팝업] · [상단] · [본문] · [하단] · [키보드]
  *   ⑤ 1부터 시작하는 번호 `[1] 버튼 "보내기" @(910,2100)` 로 정리
- *  한다.
+ *
+ *  1.0.126 — 화면 추출 전면 강화:
+ *   · OCR 항목도 표시 번호와 함께 **정확한 픽셀 좌표([ocrPoints])** 를 남겨 번호 구멍 없이 바로 탭할 수 있다.
+ *   · MAX_NODES 160 → 200 · MAX_TEXT 70 → 120 · 구역별 예산 분리(팝업 80 · 키보드 48 · 하단 64 · 상단 64 · 본문 나머지)로
+ *     상단·하단 핵심 조작 요소가 본문 글자에 밀려 잘리지 않는다 (조작 요소 우선 보존).
+ *   · 역할 정규화에 hintRole 을 활용(스위치/체크박스/라디오/슬라이더/탭/입력창/말풍선/버튼/제목/이미지/목록/OCR/글자).
+ *   · stateDescription · tooltipText · paneTitle · error · rangeInfo · selected · enabled · heading 을 한 줄에 반영.
+ *   · 같은 글자("더보기"·"삭제"·"취소" …)가 2개 이상이면 viewId 가 있는 요소에 `id:xxx` 를 붙여 구별한다.
  */
 enum class SnapWindow { MAIN, POPUP, KEYBOARD }
+
+/** 1.0.126 — 화면의 OCR 글자 위치(표시 번호 → 픽셀 좌표) */
+data class ScreenPoint(val x: Int, val y: Int, val text: String)
+
+/** 1.0.126 — 표시 번호의 최대값 (접근성 요소 + OCR 항목 포함). 번호 범위 안내·유효성 검사에 쓴다 */
+fun ScreenSnapshot.maxElementIndex(): Int =
+    maxOf(elements.maxOfOrNull { it.index } ?: 0, ocrPoints.keys.maxOrNull() ?: 0)
 
 /** 포매터에 들어가는 화면 노드 하나 (접근성 노드·OCR 결과 공통) */
 data class SnapNode(
@@ -39,6 +53,15 @@ data class SnapNode(
     val password: Boolean = false,
     val window: SnapWindow = SnapWindow.MAIN,
     val viewId: String = "",
+    /** 1.0.126 — 접근성 보조 텍스트·상태 */
+    val stateDescription: String = "",
+    val tooltipText: String = "",
+    val paneTitle: String = "",
+    val error: String = "",
+    val rangeInfo: String = "",
+    val selected: Boolean = false,
+    val enabled: Boolean = true,
+    val heading: Boolean = false,
 ) {
     val width: Int get() = right - left
     val height: Int get() = bottom - top
@@ -66,6 +89,8 @@ data class FormattedScreen(
     val keyboardVisible: Boolean,
     val popupCount: Int,
     val totalCount: Int,
+    /** 1.0.126 — 표시 번호 → OCR 글자 픽셀 좌표 (번호가 그대로 탭 대상) */
+    val ocrPoints: Map<Int, ScreenPoint> = emptyMap(),
 )
 
 /** 화면 구역 */
@@ -73,14 +98,39 @@ enum class SnapRegion(val title: String) {
     POPUP("팝업"), TOP("상단"), BODY("본문"), BOTTOM("하단"), KEYBOARD("키보드"),
 }
 
+/**
+ * 1.0.126 — 희소 화면(WebView·이미지·게임·캔버스) 즉석 OCR 보조 판정 (순수 Kotlin · 단위 테스트 대상).
+ *
+ *  접근성 트리에서 읽힌 의미 있는 요소가 [SPARSE_NODE_LIMIT](8개) 이하이고, NOX 자기 화면이 아니고,
+ *  캐시된 OCR 이 비어 있을 때만 [THROTTLE_MS](1초+) 간격으로 1회 즉석 OCR 을 돌린다.
+ *  평상시에는 0ms 비블로킹(캐시만) 유지.
+ */
+object OcrOnDemandPolicy {
+    const val SPARSE_NODE_LIMIT = 8
+    const val THROTTLE_MS = 1_000L
+
+    fun shouldRun(
+        nodeCount: Int,
+        ownAppInFront: Boolean,
+        hasCachedOcr: Boolean,
+        sinceLastMs: Long,
+    ): Boolean = !ownAppInFront && !hasCachedOcr && nodeCount <= SPARSE_NODE_LIMIT && sinceLastMs >= THROTTLE_MS
+}
+
 object ScreenSnapshotFormatter {
 
     /** 1.0.119 — 번호는 1부터 시작한다 (예: [1] 버튼 "보내기" @(910,2100)) */
     const val FIRST_INDEX = 1
-    const val MAX_NODES = 160
+    /** 1.0.126 — 160 → 200: 구역별 예산으로 나눠 담아도 더 많은 글자·버튼을 본다 */
+    const val MAX_NODES = 200
     const val MAX_KEYBOARD_NODES = 48
+    /** 1.0.126 — 구역별 보장 예산 (팝업·하단·상단은 본문 글자 수와 무관하게 반드시 확보) */
+    const val MAX_POPUP_NODES = 80
+    const val MAX_TOP_NODES = 64
+    const val MAX_BOTTOM_NODES = 64
     const val MAX_OCR_LINES = 40
-    const val MAX_TEXT = 70
+    /** 1.0.126 — 긴 메시지·카드·버튼 문맥이 잘리지 않게 70 → 120 */
+    const val MAX_TEXT = 120
 
     /** 상단·하단 구역 경계 (화면 높이 비율) */
     const val TOP_BAND_RATIO = 0.14f
@@ -103,6 +153,12 @@ object ScreenSnapshotFormatter {
         return if (one.length > MAX_TEXT) one.take(MAX_TEXT - 1) + "…" else one
     }
 
+    /** 상태·툴팁·오류 같은 보조 문구를 짧게 자른다 */
+    private fun cleanExtra(s: String, max: Int): String {
+        val one = s.replace(Regex("\\s+"), " ").trim()
+        return if (one.length > max) one.take(max - 1) + "…" else one
+    }
+
     private fun overlapRatio(a: SnapNode, b: SnapNode): Float {
         val iw = (min(a.right, b.right) - max(a.left, b.left)).coerceAtLeast(0)
         val ih = (min(a.bottom, b.bottom) - max(a.top, b.top)).coerceAtLeast(0)
@@ -116,24 +172,44 @@ object ScreenSnapshotFormatter {
         inner.centerX in outer.left..outer.right && inner.centerY in outer.top..outer.bottom &&
             inner.area <= outer.area
 
-    /** 역할 정규화: 편집 가능 → 입력창, 길게 누르기만 가능한 글자 → 말풍선, 클릭 가능 → 버튼, 나머지는 글자/OCR */
-    fun roleOf(n: SnapNode, isOcr: Boolean = false): String = when {
-        n.editable -> "입력창"
-        n.longClickable && !n.clickable && n.label.isNotBlank() -> "말풍선"
-        n.clickable -> "버튼"
-        n.scrollable && n.label.isBlank() -> "목록"
-        isOcr -> "OCR"
-        else -> "글자"
+    /**
+     * 역할 정규화 (1.0.126 — hintRole 활용 확장):
+     * 입력창 · 스위치 · 체크박스 · 라디오 · 슬라이더 · 탭 · 웹뷰 · 제목 · 말풍선 · 버튼 · 이미지 · 목록 · OCR · 글자
+     */
+    fun roleOf(n: SnapNode, isOcr: Boolean = false): String {
+        val hint = n.hintRole
+        return when {
+            n.editable || hint == "입력창" -> "입력창"
+            hint == "스위치" -> "스위치"
+            hint == "체크박스" -> "체크박스"
+            hint == "라디오" -> "라디오"
+            hint == "슬라이더" || n.rangeInfo.isNotEmpty() -> "슬라이더"
+            hint == "탭" -> "탭"
+            hint == "웹뷰" -> "웹뷰"
+            n.heading || hint == "제목" -> "제목"
+            n.longClickable && !n.clickable && n.label.isNotBlank() -> "말풍선"
+            n.clickable || hint == "버튼" || hint == "아이콘" || hint == "항목" -> "버튼"
+            hint == "이미지" -> "이미지"
+            n.scrollable && n.label.isBlank() -> "목록"
+            hint == "목록" -> "목록"
+            isOcr -> "OCR"
+            else -> "글자"
+        }
     }
 
-    /** 노드 하나를 한 줄로: `[3] 글자 "홍길동" @(240,120) [길게누르기]` */
-    fun line(number: Int, n: SnapNode, isOcr: Boolean = false): String {
+    /**
+     * 노드 하나를 한 줄로: `[3] 글자 "홍길동" @(240,120) [길게누르기]`
+     * 1.0.126 — 같은 글자가 여러 개면 viewId 힌트(id:xxx) · [선택됨] · [비활성] · [제목] ·
+     *           [상태:…] · [툴팁:…] · [패널:…] · [오류:…] · [범위:…] 를 붙인다.
+     */
+    fun line(number: Int, n: SnapNode, isOcr: Boolean = false, duplicateLabel: Boolean = false): String {
         val sb = StringBuilder()
         sb.append('[').append(number).append("] ").append(roleOf(n, isOcr))
         val label = if (n.password) ScreenReader.PASSWORD_MASK else clean(n.label)
         if (label.isNotEmpty()) sb.append(" \"").append(label).append('"')
-        // 비슷한 버튼이 여러 개일 때만 뷰 ID 힌트 (짧은 이름)
-        if (n.viewId.isNotEmpty() && (n.clickable || n.editable) && (label.isEmpty() || label.length <= 2)) {
+        // 비슷한 버튼/항목이 여러 개일 때(같은 글자 2개 이상) 또는 글자가 없거나 아주 짧을 때만 뷰 ID 힌트
+        if (n.viewId.isNotEmpty() && (n.clickable || n.editable || n.scrollable || n.heading) &&
+            (duplicateLabel || label.isEmpty() || label.length <= 2)) {
             sb.append(" id:").append(n.viewId)
         }
         sb.append(" @(").append(n.centerX).append(',').append(n.centerY).append(')')
@@ -141,9 +217,18 @@ object ScreenSnapshotFormatter {
         if (n.editable) flags += "editable"
         if (n.scrollable) flags += "scrollable"
         if (n.longClickable) flags += "길게누르기"
-        if (n.checked == true) flags += "선택됨"
+        if (n.checked == true || n.selected) flags += "선택됨"
         if (n.focused) flags += "포커스"
         if (n.password) flags += "비밀번호"
+        if (!n.enabled) flags += "비활성"
+        if (n.heading) flags += "제목"
+        val normLabel = norm(n.label)
+        val labelHas = { extra: String -> extra.isNotBlank() && normLabel.contains(norm(extra)) }
+        if (n.stateDescription.isNotEmpty() && !labelHas(n.stateDescription)) flags += "상태:" + cleanExtra(n.stateDescription, 40)
+        if (n.tooltipText.isNotEmpty() && norm(n.tooltipText) != normLabel && !labelHas(n.tooltipText)) flags += "툴팁:" + cleanExtra(n.tooltipText, 40)
+        if (n.paneTitle.isNotEmpty() && norm(n.paneTitle) != normLabel && !labelHas(n.paneTitle)) flags += "패널:" + cleanExtra(n.paneTitle, 40)
+        if (n.error.isNotEmpty() && !labelHas(n.error)) flags += "오류:" + cleanExtra(n.error, 40)
+        if (n.rangeInfo.isNotEmpty() && !labelHas(n.rangeInfo)) flags += "범위:" + cleanExtra(n.rangeInfo, 24)
         if (flags.isNotEmpty()) sb.append(' ').append(flags.joinToString(" ") { "[$it]" })
         return sb.toString()
     }
@@ -157,6 +242,29 @@ object ScreenSnapshotFormatter {
             cy > (screenH * BOTTOM_BAND_RATIO).toInt() -> SnapRegion.BOTTOM
             else -> SnapRegion.BODY
         }
+    }
+
+    /** 1.0.126 — 조작 요소(버튼·입력창·길게 누르기)인가 */
+    private fun isInteractive(n: SnapNode): Boolean =
+        n.clickable || n.editable || n.longClickable || n.window == SnapWindow.POPUP
+
+    /**
+     * 1.0.126 — 구역 상한을 넘으면 **조작 요소를 먼저 보존**하고 남은 자리를 나머지 글자로 채운다 (위치 순서 유지).
+     */
+    private fun capWithPriority(list: List<SnapNode>, cap: Int): List<SnapNode> {
+        if (cap <= 0) return emptyList()
+        if (list.size <= cap) return list
+        val keep = BooleanArray(list.size)
+        var used = 0
+        for (i in list.indices) {
+            if (used >= cap) break
+            if (isInteractive(list[i])) { keep[i] = true; used++ }
+        }
+        for (i in list.indices) {
+            if (used >= cap) break
+            if (!keep[i]) { keep[i] = true; used++ }
+        }
+        return list.filterIndexed { i, _ -> keep[i] }
     }
 
     /**
@@ -261,25 +369,49 @@ object ScreenSnapshotFormatter {
         byRegion.getValue(SnapRegion.BOTTOM).sortWith(cmp)
         byRegion.getValue(SnapRegion.KEYBOARD).sortWith(compareBy<SnapNode>({ it.top / 24 }, { it.left }))
 
+        // 5-1) 1.0.126 — 구역별 예산 분리: 팝업·키보드·하단·상단은 각자 예산을 먼저 확보하고, 본문이 남은 자리를 쓴다.
+        //      (예전에는 한 예산(320)을 같이 써서 메인 창 글자가 많으면 하단 버튼·키보드·팝업이 잘렸다)
+        val popupTake = capWithPriority(byRegion.getValue(SnapRegion.POPUP), MAX_POPUP_NODES)
+        val keyTake = byRegion.getValue(SnapRegion.KEYBOARD).take(MAX_KEYBOARD_NODES)
+        var remain = (MAX_NODES - popupTake.size - keyTake.size).coerceAtLeast(0)
+        val bottomTake = capWithPriority(byRegion.getValue(SnapRegion.BOTTOM), min(MAX_BOTTOM_NODES, remain))
+        remain = (remain - bottomTake.size).coerceAtLeast(0)
+        val topTake = capWithPriority(byRegion.getValue(SnapRegion.TOP), min(MAX_TOP_NODES, remain))
+        remain = (remain - topTake.size).coerceAtLeast(0)
+        val bodyTake = capWithPriority(byRegion.getValue(SnapRegion.BODY), remain)
+        val regionLists = mapOf(
+            SnapRegion.POPUP to popupTake,
+            SnapRegion.TOP to topTake,
+            SnapRegion.BODY to bodyTake,
+            SnapRegion.BOTTOM to bottomTake,
+            SnapRegion.KEYBOARD to keyTake,
+        )
+
+        // 같은 글자가 2개 이상이면 viewId 힌트를 붙여 구별한다
+        val labelCounts = all.groupingBy { norm(it.label) }.eachCount()
+
         val orderedRegions = listOf(
             SnapRegion.POPUP, SnapRegion.TOP, SnapRegion.BODY, SnapRegion.BOTTOM, SnapRegion.KEYBOARD,
         )
         val ordered = mutableListOf<Pair<SnapNode, SnapRegion>>()
+        val ocrPoints = LinkedHashMap<Int, ScreenPoint>()
         var number = FIRST_INDEX
         val ids = mutableListOf<Int>()
         val body = StringBuilder()
         for (r in orderedRegions) {
-            val list = byRegion.getValue(r)
+            val list = regionLists[r] ?: emptyList()
             if (list.isEmpty()) continue
-            val capped = if (r == SnapRegion.KEYBOARD) list.take(MAX_KEYBOARD_NODES) else list
-            val remaining = MAX_NODES - ordered.size
-            if (remaining <= 0) break
-            val take = capped.take(remaining)
+            val take = if (ordered.size + list.size > MAX_NODES) list.take((MAX_NODES - ordered.size).coerceAtLeast(0)) else list
+            if (take.isEmpty()) continue
             body.append('[').append(r.title).append("] ").append(take.size).append("개\n")
             for (n in take) {
-                body.append(line(number, n, isOcr = n.sourceId < 0)).append('\n')
+                val isOcr = n.sourceId < 0
+                val dup = n.label.isNotBlank() && (labelCounts[norm(n.label)] ?: 0) >= 2
+                body.append(line(number, n, isOcr = isOcr, duplicateLabel = dup)).append('\n')
                 ordered += n to r
                 ids += n.sourceId
+                // 1.0.126 — OCR 표시 번호 → 정확한 픽셀 좌표 (번호 구멍 없이 바로 탭)
+                if (isOcr) ocrPoints[number] = ScreenPoint(n.centerX, n.centerY, n.label)
                 number++
             }
         }
@@ -291,11 +423,11 @@ object ScreenSnapshotFormatter {
         sb.append(" · ").append(keyboardHeader(kbShown, kbTop, if (keyboardBottom > 0) keyboardBottom else h))
         if (headerExtra.isNotBlank()) sb.append(" · ").append(headerExtra)
         sb.append('\n')
-        sb.append("(좌표 @(x,y)=화면 픽셀 중심 · [번호]로 click/type/long_click 지정 · [팝업]=방금 뜬 메뉴·다이얼로그 · [길게누르기]=long_click 가능")
+        sb.append("(좌표 @(x,y)=화면 픽셀 중심 · [번호]로 click/type/long_click 지정 · [팝업]=방금 뜬 메뉴·다이얼로그 · [길게누르기]=long_click 가능 · 번호는 [1]부터)")
         if (kbShown) sb.append(" · 키보드가 하단을 가리므로 가려진 버튼은 보이지 않는다")
         sb.append(")\n")
-        if (ownAppInFront) sb.append("(NOX 앱 화면은 목록에서 뺐습니다. 작업할 앱을 open_app 으로 여세요.)\n")
-        if (ordered.isEmpty() && !ownAppInFront) {
+        if (ownAppInFront) sb.append("(앞에 있는 앱은 NOX 자신이며 아래 목록에 NOX 화면 요소도 포함되어 있다. 다른 앱을 조작하려면 open_app 으로 여세요.)\n")
+        if (ordered.isEmpty()) {
             sb.append("(읽을 수 있는 화면 요소가 없습니다. 게임·영상·보안 화면이거나 아직 로딩 중일 수 있습니다.)\n")
         }
         sb.append(body)
@@ -317,6 +449,7 @@ object ScreenSnapshotFormatter {
             keyboardVisible = kbShown,
             popupCount = byRegion.getValue(SnapRegion.POPUP).size,
             totalCount = all.size,
+            ocrPoints = ocrPoints,
         )
     }
 

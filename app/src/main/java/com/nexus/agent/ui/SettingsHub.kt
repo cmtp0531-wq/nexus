@@ -35,6 +35,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
@@ -245,6 +246,9 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
     val reduceMotionOn = rememberReduceMotion()
     // 1.0.119 [B-1] — 접근성 자동화용 루트 ID
     Column(Modifier.fillMaxSize().noxA11y("nox_settings_root", "설정 화면")) {
+        // 1.0.126 — 설정 스크롤 안의 수십 장 정적 유리 카드는 경량 모드(LocalScrollLiteGlass):
+        //          스크롤 중 매 프레임 backdrop 캡처·12dp 블러·AGSL 굴절 재계산을 건너뛰고 유리 룩(림·틴트)은 그대로 유지
+        CompositionLocalProvider(LocalScrollLiteGlass provides true) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 28.dp)) {
             ClaudePageHeader(
                 "설정",
@@ -958,6 +962,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
             )
         }
+        }
     }
 }
 
@@ -1085,14 +1090,14 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp),
                 ) {
-                    items(events.asReversed(), key = { it.seq }) { e ->
+                    items(events.asReversed(), key = { it.seq }, contentType = { "diag-event" }) { e ->
                         val tint = when {
                             e.ok && !e.kind.blocked && !e.kind.error && e.kind != DiagnosticLog.Kind.WARN -> NexusColors.Mist
                             e.ok -> NexusColors.Amber
                             else -> NexusColors.Red
                         }
                         Column(
-                            Modifier.fillMaxWidth().noxGlassSurface(shape, cornerRadius = 14.dp)
+                            Modifier.fillMaxWidth().noxGlassSurface(shape, cornerRadius = 14.dp, liteInScroll = true)
                                 .noxA11y("nox_diag_event_${e.seq}", "${e.kind.ko} ${e.tool}")
                                 .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
@@ -1204,9 +1209,9 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp),
                 ) {
-                    items(frames.asReversed(), key = { it.id }) { f ->
+                    items(frames.asReversed(), key = { it.id }, contentType = { "diag-frame" }) { f ->
                         Column(
-                            Modifier.fillMaxWidth().noxGlassSurface(shape, cornerRadius = 14.dp)
+                            Modifier.fillMaxWidth().noxGlassSurface(shape, cornerRadius = 14.dp, liteInScroll = true)
                                 .noxA11y("nox_change_frame_${f.id}", "변화 프레임 ${f.id} · ${ScreenChangeStore.percentLabel(f.diffPercent)}")
                                 .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {

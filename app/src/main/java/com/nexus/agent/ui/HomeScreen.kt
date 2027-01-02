@@ -939,7 +939,8 @@ private fun ChatColumn(
                 )
         } else {
             Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {
-                CompositionLocalProvider(LocalBackdropBlurState provides null) {
+                // 1.0.126 — 채팅 목록 안 정적 글래스(말풍선·카드)는 경량 모드: 스크롤 중 backdrop 캡처·블러·AGSL 재계산 0
+                CompositionLocalProvider(LocalBackdropBlurState provides null, LocalScrollLiteGlass provides true) {
                 AmbientBackdrop(busy = state.running || state.chatting, modifier = Modifier.fillMaxSize())
                 // 1.0.41 — LazyColumn 전체를 세션 ID 로 key 처리해 이전 채팅방의 animateItem·타이핑(typedChars)·스크롤이 절대 겹치지 않게 한다
                 androidx.compose.runtime.key("chat-$sessionId") {
@@ -954,7 +955,7 @@ private fun ChatColumn(
                     // 1.0.61 — key 에 인덱스(i)·time 을 넣지 않고 메시지 고유 ID 로만 고정한다.
                     //          삭제·재전송으로 순서가 바뀌거나 time 이 갱신될 때 Compose 가 새 항목으로 오인해
                     //          animateItem 배치가 꼬이고 말풍선이 플로팅 아이콘처럼 남던 문제를 없앤다.
-                    itemsIndexed(chat, key = { _, it -> "${sessionId}_${it.id}" }) { idx, item ->
+                    itemsIndexed(chat, key = { _, it -> "${sessionId}_${it.id}" }, contentType = { _, _ -> "chat-bubble" }) { idx, item ->
                         // 1.0.103 — 방금 도착한 말풍선만 페이드 + 12dp 상승 + 0.98→1 스프링으로 부드럽게 등장
                         val freshEntry = remember(item.id) { System.currentTimeMillis() - item.time < 2500 }
                         Box(
@@ -1479,7 +1480,7 @@ private fun WelcomeView(
         // ① 장면 레이어 — AmbientBackdrop + NOX 로고 + 인사말을 통째로 백드롭 소스로 기록한다.
         //    기록 중인 장면 안의 버튼은 자기 자신을 굴절시킬 수 없으므로 LocalBackdropBlurState 를 null 로 덮는다.
         Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)) {
-            CompositionLocalProvider(LocalBackdropBlurState provides null) {
+            CompositionLocalProvider(LocalBackdropBlurState provides null, LocalScrollLiteGlass provides true) {
                 AmbientBackdrop(busy = busy, modifier = Modifier.fillMaxSize())
                 Column(
                     modifier.padding(horizontal = 24.dp),
@@ -3213,7 +3214,7 @@ fun ChatSidebar(
                         Text("아직 대화가 없어요", color = NexusColors.Dim, fontSize = 12.5.sp, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
                     }
                 } else {
-                    itemsIndexed(sessions, key = { i, s -> "${s.id}_$i" }) { _, s ->
+                    itemsIndexed(sessions, key = { i, s -> "${s.id}_$i" }, contentType = { _, _ -> "session" }) { _, s ->
                         val active = s.id == activeId
                         Row(
                             Modifier.fillMaxWidth()
@@ -3264,7 +3265,7 @@ fun ChatSidebar(
                             Spacer(Modifier.height(8.dp))
                             SectionLabel(group.title)
                         }
-                        items(group.items, key = { "nav-" + it.screen.name }) { item ->
+                        items(group.items, key = { "nav-" + it.screen.name }, contentType = { "nav" }) { item ->
                             SidebarRow(item.glyph, item.title, active = activeScreen == item.screen) { onOpen(item.screen) }
                         }
                     }

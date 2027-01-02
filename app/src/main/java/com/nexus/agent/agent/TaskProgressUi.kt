@@ -117,4 +117,64 @@ object TaskProgressUi {
             else -> "$cleaned 중…"
         }
     }
+
+    // ─────────── 1.0.126 — 하단 유리구슬 두 줄 역할 엄격 분리 (순수 함수 · 단위 테스트 대상) ───────────
+
+    /** 오버레이 줄 최대 글자 수 (윗줄 동작 · 아랫줄 모델) */
+    const val OVERLAY_ACTION_MAX_CHARS = 24
+    const val OVERLAY_MODEL_MAX_CHARS = 24
+
+    /** 모델 전환·한도·폴백·재시도 관련 상태 문구를 판별하는 키워드 (아랫줄 전용) */
+    val MODEL_STATUS_WORDS = listOf(
+        "모델", "전환", "429", "한도", "폴백", "재시도", "할당량", "쿼터", "quota", "rate limit", "fallback", "rotat", "switch",
+    )
+
+    /** 진짜 행동 문구 꼬리 — 이런 문구가 있으면 모델 상태가 아니라 동작이다 (예: "'모델' 클릭 중") */
+    private val ACTION_TEXT_MARKERS = listOf(
+        "클릭 중", "누르는 중", "탭 중", "입력 중", "스크롤 중", "여는 중", "기다리는 중", "스와이프 중", "저장 중", "내려받는 중", "확인 중", "분석 중",
+    )
+
+    /** 오버레이 두 줄(윗줄 동작 · 아랫줄 모델/모델 상태) */
+    data class OverlayLines(val action: String, val model: String)
+
+    private fun ovTruncate(s: String, max: Int): String =
+        if (s.length <= max) s else s.take((max - 1).coerceAtLeast(1)).trimEnd() + "…"
+
+    /** 모델 전환·한도·폴백·재시도 같은 **모델 상태 문구**인가 (아랫줄 modelLabel 에만 반영해야 할 문구) */
+    fun isModelStatusText(status: String): Boolean {
+        val s = status.replace(Regex("\\s+"), " ").trim()
+        if (s.isEmpty()) return false
+        val low = s.lowercase()
+        if (MODEL_STATUS_WORDS.none { low.contains(it) }) return false
+        return ACTION_TEXT_MARKERS.none { s.contains(it) }
+    }
+
+    /**
+     * 1.0.126 — 오버레이 상태를 두 줄로 엄격 분리한다 (순수 필터).
+     *  - 윗줄 `action`: 실제 행동만 (`'검색' 클릭 중`, `입력 중`, `화면 분석 중`, `대기 중` …).
+     *  - 아랫줄 `model`: 현재 모델명 및 `모델 전환 → …` · `한도 폴백 중` 같은 모델 상태 문구.
+     *  - [status] 가 모델 전환·한도·폴백·429·재시도 문구면 윗줄을 덮어쓰지 않고 [lastAction] 을 유지하며,
+     *    그 문구는 아랫줄에만 넣는다.
+     */
+    fun splitOverlayStatus(status: String, model: String, lastAction: String): OverlayLines {
+        val s = status.replace(Regex("\\s+"), " ").trim().trimEnd('…', '.', ' ').trim()
+        val modelId = model.trim()
+        if (isModelStatusText(s)) {
+            val kept = lastAction.replace(Regex("\\s+"), " ").trim().trimEnd('…', '.', ' ').trim()
+                .ifBlank { "화면 분석 중" }
+            val note = when {
+                s.contains("전환") && !s.contains("→") && !s.startsWith("모델") -> "모델 전환 → $s"
+                s.contains("한도") && !s.contains("폴백") && !s.contains("전환") -> "한도 폴백 중 · $s"
+                else -> s
+            }
+            return OverlayLines(
+                action = ovTruncate(kept, OVERLAY_ACTION_MAX_CHARS),
+                model = ovTruncate(note, OVERLAY_MODEL_MAX_CHARS),
+            )
+        }
+        return OverlayLines(
+            action = ovTruncate(s.ifBlank { "화면 분석 중" }, OVERLAY_ACTION_MAX_CHARS),
+            model = ovTruncate(modelId.ifBlank { "모델 준비 중" }, OVERLAY_MODEL_MAX_CHARS),
+        )
+    }
 }

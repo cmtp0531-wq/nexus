@@ -45,6 +45,10 @@ class MlKitScreenOcrEngine(
     /** 1.0.123 — 액션 루프는 이 캐시를 0ms 로 즉시 받는다 (OCR 대기로 900ms 묶이지 않게) */
     override fun cachedNow(): List<OcrLine>? = cached
 
+    /** 1.0.126 — 희소 화면 즉석 OCR: 받은 비트맵을 그대로 인식한다 */
+    override fun recognizeOnDemand(bitmap: Bitmap, originalW: Int, originalH: Int): List<OcrLine>? =
+        recognizeBitmap(bitmap, originalW, originalH)
+
     override fun recognize(): List<OcrLine> {
         val provider = frameProvider ?: return cached
         val frame = runCatching { provider() }.getOrNull() ?: return cached

@@ -58,13 +58,13 @@ class Version1125Test {
 
     @Test
     fun screenCaptureLowResLowFreqThumbnailReuseAndIdlePauseFor1125() {
-        // 상수 — 저해상도 캡처 상한 <= 480px · 기본 주기 >= 200ms · 반사 활성 시 50ms · 썸네일 간격 >= 500ms
+        // 상수 — 저해상도 캡처 상한 <= 480px · 기본 주기 · 반사 활성 시 · 썸네일 간격 (1.0.126 — 350/80/700 으로 완화)
         assertEquals(480, ScreenCaptureStream.MAX_CAPTURE_LONG_SIDE)
         assertTrue(ScreenCaptureStream.MAX_CAPTURE_LONG_SIDE <= 480)
-        assertEquals(250L, ScreenCaptureStream.MIN_PROCESS_INTERVAL_MS)
+        assertEquals(350L, ScreenCaptureStream.MIN_PROCESS_INTERVAL_MS)
         assertTrue("기본 처리 주기 >= 200ms", ScreenCaptureStream.MIN_PROCESS_INTERVAL_MS >= 200L)
-        assertEquals(50L, ScreenCaptureStream.REFLEX_MIN_PROCESS_INTERVAL_MS)
-        assertEquals(500L, ScreenCaptureStream.THUMBNAIL_MIN_INTERVAL_MS)
+        assertEquals(80L, ScreenCaptureStream.REFLEX_MIN_PROCESS_INTERVAL_MS)
+        assertEquals(700L, ScreenCaptureStream.THUMBNAIL_MIN_INTERVAL_MS)
         assertTrue(ScreenCaptureStream.IDLE_PAUSE_AFTER_MS > 0L)
         assertEquals(320, ScreenCaptureStream.THUMBNAIL_MAX_SIDE)
 
@@ -96,8 +96,8 @@ class Version1125Test {
         assertTrue("픽셀 수 25배 이상 감소", sw.toLong() * sh * 20 < 1080L * 2400)
 
         // 처리 주기 — 평상시 250ms · 반사 활성 시 50ms
-        assertEquals(250L, ScreenCaptureStream.processIntervalMs(false))
-        assertEquals(50L, ScreenCaptureStream.processIntervalMs(true))
+        assertEquals(350L, ScreenCaptureStream.processIntervalMs(false))
+        assertEquals(80L, ScreenCaptureStream.processIntervalMs(true))
         assertTrue(ScreenCaptureStream.processIntervalMs(true) < ScreenCaptureStream.processIntervalMs(false))
 
         // 썸네일 재사용 판정 — 처음(0)은 생성 · 500ms 안에는 재사용(false) · 500ms 이상이면 재생성(true)
@@ -111,9 +111,9 @@ class Version1125Test {
         // 소스 불변식 — 저해상도 VirtualDisplay/ImageReader · 주기 정상화
         val stream = mainSrc("agent/ScreenCaptureStream.kt")
         assertTrue(stream.contains("const val MAX_CAPTURE_LONG_SIDE = 480"))
-        assertTrue(stream.contains("const val MIN_PROCESS_INTERVAL_MS = 250L"))
-        assertTrue(stream.contains("const val REFLEX_MIN_PROCESS_INTERVAL_MS = 50L"))
-        assertTrue(stream.contains("const val THUMBNAIL_MIN_INTERVAL_MS = 500L"))
+        assertTrue(stream.contains("const val MIN_PROCESS_INTERVAL_MS = 350L"))
+        assertTrue(stream.contains("const val REFLEX_MIN_PROCESS_INTERVAL_MS = 80L"))
+        assertTrue(stream.contains("const val THUMBNAIL_MIN_INTERVAL_MS = 700L"))
         assertTrue("캡처 크기를 저해상도로 계산", stream.contains("val cap = captureSize(fullW, fullH)"))
         assertTrue("저해상도 w·h 로 ImageReader 생성", stream.contains("ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)"))
         assertTrue("저해상도 w·h 로 VirtualDisplay 생성", stream.contains("\"nox-screen-stream\", w, h, dpi,"))
@@ -169,32 +169,27 @@ class Version1125Test {
 
     @Test
     fun goldenRatioGlassPillOverlayFor1125() {
-        // 상수 — 황금비율 1.618 · 블러 0 · 하단 중앙 · 하단 여백 24dp
+        // 상수 — 1.0.126: 고정 폭 280dp · 아주 살짝 블러 5dp · 하단 중앙 · 하단 여백 24dp
         assertEquals(1.618f, TaskStatusGlassPill.GOLDEN_RATIO, 0.0001f)
-        assertEquals(0f, TaskStatusGlassPill.BLUR_RADIUS_DP, 0f)
+        assertEquals(5f, TaskStatusGlassPill.SUBTLE_BLUR_RADIUS_DP, 0f)
+        assertEquals(TaskStatusGlassPill.SUBTLE_BLUR_RADIUS_DP, TaskStatusGlassPill.BLUR_RADIUS_DP, 0f)
         assertEquals(64, TaskStatusGlassPill.HEIGHT_DP)
         assertEquals(104, TaskStatusGlassPill.MIN_WIDTH_DP)
+        assertEquals(280, TaskStatusGlassPill.FIXED_WIDTH_DP)
+        assertEquals(32, TaskStatusGlassPill.SIDE_MARGIN_DP)
         assertEquals(24, TaskStatusGlassPill.BOTTOM_MARGIN_DP)
-        assertTrue("최소 폭 : 높이 >= 황금비율", TaskStatusGlassPill.aspectRatio(TaskStatusGlassPill.MIN_WIDTH_DP, TaskStatusGlassPill.HEIGHT_DP) >= 1.618f)
-        // 터치 100% 통과 플래그 (NOT_FOCUSABLE | NOT_TOUCHABLE | LAYOUT_IN_SCREEN)
+        // 터치: 정지 버튼만 받고 바깥 통과 (NOT_FOCUSABLE | LAYOUT_IN_SCREEN | NOT_TOUCH_MODAL · NOT_TOUCHABLE 제거)
         val flags = TaskStatusGlassPill.WINDOW_FLAGS
         assertTrue((flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0)
-        assertTrue((flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
+        assertTrue((flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) != 0)
         assertTrue((flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN) != 0)
+        assertTrue("터치 가능하므로 NOT_TOUCHABLE 제거", (flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0)
         assertEquals(TaskStatusGlassPill.RIM_COLOR, 0xFFFFFFFF.toInt())
 
-        // 폭 — 짧은 콘텐츠여도 황금비율 하한 · 긴 콘텐츠는 여백 포함 콘텐츠 폭으로 유연하게
-        val h = 64f
-        val shortW = TaskStatusGlassPill.pillWidthPx(contentWidthPx = 10f, horizontalPaddingPx = 26f, heightPx = h)
-        assertTrue("짧은 콘텐츠는 황금비율 하한", TaskStatusGlassPill.aspectRatio(shortW, TaskStatusGlassPill.HEIGHT_DP) >= 1.618f)
-        assertEquals(kotlin.math.ceil(h * 1.618f).toInt(), shortW)
-        val longW = TaskStatusGlassPill.pillWidthPx(contentWidthPx = 400f, horizontalPaddingPx = 26f, heightPx = h)
-        assertEquals(452, longW)
-        assertTrue("콘텐츠가 길면 넓어진다", longW > shortW)
-        for (content in listOf(0f, 20f, 60f, 100f, 180f, 300f)) {
-            val w = TaskStatusGlassPill.pillWidthPx(content, 26f, h)
-            assertTrue("항상 width : height >= 1.618 (content=$content)", TaskStatusGlassPill.aspectRatio(w, TaskStatusGlassPill.HEIGHT_DP) >= 1.618f)
-        }
+        // 고정 폭 — 280dp, 좁은 화면이면 화면폭 - 32dp 로 클램프 (글자가 바뀌어도 불변)
+        assertEquals(700, TaskStatusGlassPill.pillWidthPx(1080, 2.5f))
+        assertEquals(280, TaskStatusGlassPill.pillWidthPx(1000, 1f))
+        assertEquals(890, TaskStatusGlassPill.pillWidthPx(1050, 5f))
 
         // 윗줄 — 현재 동작
         assertEquals("'편집' 클릭 중", TaskStatusGlassPill.actionLabel("'편집' 클릭 중…", running = true))
@@ -229,37 +224,39 @@ class Version1125Test {
         assertFalse("옛 모서리 상수 제거", o.contains("CORNER_SIZE_DP") || o.contains("CORNER_COUNT"))
         assertTrue(o.contains("object TaskStatusGlassPill"))
         assertTrue(o.contains("const val GOLDEN_RATIO = 1.618f"))
-        assertTrue(o.contains("const val BLUR_RADIUS_DP = 0f"))
+        assertTrue(o.contains("const val SUBTLE_BLUR_RADIUS_DP = 5f"))
+        assertTrue(o.contains("const val FIXED_WIDTH_DP = 280"))
         assertTrue(o.contains("const val HEIGHT_DP = 64"))
         assertTrue(o.contains("const val MIN_WIDTH_DP = 104"))
         assertTrue(o.contains("const val BOTTOM_MARGIN_DP = 24"))
         assertTrue(o.contains("const val RIM_STROKE_DP = 1.4f"))
         assertTrue(o.contains("const val INNER_RIM_DP = 0.9f"))
-        assertTrue(o.contains("const val TINT_ALPHA = 0.16f"))
+        assertTrue(o.contains("const val TINT_ALPHA = 0.06f"))
         assertTrue("하단 중앙 배치", o.contains("gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL"))
         assertTrue("하단 여백 24dp", o.contains("y = dp(TaskStatusGlassPill.BOTTOM_MARGIN_DP)"))
         assertTrue("타입 접근성 오버레이", o.contains("WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY"))
-        assertTrue("터치 통과 플래그", o.contains("val WINDOW_FLAGS: Int = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or"))
-        assertTrue(o.contains("WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or"))
+        assertTrue("터치 플래그", o.contains("val WINDOW_FLAGS: Int = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or"))
+        assertTrue(o.contains("WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL"))
         assertTrue(o.contains("WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN"))
-        assertTrue(o.contains("alwaysNotTouchable = true"))
-        // 클립패스 내부 이중 프레넬 굴절 림 + 스펙큘러 하이라이트 + 하단 내측 반사선 + 저불투명 틴트
+        assertTrue(o.contains("alwaysNotTouchable = false"))
+        // 클립패스 내부 이중 프레넬 굴절 림 + 스펙큘러 + 대각선 림 + 하단 다크 림 + 저불투명 틴트
         assertTrue("clipPath 클립", o.contains("canvas.clipPath(clipPath)"))
         assertTrue("캡슐 둥근 네모박스", o.contains("path.addRoundRect(rect, radius, radius, Path.Direction.CW)"))
         assertTrue("바깥 프레넬 림", o.contains("canvas.drawPath(path, rimPaint)"))
         assertTrue("안쪽 프레넬 림(이중)", o.contains("canvas.drawPath(innerPath, innerRimPaint)"))
-        assertTrue("상단·대각선 스펙큘러 하이라이트", o.contains("canvas.drawLine(w * 0.22f, topY, w * 0.78f, topY, highlightPaint)"))
-        assertTrue("하단 엣지 내측 반사선", o.contains("canvas.drawLine(w * 0.27f, bottomY, w * 0.73f, bottomY, reflectPaint)"))
+        assertTrue("상단 스펙큘러 하이라이트", o.contains("canvas.drawLine(w * 0.20f, topY, w * 0.80f, topY, specularPaint)"))
+        assertTrue("대각선 이원 프레넬 림", o.contains("canvas.drawPath(path, diagonalPaint)"))
+        assertTrue("하단 다크 림", o.contains("canvas.drawPath(path, bottomRimPaint)"))
         assertTrue("은은한 저불투명 무채색 틴트", o.contains("fillPaint.shader = LinearGradient("))
-        assertFalse("블러 없음", o.contains("BlurMaskFilter"))
+        assertFalse("BlurMaskFilter 없음", o.contains("BlurMaskFilter"))
         assertFalse("그림자 블러 없음", o.contains("setShadowLayer"))
         assertFalse("초당 재그리기 루프 없음", o.contains("postDelayed") || o.contains("rememberInfiniteTransition") || o.contains("ValueAnimator"))
         assertTrue("글자가 바뀔 때만 다시 그리기", o.contains("if (action == actionText && model == modelText) return false"))
-        // 2줄 표시 — 윗줄 현재 동작 · 아랫줄 사용 중인 모델명 (이모티콘 0개 · 고대비 흰색)
-        assertTrue(o.contains("TaskStatusGlassPill.actionLabel(s.status, s.running)"))
+        // 2줄 표시 — 윗줄 실제 동작 · 아랫줄 모델명/모델 상태 (이모티콘 0개 · 고대비 흰색)
+        assertTrue(o.contains("TaskStatusGlassPill.splitOverlayStatus(s.status, prettyModel, lastPillAction)"))
         assertTrue(o.contains("TaskStatusGlassPill.modelLabel(s.activeModel, reflexActive)"))
-        assertTrue(o.contains("canvas.drawText(actionText, w / 2f, yA, actionPaint)"))
-        assertTrue(o.contains("canvas.drawText(modelText, w / 2f, yM, modelPaint)"))
+        assertTrue(o.contains("canvas.drawText(shownAction, cx, yA, actionPaint)"))
+        assertTrue(o.contains("canvas.drawText(shownModel, cx, yM, modelPaint)"))
         assertTrue(o.contains("color = 0xFFFFFFFF.toInt()"))
         val render = o.substring(o.indexOf("fun render(s: AgentState)"), o.indexOf("private fun openApp()"))
         assertTrue(render.contains("ensurePill()"))
@@ -361,10 +358,10 @@ class Version1125Test {
     @Test
     fun versionBumpedTo1125AndReadmeAndInvariantsFor1125() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=125"))
-        assertTrue(props.contains("versionName=1.0.125"))
-        assertEquals("1.0.125", BuildConfig.VERSION_NAME)
-        assertEquals(125, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=126"))
+        assertTrue(props.contains("versionName=1.0.126"))
+        assertEquals("1.0.126", BuildConfig.VERSION_NAME)
+        assertEquals(126, BuildConfig.VERSION_CODE)
 
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.125"))
@@ -399,7 +396,7 @@ class Version1125Test {
         assertTrue(mainSrc("agent/ScreenCaptureStream.kt").contains("fun capturedFrames(): Long = totalCapturedFrames"))
         assertTrue(mainSrc("agent/UiControlPolicy.kt").contains("const val DEFAULT_BALANCE = 0.7f"))
         assertTrue(mainSrc("agent/Overlay.kt").contains("object TaskStatusGlassPill"))
-        assertTrue(mainSrc("agent/Overlay.kt").contains("const val BLUR_RADIUS_DP = 0f"))
+        assertTrue(mainSrc("agent/Overlay.kt").contains("const val SUBTLE_BLUR_RADIUS_DP = 5f"))
         assertFalse("TaskCornerGlass 는 1.0.125 에서 완전히 사라졌다", mainSrc("agent/Overlay.kt").contains("TaskCornerGlass"))
         assertTrue(mainSrc("agent/ScreenOcrAssist.kt").contains("fun cachedNow(): List<OcrLine>? = null"))
         assertTrue(rootFile("app/src/main/java/com/nexus/agent/agent/ReflexEngine.kt").isFile)

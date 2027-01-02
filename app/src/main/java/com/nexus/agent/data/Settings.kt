@@ -96,6 +96,23 @@ class Settings(context: Context) {
             p.edit().putString("dead_models", org.json.JSONObject(v).toString()).apply()
         }
 
+    /**
+     * 1.0.126 — 오류·느린 모델의 자동 비활성화 사유 (모델 key → 짧은 사유 칩 문구).
+     *  예: "모델/xxx" → "오류 3회로 자동 꺼짐" · "지연 6초+로 자동 꺼짐" · "404 지원 안 함".
+     *  실제 ON/OFF 는 [chain] 의 ChainItem.enabled 에 영구 저장되고, 이 값은 사유 표시 전용이다.
+     *  사용자가 스위치를 다시 켜면 지운다. 기기 안에서만 쓰는 값이라 동기화하지 않는다.
+     */
+    @Volatile private var autoOffCache: Map<String, String>? = null
+    var autoOffReasons: Map<String, String>
+        get() = autoOffCache ?: runCatching {
+            val o = org.json.JSONObject(p.getString("auto_off_reasons", "{}") ?: "{}")
+            o.keys().asSequence().associateWith { o.optString(it) }
+        }.getOrDefault(emptyMap()).also { autoOffCache = it }
+        set(v) {
+            autoOffCache = v
+            p.edit().putString("auto_off_reasons", org.json.JSONObject(v).toString()).apply()
+        }
+
     var chain: List<ChainItem>
         get() {
             chainCache?.let { return it }

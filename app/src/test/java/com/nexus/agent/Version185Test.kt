@@ -619,12 +619,12 @@ class Version185Test {
         assertTrue(LoopGuard.isInvalidId(-1, 30))
         assertFalse("1.0.119 번호는 1부터 시작 — 30번은 유효", LoopGuard.isInvalidId(30, 30))
         assertTrue(LoopGuard.isInvalidId(31, 30))
-        assertFalse(LoopGuard.isInvalidId(160, 160))
-        assertTrue(LoopGuard.isInvalidId(161, 160))
+        assertFalse(LoopGuard.isInvalidId(200, 200))
+        assertTrue(LoopGuard.isInvalidId(201, 200))
         assertFalse(LoopGuard.isInvalidId(29, 30))
         assertFalse(LoopGuard.isInvalidId(null, 30))
         assertFalse(LoopGuard.isInvalidId(0, 0))
-        assertEquals(160, LoopGuard.MAX_ELEMENTS)
+        assertEquals(200, LoopGuard.MAX_ELEMENTS)
         val idAct = AgentAction("", "click", JSONObject().put("id", "1000"), "")
         assertEquals(1000, LoopGuard.optId(idAct))
 
@@ -637,7 +637,7 @@ class Version185Test {
         assertTrue(e.contains("loopGuard.recordFailure(loopLabel)"))
         assertTrue(e.contains("if (loopSig != null) loopGuard.record(loopSig, loopLabel, logN)"))
         assertTrue(e.contains("+ loopGuard.promptBlock()"))
-        assertTrue(e.contains("LoopGuard.isInvalidId(actId, curSnap?.elements?.size ?: 0)"))
+        assertTrue(e.contains("LoopGuard.isInvalidId(actId, curSnap?.maxElementIndex() ?: 0)"))
         assertTrue(e.contains("현재 화면 범위를 벗어남"))
         assertTrue(e.contains("이미지에서 실제 버튼(+, ⋮, 아이콘)의 위치를 찾아 tap"))
     }
@@ -768,8 +768,8 @@ class Version185Test {
 
     @Test fun versionBumpedTo185() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=125"))
-        assertTrue(props.contains("versionName=1.0.125"))
+        assertTrue(props.contains("versionCode=126"))
+        assertTrue(props.contains("versionName=1.0.126"))
         assertEquals(125, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))

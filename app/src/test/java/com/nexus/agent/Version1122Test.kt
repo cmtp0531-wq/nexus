@@ -446,10 +446,10 @@ class Version1122Test {
     @Test
     fun versionBumpedTo1122AndReadmeAndInvariantsFor1122() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=125"))
-        assertTrue(props.contains("versionName=1.0.125"))
-        assertEquals("1.0.125", BuildConfig.VERSION_NAME)
-        assertEquals(125, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=126"))
+        assertTrue(props.contains("versionName=1.0.126"))
+        assertEquals("1.0.126", BuildConfig.VERSION_NAME)
+        assertEquals(126, BuildConfig.VERSION_CODE)
 
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.122"))

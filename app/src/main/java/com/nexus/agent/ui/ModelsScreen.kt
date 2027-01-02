@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.nexus.agent.ai.ChainItem
 import com.nexus.agent.ai.CustomProvider
 import com.nexus.agent.ai.LocalAiPresets
+import com.nexus.agent.ai.ModelAutoOffPolicy
 import com.nexus.agent.ai.ModelInfo
 import com.nexus.agent.ai.ModelSkills
 import com.nexus.agent.ai.ModelStatus
@@ -133,6 +134,8 @@ fun ModelsScreen(activity: MainActivity) {
     val labels = remember(ver, keyVer, chain, routingMode, singleModelKey) { chain.associate { it.key to app.catalog.labelFor(it) } }
     val providerHasKey = remember(providers, ver, keyVer) { providers.associate { it.id to app.catalog.hasKey(it) } }
     val usage = remember(ver, chain) { chain.associate { it.key to s.usageToday(it.key) } }
+    // 1.0.126 — 자동 비활성화 사유 칩 (오류 3회로 자동 꺼짐 · 지연 6초+로 자동 꺼짐 · 404 지원 안 함)
+    val autoOffReasons = remember(ver, chain) { s.autoOffReasons }
     val smartRouting = remember(ver) { s.smartRouting }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
@@ -193,10 +196,15 @@ fun ModelsScreen(activity: MainActivity) {
                             hasKey = providerHasKey[item.providerId] ?: false,
                             st = status[item.key],
                             usage = usage[item.key] ?: 0,
+                            autoOffReason = autoOffReasons[item.key],
                             singleMode = routingMode == "single",
                             singleSelected = singleModelKey == item.key,
                             testText = testResult[item.key],
-                            onEnabled = { on -> s.chain = chain.toMutableList().also { it[idx] = item.copy(enabled = on) } },
+                            onEnabled = { on ->
+                                // 1.0.126 — 사용자가 다시 켜면 사유·실패 카운트·모델 상태를 초기화한다
+                                if (on) app.router.onModelEnabledByUser(item.key)
+                                s.chain = chain.toMutableList().also { it[idx] = item.copy(enabled = on) }
+                            },
                             onSingle = { s.singleModelKey = item.key },
                             onTest = {
                                 testResult = testResult + (item.key to "시험 중…")
@@ -230,7 +238,7 @@ fun ModelsScreen(activity: MainActivity) {
                 Text("키는 이 기기 안에 Android Keystore 로 암호화해서 저장되며 APK 에는 들어 있지 않습니다.", fontSize = 13.sp, color = NexusColors.Dim)
             }
         }
-        items(providers, key = { it.id }) { p ->
+        items(providers, key = { it.id }, contentType = { "provider" }) { p ->
             ProviderCard(activity, p, onPick = { picker = p }, onAddManual = { id ->
                 if (id.isNotBlank() && chain.none { it.providerId == p.id && it.modelId == id }) {
                     s.chain = chain + ChainItem(p.id, id, Providers.guessVision(p.id, id))
@@ -306,6 +314,7 @@ private fun ChainRow(
     singleMode: Boolean, singleSelected: Boolean, testText: String?,
     onEnabled: (Boolean) -> Unit, onSingle: () -> Unit, onTest: () -> Unit,
     onMove: (Int) -> Unit, onToggleVision: () -> Unit, onRemove: () -> Unit,
+    autoOffReason: String? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -322,6 +331,10 @@ private fun ChainRow(
                 // 1.0.36 — 분야별 강점 배지 (예: "코딩 특화")
                 Badge(ModelSkills.strengthBadge(item.providerId, item.modelId), NexusColors.Cyan)
                 if (!hasKey) Badge("키 없음", NexusColors.Red)
+                // 1.0.126 — 자동으로 꺼진 모델 옆에 짧은 사유 칩 (스위치를 다시 켜면 사라진다)
+                if (!item.enabled && !autoOffReason.isNullOrBlank()) {
+                    Badge(ModelAutoOffPolicy.chipLabel(autoOffReason), NexusColors.Amber)
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val base = buildString {
@@ -945,9 +958,9 @@ private fun ModelPickerDialog(activity: MainActivity, p: Provider, onDismiss: ()
                     ) { Text("모두 해제", fontSize = 12.sp) }
                 }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    items(shown, key = { it.id }) { m ->
+                    items(shown, key = { it.id }, contentType = { "model-pick" }) { m ->
                         Column(
-                            Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { onAdd(m) }.noxGlassSurface(RoundedCornerShape(12.dp))
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { onAdd(m) }.noxGlassSurface(RoundedCornerShape(12.dp), liteInScroll = true)
                         ) {
                             Column(Modifier.padding(10.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
