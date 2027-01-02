@@ -7,6 +7,33 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.125 — 🧊 전체 렉 박멸(저해상도 480px·4fps 캡처 + 유휴 절전) · 하단 중앙 황금비율 유리 구슬 알약 · 클릭 지연 해소
+
+> 사용자 긴급 제보: **"1.0.124에서 핸드폰 전체가 심하게 렉 걸리고 클릭도 느려진다"** · **"화면 조작 중엔 하단 가운데 시리처럼 유리 구슬 알약으로 지금 하는 동작이랑 쓰는 모델 보여 줘"**
+
+### ① 시스템 전체 렉·클릭 지연 근본 원인 제거 (`agent/ScreenCaptureStream.kt`, `agent/ScreenChangeStore.kt`, `agent/NexusAccessibilityService.kt`, `agent/AgentEngine.kt`, `agent/UiControlPolicy.kt`, `ui/LiquidGlass.kt`, `ui/HomeScreen.kt`)
+- **원흉 1 — `ScreenCaptureStream` 캡처 폭주 박멸**: `VirtualDisplay` + `ImageReader` 자체를 저해상도(`MAX_CAPTURE_LONG_SIDE = 480`, 긴 변 480px 이하 · 원본 대비 약 1/5 · 픽셀 수 약 25배 감소)로 만든다 (`captureSize(fullW, fullH)`).
+- **프레임 처리 주기 정상화**: 평상시 `MIN_PROCESS_INTERVAL_MS = 250L` (4fps · 녹화·변화 감지 유지) · `ReflexEngine.hasEnabledRule()` 활성 시에만 `REFLEX_MIN_PROCESS_INTERVAL_MS = 50L` (20fps · 기존 16ms 60fps 폭주 제거). `totalCapturedFrames` 는 계속 증가.
+- **썸네일 JPEG 재압축 폭주 차단**: 무변화 프레임(`diff < CHANGE_THRESHOLD`)은 절대 새로 굽지 않고 직전 썸네일 바이트를 그대로 재사용한다. 변화 프레임도 `THUMBNAIL_MIN_INTERVAL_MS = 500L` · `ScreenChangeStore.shouldRebuildThumbnail()` 간격으로만 생성.
+- **유휴 절전**: 반사 규칙도 기기 조작 작업도 없고 `IDLE_PAUSE_AFTER_MS = 20_000L` 동안 조용하면 `virtualDisplay.setSurface(null)` 로 프레임 공급 자체를 멈춰 CPU 0% (`isIdlePaused()`). 작업·반사 규칙이 시작되면 1초 안에 자동 재개.
+- **GC 스파이크 제거**: 프레임 `Bitmap` 1장 · 크롭 `Bitmap` · 16×16 요약 `Bitmap` · 픽셀 배열 1개를 재사용하고, `Image` 버퍼는 `try/finally` 로 항상 즉시 `close()`.
+- **OCR 은 변화 프레임에서만 원본 해상도 스로틀 캡처**: 480px 저해상도 프레임 대신 `NexusAccessibilityService.screenshotBitmapForOcr()` (`OCR_SHOT_MIN_INTERVAL_MS = 1_000L`) 로 원본 화면을 한 장 찍어 `recognizeBitmap(full, fw, fh)` 로 글자 좌표를 원본 픽셀로 역산한다.
+- **원흉 2 — GPU 과부하 루프 차단**: `AmbientBackdrop` 의 오로라 드리프트를 휴식 중에는 `quantizeAmbientPhase()` 로 24칸 양자화해 약 375ms 마다 1회(2.7fps)만 재그리기(작업 중 `busy` 에만 60fps). 홈 로고 호흡(`logoBreath`)도 14칸 양자화로 약 186ms 마다 1회만 배경 레이어를 다시 기록한다. `noxGlassSurface` · `noxGlassTokens` 불변식 유지.
+- **원흉 3 — 클릭 지연 해소**: `verifyTargetFresh()` 재확인을 `UiControlPolicy.canVerifyFromCache()` 로 **캐시 스냅샷 우선(0ms)** 으로 바꿨다. 캐시가 `VERIFY_CACHE_MAX_AGE_MS = 3_000L` 이내이고 그 뒤 화면 이벤트(`hasJournalProgressSince`)가 없으면 새 스냅샷 풀트리를 다시 뜨지 않는다(정말 오래됐거나 화면이 바뀔 때만 재수집).
+- **클릭 자체 지연 분리 계측**: `ExecResult.tapMs` 로 `dispatchGesture` 완료까지의 시간을 재고 `DiagnosticLog` 에 **`클릭 실행(tap) Nms`** (`StepLatency.tapLabel`) 로 분리 기록해 클릭이 느린지 전후 확인(대기·재확인·스냅샷)이 느린지 단번에 보이게 한다.
+
+### ② 화면 조작 중 오버레이 전면 교체 (`agent/Overlay.kt`)
+- 기존 `TaskCornerGlass` 네 모서리 효과 · `CornerGlassView` 를 **완전히 삭제**하고 **하단 중앙 시리(Siri)풍 황금비율 유리 구슬 알약 `TaskStatusGlassPill`** 로 교체했다.
+- 위치: `Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL` · 하단 여백 `BOTTOM_MARGIN_DP = 24dp` (제스처 바 안 겹침) · 캡슐(반지름 = 높이 절반) 둥근 네모박스.
+- 비율: 높이 `HEIGHT_DP = 64dp` · 최소 폭 `MIN_WIDTH_DP = 104dp` · **가로:세로 `GOLDEN_RATIO = 1.618f` 이상** (`pillWidthPx` 가 황금비율 하한과 콘텐츠 폭 중 넓은 쪽) · 콘텐츠가 길면 유연하게 넓어짐.
+- 스타일: **블러 `BLUR_RADIUS_DP = 0f`** (GPU 렉 0) · `clipPath` 클립패스 내부 이중 프레넬 굴절 림(바깥 림 + 안쪽 림) · 상단 가로·대각선 미세 스펙큘러 하이라이트 · 하단 엣지 얇은 내측 반사선 · 은은한 저불투명 무채색 틴트. 글로우·그림자 블러 없음 · 정적(초당 재그리기 0, 글자가 바뀔 때만 invalidate).
+- 표시: **윗줄 현재 동작**(`actionLabel`: 예 `검색창 클릭 중` · `화면 분석 중` · `대기 중`) + **아랫줄 사용 중인 모델명**(`modelLabel`: 예 `Gemini Flash Lite` · `System 1 반사`). 이모티콘 0개 · 고대비 흰색 글씨.
+- `WINDOW_FLAGS = FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN` — 터치 100% 통과 · `TYPE_ACCESSIBILITY_OVERLAY`.
+
+### ③ 버전·테스트
+- `versionCode 125` · `versionName 1.0.125` · `Version1125Test.kt` (저해상도 캡처 상한 480px · 처리 주기 250ms/50ms · 무변화 JPEG 재압축 스킵 · 유휴 절전 · `TaskStatusGlassPill` 황금비율 1.618 · 블러 0 · 2필드 표시 · 터치 통과 플래그 · `canVerifyFromCache` 캐시 우선 · `StepLatency.tapLabel` · `AmbientBackdrop` 절전 · 런처 아이콘 불변식).
+- 1.0.124 이하 불변식(`ReflexEngine` · `ModelHealthRegistry` · `uiControlBalance` · `FastDispatcher` · `BubbleTags` · `TaskQuickAck` · `noxGlassSurface` · UI 이모티콘 0개) 유지.
+
 ## NOX 1.0.124 — ⚡ System 1 로컬 반사신경(5~30ms) · 일반 대화 단일 응답 · 승인어 맥락 실행 · `<bubble>` 태그 완전 차단 · 요청 복창 제거
 
 > 사용자 지시: **"반응속도 5~30ms로"** · **"1초에?" 했는데 같은 답 두 번** · **`"ㅇ"` 승인했는데 실행 안 됨** · **`<bubble>…</bubble>` 원문 노출** · **`"~해 달라는 거구나"` 복창**

@@ -10,7 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -22,12 +25,16 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -38,6 +45,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * NOX 1.0.123 — 녹화 상시 유지: 화면 변화가 없어도 절대 멈추지 않고 계속 캡처·기록한다.
  * NOX 1.0.124 — System 1 로컬 반사신경: 프레임 콜백에서 OCR·저장보다 먼저 [ReflexEngine.onFrame] 을 0ms 경로로 실행해
  *               조건이 맞으면 클라우드 왕복 없이 [NexusAccessibilityService] 로 즉시 탭·스와이프한다.
+ * NOX 1.0.125 — 전체 렉 박멸: VirtualDisplay·ImageReader 자체를 저해상도(긴 변 [MAX_CAPTURE_LONG_SIDE]px ≈ 480px)로 만들고,
+ *               평상시 250ms(4fps) · 반사 규칙 활성 시에만 50ms(20fps) 로 처리한다.
+ *               무변화 프레임은 JPEG 를 다시 굽지 않고 직전 썸네일을 재사용하며(변화 프레임도 >=500ms 간격),
+ *               프레임 Bitmap 1장을 재사용해 GC 스파이크를 없앴다. 반사 규칙도 조작 작업도 없으면 유휴 절전으로
+ *               가상 디스플레이 프레임 공급 자체를 멈춰 CPU 를 0% 로 만든다. OCR 은 변화 프레임에서만 원본 해상도
+ *               스로틀 캡처([NexusAccessibilityService.screenshotBitmapForOcr])로 돌린다.
  *
  *  - 사용자가 설정 > 권한 · 연동에서 `화면 공유` 에 **1회 동의**하면 [ScreenCaptureService](포그라운드 · mediaProjection)가
  *    `MediaProjection` + `ImageReader(RGBA_8888 · 최신 1장 acquireLatestImage)` 로 화면 프레임을 받는다.
@@ -54,11 +67,23 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object ScreenCaptureStream {
 
-    /** 프레임 처리 최소 간격 (약 20fps 상한 — 변화 감지 자체는 1ms 미만) */
-    const val MIN_PROCESS_INTERVAL_MS = 50L
+    /** 1.0.125 — 캡처 해상도 상한: VirtualDisplay·ImageReader 자체를 긴 변 이 값 이하로 만든다 (원본 대비 ~1/5 · 픽셀 수 ~25배 감소) */
+    const val MAX_CAPTURE_LONG_SIDE = 480
 
-    /** 1.0.124 — System 1 로컬 반사신경 규칙이 활성일 때의 프레임 처리 최소 간격 (약 60fps · 5~30ms 반응용) */
-    const val REFLEX_MIN_PROCESS_INTERVAL_MS = 16L
+    /** 1.0.125 — 평상시 프레임 처리 최소 간격: 250ms (4fps) — 녹화·변화 감지 유지, 부하는 거의 0 */
+    const val MIN_PROCESS_INTERVAL_MS = 250L
+
+    /** 1.0.124 — System 1 로컬 반사신경 규칙이 활성일 때의 프레임 처리 최소 간격. 1.0.125 — 16ms → 50ms (20fps) 로 정상화 */
+    const val REFLEX_MIN_PROCESS_INTERVAL_MS = 50L
+
+    /** 1.0.125 — 썸네일 JPEG 은 마지막 생성 후 이 간격 이상일 때만 새로 굽는다 (무변화 프레임은 절대 재압축하지 않는다) */
+    const val THUMBNAIL_MIN_INTERVAL_MS = 500L
+
+    /** 1.0.125 — 유휴 절전: 반사 규칙·조작 작업이 모두 없고 이 시간 이상 조용하면 가상 디스플레이 프레임 공급을 멈춘다 */
+    const val IDLE_PAUSE_AFTER_MS = 20_000L
+
+    /** 1.0.125 — 유휴 절전 감시 주기 (1초에 1번 가벼운 확인 — 절전 중 CPU 거의 0) */
+    const val IDLE_WATCH_INTERVAL_MS = 1_000L
 
     /** 썸네일 긴 변 최대 픽셀 */
     const val THUMBNAIL_MAX_SIDE = 320
@@ -76,6 +101,28 @@ object ScreenCaptureStream {
     /** 1.0.123 — OCR 전용 백그라운드 스레드 (캡처 스레드를 900ms 붙잡지 않는다) */
     @Volatile private var ocrWorker: ExecutorService? = null
     private val ocrBusy = AtomicBoolean(false)
+
+    /** 1.0.125 — 유휴 절전 상태 (true = 가상 디스플레이에 surface 를 떼어 프레임 공급을 멈췄다) */
+    @Volatile private var paused = false
+
+    /** 1.0.125 — 마지막으로 깨어 있어야 할 활동(반사 규칙 활성·조작 작업 진행)을 본 시각 (uptimeMs) */
+    @Volatile private var lastWorkAtMs = 0L
+
+    /** 1.0.125 — 유휴 절전 감시 코루틴 */
+    @Volatile private var idleWatchJob: Job? = null
+
+    /** 1.0.125 — 프레임 Bitmap 재사용 버퍼 (매 프레임 할당·GC 스파이크 0) */
+    @Volatile private var paddedBuffer: Bitmap? = null
+    @Volatile private var frameBuffer: Bitmap? = null
+    @Volatile private var cropCanvas: Canvas? = null
+    @Volatile private var tinyBuffer: Bitmap? = null
+    @Volatile private var tinyCanvas: Canvas? = null
+    @Volatile private var pxBuffer: IntArray? = null
+    private val tinyPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    /** 1.0.125 — 썸네일 재사용 캐시: 마지막 JPEG 생성 시각과 바이트 */
+    @Volatile private var lastThumbAtMs: Long = 0L
+    @Volatile private var lastThumbBytes: ByteArray = ByteArray(0)
 
     const val ACTION_START = "com.nexus.agent.action.SCREEN_STREAM_START"
     const val ACTION_STOP = "com.nexus.agent.action.SCREEN_STREAM_STOP"
@@ -103,8 +150,12 @@ object ScreenCaptureStream {
     @Volatile private var workerThread: HandlerThread? = null
     @Volatile private var prevGrid: IntArray? = null
     @Volatile private var lastProcessMs: Long = 0L
+    /** 캡처(ImageReader) 크기 — 긴 변 [MAX_CAPTURE_LONG_SIDE]px 이하 저해상도 */
     @Volatile private var screenW: Int = 0
     @Volatile private var screenH: Int = 0
+    /** 1.0.125 — 원본 화면 크기 (OCR 좌표 역환산용) */
+    @Volatile private var screenFullW: Int = 0
+    @Volatile private var screenFullH: Int = 0
 
     fun isActive(): Boolean = _running.value
 
@@ -116,6 +167,29 @@ object ScreenCaptureStream {
 
     /** 1.0.123 — 녹화(캡처 스트림)가 살아 있는지 */
     fun isRecording(): Boolean = _running.value
+
+    /** 1.0.125 — 유휴 절전으로 프레임 공급을 멈춘 상태인지 (조작 작업·반사 규칙이 시작되면 1초 안에 자동 재개) */
+    fun isIdlePaused(): Boolean = paused
+
+    /**
+     * 1.0.125 — 원본 화면 크기([fullW]×[fullH])에서 긴 변이 [MAX_CAPTURE_LONG_SIDE]px 이하가 되는
+     * 캡처(VirtualDisplay·ImageReader) 크기를 비율 그대로 계산한다 (순수 함수 · 단위 테스트 대상).
+     * 예: 1080×2400 → 216×480 · 1440×2960 → 233×480 · 400×300 → 그대로.
+     */
+    fun captureSize(fullW: Int, fullH: Int): Pair<Int, Int> {
+        val fw = fullW.coerceAtLeast(1)
+        val fh = fullH.coerceAtLeast(1)
+        val longSide = maxOf(fw, fh)
+        if (longSide <= MAX_CAPTURE_LONG_SIDE) return fw to fh
+        val scale = MAX_CAPTURE_LONG_SIDE.toFloat() / longSide.toFloat()
+        val w = (fw * scale).toInt().coerceAtLeast(1)
+        val h = (fh * scale).toInt().coerceAtLeast(1)
+        return w to h
+    }
+
+    /** 1.0.125 — 처리 주기(ms): 반사 규칙이 활성일 때만 50ms, 평상시 250ms (순수 함수 · 단위 테스트 대상) */
+    fun processIntervalMs(reflexActive: Boolean): Long =
+        if (reflexActive) REFLEX_MIN_PROCESS_INTERVAL_MS else MIN_PROCESS_INTERVAL_MS
 
     /**
      * 화면 공유 동의 결과([resultCode] · [data])로 포그라운드 스트림 서비스를 시작한다.
@@ -142,6 +216,7 @@ object ScreenCaptureStream {
     /**
      * 서비스가 포그라운드 전환을 마친 뒤 호출한다. MediaProjection · ImageReader · VirtualDisplay 를 만들고
      * 프레임 수신을 시작한다. 성공하면 true.
+     * 1.0.125 — VirtualDisplay·ImageReader 자체를 저해상도(긴 변 <= [MAX_CAPTURE_LONG_SIDE]px)로 만든다.
      */
     internal fun startSession(context: Context, resultCode: Int, data: Intent): Boolean = synchronized(lock) {
         stopSessionLocked()
@@ -154,8 +229,12 @@ object ScreenCaptureStream {
             val b = wm.currentWindowMetrics.bounds
             b.width() to b.height()
         }.getOrNull() ?: (context.resources.displayMetrics.widthPixels to context.resources.displayMetrics.heightPixels)
-        val w = metrics.first.coerceAtLeast(1)
-        val h = metrics.second.coerceAtLeast(1)
+        val fullW = metrics.first.coerceAtLeast(1)
+        val fullH = metrics.second.coerceAtLeast(1)
+        // 1.0.125 — 저해상도 캡처: 픽셀 수 ~25배 감소 · 메모리 대역폭 ~96% 절감
+        val cap = captureSize(fullW, fullH)
+        val w = cap.first
+        val h = cap.second
         val dpi = context.resources.displayMetrics.densityDpi.coerceAtLeast(1)
         val thread = HandlerThread("nox-screen-stream").apply { start() }
         val handler = Handler(thread.looper)
@@ -194,10 +273,22 @@ object ScreenCaptureStream {
         workerThread = thread
         screenW = w
         screenH = h
+        screenFullW = fullW
+        screenFullH = fullH
         prevGrid = null
         lastProcessMs = 0L
         totalCapturedFrames = 0L
         lastCaptureAtMs = 0L
+        paused = false
+        lastWorkAtMs = SystemClock.uptimeMillis()
+        lastThumbAtMs = 0L
+        lastThumbBytes = ByteArray(0)
+        paddedBuffer = null
+        frameBuffer = null
+        cropCanvas = null
+        tinyBuffer = null
+        tinyCanvas = null
+        pxBuffer = null
         ocrBusy.set(false)
         runCatching { ocrWorker?.shutdownNow() }
         ocrWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "nox-screen-ocr").apply { isDaemon = true } }
@@ -208,6 +299,7 @@ object ScreenCaptureStream {
         ReflexEngine.resetFrames()
         installReflexExecutor()
         _running.value = true
+        startIdleWatch()
         true
     }
 
@@ -228,12 +320,23 @@ object ScreenCaptureStream {
         imageReader = null
         workerThread = null
         prevGrid = null
+        idleWatchJob?.cancel()
+        idleWatchJob = null
+        paused = false
         if (ScreenOcrAssist.engine === ocrEngine) ScreenOcrAssist.attach(null)
         ocrEngine.clearCache()
         runCatching { ocrWorker?.shutdownNow() }
         ocrWorker = null
         ocrBusy.set(false)
         latestOcrText = emptyList()
+        lastThumbBytes = ByteArray(0)
+        lastThumbAtMs = 0L
+        paddedBuffer = null
+        frameBuffer = null
+        cropCanvas = null
+        tinyBuffer = null
+        tinyCanvas = null
+        pxBuffer = null
         // 1.0.124 — 화면 공유가 멈추면 반사 규칙도 안전 중지한다
         runCatching { ReflexEngine.safeStop() }
         runCatching { ir?.setOnImageAvailableListener(null, null) }
@@ -243,10 +346,65 @@ object ScreenCaptureStream {
         runCatching { th?.quitSafely() }
     }
 
-    /** ImageReader 콜백 — 최신 1장만 꺼내 비트맵으로 복사한 뒤 바로 닫는다 */
+    // ─────────── 1.0.125 — 유휴 절전 (반사 규칙도 조작 작업도 없을 때 CPU 0%) ───────────
+
+    /** 지금 화면 스트림이 깨어 있어야 하는 때: System 1 반사 규칙 활성 또는 기기 조작 작업 진행 중 */
+    private fun isWorkActive(): Boolean {
+        if (ReflexEngine.hasEnabledRule()) return true
+        return runCatching { NexusApp.instance.agent.state.value.running }.getOrDefault(false)
+    }
+
+    /** 1초에 1번: 해야 할 일이 시작되면 깨우고, 오래 조용하면 가상 디스플레이 프레임 공급을 멈춘다 */
+    private fun startIdleWatch() {
+        idleWatchJob?.cancel()
+        idleWatchJob = reflexScope.launch {
+            while (_running.value) {
+                delay(IDLE_WATCH_INTERVAL_MS)
+                runCatching { maintainPower() }
+            }
+        }
+    }
+
+    private fun maintainPower() {
+        val now = SystemClock.uptimeMillis()
+        if (isWorkActive()) {
+            lastWorkAtMs = now
+            if (paused) resumeFromIdle()
+            return
+        }
+        if (!paused && now - lastWorkAtMs >= IDLE_PAUSE_AFTER_MS) pauseForIdle()
+    }
+
+    /** 유휴 절전: 가상 디스플레이에서 surface 를 떼어 프레임 공급 자체를 멈춘다 (CPU 0%) */
+    private fun pauseForIdle() {
+        if (paused) return
+        val vd = virtualDisplay ?: return
+        runCatching { vd.setSurface(null) }
+        paused = true
+        // 절전 동안 프레임이 오지 않으므로 깨어날 때 기준선을 새로 잡는다
+        prevGrid = null
+    }
+
+    /** 절전 해제: 가상 디스플레이에 다시 ImageReader surface 를 붙여 프레임 수신을 재개한다 */
+    private fun resumeFromIdle() {
+        if (!paused) return
+        val vd = virtualDisplay ?: return
+        val reader = imageReader ?: return
+        runCatching { vd.setSurface(reader.surface) }
+        paused = false
+        prevGrid = null
+        lastProcessMs = 0L
+        lastThumbAtMs = 0L
+    }
+
+    /** ImageReader 콜백 — 최신 1장만 꺼내 재사용 Bitmap 으로 복사한 뒤 바로 닫는다 */
     private fun onImageAvailable(reader: ImageReader) {
         val now = SystemClock.uptimeMillis()
-        // 1.0.124 — System 1 반사 규칙이 활성일 때는 16ms 간격으로 프레임을 처리해 5~30ms 반응을 노린다
+        if (paused) {
+            runCatching { reader.acquireLatestImage()?.close() }
+            return
+        }
+        // 1.0.125 — 기본 250ms(4fps) · System 1 반사 규칙이 활성일 때만 50ms(20fps)
         val intervalMs = if (ReflexEngine.hasEnabledRule()) REFLEX_MIN_PROCESS_INTERVAL_MS else MIN_PROCESS_INTERVAL_MS
         if (now - lastProcessMs < intervalMs) {
             runCatching { reader.acquireLatestImage()?.close() }
@@ -263,13 +421,31 @@ object ScreenCaptureStream {
             if (pixelStride <= 0 || rowStride <= 0) return
             val rowPadding = rowStride - pixelStride * w
             val paddedW = w + (rowPadding / pixelStride).coerceAtLeast(0)
-            val padded = Bitmap.createBitmap(paddedW, h, Bitmap.Config.ARGB_8888)
+            // 1.0.125 — 프레임 Bitmap 1장 재사용: 매 프레임 createBitmap/GC 스파이크 0
+            var padded = paddedBuffer
+            if (padded == null || padded.isRecycled || padded.width != paddedW || padded.height != h) {
+                runCatching { padded?.recycle() }
+                padded = Bitmap.createBitmap(paddedW, h, Bitmap.Config.ARGB_8888)
+                paddedBuffer = padded
+            }
+            plane.buffer.rewind()
             padded.copyPixelsFromBuffer(plane.buffer)
-            val frame = if (paddedW == w) padded else Bitmap.createBitmap(padded, 0, 0, w, h)
-            if (frame !== padded) padded.recycle()
+            val frame: Bitmap = if (paddedW == w) {
+                padded
+            } else {
+                // rowPadding 이 있으면 앞 w 열만 1:1 로 잘라 쓴다 (재사용 크롭 Bitmap · 할당 0)
+                var cropped = frameBuffer
+                if (cropped == null || cropped.isRecycled || cropped.width != w || cropped.height != h) {
+                    runCatching { cropped?.recycle() }
+                    cropped = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    frameBuffer = cropped
+                }
+                val c = cropCanvas ?: Canvas(cropped).also { cropCanvas = it }
+                c.drawBitmap(padded, 0f, 0f, null)
+                cropped
+            }
             lastProcessMs = now
             processFrame(frame)
-            frame.recycle()
         } catch (_: Throwable) {
             // 프레임 하나 처리 실패로 스트림이 죽지 않는다
         } finally {
@@ -279,20 +455,28 @@ object ScreenCaptureStream {
 
     /**
      * 16×16 그리드로 요약 → 직전 저장 프레임과 비교 →
-     *  · 변화 있음: 백그라운드 OCR + 썸네일 + [ScreenChangeStore.add] (변화 프레임)
-     *  · 변화 없음: OCR 없이 [ScreenChangeStore.recordFrame] 으로 계속 기록 (1.0.123 녹화 상시 유지 · prevGrid 유지로 작은 변화 누적)
+     *  · 변화 있음: 썸네일(>=500ms 간격) + [ScreenChangeStore.add] (변화 프레임) + 변화 프레임에서만 원본 해상도 OCR
+     *  · 변화 없음: JPEG 재압축 없이 직전 썸네일 재사용 + [ScreenChangeStore.recordFrame] 으로 계속 기록 (1.0.123 녹화 상시 유지)
      */
     private fun processFrame(frame: Bitmap) {
         val gw = ScreenChangeStore.GRID_W
         val gh = ScreenChangeStore.GRID_H
-        val tiny = runCatching { Bitmap.createScaledBitmap(frame, gw, gh, true) }.getOrNull() ?: return
-        val px = IntArray(gw * gh)
+        // 1.0.125 — 16×16 요약 비트맵·픽셀 배열 1개 재사용
+        var tiny = tinyBuffer
+        if (tiny == null || tiny.isRecycled || tiny.width != gw || tiny.height != gh) {
+            tiny = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888)
+            tinyBuffer = tiny
+            tinyCanvas = Canvas(tiny)
+        }
+        val tc = tinyCanvas ?: Canvas(tiny).also { tinyCanvas = it }
+        val px = pxBuffer ?: IntArray(gw * gh).also { pxBuffer = it }
+        tc.drawBitmap(frame, null, Rect(0, 0, gw, gh), tinyPaint)
         tiny.getPixels(px, 0, gw, 0, 0, gw, gh)
-        if (tiny !== frame) runCatching { tiny.recycle() }
         val grid = PixelChange.gridFromArgb(px, gw, gh, gw)
         val now = System.currentTimeMillis()
         totalCapturedFrames++
         lastCaptureAtMs = now
+        if (isWorkActive()) lastWorkAtMs = SystemClock.uptimeMillis()
         // 1.0.124 — System 1 로컬 반사신경: OCR·저장보다 먼저 최우선 0ms 경로로 규칙을 평가한다 (매치 시 즉시 탭·스와이프)
         runCatching { ReflexEngine.onFrame(grid, gw, gh, latestOcrText, now) }
         val prev = prevGrid
@@ -300,18 +484,20 @@ object ScreenCaptureStream {
             // 첫 프레임은 기준선 + 변화 0% 기록으로 녹화를 바로 시작한다
             prevGrid = grid
             val zero = ScreenChangeStore.computeFrameDiff(grid, grid)
+            lastThumbAtMs = now
             ScreenChangeStore.recordFrame(now, zero, encodeThumbnail(frame), emptyList())
             return
         }
         val diff = ScreenChangeStore.computeFrameDiff(prev, grid)
         if (diff.diffPercent < ScreenChangeStore.CHANGE_THRESHOLD) {
             // 1.0.123 — 변화 없어도 녹화 상시 유지: OCR 없이 연속 타임라인에 기록만 한다 (prevGrid 는 그대로 둔다)
-            val thumb = encodeThumbnail(frame)
+            // 1.0.125 — 무변화 프레임은 JPEG 를 절대 다시 굽지 않고 직전 썸네일 바이트를 그대로 재사용한다
+            val thumb = lastThumbBytes
             ScreenChangeStore.recordFrame(now, diff, thumb, emptyList())
             return
         }
         prevGrid = grid
-        val thumb = encodeThumbnail(frame)
+        val thumb = thumbFor(now, frame)
         val worker = ocrWorker
         if (worker == null || !needsOcr(diff)) {
             ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, emptyList())
@@ -323,29 +509,40 @@ object ScreenCaptureStream {
             ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, emptyList())
             return
         }
-        val copy = runCatching { frame.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-        if (copy == null) {
-            ocrBusy.set(false)
-            ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, emptyList())
-            return
-        }
+        // 1.0.125 — OCR 은 480px 저해상도 프레임이 아니라 변화가 있을 때만 원본 해상도 스로틀 캡처(takeScreenshot)로 돌린다
+        val fw = screenFullW
+        val fh = screenFullH
         val submitted = runCatching {
             worker.execute {
+                var full: Bitmap? = null
                 try {
-                    val ocr = runCatching { ocrEngine.recognizeBitmap(copy, copy.width, copy.height) }.getOrDefault(emptyList())
+                    val svc = NexusAccessibilityService.instance
+                    full = if (svc != null) runBlocking { runCatching { svc.screenshotBitmapForOcr() }.getOrNull() } else null
+                    val ocr = if (full != null && !full.isRecycled) {
+                        runCatching { ocrEngine.recognizeBitmap(full, fw, fh) }.getOrDefault(emptyList())
+                    } else emptyList()
                     if (ocr.isNotEmpty()) latestOcrText = ocr.map { it.text }
                     ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, ocr)
                 } finally {
-                    runCatching { if (!copy.isRecycled) copy.recycle() }
+                    runCatching { full?.let { if (!it.isRecycled) it.recycle() } }
                     ocrBusy.set(false)
                 }
             }
         }.isSuccess
         if (!submitted) {
-            runCatching { copy.recycle() }
             ocrBusy.set(false)
             ScreenChangeStore.add(System.currentTimeMillis(), diff, thumb, emptyList())
         }
+    }
+
+    /**
+     * 1.0.125 — 썸네일 JPEG 은 [THUMBNAIL_MIN_INTERVAL_MS] 간격으로만 새로 굽는다.
+     * 간격 안이면 직전 썸네일 바이트를 그대로 돌려줘 같은 화면을 반복 압축하지 않는다.
+     */
+    private fun thumbFor(now: Long, frame: Bitmap): ByteArray {
+        if (!ScreenChangeStore.shouldRebuildThumbnail(lastThumbAtMs, now, THUMBNAIL_MIN_INTERVAL_MS)) return lastThumbBytes
+        lastThumbAtMs = now
+        return encodeThumbnail(frame)
     }
 
     /** 1.0.122 불변식 — OCR 은 변화가 있는 프레임에서만 (임계값 미만이면 바로 거짓) */
@@ -394,7 +591,7 @@ object ScreenCaptureStream {
         }
     }
 
-    /** 저용량 JPEG 썸네일 바이트 (긴 변 [THUMBNAIL_MAX_SIDE]px · [MAX_THUMBNAIL_BYTES] 이하) */
+    /** 저용량 JPEG 썸네일 바이트 (긴 변 [THUMBNAIL_MAX_SIDE]px · [MAX_THUMBNAIL_BYTES] 이하) — 성공하면 [lastThumbBytes] 에 보관 */
     private fun encodeThumbnail(frame: Bitmap): ByteArray {
         val maxSide = maxOf(frame.width, frame.height).coerceAtLeast(1)
         val scale = THUMBNAIL_MAX_SIDE.toFloat() / maxSide.toFloat()
@@ -407,7 +604,10 @@ object ScreenCaptureStream {
                 val bos = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, q, bos)
                 val bytes = bos.toByteArray()
-                if (bytes.size <= MAX_THUMBNAIL_BYTES) return bytes
+                if (bytes.size <= MAX_THUMBNAIL_BYTES) {
+                    lastThumbBytes = bytes
+                    return bytes
+                }
             }
             return ByteArray(0)
         } catch (_: Throwable) {

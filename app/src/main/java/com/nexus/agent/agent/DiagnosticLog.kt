@@ -161,6 +161,12 @@ object StepLatency {
 
     fun tag(ms: Long, targetMs: Long = TARGET_MS): String = if (ms > targetMs) SLOW_TAG else ""
 
+    /**
+     * 1.0.125 — 클릭 자체(dispatchGesture 완료까지) 걸린 시간 한 줄.
+     * 실행 전체(대기·재확인·스냅샷 포함)와 분리해 진단 로그에 남김으로써 클릭이 느린지 전후 확인이 느린지 단번에 보이게 한다.
+     */
+    fun tapLabel(tapMs: Long): String = "클릭 실행(tap) ${tapMs.coerceAtLeast(0L)}ms"
+
     fun format(
         captureMs: Long,
         ocrMs: Long,

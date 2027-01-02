@@ -91,6 +91,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -227,6 +228,9 @@ object ComposerHelper {
 }
 
 /** 왼쪽 사이드바에 나오는 작업공간 (1.0.24 — 예약은 채팅 능력으로, 라이브 카메라는 통화 화면으로 통합) */
+/** 1.0.125 — 로고 호흡(2600ms 왕복)을 이 칸 수로 양자화해 약 186ms 마다 1회만 재그리기 (GPU 렉 박멸) */
+private const val LOGO_BREATH_STEPS = 14
+
 internal data class WorkspaceItem(val screen: Screen, val title: String, val subtitle: String, val glyph: Glyph)
 
 internal val workspaceItems = listOf(
@@ -1439,7 +1443,10 @@ private fun WelcomeView(
         animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "logoBreathT",
     )
-    val breathe = if (reduce) 1f else 1f + 0.03f * breathT
+    // 1.0.125 — GPU 렉 박멸: 로고 호흡을 LOGO_BREATH_STEPS 칸으로 양자화한 값만 읽어 약 186ms 마다 1회만 재그리기
+    //           (기존에는 매 프레임 60fps 로 배경 레이어를 다시 기록하고 유리 표면을 다시 그렸다)
+    val breathQ by remember { derivedStateOf { quantizeAmbientPhase(breathT, LOGO_BREATH_STEPS) } }
+    val breathe = if (reduce) 1f else 1f + 0.03f * breathQ
     // 1.0.109 — 고정 인사말을 삭제하고 1.0.106 이전(1.0.105)의 원래 시간대별 인사말 로직을 그대로 복원한다.
     //   hour 에 맞춰 Greetings.pickRandom 이 늦은 밤/아침/낮/저녁 풀에서 매번 다른 인사말을 고르고 타자 모션으로 나타난다.
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }

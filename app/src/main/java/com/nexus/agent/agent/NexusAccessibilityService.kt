@@ -81,6 +81,9 @@ class NexusAccessibilityService : AccessibilityService() {
 
         /** 1.0.85 — 이 길이 이상이거나 줄바꿈이 있는 글은 클립보드 붙여넣기(ACTION_PASTE)를 우선한다 */
         const val PASTE_MIN_CHARS = 40
+
+        /** 1.0.125 — OCR 전용 원본 해상도 캡처 최소 간격 (저해상도 480px 스트림으로는 글자를 못 읽어 변화 프레임에서만 원본을 찍는다) */
+        const val OCR_SHOT_MIN_INTERVAL_MS = 1_000L
     }
 
     @Volatile
@@ -92,6 +95,10 @@ class NexusAccessibilityService : AccessibilityService() {
 
     private var scope: CoroutineScope? = null
     private var lastShotAt = 0L
+
+    /** 1.0.125 — 마지막 OCR 전용 원본 캡처 시각 (스로틀 [OCR_SHOT_MIN_INTERVAL_MS]) */
+    @Volatile
+    private var lastOcrShotAt = 0L
 
     /** 1.0.62 — 클릭 통과 투명 표시 오버레이 (click/long_click/type/scroll 위치를 잠깐 보여 준다) */
     private var tapIndicator: TapIndicatorOverlay? = null
@@ -1123,6 +1130,46 @@ class NexusAccessibilityService : AccessibilityService() {
             bmp.recycle()
             if (grid != null) lastShotGrid = grid
             grid
+        }
+    }
+
+    /**
+     * 1.0.125 — OCR 전용 원본 해상도 화면 캡처 (스로봤 [OCR_SHOT_MIN_INTERVAL_MS]).
+     *  - ScreenCaptureStream 이 480px 저해상도로만 캐처하기(전체 렉 박멸) 때문에 글자 OCR 품질이 떨어져,
+     *    화면이 바뀜 프레임에서만 접근성 takeScreenshot() 으로 원본을 한 장 찍어 OCR 엔짙에 넘긴다.
+     *  - 스로봤 안이거나 실패하면 null — 스트림은 OCR 없이 기록만 한다.
+     *  - 성공 시 ARGB_8888 소프트 비트맵(호출자가 recycle) 을 돌려준다.
+     */
+    suspend fun screenshotBitmapForOcr(): Bitmap? {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastOcrShotAt < OCR_SHOT_MIN_INTERVAL_MS) return null
+        lastOcrShotAt = now
+        return withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                        override fun onSuccess(result: ScreenshotResult) {
+                            val out = try {
+                                val hb = result.hardwareBuffer
+                                val wrapped = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
+                                val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                wrapped?.recycle()
+                                hb.close()
+                                soft
+                            } catch (e: Exception) {
+                                null
+                            }
+                            if (cont.isActive) cont.resume(out)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    })
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
         }
     }
 

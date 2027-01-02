@@ -98,6 +98,17 @@ object ScreenChangeStore {
     const val GRID_W = 16
     const val GRID_H = 16
 
+    /** 1.0.125 — 썸네일 JPEG 재생성 최소 간격 (ms): 이 간격 안에서는 직전 썸네일 바이트를 그대로 재사용한다 */
+    const val THUMBNAIL_REUSE_MS = 500L
+
+    /**
+     * 1.0.125 — 썸네일 JPEG 을 새로 구워야 하는지 (순수 함수 · 단위 테스트 대상).
+     *  - 아직 한 번도 구운 적이 없으면(true) 지금 굽는다.
+     *  - 마지막 생성 뒤 [minIntervalMs] 가 지났을 때만 다시 굽는다 — 변화 없는 프레임의 반복 JPEG 압축 폭주를 막는다.
+     */
+    fun shouldRebuildThumbnail(lastThumbAtMs: Long, nowMs: Long, minIntervalMs: Long = THUMBNAIL_REUSE_MS): Boolean =
+        lastThumbAtMs <= 0L || nowMs - lastThumbAtMs >= minIntervalMs
+
     /** 한 셀의 평균 채널 차이가 이 값(0~255) 이상이면 '바뀐 셀'로 본다 — 2.0% 이상이면 반드시 한 셀 이상이 잡히도록 낮게 잡는다 */
     const val CELL_CHANGED_DELTA = 5.0
 

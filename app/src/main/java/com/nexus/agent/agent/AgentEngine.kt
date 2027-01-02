@@ -5596,6 +5596,8 @@ class AgentEngine(private val app: NexusApp) {
                     val snap = preSnap ?: svc?.let { runCatching { it.snapshot() }.getOrNull() }
                     if (preSnap == null) captureMs += SystemClock.uptimeMillis() - snapReadStart
                     preSnap = null
+                    // 1.0.125 — 이 스냅샷을 읽은 시각 (verifyTargetFresh 캐시 우선 판정 · 이 시각 이후 화면 이벤트가 없으면 재수집 0ms)
+                    val snapAtMs = SystemClock.uptimeMillis()
                     val screenText = when {
                         svc == null -> "(접근성 서비스가 꺼져 있어 화면을 읽거나 누를 수 없음. 직접 실행 도구만 사용 가능. 화면 조작이 꼭 필요하면 사용자에게 설정 → 화면 제어 권한 켜기를 안내하고 fail)"
                         snap == null -> "(화면을 읽지 못함)"
@@ -5980,6 +5982,7 @@ class AgentEngine(private val app: NexusApp) {
 
                     // 4) 실행 — 묶음이면 순서대로. 실패·종료·큰 화면 변화가 있으면 남은 묶음은 멈추고 새 화면을 다시 묻는다.
                     var curSnap = snap
+                    var curSnapAtMs = snapAtMs
                     var executed = 0
                     // 1.0.81 — 이번 동작 뒤 화면이 실제로 바뀌었는지 (트리·패키지·포커스·픽셀·국소 변화 종합)
                     var changedAfterAction = false
@@ -6046,10 +6049,16 @@ class AgentEngine(private val app: NexusApp) {
                         var preVerifyFailure: ExecResult? = null
                         if (!loopBlocked && !toolBlocked && prev == null && !phaseBlock.blocked && verifyClickTargets && svc != null &&
                             action.name in UiControlPolicy.VERIFY_ACTIONS && action.name != "done") {
-                            val freshSnap = runCatching { svc.snapshot() }.getOrNull()
-                            if (freshSnap != null) {
-                                val bad = verifyTargetFresh(action, freshSnap, svc)
-                                if (bad == null) curSnap = freshSnap else preVerifyFailure = bad
+                            // 1.0.125 — 캐시 스냅샷 우선(0ms): 나이가 VERIFY_CACHE_MAX_AGE_MS 이내이고 그 뒤 화면 이벤트가 없으면
+                            //           새 스냅샷 풀트리를 다시 뜨지 않고 이미 읽어 둔 스냅샷으로 그대로 확인한다
+                            val verifyNowMs = SystemClock.uptimeMillis()
+                            val eventsSince = runCatching { svc.hasJournalProgressSince(curSnapAtMs) }.getOrDefault(true)
+                            val cacheFresh = UiControlPolicy.canVerifyFromCache(curSnap != null, verifyNowMs - curSnapAtMs, eventsSince)
+                            val verifySnap: ScreenSnapshot? = if (cacheFresh) curSnap else runCatching { svc.snapshot() }.getOrNull()
+                            if (verifySnap != null) {
+                                if (!cacheFresh) { curSnap = verifySnap; curSnapAtMs = SystemClock.uptimeMillis() }
+                                val bad = verifyTargetFresh(action, verifySnap, svc)
+                                if (bad != null) preVerifyFailure = bad
                             }
                         }
                         var result = if (loopBlocked) {
@@ -6307,7 +6316,8 @@ class AgentEngine(private val app: NexusApp) {
                                 tool = action.name,
                                 args = DiagnosticLog.argsBrief(action.args.toString()),
                                 ok = result.ok,
-                                detail = obs,
+                                // 1.0.125 — 클릭 자체(dispatchGesture 완료까지) 걸린 시간을 분리 기록: 클릭이 느린지 전후 확인이 느린지 단번에 보인다
+                                detail = obs + if (result.tapMs > 0L) " · " + StepLatency.tapLabel(result.tapMs) else "",
                                 model = modelLabel,
                                 role = stepRole,
                                 durationMs = System.currentTimeMillis() - toolStartMs,
@@ -6640,6 +6650,8 @@ class AgentEngine(private val app: NexusApp) {
         val file: GeneratedFileAttachment? = null,
         /** 1.0.54 — 글자 라벨 타겟을 화면에서 찾지 못해 계획 재수정이 필요한 상태 */
         val targetMissing: Boolean = false,
+        /** 1.0.125 — 클릭 자체(dispatchGesture 완료까지) 걸린 시간(ms) — 0 이면 클릭이 아닌 동작 */
+        val tapMs: Long = 0L,
     )
 
     private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? {
@@ -7412,6 +7424,8 @@ class AgentEngine(private val app: NexusApp) {
                         if (a.name == "click") "click" else "long_click",
                         hitBounds,
                     )
+                    // 1.0.125 — 클릭 자체(dispatchGesture 완료까지) 걸린 시간을 따로 잰다
+                    val tapT0 = SystemClock.uptimeMillis()
                     val ok = if (a.name == "click") {
                         if (hitBounds != el.bounds && runCatching { svc.tap(hitBounds.exactCenterX(), hitBounds.exactCenterY()) }.getOrDefault(false)) true
                         else clickNode(svc!!, el)
@@ -7421,7 +7435,8 @@ class AgentEngine(private val app: NexusApp) {
                             el.node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) ||
                             svc!!.longPress(hitBounds.exactCenterX(), hitBounds.exactCenterY())
                     }
-                    ExecResult(ok, if (ok) "[${el.index}] ${el.role} \"${el.text.take(40)}\" ${if (a.name == "click") "누름" else "길게 누름"}" else "누르기 실패", uiAction = true)
+                    val tapMs = (SystemClock.uptimeMillis() - tapT0).coerceAtLeast(0L)
+                    ExecResult(ok, if (ok) "[${el.index}] ${el.role} \"${el.text.take(40)}\" ${if (a.name == "click") "누름" else "길게 누름"}" else "누르기 실패", uiAction = true, tapMs = tapMs)
                 }
                 "tap" -> {
                     needSvc()?.let { return it }
@@ -7447,9 +7462,12 @@ class AgentEngine(private val app: NexusApp) {
                         "tap",
                         under?.bounds,
                     )
+                    // 1.0.125 — 탭 자체(dispatchGesture 완료까지) 걸린 시간
+                    val tapT0 = SystemClock.uptimeMillis()
                     val ok = svc.tap(px, py)
+                    val tapMs = (SystemClock.uptimeMillis() - tapT0).coerceAtLeast(0L)
                     val note = if (resolved.snapped) " → '${under?.text.orEmpty().ifBlank { under?.role.orEmpty() }}' 요소 중심으로 보정" else ""
-                    ExecResult(ok, if (ok) "(${resolved.nx},${resolved.ny}) 누름$note" else "누르기 실패", uiAction = true)
+                    ExecResult(ok, if (ok) "(${resolved.nx},${resolved.ny}) 누름$note" else "누르기 실패", uiAction = true, tapMs = tapMs)
                 }
                 "type" -> {
                     needSvc()?.let { return it }

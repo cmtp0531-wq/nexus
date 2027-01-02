@@ -44,6 +44,24 @@ object UiControlPolicy {
     /** 실행 직전 대상 재확인을 적용하는 동작들 */
     val VERIFY_ACTIONS: Set<String> = setOf("click", "long_click", "tap", "type", "paste_text", "set_text")
 
+    /**
+     * 1.0.125 — 실행 직전 대상 재확인은 캐시 스냅샷 우선(0ms): 캐시가 이 나이(ms) 이하이고 그 뒤 화면 이벤트가 없으면
+     * 새 스냅샷 풀트리를 다시 뜨지 않고 이미 읽어 둔 스냅샷으로 그대로 확인한다.
+     */
+    const val VERIFY_CACHE_MAX_AGE_MS = 3_000L
+
+    /**
+     * 1.0.125 — 캐시 스냅샷으로 실행 직전 재확인을 해도 되는지 (순수 함수 · 단위 테스트 대상).
+     *  - 캐시가 있고([hasSnapshot]), 나이가 [maxAgeMs] 이하이고(0 포함), 캡처 뒤 화면 이벤트(변화)가 없어야 한다.
+     *  - 오래됐거나 화면이 바뀌었으면 false → 그때만 새 스냅샷을 뜨다.
+     */
+    fun canVerifyFromCache(
+        hasSnapshot: Boolean,
+        ageMs: Long,
+        screenEventsSince: Boolean,
+        maxAgeMs: Long = VERIFY_CACHE_MAX_AGE_MS,
+    ): Boolean = hasSnapshot && ageMs in 0..maxAgeMs && !screenEventsSince
+
     fun clamp(balance: Float): Float =
         if (balance.isNaN()) DEFAULT_BALANCE else balance.coerceIn(MIN_BALANCE, MAX_BALANCE)
 

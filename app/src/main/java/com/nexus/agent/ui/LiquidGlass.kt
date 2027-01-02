@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -429,6 +430,20 @@ fun ambientBrightness(reduceMotion: Boolean, busyGlow: Float): Float =
 /** 드리프트 위상 — Reduce Motion 이면 0(정적) (순수 Kotlin) */
 fun ambientDriftPhase(reduceMotion: Boolean, phase: Float): Float = if (reduceMotion) 0f else phase
 
+/**
+ * 1.0.125 — 유휴(휴식) 배경 드리프트 절전: 한 바퀴(약 9초)를 [AMBIENT_IDLE_STEPS] 칸으로 양자화해
+ *   같은 칸이면 상태가 변하지 않아 재그리기·백드롭 블러 재평가를 유발하지 않는다 (9초 / 24 ≈ 375ms 마다 1회 ≈ 2.7fps).
+ */
+const val AMBIENT_IDLE_STEPS = 24
+
+/** 1.0.125 — 유휴 프레임 절전: [phase] 를 [steps] 칸으로 양자화한다 (순수 Kotlin · 단위 테스트 대상) */
+fun quantizeAmbientPhase(phase: Float, steps: Int = AMBIENT_IDLE_STEPS): Float {
+    val p = phase.coerceIn(0f, 1f)
+    if (steps <= 1) return p
+    val cell = kotlin.math.floor(p * steps).toInt().coerceIn(0, steps - 1)
+    return cell.toFloat() / steps.toFloat()
+}
+
 /** 1.0.104 — Orb 리본 4색 순서: Cyan → Apple Blue → Soft Lilac → Soft Rose */
 fun orbRibbonColors(palette: LiquidGlassPalette): List<Color> =
     listOf(palette.cyan, palette.appleBlue, palette.softLilac, palette.rose)
@@ -648,7 +663,7 @@ fun AmbientBackdrop(busy: Boolean, modifier: Modifier = Modifier) {
         label = "ambientBusy",
     )
     val drift = rememberInfiniteTransition(label = "ambientDrift")
-    val phase by drift.animateFloat(
+    val rawPhase by drift.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -659,6 +674,10 @@ fun AmbientBackdrop(busy: Boolean, modifier: Modifier = Modifier) {
         ),
         label = "ambientPhase",
     )
+    // 1.0.125 — GPU 렉 박멸: 휴식 중에는 드리프트 위상을 24칸으로 양자화한 값만 읽어 매 프레임 재그리기·백드롭 블러 재평가를 멈춘다
+    //           (약 375ms 마다 1회 ≈ 2.7fps). 작업 중(busy)에만 60fps 로 부드럽게 흐른다.
+    val idlePhase by remember { derivedStateOf { quantizeAmbientPhase(rawPhase, AMBIENT_IDLE_STEPS) } }
+    val phase = if (busy) rawPhase else idlePhase
     val p = ambientDriftPhase(reduce, phase)
     val bright = ambientBrightness(reduce, glow)
     Canvas(modifier.fillMaxSize()) {

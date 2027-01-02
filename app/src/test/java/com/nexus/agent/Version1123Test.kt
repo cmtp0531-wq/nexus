@@ -636,27 +636,32 @@ class Version1123Test {
         assertFalse(o.contains("EdgeGlowView"))
         assertFalse(o.contains("edgeWin"))
 
-        // 네 모서리만 — TaskCornerGlass 상수
-        assertTrue(o.contains("object TaskCornerGlass"))
-        assertTrue(o.contains("const val CORNER_SIZE_DP = 88"))
-        assertTrue(o.contains("const val RIM_STROKE_DP = 1.3f"))
-        assertTrue(o.contains("const val INNER_RIM_DP = 0.8f"))
+        // 1.0.125 — 네 모서리 TaskCornerGlass 완전 삭제 · 하단 중앙 황금비율 유리 구슬 알약 TaskStatusGlassPill 로 교체
+        assertFalse("1.0.125 — TaskCornerGlass 제거", o.contains("object TaskCornerGlass"))
+        assertFalse("1.0.125 — CornerGlassView 제거", o.contains("CornerGlassView"))
+        assertFalse(o.contains("ensureCorners"))
+        assertFalse(o.contains("cornerWins"))
+        assertTrue(o.contains("object TaskStatusGlassPill"))
+        assertTrue(o.contains("const val GOLDEN_RATIO = 1.618f"))
         assertTrue(o.contains("const val BLUR_RADIUS_DP = 0f"))
-        assertTrue(o.contains("const val CORNER_COUNT = 4"))
+        assertTrue(o.contains("const val HEIGHT_DP = 64"))
+        assertTrue(o.contains("const val MIN_WIDTH_DP = 104"))
+        assertTrue(o.contains("const val BOTTOM_MARGIN_DP = 24"))
         assertTrue(o.contains("val WINDOW_FLAGS: Int = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or"))
         assertTrue(o.contains("WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or"))
         assertTrue(o.contains("WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN"))
         assertTrue(o.contains("FLAG_NOT_TOUCHABLE"))
         assertTrue(o.contains("TYPE_ACCESSIBILITY_OVERLAY"))
         assertTrue(o.contains("alwaysNotTouchable = true"))
-        // 무채색 유리 굴절 — 프레넬 림 + 하이라이트, 블러·과한 빛 번짐 없음
-        assertTrue(o.contains("private class CornerGlassView("))
-        assertTrue(o.contains("Gravity.TOP or Gravity.START"))
-        assertTrue(o.contains("Gravity.BOTTOM or Gravity.END"))
-        assertTrue(o.contains("path.addRoundRect(rect, radii, Path.Direction.CW)"))
+        // 무채색 유리 굴절 — 이중 프레넬 림 + 스펙큘러 하이라이트 + 내측 반사선, 블러·과한 빛 번짐 없음
+        assertTrue(o.contains("private class TaskStatusPillView("))
+        assertTrue(o.contains("Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL"))
+        assertTrue(o.contains("path.addRoundRect(rect, radius, radius, Path.Direction.CW)"))
+        assertTrue(o.contains("canvas.clipPath(clipPath)"))
         assertTrue(o.contains("canvas.drawPath(path, rimPaint)"))
         assertTrue(o.contains("canvas.drawPath(innerPath, innerRimPaint)"))
         assertTrue(o.contains("highlightPaint"))
+        assertTrue(o.contains("reflectPaint"))
         assertTrue(o.contains("val RIM_COLOR: Int = 0xFFFFFFFF.toInt()"))
         assertFalse("블러 없음", o.contains("BlurMaskFilter"))
         assertFalse("그림자 블러 없음", o.contains("setShadowLayer"))
@@ -664,11 +669,11 @@ class Version1123Test {
         // 기존 완료 배지 제거 불변식 유지
         assertTrue(o.contains("val showResult = false"))
         assertFalse(o.contains("\${agentNameNow()} 완료"))
-        // render() 는 실행 중 모서리만 부착
+        // render() 는 실행 중 알약만 부착
         val render = o.substring(o.indexOf("fun render(s: AgentState)"), o.indexOf("private fun openApp()"))
-        assertTrue(render.contains("ensureCorners()"))
-        assertTrue(render.contains("cornerWins.forEach { attach(it) }"))
-        assertTrue(render.contains("cornerWins.forEach { detach(it) }"))
+        assertTrue(render.contains("ensurePill()"))
+        assertTrue(render.contains("pillWin?.let { attach(it) }"))
+        assertTrue(render.contains("detach(pillWin)"))
         assertFalse(render.contains("badge"))
     }
 
@@ -766,10 +771,10 @@ class Version1123Test {
     @Test
     fun versionBumpedTo1123AndReadmeAndInvariantsFor1123() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=124"))
-        assertTrue(props.contains("versionName=1.0.124"))
-        assertEquals("1.0.124", BuildConfig.VERSION_NAME)
-        assertEquals(124, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=125"))
+        assertTrue(props.contains("versionName=1.0.125"))
+        assertEquals("1.0.125", BuildConfig.VERSION_NAME)
+        assertEquals(125, BuildConfig.VERSION_CODE)
 
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.123"))
