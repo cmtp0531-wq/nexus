@@ -5107,14 +5107,14 @@ class AgentEngine(private val app: NexusApp) {
             else text.take(limit) + "\n…(이하 생략, 총 ${text.length}자)"
         /** 앱 전환 뒤 화면이 바뀌길 기다리는 최대 폴링 (900ms → 350ms) */
         const val SCREEN_SWITCH_WAIT_MAX_MS = 350L
-        /** 화면 전환 폴링 간격 (120ms → 60ms) */
-        const val SCREEN_SWITCH_WAIT_STEP_MS = 60L
+        /** 화면 전환 폴링 간격 (120ms → 60ms → 1.0.121 초고속 클릭 패치 25ms) */
+        const val SCREEN_SWITCH_WAIT_STEP_MS = 25L
         /** 1.0.62 — 배치 실행 뒤 idle 대기 (50ms → 30ms) */
         const val SCREEN_IDLE_WAIT_MS = 30L
-        /** 연속 동작(MAX_BATCH) 사이 대기 상한 (settleMs 200ms → 80ms) */
-        const val FAST_BATCH_SETTLE_MAX_MS = 80L
-        /** 1.0.52 — "10번 눌러" 처럼 같은 곳을 이어 누를 때의 간격 */
-        const val FAST_TAP_GAP_MS = 35L
+        /** 연속 동작(MAX_BATCH) 사이 대기 상한 (settleMs 200ms → 80ms → 1.0.121 초고속 클릭 패치 30ms) */
+        const val FAST_BATCH_SETTLE_MAX_MS = 30L
+        /** 1.0.52 — "10번 눌러" 처럼 같은 곳을 이어 누를 때의 간격 (35ms → 1.0.121 초고속 클릭 패치 10ms) */
+        const val FAST_TAP_GAP_MS = 10L
         /** 1.0.36 — QA 비판적 검수·수정 최대 라운드 */
         const val MAX_QA_ROUNDS = 2
         /** 1.0.36 — 도구 미호출 거짓 완료 보고 재시도 최대 횟수 */
@@ -5414,12 +5414,12 @@ class AgentEngine(private val app: NexusApp) {
         var unverifiedStreak = 0
         // 1.0.85 — 동일 요소·A→B→A 왕복 반복 클릭 차단 + 존재하지 않는 번호·루프 차단 뒤 Vision 스크린샷 강제
         // 1.0.116 — 사용자 설정 '반복 차단 무시(ignoreToolLoopGuard)' 를 세 가드에 그대로 전달한다
-        //          (켜면 반복 경고·차단·재클릭·무진행 자동 중단을 건너뛰고 최대 600단계·정지·권한 안내만 남긴다)
+        //          (켜면 반복 경고·차단·재클릭·무진행 자동 중단을 건너뛰고 1.0.121 완전 무제한·정지·권한 안내만 남긴다)
         val ignoreLoopGuard = app.settings.ignoreToolLoopGuard
         val loopGuard = LoopGuard.History()
         loopGuard.ignoreGuard = ignoreLoopGuard
         // 1.0.99 — 모든 도구 반복 호출 차단(도구+인자 2회 경고 · 3회 차단 · 2연속 차단/동일 실패 3회 종료)
-        //          + 무진행 8스텝 자동 중단 + 진전 중 maxSteps 자동 연장
+        //          + 무진행 8스텝 자동 중단 + 1.0.121 단계 완전 무제한(연장으로 끊김 없음)
         val toolGuard = ToolLoopGuard.History()
         toolGuard.ignoreGuard = ignoreLoopGuard
         val progressTracker = ToolLoopGuard.ProgressTracker().apply { begin(maxSteps) }
@@ -5565,7 +5565,7 @@ class AgentEngine(private val app: NexusApp) {
                         else app.memory.items.value.sortedBy { it.time }.takeLast(30).map { it.text },
                         emptyList(),
                         steps.map { Prompt.StepView(it.n, it.thought, it.action, it.args, it.observation) },
-                        screenText, n, maxSteps, nowText(), warnings, hasImage = false, progress = progress,
+                        screenText, n, ToolLoopGuard.UNLIMITED_STEPS, nowText(), warnings, hasImage = false, progress = progress,
                         recentActions = recentActions,
                         conversationContext = conversationContext,
                     ) + loopGuard.promptBlock() + toolGuard.promptBlock() +

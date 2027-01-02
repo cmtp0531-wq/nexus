@@ -153,7 +153,9 @@ class Version199Test {
     fun progressTrackerStopsAfterEightNonProgressStepsAndExtendsWhileProgressing() {
         assertEquals(8, ToolLoopGuard.MAX_NON_PROGRESS)
         assertEquals(50, ToolLoopGuard.EXTEND_STEP)
-        assertEquals(600, ToolLoopGuard.HARD_MAX_STEPS)
+        // 1.0.121 — 600 상한 제거: 완전 무제한(Int.MAX_VALUE)
+        assertEquals(Int.MAX_VALUE, ToolLoopGuard.HARD_MAX_STEPS)
+        assertEquals(ToolLoopGuard.UNLIMITED_STEPS, ToolLoopGuard.HARD_MAX_STEPS)
 
         val p = ToolLoopGuard.ProgressTracker()
         p.begin(300)
@@ -174,18 +176,19 @@ class Version199Test {
 
         // 한도 미달이면 연장 없음
         assertEquals(300, p.extendIfNeeded(299))
-        // 한도에 닿았고 마지막 스텝이 진전 중이면 +50
+        // 한도에 닿으면 +50
         assertEquals(350, p.extendIfNeeded(300))
         assertEquals(1, p.extensionsCount())
-        // 무진행이면 연장하지 않는다
+        // 1.0.121 — 무진행이어도 단계 숫자 때문에 멈추지 않는다: 한도에 닿으면 계속 연장(멈춤은 8회 무진행 규칙이 담당)
         p.record(false)
-        assertEquals(350, p.extendIfNeeded(350))
-        // 다시 진전 중이면 연장
-        p.record(true)
         assertEquals(400, p.extendIfNeeded(350))
         assertEquals(2, p.extensionsCount())
+        // 다시 진전 중이어도 계속 연장
+        p.record(true)
+        assertEquals(450, p.extendIfNeeded(400))
+        assertEquals(3, p.extensionsCount())
 
-        // 안전 상한 600 — 넘지 않는다
+        // 1.0.121 — 안전 상한 600 제거: 600을 넘어도 계속 연장된다
         val q = ToolLoopGuard.ProgressTracker()
         q.begin(500)
         q.record(true)
@@ -193,8 +196,9 @@ class Version199Test {
         q.record(true)
         assertEquals(600, q.extendIfNeeded(550))
         q.record(true)
-        assertEquals(600, q.extendIfNeeded(600))
-        assertEquals(2, q.extensionsCount())
+        assertEquals(650, q.extendIfNeeded(600))
+        assertEquals(700, q.extendIfNeeded(650))
+        assertEquals(4, q.extensionsCount())
     }
 
     @Test
@@ -551,8 +555,8 @@ class Version199Test {
     fun versionBumpedTo199AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(120, code)
-        assertTrue(props.contains("versionName=1.0.120"))
+        assertEquals(121, code)
+        assertTrue(props.contains("versionName=1.0.121"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.99"))
         assertTrue(readme.contains("Version199Test.kt"))
@@ -565,7 +569,7 @@ class Version199Test {
         }
         assertTrue("1.0.99 이 1.0.98 위에 있다", readme.indexOf("## NOX 1.0.99") in 0 until readme.indexOf("## NOX 1.0.98"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version199Test.kt").isFile)
-        assertEquals(120, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.120", BuildConfig.VERSION_NAME)
+        assertEquals(121, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.121", BuildConfig.VERSION_NAME)
     }
 }

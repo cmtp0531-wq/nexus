@@ -728,6 +728,39 @@ fun AmbientBackdrop(busy: Boolean, modifier: Modifier = Modifier) {
 }
 
 /**
+ * 1.0.121 — GPU 렉 최적화: noxGlassSurface 의 drawWithContent 가 프레임마다 새로 만들던 림 Brush 7개를
+ * 크기·팔레트·테두리 알파가 바뀔 때만 다시 만들고 재사용한다 (시각 효과·색·두께는 100% 동일).
+ */
+private class GlassRimBrushCache {
+    private var w = -1f
+    private var h = -1f
+    private var dark = false
+    private var highlight: Color = Color.Unspecified
+    private var rimColor: Color = Color.Unspecified
+    private var borderAlpha = -1f
+    var scrim: Brush? = null
+    var contact: Brush? = null
+    var specular: Brush? = null
+    var innerHighlight: Brush? = null
+    var rim: Brush? = null
+    var meniscus: Brush? = null
+    var diagonalRim: Brush? = null
+
+    /** 크기·팔레트·테두리 알파가 바뀌면 true — 그때만 Brush 들을 다시 만든다 */
+    fun prepare(size: Size, palette: LiquidGlassPalette, alpha: Float): Boolean {
+        if (size.width == w && size.height == h && dark == palette.dark &&
+            highlight == palette.highlight && rimColor == palette.rim && borderAlpha == alpha) return false
+        w = size.width
+        h = size.height
+        dark = palette.dark
+        highlight = palette.highlight
+        rimColor = palette.rim
+        borderAlpha = alpha
+        return true
+    }
+}
+
+/**
  * 1.0.116 — 단일 진실 공급원(Single Source of Truth) 유리 표면 [noxGlassSurface].
  *   채팅바([InputBar])가 쓰던 파이프라인을 글자 하나 안 틀리게 그대로 옮겨 온 **앱의 유일한 유리 박스/카드/버튼 코드**다.
  *   앱 안의 모든 박스·카드·버튼(InputBar, GlassIconButton, GuestLoginChip, ModelChip, CircleButton, PillButton,
@@ -766,6 +799,96 @@ fun Modifier.noxGlassSurface(
     // 1.0.116 — 모든 박스가 채팅바와 같은 맑은 FLOATING 유리 틴트를 쓴다 (SURFACE/SHEET 별도 분기 삭제)
     val baseSurface = glassSurfaceColor(palette, LiquidGlassVariant.FLOATING, tint)
     val surface = if (surfaceAlpha >= 1f) baseSurface else baseSurface.copy(alpha = baseSurface.alpha * surfaceAlpha)
+    // 1.0.121 — GPU 렉 최적화: 림 Brush 7개 캐시 (프레임마다 Brush·colorStops 배열 할당 제거 · 효과 100% 동일)
+    val rimBrushes = remember { GlassRimBrushCache() }
+    fun rebuildRimBrushes(size: Size) {
+        // ① 유리 위 글자 가독성 보호(Contrast Protection): 중앙부에만 얇은 투명 스크림
+        //    (다크 Black 0.24 · 라이트 White 0.40 — 굴절은 그대로 비친다)
+        val scrimColor = if (palette.dark) {
+            Color.Black.copy(alpha = LiquidGlassTokens.GLASS_TEXT_SCRIM_DARK_ALPHA)
+        } else {
+            Color.White.copy(alpha = LiquidGlassTokens.GLASS_TEXT_SCRIM_LIGHT_ALPHA)
+        }
+        val reach = maxOf(size.width, size.height) * 0.62f
+        val brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to scrimColor,
+                0.62f to scrimColor.copy(alpha = scrimColor.alpha * 0.72f),
+                1f to Color.Transparent,
+            ),
+            center = Offset(size.width / 2f, size.height / 2f),
+            radius = reach,
+        )
+        rimBrushes.scrim = brush
+        // ② 라이트 모드 컨택트 헤어라인 (0.10 → 0.085 → 0.08)
+        rimBrushes.contact = if (!palette.dark) Brush.linearGradient(
+            colorStops = arrayOf(
+                0f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_CONTACT_ALPHA_TOP * borderAlpha),
+                0.5f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_CONTACT_ALPHA_MID * borderAlpha),
+                1f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_CONTACT_ALPHA_BOTTOM * borderAlpha),
+            ),
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+        ) else null
+        // ③ 상단 스펙큘러 하이라이트 (좌상단 → 상단)
+        val specular = Brush.linearGradient(
+            colorStops = arrayOf(
+                0f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_TOP_ALPHA * borderAlpha),
+                0.42f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
+                1f to Color.Transparent,
+            ),
+            start = Offset.Zero,
+            end = Offset(size.width, size.height * 0.62f),
+        )
+        rimBrushes.specular = specular
+        // ④ 절제된 inner lens highlight — 상단 가장자리에만 빛이 맺혀 유리 두께가 느껴진다 (라이트 0.10)
+        val innerHighlight = Brush.linearGradient(
+            colorStops = arrayOf(
+                0f to palette.highlight.copy(alpha = if (palette.dark) 0.10f else LiquidGlassTokens.LIGHT_INNER_HIGHLIGHT_ALPHA),
+                0.22f to palette.highlight.copy(alpha = 0.035f),
+                0.62f to Color.Transparent,
+                1f to Color.Transparent,
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(size.width * 0.9f, size.height * 0.72f),
+        )
+        rimBrushes.innerHighlight = innerHighlight
+        // ⑤ 하단 미세 다크 림
+        val rim = Brush.linearGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                1f to palette.rim.copy(alpha = LiquidGlassTokens.BOTTOM_RIM_ALPHA * borderAlpha),
+            ),
+            start = Offset(size.width * 0.25f, size.height * 0.5f),
+            end = Offset(size.width * 0.5f, size.height),
+        )
+        rimBrushes.rim = rim
+        // ⑥ 물 표면 장력 림(meniscus): 상단 → 중간 → 하단 (1dp)
+        val meniscus = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.White.copy(alpha = LiquidGlassTokens.SPECULAR_TOP_ALPHA * borderAlpha),
+                0.5f to Color.White.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
+                1f to Color.White.copy(alpha = LiquidGlassTokens.BOTTOM_RIM_ALPHA * borderAlpha),
+            ),
+            startY = 0f,
+            endY = size.height,
+        )
+        rimBrushes.meniscus = meniscus
+        // ⑦ Apple iOS 26 대각선 이원 프레넬 림: 좌상단 밝은 흰색 → 중간 투명 → 우하단 반사 바운스 (1.2dp)
+        val diagTopAlpha = if (palette.dark) LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA else LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA
+        val diagonalRim = Brush.linearGradient(
+            colorStops = arrayOf(
+                0f to palette.highlight.copy(alpha = diagTopAlpha * borderAlpha),
+                0.20f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
+                0.50f to Color.Transparent,
+                0.80f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
+                1f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA * borderAlpha),
+            ),
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+        )
+        rimBrushes.diagonalRim = diagonalRim
+    }
     val lens = if (backdrop != null) {
         Modifier.liquidTouchRipple(ripple, enabled = enableRipple && !reduceMotion)
             .glassBackdropBlur(backdrop, shape, liquidRefraction = true, cornerRadius = cornerRadius, ripple = ripple)
@@ -800,99 +923,36 @@ fun Modifier.noxGlassSurface(
             shape = shape,
         )
         .drawWithContent {
+            // 1.0.121 — 0 크기(IntSize.Zero)·비가시 유리는 스크림·림 패스를 아예 타지 않는다
+            if (size.width <= 0f || size.height <= 0f) return@drawWithContent
+            // 1.0.121 — GPU 렉 최적화: 매 프레임 만들던 7개 림 Brush 를 캐시하고 바뀔 때만 재생성
+            if (rimBrushes.prepare(size, palette, borderAlpha)) rebuildRimBrushes(size)
             // ① 유리 위 글자 가독성 보호(Contrast Protection): 채팅바와 동일하게 중앙부에만 얇은 투명 스크림을 깐다.
             //    굴절은 그대로 비치되 글자·아이콘이 밝은 배경에 묻히지 않는다 (다크 Black 0.24 · 라이트 White 0.40).
-            val scrimColor = if (palette.dark) {
-                Color.Black.copy(alpha = LiquidGlassTokens.GLASS_TEXT_SCRIM_DARK_ALPHA)
-            } else {
-                Color.White.copy(alpha = LiquidGlassTokens.GLASS_TEXT_SCRIM_LIGHT_ALPHA)
-            }
-            val reach = maxOf(size.width, size.height) * 0.62f
-            drawRect(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0f to scrimColor,
-                        0.62f to scrimColor.copy(alpha = scrimColor.alpha * 0.72f),
-                        1f to Color.Transparent,
-                    ),
-                    center = Offset(size.width / 2f, size.height / 2f),
-                    radius = reach,
-                )
-            )
+            drawRect(brush = rimBrushes.scrim!!)
             drawContent()
             val outline = shape.createOutline(size, layoutDirection, this)
             val stroke = 1.dp.toPx()
             // ② 1.0.116 — 라이트 모드 컨택트: 두껍고 지저분하던 2.4배 두께의 검은 테두리를
             //    0.85dp 얇은 헤어라인(alpha 0.10 → 0.085 → 0.08)으로 다듬어 흰 배경 위에서도 유리 경계만 또렷하게 남긴다.
             if (!palette.dark) {
-                val contact = Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_CONTACT_ALPHA_TOP * borderAlpha),
-                        0.5f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_CONTACT_ALPHA_MID * borderAlpha),
-                        1f to Color.Black.copy(alpha = LiquidGlassTokens.LIGHT_CONTACT_ALPHA_BOTTOM * borderAlpha),
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
+                val contact = rimBrushes.contact!!
                 drawOutline(outline, contact, style = Stroke(stroke * LiquidGlassTokens.UNIFIED_CONTACT_STROKE_MULT))
             }
             // ③ 상단 스펙큘러 하이라이트 (좌상단 → 상단)
-            val specular = Brush.linearGradient(
-                colorStops = arrayOf(
-                    0f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_TOP_ALPHA * borderAlpha),
-                    0.42f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
-                    1f to Color.Transparent,
-                ),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height * 0.62f),
-            )
+            val specular = rimBrushes.specular!!
             drawOutline(outline, specular, style = Stroke(stroke))
             // ④ 절제된 inner lens highlight — 상단 가장자리에만 빛이 맺혀 유리 두께가 느껴진다 (라이트 0.10)
-            val innerHighlight = Brush.linearGradient(
-                colorStops = arrayOf(
-                    0f to palette.highlight.copy(alpha = if (palette.dark) 0.10f else LiquidGlassTokens.LIGHT_INNER_HIGHLIGHT_ALPHA),
-                    0.22f to palette.highlight.copy(alpha = 0.035f),
-                    0.62f to Color.Transparent,
-                    1f to Color.Transparent,
-                ),
-                start = Offset(0f, 0f),
-                end = Offset(size.width * 0.9f, size.height * 0.72f),
-            )
+            val innerHighlight = rimBrushes.innerHighlight!!
             drawOutline(outline, innerHighlight, style = Stroke(stroke * 2.2f))
             // ⑤ 하단 미세 다크 림
-            val rim = Brush.linearGradient(
-                colorStops = arrayOf(
-                    0f to Color.Transparent,
-                    1f to palette.rim.copy(alpha = LiquidGlassTokens.BOTTOM_RIM_ALPHA * borderAlpha),
-                ),
-                start = Offset(size.width * 0.25f, size.height * 0.5f),
-                end = Offset(size.width * 0.5f, size.height),
-            )
+            val rim = rimBrushes.rim!!
             drawOutline(outline, rim, style = Stroke(stroke))
             // ⑥ 물 표면 장력 림(meniscus): 상단 → 중간 → 하단 (1dp)
-            val meniscus = Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0f to Color.White.copy(alpha = LiquidGlassTokens.SPECULAR_TOP_ALPHA * borderAlpha),
-                    0.5f to Color.White.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
-                    1f to Color.White.copy(alpha = LiquidGlassTokens.BOTTOM_RIM_ALPHA * borderAlpha),
-                ),
-                startY = 0f,
-                endY = size.height,
-            )
+            val meniscus = rimBrushes.meniscus!!
             drawOutline(outline, meniscus, style = Stroke(stroke))
             // ⑦ Apple iOS 26 대각선 이원 프레넬 림: 좌상단 밝은 흰색 → 중간 투명 → 우하단 반사 바운스 (1.2dp)
-            val diagTopAlpha = if (palette.dark) LiquidGlassTokens.SPECULAR_DIAGONAL_TOP_ALPHA else LiquidGlassTokens.LIGHT_RIM_SPECULAR_ALPHA
-            val diagonalRim = Brush.linearGradient(
-                colorStops = arrayOf(
-                    0f to palette.highlight.copy(alpha = diagTopAlpha * borderAlpha),
-                    0.20f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
-                    0.50f to Color.Transparent,
-                    0.80f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_MID_ALPHA * borderAlpha),
-                    1f to palette.highlight.copy(alpha = LiquidGlassTokens.SPECULAR_DIAGONAL_BOTTOM_ALPHA * borderAlpha),
-                ),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height),
-            )
+            val diagonalRim = rimBrushes.diagonalRim!!
             drawOutline(outline, diagonalRim, style = Stroke(LiquidGlassTokens.DIAGONAL_RIM_STROKE.toPx()))
         }
 }
@@ -989,6 +1049,8 @@ fun Modifier.backdropSource(state: BackdropBlurState): Modifier =
     this
         .onGloballyPositioned { state.origin = it.positionInRoot() }
         .drawWithContent {
+            // 1.0.121 — GPU 렉 최적화: 0 크기(IntSize.Zero)·비가시 배경 소스는 레이어 기록을 건너뛴다
+            if (size.width <= 0f || size.height <= 0f) return@drawWithContent
             state.layer.record { this@drawWithContent.drawContent() }
             drawLayer(state.layer)
         }
@@ -1206,6 +1268,44 @@ fun Modifier.liquidTouchRipple(state: LiquidRippleState, enabled: Boolean = true
  *   RenderEffect.createChainEffect(shaderEffect, blurEffect) = 블러(안쪽) → 셰이더(바깥쪽).
  *   RuntimeShader 생성·컴파일·적용 실패는 runCatching 으로 흡수해 null → 호출부가 기존 BlurEffect 로 안전 폴백(크래시 금지).
  */
+/**
+ * 1.0.121 — GPU 렉 최적화(효과 0% 축소 없음): 굴절 셰이더 캐시 키 정규화 순수 함수들.
+ *  - px uniform 은 0.5px 격자로 양자화해 서브픽셀 크기 흔들림(538.6667 ↔ 538.6666)으로 인한 RenderEffect 재생성을 막는다.
+ *  - rippleProgress 가 0 또는 1(정적 상태)이면 AGSL 셰이더가 터치를 쓰지 않으므로 touchPos·rippleProgress 를 0 으로 통일한다.
+ *  - 리플이 실제로 도는 동안(0 < p < 1)에만 터치 좌표·진행도(1/64 격자)를 키에 반영한다.
+ */
+internal fun liquidGlassQuantizePx(v: Float): Float = kotlin.math.round(v * 2f) / 2f
+internal fun liquidGlassQuantizeProgress(v: Float): Float = kotlin.math.round(v.coerceIn(0f, 1f) * 64f) / 64f
+internal fun liquidGlassRippleActive(progress: Float): Boolean = progress > 0f && progress < 1f
+
+/** 1.0.121 — [LensKey] 에 들어갈 정규화된 키 값 10개(blur, w, h, corner, touchX, touchY, ripple, band, chromatic, lightMode) */
+internal fun liquidGlassNormalizeKey(
+    blurRadiusPx: Float,
+    widthPx: Float,
+    heightPx: Float,
+    cornerRadiusPx: Float,
+    touchX: Float,
+    touchY: Float,
+    rippleProgress: Float,
+    refractionBandPx: Float,
+    chromaticPx: Float,
+    lightMode: Float = 0f,
+): FloatArray {
+    val active = liquidGlassRippleActive(rippleProgress)
+    return floatArrayOf(
+        liquidGlassQuantizePx(blurRadiusPx),
+        liquidGlassQuantizePx(widthPx).coerceAtLeast(1f),
+        liquidGlassQuantizePx(heightPx).coerceAtLeast(1f),
+        liquidGlassQuantizePx(cornerRadiusPx).coerceAtLeast(0f),
+        if (active) liquidGlassQuantizePx(touchX) else 0f,
+        if (active) liquidGlassQuantizePx(touchY) else 0f,
+        if (active) liquidGlassQuantizeProgress(rippleProgress) else 0f,
+        liquidGlassQuantizePx(refractionBandPx),
+        liquidGlassQuantizePx(chromaticPx),
+        lightMode,
+    )
+}
+
 class LiquidGlassShaderCache internal constructor() {
     /** 1.0.109 — 직전 호출과 굴절에 영향을 주는 모든 입력이 같으면 캐시를 재사용한다 (정적 버튼 0 오버헤드) */
     private data class LensKey(
@@ -1226,9 +1326,29 @@ class LiquidGlassShaderCache internal constructor() {
     private var chain: androidx.compose.ui.graphics.RenderEffect? = null
     private var lastKey: LensKey? = null
     private var failed = false
+
+    /**
+     * 1.0.121 — 같은 정규화 키의 RenderEffect 재사용 메모(작은 LRU). 리플이 끝나 되돌아오거나
+     * 화면 크기가 미세하게 흔들려도 이전에 만든 체인을 그대로 다시 쓴다 (GPU/GC 부하 감소).
+     */
+    private val memo = object : LinkedHashMap<LensKey, androidx.compose.ui.graphics.RenderEffect>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LensKey, androidx.compose.ui.graphics.RenderEffect>?): Boolean =
+            size > MEMO_LIMIT
+    }
+
     /** 1.0.109 — RenderEffect 를 실제로 새로 만든 횟수 (같은 키면 재생성하지 않는다) */
     internal var rebuildCount: Int = 0
         private set
+    /** 1.0.121 — 메모에서 RenderEffect 를 그대로 재사용한 횟수 */
+    internal var reuseCount: Int = 0
+        private set
+    /** 1.0.121 — 지금까지 메모에 보관한 서로 다른 정적 키 개수 (진단용) */
+    internal fun memoSize(): Int = memo.size
+
+    companion object {
+        /** 1.0.121 — RenderEffect 메모 상한 (서로 다른 크기·모양의 유리 요소 대비) */
+        const val MEMO_LIMIT = 24
+    }
 
     fun effect(
         blurRadiusPx: Float,
@@ -1243,22 +1363,43 @@ class LiquidGlassShaderCache internal constructor() {
         lightMode: Float = 0f,
     ): androidx.compose.ui.graphics.RenderEffect? {
         if (failed || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        val key = LensKey(
+        // 1.0.121 — GPU 렉 최적화: px 양자화 + 정적 상태(리플 비활성) 터치/진행도 무시로 정규화 키 생성
+        val n = liquidGlassNormalizeKey(
             blurRadiusPx = blurRadiusPx,
-            widthPx = widthPx.coerceAtLeast(1f),
-            heightPx = heightPx.coerceAtLeast(1f),
-            cornerRadiusPx = cornerRadiusPx.coerceAtLeast(0f),
+            widthPx = widthPx,
+            heightPx = heightPx,
+            cornerRadiusPx = cornerRadiusPx,
             touchX = touchX,
             touchY = touchY,
-            rippleProgress = rippleProgress.coerceIn(0f, 1f),
+            rippleProgress = rippleProgress,
             refractionBandPx = refractionBandPx,
             chromaticPx = chromaticPx,
+            lightMode = lightMode,
+        )
+        val key = LensKey(
+            blurRadiusPx = n[0],
+            widthPx = n[1],
+            heightPx = n[2],
+            cornerRadiusPx = n[3],
+            touchX = n[4],
+            touchY = n[5],
+            rippleProgress = n[6],
+            refractionBandPx = n[7],
+            chromaticPx = n[8],
             lightMode = lightMode,
         )
         // 1.0.109 — 캐시 키 검증: 모든 입력이 직전과 똑같으면 이미 만든 RenderEffect 를 그대로 반환.
         //   정적 버튼은 크기가 확정된 뒤 딱 1회만 재생성해 0 오버헤드, 리플 애니메이션 중엔 매 프레임 갱신된다.
         val cached = chain
         if (cached != null && key == lastKey) return cached
+        // 1.0.121 — 정규화 키가 예전에 만든 것과 같으면 새로 만들지 않고 메모에서 그대로 재사용
+        val memorized = memo[key]
+        if (memorized != null) {
+            chain = memorized
+            lastKey = key
+            reuseCount++
+            return memorized
+        }
         return runCatching {
             val s = shader ?: RuntimeShader(LIQUID_GLASS_AGSL).also { shader = it }
             // 1.0.109 치명 버그 수정 — createRuntimeShaderEffect(shader, "content") 는 **호출 시점의 uniform 값을 스냅샷**한다.
@@ -1288,6 +1429,7 @@ class LiquidGlassShaderCache internal constructor() {
             val composed = effect.asComposeRenderEffect()
             chain = composed
             lastKey = key
+            memo[key] = composed
             rebuildCount++
             composed
         }.onFailure {
@@ -1319,6 +1461,32 @@ fun refractionBandPx(sizeMinPx: Float, nominalPx: Float, minPx: Float, maxRatio:
 fun Shape.resolveCornerRadiusPx(size: Size, density: Density): Float {
     val corner = (this as? CornerBasedShape)?.topStart ?: return size.minDimension * 0.5f
     return corner.toPx(size, density).coerceAtLeast(0f)
+}
+
+/**
+ * 1.0.121 — GPU 렉 최적화: glassBackdropBlur 가 프레임마다 새로 만들던 Outline·클립 Path 를
+ * 크기·모양이 바뀔 때만 다시 만들고 재사용한다 (효과·모양은 100% 동일).
+ */
+internal class GlassClipCache {
+    private var w = -1f
+    private var h = -1f
+    private var shapeRef: Shape? = null
+    private val path = Path()
+    private var outline: androidx.compose.ui.graphics.Outline? = null
+
+    /** [shape] 의 클립 Path — 화면 밖/0 크기면 null 을 돌려 굴절·블러 패스를 아예 타지 않게 한다 */
+    fun clipFor(shape: Shape, size: Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: Density): Path? {
+        if (size.width <= 0f || size.height <= 0f) return null
+        if (size.width == w && size.height == h && shapeRef === shape) return path
+        val o = shape.createOutline(size, layoutDirection, density)
+        path.rewind()
+        path.addOutline(o)
+        outline = o
+        w = size.width
+        h = size.height
+        shapeRef = shape
+        return path
+    }
 }
 
 /**
@@ -1356,13 +1524,16 @@ fun Modifier.glassBackdropBlur(
     val reduce = rememberReduceMotion()
     // 1.0.105 — API 33+ AGSL RuntimeShader 캐시 (생성·컴파일 실패 시 null → BlurEffect 폴백)
     val shaderCache = remember { LiquidGlassShaderCache() }
+    // 1.0.121 — GPU 렉 최적화: 클립 Path·Outline 재사용 캐시 (프레임마다 Path 할당 제거)
+    val clipCache = remember { GlassClipCache() }
     return this
         .onGloballyPositioned { effectOrigin = it.positionInRoot() }
         .drawBehind {
+            // 1.0.121 — 화면 밖·0 크기(IntSize.Zero)·비가시 요소는 굴절/블러 레이어 기록·셰이더 패스를 아예 타지 않는다
+            if (size.width <= 0f || size.height <= 0f) return@drawBehind
+            val clip = clipCache.clipFor(shape, size, layoutDirection, this) ?: return@drawBehind
             val dx = state.origin.x - effectOrigin.x
             val dy = state.origin.y - effectOrigin.y
-            val outline = shape.createOutline(size, layoutDirection, this)
-            val clip = Path().apply { addOutline(outline) }
             // 1.0.110 — 두께 20~35% 베벌 렌즈 밴드: 버튼 최소 변의 22% · 최소 16dp · 최대 버튼 반높이의 42%
             val bandPx = refractionBandPx(
                 sizeMinPx = size.minDimension,
@@ -1674,6 +1845,8 @@ fun Modifier.composerBeam(
         label = "composerBeamAngle",
     )
     val colors = composerBeamColors(palette)
+    // 1.0.121 — GPU 렉 최적화: 회전 빔 색상 IntArray 를 매 프레임 map/toIntArray 로 만들지 않고 캐시
+    val beamColorInts = remember(colors) { colors.map { it.toArgb() }.toIntArray() }
     val hairline = palette.hairline
     return this.drawWithContent {
         drawContent()
@@ -1688,7 +1861,7 @@ fun Modifier.composerBeam(
             val matrix = android.graphics.Matrix().apply {
                 setRotate(if (reduce) 0f else angle, center.x, center.y)
             }
-            val shader = android.graphics.SweepGradient(center.x, center.y, colors.map { it.toArgb() }.toIntArray(), null).apply {
+            val shader = android.graphics.SweepGradient(center.x, center.y, beamColorInts, null).apply {
                 setLocalMatrix(matrix)
             }
             val brush = ShaderBrush(shader)

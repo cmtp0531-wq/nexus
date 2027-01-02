@@ -338,6 +338,10 @@ $RICH_FORMAT_GUIDE
         "- 키보드: 열림으로 표시되고 하단 버튼이 키보드에 가려진 좌표면 먼저 back 등으로 키보드를 닫거나 키보드 위의 같은 버튼을 누르라. [팝업] 구역은 방금 뜬 메뉴·다이얼로그·길게 누르기 메뉴이니 거기 있는 항목을 우선하라.\n" +
             "- [길게누르기] 표시가 붙은 말풍선·항목은 long_click 으로 길게 눌러 메뉴를 열 수 있다."
 
+    /** 1.0.121 — 최대 단계 표시: 무제한([ToolLoopGuard.UNLIMITED_STEPS])이면 "무제한" 으로 깔끔하게 보여 준다 */
+    fun stepLimitLabel(maxSteps: Int): String =
+        if (maxSteps >= ToolLoopGuard.UNLIMITED_STEPS || maxSteps <= 0) "무제한" else maxSteps.toString()
+
     fun buildUser(
         goal: String,
         memory: List<String>,
@@ -378,7 +382,7 @@ $RICH_FORMAT_GUIDE
             sb.append("# 진행 메모 (직전 단계에서 기록 — 이어서 진행할 것)\n").append(progress.take(400)).append("\n\n")
         }
 
-        sb.append("# 진행 기록 (단계 ").append(stepNo).append('/').append(maxSteps).append(")\n")
+        sb.append("# 진행 기록 (단계 ").append(stepNo).append('/').append(stepLimitLabel(maxSteps)).append(")\n")
         if (steps.isEmpty()) sb.append("(아직 없음 — 첫 단계)\n")
         val old = steps.size - 6
         steps.forEachIndexed { i, s ->

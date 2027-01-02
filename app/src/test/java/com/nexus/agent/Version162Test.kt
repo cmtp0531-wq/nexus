@@ -37,7 +37,7 @@ class Version162Test {
     // ─────────── ① 빠른 클릭 · 대기 단축 ───────────
 
     @Test fun fastTapDurationAndIdleTuning() {
-        assertEquals(75L, NexusAccessibilityService.TAP_DURATION_MS)
+        assertEquals(20L, NexusAccessibilityService.TAP_DURATION_MS)
         assertEquals(800L, NexusAccessibilityService.LONG_PRESS_DURATION_MS)
         assertEquals(120L, AgentEngine.SCREEN_MID_IDLE_MAX_MS)
         assertEquals(250L, AgentEngine.SCREEN_STEP_IDLE_MAX_MS)
@@ -45,7 +45,7 @@ class Version162Test {
 
         val a = a11ySrc()
         // 일반 탭 기본 길이는 50ms 상수, 길게 누르기는 롱프레스 타임아웃보다 긴 800ms 상수
-        assertTrue(a.contains("const val TAP_DURATION_MS = 75L"))
+        assertTrue(a.contains("const val TAP_DURATION_MS = 20L"))
         assertTrue(a.contains("suspend fun tap(x: Float, y: Float, durationMs: Long = TAP_DURATION_MS): Boolean"))
         assertTrue(a.contains("suspend fun longPress(x: Float, y: Float): Boolean = tap(x, y, LONG_PRESS_DURATION_MS)"))
         assertFalse(a.contains("durationMs: Long = 30"))
@@ -75,8 +75,8 @@ class Version162Test {
         assertTrue(o.contains("WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN"))
         assertTrue(o.contains("main.postDelayed(removeTask, durationMs.coerceIn(150L, 1500L))"))
         assertTrue(o.contains("wm.removeViewImmediate(v)"))
-        // 원/박스 + 짧은 라벨
-        assertTrue(o.contains("canvas.drawCircle(px, py, r, fillPaint)"))
+        // 1.0.121 — 둥근 화살표 유리 커서 + 박스 + 짧은 라벨
+        assertTrue(o.contains("canvas.drawPath(arrowPath, arrowFillPaint)"))
         assertTrue(o.contains("canvas.drawRoundRect(rf, rad, rad, ringPaint)"))
         assertTrue(o.contains("canvas.drawText(text, left + padH, baseY, textPaint)"))
 
@@ -237,8 +237,8 @@ class Version162Test {
     @Test fun versionIs162() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=120"))
-        assertTrue(props.contains("versionName=1.0.120"))
+        assertTrue(props.contains("versionCode=121"))
+        assertTrue(props.contains("versionName=1.0.121"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.62"))
         assertTrue(readme.contains("Version162Test.kt"))

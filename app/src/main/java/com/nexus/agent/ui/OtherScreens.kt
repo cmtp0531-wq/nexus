@@ -105,7 +105,7 @@ fun TasksScreen(activity: MainActivity) {
         ScreenTitle("작업 단계", "AI 가 실행한 단계와 각 단계의 결과입니다.")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Badge(
-                if (state.running) "실행 중 ${state.stepNo}/${state.maxSteps}" else state.status,
+                if (state.running) "실행 중 ${state.stepNo}단계 · 무제한" else state.status,
                 if (state.running) NexusColors.Cyan else if (state.lastStatus == "done") NexusColors.Green else NexusColors.Dim
             )
             Text(state.goal.ifBlank { "아직 실행한 작업이 없습니다" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
@@ -1938,8 +1938,7 @@ private fun MaxStepsControl(s: AgentSettings) {
     LaunchedEffect(s.maxSteps) {
         if (s.maxSteps < maxMax) draft = s.maxSteps.coerceIn(10, 300).toFloat()
     }
-    val shown = if (unlimited) s.maxSteps else draft.toInt()
-    Text("한 작업의 최대 단계: $shown" + if (unlimited) " (무제한)" else "", fontSize = 14.sp)
+    Text("한 작업의 최대 단계: 무제한", fontSize = 14.sp)
     Slider(
         value = draft,
         onValueChange = { v -> draft = ((v / 5).toInt() * 5).coerceIn(10, 300).toFloat() },
@@ -1951,7 +1950,7 @@ private fun MaxStepsControl(s: AgentSettings) {
         FilterChip(
             selected = unlimited,
             onClick = { s.maxSteps = if (unlimited) 300 else maxMax },
-            label = { Text("무제한 (500단계)") },
+            label = { Text("완전 무제한") },
         )
         Text("오래 걸리는 작업도 끝까지 진행", fontSize = 12.sp, color = NexusColors.Dim)
     }

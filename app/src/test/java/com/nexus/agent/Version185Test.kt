@@ -541,9 +541,9 @@ class Version185Test {
 
     @Test fun clickNodeTapsFirstAndTapIsClampedAndLonger() {
         // tap 지속시간 50 → 75ms
-        assertEquals(75L, com.nexus.agent.agent.NexusAccessibilityService.TAP_DURATION_MS)
+        assertEquals(20L, com.nexus.agent.agent.NexusAccessibilityService.TAP_DURATION_MS)
         val acc = accSrc()
-        assertTrue(acc.contains("const val TAP_DURATION_MS = 75L"))
+        assertTrue(acc.contains("const val TAP_DURATION_MS = 20L"))
         // 좌표 클램프
         assertTrue(acc.contains("val cx = x.coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())"))
         assertTrue(acc.contains("val cy = y.coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())"))
@@ -768,9 +768,9 @@ class Version185Test {
 
     @Test fun versionBumpedTo185() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=120"))
-        assertTrue(props.contains("versionName=1.0.120"))
-        assertEquals(120, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=121"))
+        assertTrue(props.contains("versionName=1.0.121"))
+        assertEquals(121, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.90"))
         assertTrue(readme.indexOf("## NOX 1.0.90") < readme.indexOf("## NOX 1.0.89"))

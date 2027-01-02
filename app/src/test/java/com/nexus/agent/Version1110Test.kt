@@ -206,7 +206,9 @@ class Version1110Test {
         assertTrue(fn.contains("maxRatio = LiquidGlassTokens.REFRACTION_BAND_MAX_RATIO,"))
         assertTrue(fn.contains("val refractionBlurPx = with(density) { LiquidGlassTokens.REFRACTION_BLUR_RADIUS.toPx() }"))
         assertTrue(fn.contains("blurRadiusPx = refractionBlurPx,"))
-        assertTrue(fn.contains("val clip = Path().apply { addOutline(outline) }"))
+        // 1.0.121 — GPU 렉 최적화: 클립 Path 를 매 프레임 새로 만들지 않고 캐시에서 재사용
+        assertTrue(fn.contains("clipCache.clipFor(shape, size, layoutDirection, this)"))
+        assertTrue(fn.contains("if (size.width <= 0f || size.height <= 0f) return@drawBehind"))
         assertTrue(fn.contains("clipPath(clip) { drawLayer(effectLayer) }"))
 
         // refractionBandPx 순수 함수 — 비율 기반 · 최소 16dp · 최대 반높이 42%
@@ -402,10 +404,10 @@ class Version1110Test {
     fun versionBumpedTo1110AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(120, code)
-        assertTrue(props.contains("versionName=1.0.120"))
-        assertEquals(120, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.120", BuildConfig.VERSION_NAME)
+        assertEquals(121, code)
+        assertTrue(props.contains("versionName=1.0.121"))
+        assertEquals(121, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.121", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.110"))
         assertTrue(readme.startsWith("# NOX"))

@@ -7,6 +7,42 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.121 — ⚡ 완전 무제한 단계 + 초고속 클릭 패치
+
+> 사용자 승인: **"걍 완전 무제한으로해"** · **"클릭속도 테스트 해서 얼마 나오는지 봐봐" → "1.0.121 초고속 클릭 패치"**
+
+### ① 단계 상한 완전 무제한 (`agent/ToolLoopGuard.kt`, `agent/AgentEngine.kt`)
+- `ToolLoopGuard.UNLIMITED_STEPS = Int.MAX_VALUE` 신규 · `HARD_MAX_STEPS = UNLIMITED_STEPS` — 600단계 절대 상한 제거.
+- `ProgressTracker.extendIfNeeded` — 스텝 번호가 현재 한도에 닿으면 무진행 여부와 관계없이 `EXTEND_STEP(50)` 씩 계속 연장(오버플로 방지 포함). 단계 숫자 때문에 조기 종료하지 않으며, 멈춤은 사용자 정지 버튼 · 무진행 8스텝 자동 중단 · 치명 오류만 담당.
+- `Prompt.stepLimitLabel(maxSteps)` 신규 — 한도가 무제한이면 `"무제한"`, `AgentEngine` 스텝 프롬프트는 `단계 n/무제한` 으로 표시.
+- 작업 단계 화면 배지 `실행 중 N단계 · 무제한` · 설정 슬라이더 문구 `한 작업의 최대 단계: 무제한` / `완전 무제한`.
+
+### ② 초고속 클릭 패치 (`agent/NexusAccessibilityService.kt`, `agent/AgentEngine.kt`)
+- `NexusAccessibilityService.TAP_DURATION_MS`: `75L → 20L` (Android `dispatchGesture` 안정 최소 범위).
+- `AgentEngine.FAST_TAP_GAP_MS`: `35L → 10L`.
+- `AgentEngine.FAST_BATCH_SETTLE_MAX_MS`: `80L → 30L`.
+- `AgentEngine.SCREEN_SWITCH_WAIT_STEP_MS`: `60L → 25L`.
+- `long_click`(`LONG_PRESS_DURATION_MS = 800L`) · `swipe`(기본 350ms) · `drag` 지속 시간은 그대로 보존.
+
+### ③ 클릭 커서 — 둥근 화살표 유리 커서 · 내부 굴절만 (`agent/TapIndicatorOverlay.kt`)
+- 사용자: **"마우스 커서 그 컴퓨터 커서랑 똑같이 만들고 둥글게 유리로 해. 주변에는 아무 효과 없게해"** + **"굴절은 있어야한다"**
+- 기존 원형 유리 렌즈 + 460ms 잔물결(`ValueAnimator` 잔물결 애니메이션) **제거**.
+- **둥근 모서리 컴퓨터 화살표 포인터**(`Path` + `CornerPathEffect` · `11.7 × 19.0dp` · 모서리 `1.8dp`) — 화살표 끝(hotspot)이 정확히 클릭 좌표 `(px, py)`.
+- **블러 0** (`BLUR_RADIUS_DP = 0f`) 맑은 무채색 투명 유리: 저불투명 흰빛 그라데이션 채움 + 얇고 선명한 하이라이트 림(`CURSOR_RIM_DP = 1.4dp`).
+- **굴절은 화살표 안쪽에만** — `clipPath(arrowPath)` 안쪽에 이중 프레넬 림(안쪽 꺾인 내측 반사선 2겹 `innerRimPaint`·`bouncePaint`) + 미세 굴절 명암/광택 그라데이션(`LinearGradient` + 좌상단 `RadialGradient` 스펙큘러 시트) + 좌측 엣지 안쪽 프리즘 하이라이트 선.
+- **주변 효과 완전 0** — 잔물결·바깥 글로우·외부 링·그림자 블러 없음. 터치 통과(`FLAG_NOT_TOUCHABLE`)·라벨 유지.
+
+### ④ GPU 렉 최적화 — 시각 효과 0% 축소 없이 (`ui/LiquidGlass.kt`)
+- 사용자: **"지금 효과가 많아서 그런지 렉이 좀 걸려. 효과는 빼지 말고…"** → **"121에 낳아"**
+- **블러 12dp · 굴절 0.75f · 색분산 0.85px · 림 · 프리즘 · 1050ms 물결 리플 시각 상수는 전부 그대로** (REFRACTION_BLUR_RADIUS 12dp · REFRACTION_STRENGTH 0.75f · CHROMATIC_STRENGTH_PX 0.85f · RIPPLE_MS 1050 · GLASS_BLUR_RADIUS 28dp 등).
+- **`LiquidGlassShaderCache` 정적 키 정규화 + LRU 메모**: px uniform 0.5px 격자 양자화, 리플 비활성(progress 0 또는 1)이면 `touchPos`·`rippleProgress` 를 키에서 무시해 정적 상태에서 `RenderEffect` 를 재생성하지 않음. 같은 정규화 키는 `memo`(상한 24)에서 그대로 재사용(`reuseCount`).
+- **화면 밖/0 크기 가드**: `glassBackdropBlur` · `noxGlassSurface` · `backdropSource` 의 `drawBehind`/`drawWithContent` 진입부에서 `size <= 0` 이면 굴절·블러 레이어 기록·셰이더 패스를 아예 타지 않음.
+- **반복 할당 제거**: `GlassClipCache`(클립 Path·Outline 재사용) · `GlassRimBrushCache`(noxGlassSurface 림 Brush 7개 재사용) · composerBeam 색상 IntArray `remember` 캐시.
+
+### ⑤ 버전 · 검증
+- `versionCode 120 → 121`, `versionName 1.0.120 → 1.0.121`.
+- **검증** — `Version1121Test.kt` 신규(`HARD_MAX_STEPS == UNLIMITED_STEPS == Int.MAX_VALUE` · 1000단계 이상 `extendIfNeeded` 계속 연장 · 무진행 자동 중단 유지 · 클릭 상수 20/10/30/25ms · long_click/swipe/drag 보존 · Prompt `무제한` 표시 · 둥근 화살표 커서 경로(hotspot 일치·`CornerPathEffect`) · 내부 `clipPath` 굴절 림/그라데이션 · 잔물결·주변 효과 0 · GPU 렉 최적화 정규화 키/캐시 재사용/0크기 스킵/시각 상수 불변 · 버전/문서) · `./gradlew --offline :app:testDebugUnitTest` 전체 통과 · 실기기 CPS 실측은 미검증으로 정직 보고.
+
 ## NOX 1.0.120 — 🔁 단계별 반복 리셋 + 점검 1차 수리 + 진단 로그·진행 배너 + 작업 중 화면 유지·최저 밝기 + 상위(생각)/빠름(조작) 모델 분리
 
 > 사용자 피드백: **"녹스 쓰고 피클 보고"처럼 앱을 오가며 반복하는 작업에서 같은 도구 반복 차단으로 멈춤** · **화면 조작 때 하단 `[검색 켜짐 ×]` 칩이 마지막 출처 줄을 가림** · **"화면 조작할때 생각은 상위가 하고 조작은 빠른 ai가 하게 해"** · **"화면 조작 작업 중 화면 꺼짐 방지"** · **"밝기 사용자가 사용안할때는 완전 최저로 하고 더 어둡게를 빨리… 켜져는 있지만 가장 어둡게해서 배터리 소모를 막는거지"**

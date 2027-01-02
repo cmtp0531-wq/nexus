@@ -432,7 +432,7 @@ class Settings(context: Context) {
      * 1.0.116 — 반복 차단 무시 (기본 false).
      * 켜면 같은 도구 반복 차단(ToolLoopGuard: BLOCK_AT · MAX_CONSECUTIVE_BLOCKS · MAX_SAME_FAILURES),
      * 무진행 자동 중단(MAX_NON_PROGRESS), 재클릭 차단(LoopGuard)으로 화면 조작 작업을 멈추지 않고 계속 진행한다.
-     * 정지 버튼 · 절대 상한 HARD_MAX_STEPS(600) · '모든 파일 접근' 권한 부족 안내는 안전장치로 그대로 유지된다.
+     * 정지 버튼 · 1.0.121 완전 무제한 단계 · '모든 파일 접근' 권한 부족 안내는 안전장치로 그대로 유지된다.
      */
     var ignoreToolLoopGuard: Boolean
         get() = p.getBoolean("ignore_tool_loop_guard", IGNORE_TOOL_LOOP_GUARD_DEFAULT)

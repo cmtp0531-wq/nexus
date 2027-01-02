@@ -43,8 +43,13 @@ object ToolLoopGuard {
     const val MAX_NON_PROGRESS = 8
     /** 진전 중 maxSteps 자동 연장 단위 */
     const val EXTEND_STEP = 50
-    /** 자동 연장을 포함한 절대 안전 상한 */
-    const val HARD_MAX_STEPS = 600
+    /**
+     * 1.0.121 — 완전 무제한 단계 (사용자 승인: "걍 완전 무제한으로해").
+     * 단계 숫자 때문에 작업이 말 없이 끊기지 않는다 — 사용자 정지 버튼 · 무진행 8스텝 자동 중단 · 치명 오류 때만 멈춘다.
+     */
+    const val UNLIMITED_STEPS = Int.MAX_VALUE
+    /** 자동 연장을 포함한 절대 상한 — 1.0.121 부터 완전 무제한([UNLIMITED_STEPS]) */
+    const val HARD_MAX_STEPS = UNLIMITED_STEPS
 
     /** 2회째 반복 호출 때 관찰 결과·프롬프트에 붙이는 경고 문구 */
     const val REPEAT_WARNING =
@@ -299,7 +304,7 @@ object ToolLoopGuard {
 
         /**
          * 1.0.116 — 사용자 설정 `ignoreToolLoopGuard` 가 켜지면 무진행 자동 중단(MAX_NON_PROGRESS)을 건너뛰고
-         * 진전한 스텝처럼 취급해 HARD_MAX_STEPS(600) 까지 계속 진행하게 한다.
+         * 진전한 스텝처럼 취급해 한도 없이(무제한) 계속 진행하게 한다.
          */
         var ignoreNonProgress: Boolean = false
 
@@ -324,14 +329,14 @@ object ToolLoopGuard {
         fun shouldStopNonProgress(): Boolean = !ignoreNonProgress && nonProgressStreak >= MAX_NON_PROGRESS
 
         /**
-         * 스텝 번호가 현재 한도에 닿았을 때: 마지막 스텝이 진전 중(nonProgressStreak == 0)이면 한도를 늘린다.
-         * 한도에 닿지 않았거나, 진전이 없거나, 안전 상한([HARD_MAX_STEPS])이면 그대로 둔다.
+         * 1.0.121 — 완전 무제한: 스텝 번호가 현재 한도에 닿으면 무진행 여부와 관계없이 한도를 [EXTEND_STEP] 늘린다.
+         * 단계 숫자 때문에 조기 종료하지 않는다 (멈춤은 사용자 정지 · 무진행 8회 규칙 · 치명 오류가 담당).
+         * 한도에 닿지 않았거나 완전 무제한 상한([HARD_MAX_STEPS])이면 그대로 둔다.
          */
         fun extendIfNeeded(stepNo: Int): Int {
             if (stepNo < stepLimit) return stepLimit
-            if (nonProgressStreak > 0) return stepLimit
             if (stepLimit >= HARD_MAX_STEPS) return stepLimit
-            stepLimit = minOf(stepLimit + EXTEND_STEP, HARD_MAX_STEPS)
+            stepLimit = (stepLimit.toLong() + EXTEND_STEP).coerceAtMost(HARD_MAX_STEPS.toLong()).toInt()
             extensions++
             return stepLimit
         }

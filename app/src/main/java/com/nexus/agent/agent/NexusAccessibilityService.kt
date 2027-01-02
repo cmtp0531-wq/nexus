@@ -53,8 +53,8 @@ class NexusAccessibilityService : AccessibilityService() {
         /** 1.0.54 — 연속 캡처 최소 간격 (400ms → 180ms) */
         const val MIN_SHOT_GAP_MS = 180L
 
-        /** 1.0.62 — Freefall 스타일 빠른 탭. 1.0.85 — 50ms → 75ms: 삼성 One UI·커스텀 뷰에서 너무 짧은 터치가 씹히지 않게 */
-        const val TAP_DURATION_MS = 75L
+        /** 1.0.62 — Freefall 스타일 빠른 탭. 1.0.85 — 50ms → 75ms. 1.0.121 — 초고속 클릭 패치: 75ms → 20ms (dispatchGesture 안정 최소 범위 · long_click/swipe/drag 지속 시간은 그대로) */
+        const val TAP_DURATION_MS = 20L
         /** 1.0.87 — 시선 클릭 완료 콜백 최후 안전 타임아웃 (이 시간이 지나면 무조건 완료로 처리) */
         const val GAZE_CLICK_TIMEOUT_MS = 350L
         /** 1.0.88 — 공중 손 제스처 드래그(시작점→끝점 끌기) 완료 콜백 최후 안전 타임아웃 */

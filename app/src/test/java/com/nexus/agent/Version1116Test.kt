@@ -399,8 +399,9 @@ class Version1116Test {
         assertEquals(0, ignoredProgress.nonProgressStreak())
         assertFalse("무시 설정은 무진행으로 중단하지 않는다", ignoredProgress.shouldStopNonProgress())
 
-        // 단, 절대 상한 HARD_MAX_STEPS = 600 은 유지 — 계속 연장되어도 600 을 넘지 않는다
-        assertEquals(600, ToolLoopGuard.HARD_MAX_STEPS)
+        // 1.0.121 — 절대 상한 600 제거: 완전 무제한(Int.MAX_VALUE)이라 단계 숫자로는 멈추지 않는다
+        assertEquals(Int.MAX_VALUE, ToolLoopGuard.UNLIMITED_STEPS)
+        assertEquals(ToolLoopGuard.UNLIMITED_STEPS, ToolLoopGuard.HARD_MAX_STEPS)
         val steps = ToolLoopGuard.ProgressTracker().apply {
             begin(60)
             ignoreNonProgress = true
@@ -408,17 +409,17 @@ class Version1116Test {
         var limit = steps.currentLimit()
         assertEquals(60, limit)
         var n = 1
-        while (limit < ToolLoopGuard.HARD_MAX_STEPS) {
+        while (n <= 1_200) {
             steps.record(false)
             assertFalse("무시 설정은 몇 스텝이 지나도 무진행 중단 없음", steps.shouldStopNonProgress())
             if (n >= limit) limit = steps.extendIfNeeded(n)
             n++
-            assertTrue("안전 상한 600 불변", n < 2_000)
         }
-        assertEquals(600, limit)
+        assertTrue("1,000단계를 넘어도 계속 연장된다: limit=$limit", limit > 1_200)
         steps.record(false)
-        assertEquals(600, steps.extendIfNeeded(600))
-        assertEquals(ToolLoopGuard.HARD_MAX_STEPS, steps.currentLimit())
+        val extended = steps.extendIfNeeded(limit)
+        assertEquals("한도에 닿으면 무제한 상한 안에서 계속 +50 연장", limit + ToolLoopGuard.EXTEND_STEP, extended)
+        assertTrue("단계 한도 때문에 멈추지 않는다", steps.currentLimit() < ToolLoopGuard.HARD_MAX_STEPS)
 
         // LoopGuard 재클릭 차단도 무시
         val lgNormal = LoopGuard.History()
@@ -512,10 +513,10 @@ class Version1116Test {
     fun versionBumpedTo1116AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(120, code)
-        assertTrue(props.contains("versionName=1.0.120"))
-        assertEquals(120, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.120", BuildConfig.VERSION_NAME)
+        assertEquals(121, code)
+        assertTrue(props.contains("versionName=1.0.121"))
+        assertEquals(121, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.121", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.116"))
         assertTrue("1.0.116 이 1.0.115 위에 있다", readme.indexOf("## NOX 1.0.116") in 0 until readme.indexOf("## NOX 1.0.115"))
