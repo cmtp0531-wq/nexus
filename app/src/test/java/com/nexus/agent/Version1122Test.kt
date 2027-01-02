@@ -102,9 +102,9 @@ class Version1122Test {
         assertTrue(ScreenChangeStore.snapshot().isEmpty())
         assertEquals("화면 변화 없음", ScreenChangeStore.toPromptSummary())
 
-        // 기본 임계값은 2.0% · 링 버퍼는 20건 · 썸네일 상한 64KB
+        // 기본 임계값은 2.0% · 링 버퍼는 1.0.127 부터 120건 · 썸네일 상한 64KB
         assertEquals(2.0, ScreenChangeStore.CHANGE_THRESHOLD, 0.0001)
-        assertEquals(20, ScreenChangeStore.MAX_FRAMES)
+        assertEquals(120, ScreenChangeStore.MAX_FRAMES)
         assertEquals(64 * 1024, ScreenChangeStore.MAX_THUMBNAIL_BYTES)
         assertEquals(16, ScreenChangeStore.GRID_W)
         assertEquals(16, ScreenChangeStore.GRID_H)
@@ -160,28 +160,29 @@ class Version1122Test {
     @Test
     fun ringBufferKeepsOnlyLatest20ChangedFramesFor1122() {
         val diff = whiteQuadrant()
+        val total = ScreenChangeStore.MAX_FRAMES + 5
         var stored = 0
-        for (i in 0 until 25) {
+        for (i in 0 until total) {
             val f = ScreenChangeStore.add(1000L + i, diff, byteArrayOf(i.toByte()), listOf(OcrLine("확인 $i", 10, 20, 110, 60)))
             assertNotNull(f)
             if (f != null) stored++
         }
-        assertEquals(25, stored)
-        assertEquals(20, ScreenChangeStore.size())
+        assertEquals(total, stored)
+        assertEquals(ScreenChangeStore.MAX_FRAMES, ScreenChangeStore.size())
         val snap = ScreenChangeStore.snapshot()
-        assertEquals(20, snap.size)
+        assertEquals(ScreenChangeStore.MAX_FRAMES, snap.size)
         assertEquals("가장 오래된 5건 밀어냄", 1005L, snap.first().timestampMs)
-        assertEquals("최신", 1024L, snap.last().timestampMs)
+        assertEquals("최신", (1000L + total - 1), snap.last().timestampMs)
         assertEquals("id 6부터", 6L, snap.first().id)
-        assertEquals("id 25까지", 25L, snap.last().id)
+        assertEquals("최신 id까지", total.toLong(), snap.last().id)
         assertEquals(snap.map { it.id }.distinct().size, snap.size)
         assertTrue(snap.zipWithNext().all { (a, b) -> a.id < b.id })
 
         // 변화 없는 프레임은 링 버퍼에 아무 영향 없음
         val same = ScreenChangeStore.computeFrameDiff(uniform(0, 0, 0), uniform(0, 0, 0))
         assertNull(ScreenChangeStore.add(2000L, same))
-        assertEquals(20, ScreenChangeStore.size())
-        assertEquals(1024L, ScreenChangeStore.snapshot().last().timestampMs)
+        assertEquals(ScreenChangeStore.MAX_FRAMES, ScreenChangeStore.size())
+        assertEquals((1000L + total - 1), ScreenChangeStore.snapshot().last().timestampMs)
 
         // clear() 하면 모두 비워지고 번호가 다시 1부터
         ScreenChangeStore.clear()
@@ -338,7 +339,7 @@ class Version1122Test {
         val store = mainSrc("agent/ScreenChangeStore.kt")
         assertFalse("순수 Kotlin — android import 없음", store.contains("import android."))
         assertTrue(store.contains("object ScreenChangeStore"))
-        assertTrue(store.contains("const val MAX_FRAMES = 20"))
+        assertTrue(store.contains("const val MAX_FRAMES = 120"))
         assertTrue(store.contains("const val CHANGE_THRESHOLD = 2.0"))
         assertTrue(store.contains("const val MAX_THUMBNAIL_BYTES = 64 * 1024"))
         assertTrue(store.contains("data class ChangedFrame("))
@@ -446,10 +447,10 @@ class Version1122Test {
     @Test
     fun versionBumpedTo1122AndReadmeAndInvariantsFor1122() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=126"))
-        assertTrue(props.contains("versionName=1.0.126"))
-        assertEquals("1.0.126", BuildConfig.VERSION_NAME)
-        assertEquals(126, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=127"))
+        assertTrue(props.contains("versionName=1.0.127"))
+        assertEquals("1.0.127", BuildConfig.VERSION_NAME)
+        assertEquals(127, BuildConfig.VERSION_CODE)
 
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.122"))

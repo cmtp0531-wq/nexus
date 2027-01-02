@@ -7,6 +7,41 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.127 — 🚫 모델 캐시 실패 무한 루프 박멸 + `viewId` 문자열 id 자동 매칭 + 모든 앱 버튼 누락 수리 + 변화 프레임 보관 120건 확대
+
+> 사용자 제보 `DiagnosticLog`: **"click(id:key1) · 번호 key1 요소가 현재 화면에 없음 · 모델 캐시 · 모델 호출 0회 · 캐시 · 1ms" 가 2초 동안 50회 연속 폭주** · **"type(id:3,text:VAULT:google:PASSWORD,submit:true) 입력 실패" 가 캐시로 7회 재실행** — 실패한 캐시가 계속 재실행되어 작업을 망가뜨렸다.
+
+### ① `ActionRouteCache` 실패 즉시 폐기 · 무한 폭주 완전 박멸 (`agent/ActionRouteCache.kt`, `agent/AgentEngine.kt`)
+- **원인**: `click(id:key1)` · `type(id:3)` 이 실패(`ok == false`)했는데도 `ActionRouteCache` 엔트리가 남아 **모델 호출 0회 · 캐시 · 1ms** 로 무한 재실행됐다.
+- **실패 즉시 폐기**: 캐시 히트 실행 결과가 실패(`!result.ok`)면 그 자리에서 `app.actionCache.invalidate(cacheKey)` 로 엔트리를 삭제하고 `failedCacheKeys` 에 실패 시그니처를 기록한다. 다음 스텝은 **`forceFreshModel = true`** 로 캐시를 건너뛰고 반드시 실제 모델을 호출한다.
+- **연속 캐시 실패 상한**: `ActionRouteCache.MAX_CONSECUTIVE_CACHE_FAIL = 1` — 캐시가 단 1번이라도 실패하면 `cacheFailStreak` 가 상한에 닿아 캐시 재실행을 막고, 같은 실패 시그니처(캐시 키)는 두 번 다시 시도하지 않는다. `ActionRouteCache.CACHE_FAIL_WARNING` 경고를 프롬프트에 남긴다.
+- **금고 자리표시자 캐시 금지**: `type` · `paste_text` · `set_text` 인자에 `{{VAULT:...}}` 가 있으면 `isVaultAction` / `isActionCacheable` / `isRouteCacheable` 이 저장을 막는다. 캐시에 이미 있으면 조회 시 즉시 폐기한다. 비밀번호·금고 자동 입력·우회 기능은 추가하지 않았다.
+- **비숫자 `id` 캐시 폐기**: 캐시된 `click` · `long_click` · `type` · `paste_text` · `set_text` 의 `id` 가 숫자가 아닌 문자열(예: `"key1"` · `"id:key1"`)인데 현재 화면 `viewId` 어디에도 없으면 `ActionRouteCache.staleOnScreen()` 이 true 를 돌려 캐시를 즉시 폐기한다.
+- **실패한 실행은 저장 금지**: 배치에 실패(`!ok`)가 하나라도 있으면(`batchOk = false`) 캐시에 저장하지 않고, 실패 시그니처 키는 다시 저장하지 않는다.
+
+### ② `click` · `long_click` · `type` 에서 `viewId` 문자열 `id` 자동 매칭 (`agent/ScreenSnapshot.kt`, `agent/AgentEngine.kt`)
+- **원인**: 화면 스냅샷이 `id:key1` · `id:btn_search` 힌트를 보여 주면 모델이 가끔 `click{"id":"key1"}` 처럼 숫자 대신 **`viewId` 문자열**을 넣었고, `intArg("id")` 가 null 을 돌려 `"번호 key1 요소가 현재 화면에 없음"` 으로 터졌다.
+- **`elementAtByIdOrViewId(snap, rawId)` 순수 헬퍼** + `ViewIdMatcher`:
+  1. `rawId` 가 숫자면 기존처럼 1-based `index == id` 정확 일치.
+  2. 숫자가 아니면 `"id:"` · `"ID:"` 접두사를 자동 제거하고 `snap.elements` 의 `viewId` **대소문자 무시 정확 일치 → 없으면 포함 일치(단일 또는 클릭 가능 우선)** 로 찾는다.
+  3. `click` · `long_click` · `type` · `paste_text` · `set_text` · `scroll`, 실행 직전 재확인(`verifyTargetFresh`), 무변화 재시도(`tapRecoveryAfterNoChange`) 까지 같은 매칭기를 쓴다.
+- **정확한 안내**: 그래도 못 찾으면 `ViewIdMatcher.notFoundMessage(rawId)` — **"요소 'key1'을(를) 현재 화면에서 찾지 못함 — 목록의 숫자 [번호] 또는 text 글자를 사용하라"** 로 안내한다.
+
+### ③ 다른 앱 버튼 누락 — `ScreenModel.kt` 3대 구조 결함 수리 (`agent/ScreenModel.kt`)
+- **`isVisibleToUser=false` 서브트리 절단 제거**: 부모 컨테이너 하나만 `isVisibleToUser == false` 로 찍혀도 자식 버튼이 화면에 다 보이는 경우(One UI · WebView · Compose · RecyclerView)가 많다. 이제 자신만 `interesting` 수집에서 제외하고 **자식 노드는 반드시 계속 재귀(`walk`) 탐색**한다 (`depth > 40` · 창별 `stopAt` 예산 유지).
+- **`ACTION_CLICK` / `ACTION_LONG_CLICK` 인식 추가**: Compose · Flutter · WebView · 커스텀 뷰는 `isClickable == false` 인데 `actionList` 에 `ACTION_CLICK` / `ACTION_LONG_CLICK` 만 있는 진짜 버튼이 많다. `hasClickAction(n)` · `hasLongClickAction(n)` 으로 `n.isClickable || hasClickAction` 을 클릭 가능 버튼으로 인식하고 역할 분류(`아이콘` · `항목`)에도 반영한다.
+- **`TYPE_SYSTEM` 창 필터 완화**: 시스템 다이얼로그 · 메뉴 · 시트 · 패널이 `isActive == false && isFocused == false` 로 넘어와도 `w.root != null` 이고 화면 내 유효 크기(`b.width() > 1 && b.height() > 1` · 화면 교차)가 있으면 `[팝업]`으로 읽는다. 키보드 `TYPE_INPUT_METHOD` 와 NOX 자체 오버레이 알약은 기존 규칙대로 분리.
+
+### ④ `ScreenChangeStore` 보관 120건 확대 (`agent/ScreenChangeStore.kt`, `ui/SettingsHub.kt`)
+- **`MAX_FRAMES` 20 → 120**: 상시 녹화(350ms) 기준으로 20건은 고작 7초치만 남아 금방 지워졌다. 이제 최근 120건(약 42초) 타임라인을 보존한다.
+- **썸네일은 최근 60건만**: `MAX_THUMBNAIL_FRAMES = 60` — 오래된 프레임은 메타데이터 · OCR · 시각 · 변화율 · 영역 기록은 그대로 남기고 **썸네일 바이트만 비워** 메모리 상한을 약 3.8MB 이하(60 × 64KB)로 유지한다.
+- **프롬프트 속도 영향 0**: `toPromptSummary()` 는 기존처럼 `MAX_SUMMARY_CHARS = 600` · 변화 프레임 최근 3건만 요약한다.
+- **진단 화면 안내**: `DiagnosticLogScreen` `변화 프레임` 탭 상단에 `ScreenChangeStore.retentionLabel()` — **"보관 120건(썸네일 최근 60건)"** 를 표시한다 (기존 `비우기` 버튼 유지).
+
+### ⑤ 버전 · 테스트
+- `versionCode 127` · `versionName 1.0.127` · 신규 `Version1127Test.kt` (캐시 실패 즉시 폐기 · 금고 액션 캐시 금지 · 연속 실패 차단 · `ViewIdMatcher` `"key1"`/`"id:key1"` 매칭 · `ScreenModel` 자식 재귀 · `ACTION_CLICK` 인식 · `ScreenChangeStore` 120건/썸네일 60건 보관).
+- 기존 버전 테스트의 버전 단언 `126 → 127` 및 `MAX_FRAMES` 120 갱신. 로컬 전체 Gradle 단위 테스트는 컨테이너 메모리 한도(OOM)로 실행하지 않고 파이썬 정적 대조만 수행했다.
+
 ## NOX 1.0.126 — 🔍 화면 추출 전면 강화 + 버튼 번호·OCR 좌표 오류 박멸 · 하단 유리구슬 개선(고정 폭·정지 ■·살짝 블러) · 스크롤 렉 근본 제거 · 오류/느린 모델 자동 스위치 OFF
 
 > 사용자 제보: **"지금 글이나 버튼을 추출하는게 문제인듯. 모델은 빠른데 정보가 별로 없어"** · **"버튼 번호를 모르겠다고 자꾸 오류가 뜨더라고"** · **"모델 ai엔진 그거 요청오류나 많이 기다려야하면 자동으로 스위치 꺼놔"**

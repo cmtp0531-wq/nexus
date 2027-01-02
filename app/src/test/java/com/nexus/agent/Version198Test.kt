@@ -497,8 +497,8 @@ class Version198Test {
     fun versionBumpedTo198AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(126, code)
-        assertTrue(props.contains("versionName=1.0.126"))
+        assertEquals(127, code)
+        assertTrue(props.contains("versionName=1.0.127"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.98"))
         assertTrue(readme.contains("Version198Test.kt"))
@@ -507,7 +507,7 @@ class Version198Test {
         }
         assertTrue("1.0.98 이 1.0.97 위에 있다", readme.indexOf("## NOX 1.0.98") in 0 until readme.indexOf("## NOX 1.0.97"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version198Test.kt").isFile)
-        assertEquals(126, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.126", BuildConfig.VERSION_NAME)
+        assertEquals(127, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.127", BuildConfig.VERSION_NAME)
     }
 }

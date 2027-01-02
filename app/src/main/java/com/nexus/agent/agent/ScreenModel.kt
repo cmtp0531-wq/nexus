@@ -128,9 +128,13 @@ object ScreenReader {
                     binds += WindowBind(root, pkg, kind)
                 }
                 AccessibilityWindowInfo.TYPE_SYSTEM -> {
-                    // 활성 시스템 창(다이얼로그·길게 누르기 메뉴·전역 팝업)만 [팝업] 으로 포함
-                    if (!(w.isActive || w.isFocused)) continue
+                    // 1.0.127 — 시스템 다이얼로그·메뉴·시트·패널은 isActive/isFocused=false 로 넘어오기도 한다.
+                    //           root 가 있고 화면 내 유효 크기가 있으면 [팝업]으로 읽는다 (키보드 TYPE_INPUT_METHOD·NOX 자체 오버레이 알약은 기존 규칙대로 분리)
                     val root = runCatching { w.root }.getOrNull() ?: continue
+                    val b = Rect()
+                    runCatching { w.getBoundsInScreen(b) }
+                    val validSize = b.width() > 1 && b.height() > 1 && b.right > 0 && b.bottom > 0 && b.left < screenW && b.top < screenH
+                    if (!(w.isActive || w.isFocused) && !validSize) continue
                     val pkg = runCatching { root.packageName?.toString().orEmpty() }.getOrDefault("")
                     binds += WindowBind(root, pkg, SnapWindow.POPUP)
                 }
@@ -211,75 +215,78 @@ object ScreenReader {
         out: MutableList<UiElement>, nodes: MutableList<SnapNode>, depth: Int, stopAt: Int,
     ) {
         if (nodes.size >= stopAt || depth > 40) return
-        if (!n.isVisibleToUser) return
         val r = Rect(); n.getBoundsInScreen(r)
-        if (r.width() <= 1 || r.height() <= 1) return
+        // 1.0.127 — 부모 컨테이너 하나가 isVisibleToUser=false 로 찍혀도 자식 버튼이 화면에 다 보이는 경우가 많다 (One UI·WebView·Compose·RecyclerView).
+        //           기존 서브트리 절단을 제거하고, 자신만 interesting 수집에서 제외하되 자식 노드는 반드시 계속 재귀 탐색한다.
+        val visible = n.isVisibleToUser && r.width() > 1 && r.height() > 1
+        if (visible) {
+            val rawText = labelOf(n)
+            // 1.0.37 — 비밀번호 필드(isPassword)의 실제 텍스트는 AI 스냅샷·시그니처로 절대 보내지 않는다
+            val password = n.isPassword
+            val text = if (password) PASSWORD_MASK else rawText
+            // 1.0.127 — Compose·Flutter·WebView·커스텀 뷰는 isClickable=false 여도 actionList 에 ACTION_CLICK/ACTION_LONG_CLICK 만 있는 진짜 버튼이 많다
+            val clickable = n.isClickable || hasClickAction(n)
+            val longClickable = n.isLongClickable || hasLongClickAction(n)
+            val editable = n.isEditable
+            val scrollable = n.isScrollable
+            val checkable = n.isCheckable
+            val interesting = clickable || longClickable || editable || scrollable || checkable || text.isNotEmpty()
 
-        val rawText = labelOf(n)
-        // 1.0.37 — 비밀번호 필드(isPassword)의 실제 텍스트는 AI 스냅샷·시그니처로 절대 보내지 않는다
-        val password = n.isPassword
-        val text = if (password) PASSWORD_MASK else rawText
-        val clickable = n.isClickable
-        val longClickable = n.isLongClickable
-        val editable = n.isEditable
-        val scrollable = n.isScrollable
-        val checkable = n.isCheckable
-        val interesting = clickable || longClickable || editable || scrollable || checkable || text.isNotEmpty()
-
-        // 글자 없는 클릭 영역 안에 글자가 있는 자식이 있으면, 자식의 글자를 빌려 한 줄로 합친다.
-        if (interesting) {
-            val shownText = if (password) PASSWORD_MASK else if (text.isEmpty() && (clickable || longClickable)) childText(n) else text
-            val clipped = shownText.take(MAX_TEXT)
-            val idx = out.size
-            val roleHint = roleOf(n)
-            val viewId = shortIdOf(n)
-            // 1.0.126 — 누락됐던 접근성 텍스트·상태 필드 전면 수집
-            val stateDesc = runCatching { if (Build.VERSION.SDK_INT >= 30) n.stateDescription?.toString()?.trim().orEmpty() else "" }.getOrDefault("")
-            val tooltip = runCatching { if (Build.VERSION.SDK_INT >= 28) n.tooltipText?.toString()?.trim().orEmpty() else "" }.getOrDefault("")
-            val paneTitle = runCatching { if (Build.VERSION.SDK_INT >= 28) n.paneTitle?.toString()?.trim().orEmpty() else "" }.getOrDefault("")
-            val error = runCatching { n.error?.toString()?.trim().orEmpty() }.getOrDefault("")
-            val range = rangeTextOf(n).orEmpty()
-            val selected = runCatching { n.isSelected }.getOrDefault(false)
-            val enabled = runCatching { n.isEnabled }.getOrDefault(true)
-            val heading = runCatching { if (Build.VERSION.SDK_INT >= 28) n.isHeading else false }.getOrDefault(false)
-            out += UiElement(
-                index = idx,
-                node = n,
-                role = roleHint,
-                text = clipped,
-                bounds = r,
-                clickable = clickable || longClickable,
-                editable = editable,
-                scrollable = scrollable,
-                checked = if (checkable) n.isChecked else null,
-                focused = n.isFocused,
-                password = password,
-                pkg = pkg,
-                viewId = viewId,
-            )
-            nodes += SnapNode(
-                sourceId = idx,
-                label = clipped,
-                hintRole = roleHint,
-                left = r.left, top = r.top, right = r.right, bottom = r.bottom,
-                clickable = clickable,
-                longClickable = longClickable,
-                editable = editable,
-                scrollable = scrollable,
-                checked = if (checkable) n.isChecked else null,
-                focused = n.isFocused,
-                password = password,
-                window = window,
-                viewId = viewId,
-                stateDescription = stateDesc,
-                tooltipText = tooltip,
-                paneTitle = paneTitle,
-                error = error,
-                rangeInfo = range,
-                selected = selected,
-                enabled = enabled,
-                heading = heading,
-            )
+            // 글자 없는 클릭 영역 안에 글자가 있는 자식이 있으면, 자식의 글자를 빌려 한 줄로 합친다.
+            if (interesting) {
+                val shownText = if (password) PASSWORD_MASK else if (text.isEmpty() && (clickable || longClickable)) childText(n) else text
+                val clipped = shownText.take(MAX_TEXT)
+                val idx = out.size
+                val roleHint = roleOf(n)
+                val viewId = shortIdOf(n)
+                // 1.0.126 — 누락됐던 접근성 텍스트·상태 필드 전면 수집
+                val stateDesc = runCatching { if (Build.VERSION.SDK_INT >= 30) n.stateDescription?.toString()?.trim().orEmpty() else "" }.getOrDefault("")
+                val tooltip = runCatching { if (Build.VERSION.SDK_INT >= 28) n.tooltipText?.toString()?.trim().orEmpty() else "" }.getOrDefault("")
+                val paneTitle = runCatching { if (Build.VERSION.SDK_INT >= 28) n.paneTitle?.toString()?.trim().orEmpty() else "" }.getOrDefault("")
+                val error = runCatching { n.error?.toString()?.trim().orEmpty() }.getOrDefault("")
+                val range = rangeTextOf(n).orEmpty()
+                val selected = runCatching { n.isSelected }.getOrDefault(false)
+                val enabled = runCatching { n.isEnabled }.getOrDefault(true)
+                val heading = runCatching { if (Build.VERSION.SDK_INT >= 28) n.isHeading else false }.getOrDefault(false)
+                out += UiElement(
+                    index = idx,
+                    node = n,
+                    role = roleHint,
+                    text = clipped,
+                    bounds = r,
+                    clickable = clickable || longClickable,
+                    editable = editable,
+                    scrollable = scrollable,
+                    checked = if (checkable) n.isChecked else null,
+                    focused = n.isFocused,
+                    password = password,
+                    pkg = pkg,
+                    viewId = viewId,
+                )
+                nodes += SnapNode(
+                    sourceId = idx,
+                    label = clipped,
+                    hintRole = roleHint,
+                    left = r.left, top = r.top, right = r.right, bottom = r.bottom,
+                    clickable = clickable,
+                    longClickable = longClickable,
+                    editable = editable,
+                    scrollable = scrollable,
+                    checked = if (checkable) n.isChecked else null,
+                    focused = n.isFocused,
+                    password = password,
+                    window = window,
+                    viewId = viewId,
+                    stateDescription = stateDesc,
+                    tooltipText = tooltip,
+                    paneTitle = paneTitle,
+                    error = error,
+                    rangeInfo = range,
+                    selected = selected,
+                    enabled = enabled,
+                    heading = heading,
+                )
+            }
         }
         for (i in 0 until n.childCount) {
             val c = n.getChild(i) ?: continue
@@ -287,6 +294,14 @@ object ScreenReader {
             if (nodes.size >= stopAt) return
         }
     }
+
+    /** 1.0.127 — actionList 에 ACTION_CLICK 이 있는지 (isClickable=false 인 Compose·WebView·커스텀 버튼 인식) */
+    private fun hasClickAction(n: AccessibilityNodeInfo): Boolean =
+        runCatching { n.actionList?.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } == true }.getOrDefault(false)
+
+    /** 1.0.127 — actionList 에 ACTION_LONG_CLICK 이 있는지 */
+    private fun hasLongClickAction(n: AccessibilityNodeInfo): Boolean =
+        runCatching { n.actionList?.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK } == true }.getOrDefault(false)
 
     /** text/contentDescription 이 없거나 너무 짧아 알아보기 힘든 글자인지 */
     private fun ambiguousText(text: String): Boolean =
@@ -367,12 +382,12 @@ object ScreenReader {
             cls.endsWith("RadioButton") -> "라디오"
             cls.endsWith("SeekBar") || cls.endsWith("ProgressBar") || hasRange -> "슬라이더"
             cls.endsWith("Button") || cls.endsWith("ImageButton") -> "버튼"
-            cls.endsWith("ImageView") -> if (n.isClickable) "아이콘" else "이미지"
+            cls.endsWith("ImageView") -> if (n.isClickable || hasClickAction(n)) "아이콘" else "이미지"
             cls.contains("WebView") -> "웹뷰"
             cls.endsWith("RecyclerView") || cls.endsWith("ListView") || cls.endsWith("ScrollView") || cls.endsWith("GridView") -> "목록"
             cls.endsWith("TabWidget") || cls.contains("Tab") -> "탭"
             Build.VERSION.SDK_INT >= 28 && runCatching { n.isHeading }.getOrDefault(false) -> "제목"
-            n.isClickable -> "항목"
+            n.isClickable || hasClickAction(n) -> "항목"
             else -> "글"
         }
     }

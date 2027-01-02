@@ -5502,6 +5502,10 @@ class AgentEngine(private val app: NexusApp) {
         val notes = AgentNotes()
         var lastFastVerify: FastActVerify.Result? = null
         var forceVisionNext = false
+        // 1.0.127 — 캐시 실행 실패 무한 루프 박멸: 실패 즉시 캐시 폐기 + 다음 스텝 실제 모델 호출(forceFreshModel) + 같은 실패 시그니처 재시도 금지
+        var forceFreshModel = false
+        var cacheFailStreak = 0
+        val failedCacheKeys = mutableSetOf<String>()
         /** 1.0.54 — 계획을 세운 화면의 signature ([번호]가 무효해졌는지 판단) */
         var planBaseSig: Int? = null
         var progress = ""
@@ -5675,11 +5679,29 @@ class AgentEngine(private val app: NexusApp) {
                     var actionRetryUsed = false
                     // 1.0.36 — 반복 흐름 로컬 액션 캐시: 같은 화면(목표 핵심어 + 패키지명 + signature)이면 모델 호출 0회로 즉시 재실행
                     val cacheKey = if (snap != null && !snap.ownAppInFront) ActionRouteCache.key(goal, snap.packageName, snap.signature.toString()) else null
-                    val cachedRoute = cacheKey?.let { app.actionCache.get(it) }
-                    var cachedRun = cachedRoute != null
                     // 1.0.54 — 선계획·연속실행: 남은 계획이 있으면 AI 를 다시 부르지 않고 다음 명령을 바로 실행한다
                     val fromPlan = pendingPlan.isNotEmpty()
-                    if (fromPlan) cachedRun = false
+                    // 1.0.127 — 캐시 실행 실패 무한 폭주 박멸:
+                    //   · 직전 캐시 실행이 실패했으면(forceFreshModel) 이번 스텝은 캐시를 건너뛰고 반드시 실제 모델을 호출한다
+                    //   · 연속 캐시 실패가 MAX_CONSECUTIVE_CACHE_FAIL(1)에 닿으면 캐시 재실행 금지
+                    //   · 같은 실패 시그니처(캐시 키)는 두 번 다시 시도하지 않는다
+                    //   · 금고 자리표시자·현재 화면에 없는 비숫자 viewId 를 참조하는 캐시는 즉시 폐기한다
+                    val cacheAllowed = !fromPlan && !forceFreshModel && cacheFailStreak < ActionRouteCache.MAX_CONSECUTIVE_CACHE_FAIL
+                    var cachedRoute = if (cacheAllowed) cacheKey?.let { app.actionCache.get(it) } else null
+                    val pickedRoute = cachedRoute
+                    if (pickedRoute != null && cacheKey != null) {
+                        val viewIds = snap?.elements?.map { it.viewId }.orEmpty()
+                        val stale = cacheKey in failedCacheKeys ||
+                            !ActionRouteCache.isRouteCacheable(pickedRoute.actions) ||
+                            ActionRouteCache.staleOnScreen(pickedRoute.actions, viewIds)
+                        if (stale) {
+                            app.actionCache.invalidate(cacheKey)
+                            cachedRoute = null
+                        }
+                    }
+                    var cachedRun = cachedRoute != null
+                    // 캐시를 건너뛰고 모델로 넘어가는 스텝이면 강제 플래그를 해제한다
+                    if (!cachedRun) forceFreshModel = false
                     // 1.0.120 — 상위(생각) + 빠른(조작) 모델 역할 분리:
                     //   · 직전 실패·연속 실패·PhaseGate/ToolLoopGuard 차단·경고 직후 복구 스텝 → 상위 모델(fast=false · IntentKind.PLAN)
                     //   · 체크리스트 모든 단계가 끝나 최종 done 보고를 쓸 차례 → 상위 모델
@@ -6001,6 +6023,8 @@ class AgentEngine(private val app: NexusApp) {
                     var curSnap = snap
                     var curSnapAtMs = snapAtMs
                     var executed = 0
+                    // 1.0.127 — 이번 묶음에 실패한 실행이 하나라도 있으면 캐시에 저장하지 않는다
+                    var batchOk = true
                     // 1.0.81 — 이번 동작 뒤 화면이 실제로 바뀌었는지 (트리·패키지·포커스·픽셀·국소 변화 종합)
                     var changedAfterAction = false
                     for ((i, action) in actions.withIndex()) {
@@ -6265,11 +6289,29 @@ class AgentEngine(private val app: NexusApp) {
                                 }
                             }
                             // 1.0.36 — 캐시 실행 후 화면 변화가 없거나 실패하면 즉시 캐시를 무효화하고 다음 턴에 모델 호출로 전환
+                            // 1.0.127 — 실패한 캐시 엔트리는 즉시 폐기(invalidate) · 같은 실패 시그니처 재시도 금지 · 다음 스텝은 반드시 실제 모델 호출(forceFreshModel)
                             if (cachedRun && cacheKey != null && (!result.ok || after == null || curSnap == null || after.signature == curSnap.signature)) {
                                 app.actionCache.invalidate(cacheKey)
+                                failedCacheKeys += cacheKey
+                                cacheFailStreak++
                                 cachedRun = false
+                                forceFreshModel = true
+                                warnings += ActionRouteCache.CACHE_FAIL_WARNING
                             }
                         }
+
+                        // 1.0.127 — 캐시 재실행 실패(비UI 액션 포함)도 즉시 폐기 · 같은 실패 시그니처 재시도 금지 · 다음 스텝은 실제 모델 호출
+                        if (cachedRun && cacheKey != null && !result.ok) {
+                            app.actionCache.invalidate(cacheKey)
+                            failedCacheKeys += cacheKey
+                            cacheFailStreak++
+                            cachedRun = false
+                            forceFreshModel = true
+                            warnings += ActionRouteCache.CACHE_FAIL_WARNING
+                        }
+                        // 캐시 실행이든 모델 스텝이든 성공하면 연속 캐시 실패 횟수를 초기화한다 (실패 키는 failedCacheKeys 로 계속 차단)
+                        if (result.ok) cacheFailStreak = 0
+                        if (!result.ok) batchOk = false
 
                         // 1.0.37 — type/background_web 인자에 금고 비밀번호 평문이 섞여도 기록에는 •••• 로만 남긴다
                         val logArgs = if (action.name in setOf("type", "background_web")) app.vault.scrub(action.args.toString()) else action.args.toString()
@@ -6446,9 +6488,10 @@ class AgentEngine(private val app: NexusApp) {
                                     pendingPlan.removeFirst()
                                     planDone++
                                     // 같은 화면에서 성공한 계획 스텝은 로컬 액션 캐시에도 저장 (반복 실행 시 AI 호출 0회)
-                                    if (!cachedRun && cacheKey != null) {
+                                    // 1.0.127 — 금고 자리표시자가 든 입력 행동은 절대 캐시에 저장하지 않는다
+                                    if (!cachedRun && cacheKey != null && result.ok && cacheKey !in failedCacheKeys) {
                                         val argsText = action.name + " " + action.args.toString()
-                                        if (!ActionRouteCache.isRisky(goal, argsText)) {
+                                        if (!ActionRouteCache.isRisky(goal, argsText) && ActionRouteCache.isActionCacheable(action.name, action.args.toString())) {
                                             app.actionCache.put(
                                                 cacheKey,
                                                 ActionRouteCache.CachedRoute(listOf(action.name to action.args.toString()), thought = action.thought, summary = action.summary),
@@ -6517,13 +6560,15 @@ class AgentEngine(private val app: NexusApp) {
                         }
                     }
                     // 1.0.36 — 성공한 단일/배치 액션을 같은 화면용 로컬 LRU 캐시에 저장 (삭제·결제·전송 등 위험 키워드는 제외)
-                    if (!fromPlan && !cachedRun && cacheKey != null && executed > 0) {
-                        val argsText = actions.take(executed).joinToString(" ") { it.name + " " + it.args.toString() }
-                        if (!ActionRouteCache.isRisky(goal, argsText)) {
+                    // 1.0.127 — 실패한 실행은 저장하지 않는다 · 금고 자리표시자({{VAULT:...}})가 든 type/paste_text 는 절대 저장 금지 · 실패 시그니처 키는 다시 저장 금지
+                    if (!fromPlan && !cachedRun && batchOk && cacheKey != null && cacheKey !in failedCacheKeys && executed > 0) {
+                        val batchRoutes = actions.take(executed).map { it.name to it.args.toString() }
+                        val argsText = batchRoutes.joinToString(" ") { (n, a) -> "$n $a" }
+                        if (!ActionRouteCache.isRisky(goal, argsText) && ActionRouteCache.isRouteCacheable(batchRoutes)) {
                             app.actionCache.put(
                                 cacheKey,
                                 ActionRouteCache.CachedRoute(
-                                    actions.take(executed).map { it.name to it.args.toString() },
+                                    batchRoutes,
                                     thought = head.thought,
                                     summary = head.summary,
                                 ),
@@ -6678,6 +6723,17 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.126 — 0-based 로 추측해 엉뚱한 요소를 누르던 위험한 getOrNull(id) 폴백을 제거했다. (index == id 정확 일치만)
         if (id < 1) return null
         return snap.elements.firstOrNull { it.index == id }
+    }
+
+    /**
+     * 1.0.127 — id 인자가 숫자 번호뿐 아니라 viewId 문자열("key1" · "id:key1")일 때도 현재 화면에서 요소를 찾는다.
+     *  숫자면 1-based index 정확 일치, 숫자가 아니면 viewId 대소문자 무시 정확 → 포함 일치(단일 또는 클릭 가능 우선).
+     */
+    private fun elementAtByIdOrViewId(snap: ScreenSnapshot?, rawId: String?): UiElement? {
+        if (snap == null || rawId.isNullOrBlank()) return null
+        val refs = snap.elements.map { ViewIdMatcher.Ref(it.index, it.viewId, it.clickable || it.editable) }
+        val idx = ViewIdMatcher.resolveIndex(rawId, refs) ?: return null
+        return snap.elements.firstOrNull { it.index == idx }
     }
 
     /** 안전선: 1.0.14부터는 중간 차단·승인이 없다 (Safety 가 항상 ALLOW). */
@@ -7420,8 +7476,10 @@ class AgentEngine(private val app: NexusApp) {
                     needSvc()?.let { return it }
                     // 1.0.54 — 번호(id) 뿐 아니라 글자 라벨(text·label·hint)로도 현재 화면에서 찾아 누른다
                     val label = strArg("text", "label", "hint", "target")
+                    val rawId = strArg("id", "index")
                     val idArg = intArg("id", "index")
-                    val idEl = elementAt(snap, idArg)
+                    // 1.0.127 — id 가 숫자면 번호 일치, 비숫자 문자열("key1" · "id:key1")이면 viewId 로 자동 매칭
+                    val idEl = elementAtByIdOrViewId(snap, rawId)
                     // 1.0.126 — OCR 번호(ocrPoints)는 접근성 노드가 없어도 저장된 정확한 픽셀 좌표를 즉시 탭한다
                     val ocrPt = if (idEl == null && idArg != null) snap?.ocrPoints?.get(idArg) else null
                     if (ocrPt != null) {
@@ -7440,11 +7498,14 @@ class AgentEngine(private val app: NexusApp) {
                             else if ((snap?.maxElementIndex() ?: 0) <= 0 && (snap?.elements?.isEmpty() ?: true))
                                 // 1.0.126 — 읽힌 요소가 하나도 없는 화면은 범위 안내 대신 정직하게 알린다
                                 "현재 화면에 읽힌 요소가 없음 — 다음 스텝은 현재 화면 스크린샷을 함께 보고, 이미지에서 실제 버튼(+, ⋮, 아이콘)의 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 누르라."
+                            else if (ViewIdMatcher.isViewIdQuery(rawId))
+                                // 1.0.127 — 숫자가 아닌 viewId 문자열 id("key1" 등)를 화면에서 못 찾은 경우: 정확한 안내
+                                ViewIdMatcher.notFoundMessage(rawId)
                             else if (LoopGuard.isInvalidId(intArg("id", "index"), snap?.maxElementIndex() ?: 0))
                                 // 1.0.85 — 없는 번호(예: 1000)를 찍은 경우: 다음 스텝에 Vision 스크린샷을 첨부하고 좌표 탭을 안내
                                 "번호 ${args.opt("id")} 은(는) 현재 화면 범위를 벗어남 — 현재 화면 요소 번호는 [1]~[${snap?.maxElementIndex() ?: 0}]. 다음 스텝은 현재 화면 스크린샷을 함께 보니, 이미지에서 실제 버튼(+, ⋮, 아이콘)의 위치를 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 누르라."
                             else "번호 ${args.opt("id")} 요소가 현재 화면에 없음. 현재 화면 목록의 번호를 다시 확인하라.",
-                            targetMissing = label.isNotBlank(),
+                            targetMissing = label.isNotBlank() || ViewIdMatcher.isViewIdQuery(rawId),
                         )
                     gate(el.text)?.let { return it }
                     // 1.0.119 [B-2] — 비전 없이도 정확히 누르도록: 글자 노드가 clickable 이 아니면 클릭 가능한 부모의 bounds 중심으로 보정한다
@@ -7525,8 +7586,13 @@ class AgentEngine(private val app: NexusApp) {
                     val effectiveText = if (hasVault) VaultStore.resolveText(rawText, entries) else rawText
                     // 1.0.54 — id 또는 대상 라벨(label·hint·target)로 입력창을 찾고, 둘 다 없으면 화면의 편집 가능한 입력창을 쓴다
                     val label = strArg("label", "hint", "target", "field")
-                    val idEl = elementAt(snap, intArg("id", "index"))
+                    val rawId = strArg("id", "index")
+                    // 1.0.127 — id 가 숫자면 번호 일치, 비숫자 문자열("key1" · "id:key1")이면 viewId 로 자동 매칭
+                    val idEl = elementAtByIdOrViewId(snap, rawId)
                     val labelEl = if (idEl == null && label.isNotBlank()) ScreenActions.awaitLabel(svc!!, label, snap, PLAN_LABEL_WAIT_MS)?.second else null
+                    if (idEl == null && labelEl == null && label.isBlank() && ViewIdMatcher.isViewIdQuery(rawId)) {
+                        return ExecResult(false, ViewIdMatcher.notFoundMessage(rawId), targetMissing = true)
+                    }
                     val el = idEl ?: labelEl
                         ?: (if (label.isBlank()) snap?.elements?.firstOrNull { it.editable } else null)
                     if (el == null && label.isNotBlank()) {
@@ -7553,8 +7619,13 @@ class AgentEngine(private val app: NexusApp) {
                     }
                     val effectiveText = if (hasVault) VaultStore.resolveText(rawText, entries) else rawText
                     val label = strArg("label", "hint", "target", "field")
-                    val idEl = elementAt(snap, intArg("id", "index"))
+                    val rawId = strArg("id", "index")
+                    // 1.0.127 — 비숫자 viewId 문자열 id 도 자동 매칭
+                    val idEl = elementAtByIdOrViewId(snap, rawId)
                     val labelEl = if (idEl == null && label.isNotBlank()) ScreenActions.awaitLabel(svc!!, label, snap, PLAN_LABEL_WAIT_MS)?.second else null
+                    if (idEl == null && labelEl == null && label.isBlank() && ViewIdMatcher.isViewIdQuery(rawId)) {
+                        return ExecResult(false, ViewIdMatcher.notFoundMessage(rawId), targetMissing = true)
+                    }
                     val el = idEl ?: labelEl ?: (if (label.isBlank()) snap?.elements?.firstOrNull { it.editable } else null)
                     if (el == null && label.isNotBlank()) {
                         return ExecResult(false, "붙여넣을 입력칸 '$label'을(를) 현재 화면에서 찾지 못함. 먼저 본문 입력칸을 눌러 포커스를 잡아라.", targetMissing = true)
@@ -7566,7 +7637,8 @@ class AgentEngine(private val app: NexusApp) {
                 "scroll" -> {
                     needSvc()?.let { return it }
                     val dir = strArg("direction", "dir").ifBlank { "down" }.lowercase()
-                    val el = elementAt(snap, intArg("id", "index"))
+                    // 1.0.127 — scroll 도 비숫자 viewId id 자동 매칭
+                    val el = elementAtByIdOrViewId(snap, strArg("id", "index"))
                     // 1.0.62 — 스크롤 위치도 클릭 통과 오버레이로 잠깐 표시
                     val scrollBounds = el?.bounds ?: snap?.elements?.filter { it.scrollable }?.maxByOrNull { it.bounds.width() * it.bounds.height() }?.bounds
                     val (sw, sh) = svc!!.screenSize()
@@ -7705,8 +7777,13 @@ class AgentEngine(private val app: NexusApp) {
         when (action.name) {
             "click", "long_click" -> {
                 val id = intArg("id", "index")
+                val rawId = strArg("id", "index")
+                // 1.0.127 — 비숫자 viewId 문자열("key1" · "id:key1")은 새 화면 요소의 viewId 로 번호를 해석한다
+                val resolvedId = id ?: ViewIdMatcher.resolveIndex(
+                    rawId, fresh.elements.map { ViewIdMatcher.Ref(it.index, it.viewId, it.clickable || it.editable) },
+                )
                 val label = strArg("text", "label", "hint", "target")
-                if (id == null && label.isBlank()) return null
+                if (resolvedId == null && label.isBlank()) return null
                 // 1.0.126 — OCR 번호(ocrPoints)로 표시된 항목이면 그 좌표가 그대로 있으므로 통과 (라벨이 있으면 글자도 확인)
                 val ocrPt = if (id != null) fresh.ocrPoints[id] else null
                 if (ocrPt != null) {
@@ -7714,21 +7791,26 @@ class AgentEngine(private val app: NexusApp) {
                     if (lab.isBlank() || ocrPt.text.contains(lab) || lab.contains(ocrPt.text)) return null
                 }
                 val targets = fresh.elements.map { UiControlPolicy.TargetInfo(it.index, it.text, it.clickable, it.editable) }
-                if (!UiControlPolicy.clickTargetStillValid(id, label, targets)) {
-                    val what = if (label.isNotBlank()) "'$label'" else "번호 $id"
+                if (!UiControlPolicy.clickTargetStillValid(resolvedId, label, targets)) {
+                    val what = if (label.isNotBlank()) "'$label'" else if (ViewIdMatcher.isViewIdQuery(rawId)) "'${ViewIdMatcher.normalizeQuery(rawId)}'" else "번호 $id"
                     return ExecResult(false, "실행 직전 대상 재확인 실패($what 가 화면에서 사라졌거나 번쐀·변경됨) — 좌표·대상 재탐색 필요", targetMissing = true)
                 }
             }
             "type", "paste_text", "set_text" -> {
                 val id = intArg("id", "index")
+                val rawId = strArg("id", "index")
+                // 1.0.127 — 비숫자 viewId 문자열 id 도 새 화면에서 번호로 해석
+                val resolvedId = id ?: ViewIdMatcher.resolveIndex(
+                    rawId, fresh.elements.map { ViewIdMatcher.Ref(it.index, it.viewId, it.clickable || it.editable) },
+                )
                 val label = strArg("label", "hint", "target", "field")
-                if (id == null && label.isBlank()) return null
-                val byId = if (id != null) fresh.elements.firstOrNull { it.index == id } else null
+                if (resolvedId == null && label.isBlank()) return null
+                val byId = if (resolvedId != null) fresh.elements.firstOrNull { it.index == resolvedId } else null
                 val hit = byId?.takeIf { it.editable || label.isBlank() || it.text.contains(label) }
                     ?: fresh.elements.firstOrNull { it.editable && (label.isBlank() || it.text.contains(label)) }
                     ?: fresh.elements.firstOrNull { label.isNotBlank() && it.text.contains(label) }
                 if (hit == null) {
-                    val what = if (label.isNotBlank()) "'$label'" else "번호 $id"
+                    val what = if (label.isNotBlank()) "'$label'" else if (ViewIdMatcher.isViewIdQuery(rawId)) "'${ViewIdMatcher.normalizeQuery(rawId)}'" else "번호 $id"
                     return ExecResult(false, "실행 직전 입력창 재확인 실패($what 없음) — 현재 화면에서 입력창을 다시 찾는다", targetMissing = true)
                 }
             }
@@ -7789,9 +7871,10 @@ class AgentEngine(private val app: NexusApp) {
         //    좌표 탭이 dispatchGesture 완료(true)를 돌려줘도 UI 가 반응하지 않는 네이티브·리사이클러뷰·특수 뷰 대응
         if ((action.name == "click" || action.name == "tap") && base != null) {
             val target: UiElement? = if (action.name == "click") {
-                val id = action.args.optString("id", action.args.optString("index")).trim().toDoubleOrNull()?.toInt()
+                // 1.0.127 — 비숫자 viewId id("key1" 등)도 재시도 대상으로 찾는다
+                val rawId = action.args.optString("id", action.args.optString("index")).trim()
                 val label = PlanFirst.targetLabel(action).orEmpty()
-                elementAt(base, id) ?: (if (label.isNotBlank()) ScreenActions.find(base, label) else null)
+                elementAtByIdOrViewId(base, rawId) ?: (if (label.isNotBlank()) ScreenActions.find(base, label) else null)
             } else {
                 val (sw, sh) = svc.screenSize()
                 fun tapArg(k: String, d: Int): Int = action.args.optString(k).trim().toDoubleOrNull()?.toInt() ?: d

@@ -976,7 +976,7 @@ object DiagnosticTabRequest {
 /**
  * 1.0.122 — 진단 로그 화면: 상단 2개 탭으로 나눈다.
  *  · 실행 로그 탭 — 1.0.120 그대로: 최근 실행 이벤트 150건(도구·차단·모델 역할·소요시간) + 필터(전체/차단/오류) · 복사 · 비우기
- *  · 변화 프레임 탭 — ScreenChangeStore 의 변화된 프레임만(최근 20건 · 디스크 저장 0): 썸네일 · 시각(HH:mm:ss.SSS) · 변화율(%) ·
+ *  · 변화 프레임 탭 — ScreenChangeStore 의 변화된 프레임과 연속 타임라인(보관 120건 · 썸네일 최근 60건 · 디스크 저장 0): 썸네일 · 시각(HH:mm:ss.SSS) · 변화율(%) ·
  *    바뀐 영역 · 평균 RGB · 추출된 [OCR] 글자 목록 + 비우기(확인 AlertDialog)
  *  - 단일 유리 코드 noxGlassSurface · 이모티콘 0개 · WCAG AA 대비 · 접근성 testTag(nox_diag_* / nox_btn_diag_* / nox_diag_tab_*)
  */
@@ -1138,7 +1138,7 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 }
             }
         } else {
-            // ── 변화 프레임 탭: 변화 없어도 계속 기록한 연속 타임라인(최근 20건 · 디스크 저장 0) ──
+            // ── 변화 프레임 탭: 변화 없어도 계속 기록한 연속 타임라인(보관 120건 · 썸네일 최근 60건 · 디스크 저장 0) ──
             // 1.0.123 — 수신 N프레임 · 변화 M건 · 녹화 중 상태 줄
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1149,6 +1149,17 @@ fun DiagnosticLogScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     "수신 ${capturedFrames}프레임 · 변화 ${framesChanged}건 · ${if (recording) "녹화 중" else "녹화 중지"}",
                     color = if (recording) NexusColors.Green else NexusColors.Dim, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.noxA11y("nox_frames_status", "화면 기록 상태"),
+                )
+            }
+            // 1.0.127 — 보관 정책 안내: 보관 120건(썸네일 최근 60건) — 메타·OCR 은 120건 모두, 썸네일 바이트는 최근 60건만 유지
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    ScreenChangeStore.retentionLabel(),
+                    color = NexusColors.Dim, fontSize = 11.sp, fontWeight = FontWeight.Normal,
+                    modifier = Modifier.noxA11y("nox_frames_retention", "변화 프레임 보관 정책"),
                 )
             }
             // 1.0.123 — 전체 기록 / 변화만 보기 필터 칩

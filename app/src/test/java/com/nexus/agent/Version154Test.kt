@@ -295,13 +295,13 @@ class Version154Test {
         assertTrue(e.contains("\"예상과 달라 다시 판단 중\""))
         // 계획 스텝에서는 AI 를 부르지 않고, 계획 성공 스텝을 캐시에도 저장한다
         assertTrue(e.contains("// AI 호출 0회 — 이미 세워 둔 계획의 다음 명령"))
-        assertTrue(e.contains("if (!fromPlan && !cachedRun && cacheKey != null && executed > 0)"))
+        assertTrue(e.contains("if (!fromPlan && !cachedRun && batchOk && cacheKey != null && cacheKey !in failedCacheKeys && executed > 0)"))
 
         // 라벨 타겟 실행: click/long_click·type 모두 현재 화면에서 라벨을 찾고, 로딩 중이면 짧게 기다린다
         assertTrue(e.contains("ScreenActions.awaitLabel(svc!!, label, snap, PLAN_LABEL_WAIT_MS)"))
         assertTrue(e.contains("val label = strArg(\"text\", \"label\", \"hint\", \"target\")"))
         assertTrue(e.contains("val label = strArg(\"label\", \"hint\", \"target\", \"field\")"))
-        assertTrue(e.contains("targetMissing = label.isNotBlank()"))
+        assertTrue(e.contains("targetMissing = label.isNotBlank() || ViewIdMatcher.isViewIdQuery(rawId)"))
         // key{"enter"} → 포커스된 입력창에 IME 엔터
         assertTrue(e.contains("\"key\" ->"))
         assertTrue(e.contains("svc!!.pressEnter()"))
@@ -313,8 +313,8 @@ class Version154Test {
     @Test fun versionIs154() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=126"))
-        assertTrue(props.contains("versionName=1.0.126"))
+        assertTrue(props.contains("versionCode=127"))
+        assertTrue(props.contains("versionName=1.0.127"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.54"))
         assertTrue(readme.contains("Version154Test.kt"))

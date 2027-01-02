@@ -16,8 +16,9 @@ import kotlin.math.roundToInt
  *   ③ 바뀐 영역의 현재 평균 색 `avgRgb`
  *  를 구하고, `diffPercent < CHANGE_THRESHOLD(2.0%)` 인 **똑같은 화면은 즉시 버림** (저장 0 · OCR 0 · 뷰어 0).
  *
- *  - 변화 있는 프레임만 메모리 링 버퍼에 최근 [MAX_FRAMES](20)건 유지한다. 디스크 저장은 하지 않는다.
- *  - 썸네일 바이트는 [MAX_THUMBNAIL_BYTES](64KB) 를 넘으면 버리고(빈 배열) 메모리를 안전하게 지킨다.
+ *  - 변화 있는 프레임만 메모리 링 버퍼에 최근 [MAX_FRAMES](120)건 유지한다. 디스크 저장은 하지 않는다.
+ *  - 썸네일 바이트는 [MAX_THUMBNAIL_FRAMES](60)건에만 유지한다(오래된 프레임은 메타·OCR·시간·변화율·영역만 남기고 썸네일은 버림 · 메모리 상한 ≈ 3.8MB).
+ *    1건 썸네일은 [MAX_THUMBNAIL_BYTES](64KB) 를 넘으면 버리고(빈 배열) 메모리를 안전하게 지킨다.
  *  - 모든 공개 메서드는 스레드 안전(@Synchronized)이다.
  */
 
@@ -60,8 +61,17 @@ data class ChangedFrame(
 
 object ScreenChangeStore {
 
-    /** 메모리 링 버퍼 최대 건수 — 최근 20건만 유지 */
-    const val MAX_FRAMES = 20
+    /** 1.0.127 — 메모리 링 버퍼 최대 건수 (20 → 120: 상시 녹화 350ms 기준 약 42초 타임라인 보존) */
+    const val MAX_FRAMES = 120
+
+    /**
+     * 1.0.127 — 썸네일 바이트를 유지하는 최근 프레임 수.
+     * 60건 × 64KB = 약 3.84MB 이하로 메모리를 제한하고, 더 오래된 프레임은 메타데이터·OCR·시간·변화율·영역만 남긴다.
+     */
+    const val MAX_THUMBNAIL_FRAMES = 60
+
+    /** 1.0.127 — 진단 로그 [변화 프레임] 탭 상단 보관 정책 안내 */
+    fun retentionLabel(): String = "보관 ${MAX_FRAMES}건(썸네일 최근 ${MAX_THUMBNAIL_FRAMES}건)"
 
     /** 1.0.123 — 변화 없어도 계속 기록(연속 타임라인 유지) 기본값 */
     const val DEFAULT_RECORD_UNCHANGED = true
@@ -252,9 +262,24 @@ object ScreenChangeStore {
         )
         ring.addLast(frame)
         while (ring.size > MAX_FRAMES) ring.removeFirst()
+        // 1.0.127 — 썸네일 바이트는 최근 MAX_THUMBNAIL_FRAMES(60)건에만 유지한다 (메타·OCR·시간·변화율·영역은 그대로 남김)
+        trimThumbnailsLocked()
         recordedCounter++
         if (changed) changedCounter++
         return frame
+    }
+
+    /**
+     * 1.0.127 — 오래된 프레임의 썸네일 바이트만 비운다.
+     * [MAX_FRAMES](120)건의 기록·OCR·변화 정보는 그대로 두고 최근 [MAX_THUMBNAIL_FRAMES](60)건만 썸네일을 가진다.
+     */
+    private fun trimThumbnailsLocked() {
+        if (ring.size <= MAX_THUMBNAIL_FRAMES) return
+        val dropCount = ring.size - MAX_THUMBNAIL_FRAMES
+        for (i in 0 until dropCount) {
+            val f = ring[i]
+            if (f.thumbnailBytes.isNotEmpty()) ring[i] = f.copy(thumbnailBytes = ByteArray(0))
+        }
     }
 
     /** 링 버퍼 사본 (오래된 것 → 최신 순) · [filter] 로 전체 기록 / 변화만 보기 */

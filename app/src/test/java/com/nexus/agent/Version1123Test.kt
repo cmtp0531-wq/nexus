@@ -98,7 +98,7 @@ class Version1123Test {
         // 기본값은 true (연속 타임라인 유지)
         assertTrue(ScreenChangeStore.DEFAULT_RECORD_UNCHANGED)
         assertTrue(ScreenChangeStore.recordUnchangedFrames)
-        assertEquals(20, ScreenChangeStore.MAX_FRAMES)
+        assertEquals(120, ScreenChangeStore.MAX_FRAMES)
         assertEquals(2.0, ScreenChangeStore.CHANGE_THRESHOLD, 0.0001)
 
         // 변화 0% 프레임도 링 버퍼에 계속 기록된다 (OCR 줄은 빈 목록으로 강제)
@@ -129,10 +129,11 @@ class Version1123Test {
         assertEquals("변화만 보기", ScreenChangeStore.FrameFilter.CHANGED.ko)
         assertEquals("전체 기록", ScreenChangeStore.FrameFilter.ALL.ko)
 
-        // 링 버퍼 상한 20건 유지 — 오래된 기록부터 밀려나고 전체 기록·변화 수 카운터는 계속 증가
-        for (i in 0 until 30) ScreenChangeStore.recordFrame(3000L + i, zero)
-        assertEquals(20, ScreenChangeStore.size())
-        assertEquals(37L, ScreenChangeStore.recordedCount())
+        // 링 버퍼 상한 120건 유지 — 오래된 기록부터 밀려나고 전체 기록·변화 수 카운터는 계속 증가
+        val extra = ScreenChangeStore.MAX_FRAMES + 10
+        for (i in 0 until extra) ScreenChangeStore.recordFrame(3000L + i, zero)
+        assertEquals(ScreenChangeStore.MAX_FRAMES, ScreenChangeStore.size())
+        assertEquals((7 + extra).toLong(), ScreenChangeStore.recordedCount())
         assertEquals(1L, ScreenChangeStore.changedFrameCount())
         assertTrue("오래된 변화 프레임은 링 버퍼에서 밀려남", ScreenChangeStore.snapshot(ScreenChangeStore.FrameFilter.CHANGED).isEmpty())
 
@@ -773,10 +774,10 @@ class Version1123Test {
     @Test
     fun versionBumpedTo1123AndReadmeAndInvariantsFor1123() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=126"))
-        assertTrue(props.contains("versionName=1.0.126"))
-        assertEquals("1.0.126", BuildConfig.VERSION_NAME)
-        assertEquals(126, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=127"))
+        assertTrue(props.contains("versionName=1.0.127"))
+        assertEquals("1.0.127", BuildConfig.VERSION_NAME)
+        assertEquals(127, BuildConfig.VERSION_CODE)
 
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.123"))
@@ -806,7 +807,7 @@ class Version1123Test {
         assertTrue(svc.contains("const val TAP_DURATION_MS = 20L"))
         assertTrue(mainSrc("ui/LiquidGlass.kt").contains("fun Modifier.noxGlassSurface("))
         assertTrue(mainSrc("agent/ToolLoopGuard.kt").contains("val UI_ACTION_TOOLS: Set<String>"))
-        assertTrue(mainSrc("agent/ScreenChangeStore.kt").contains("const val MAX_FRAMES = 20"))
+        assertTrue(mainSrc("agent/ScreenChangeStore.kt").contains("const val MAX_FRAMES = 120"))
         assertTrue(mainSrc("agent/ScreenChangeStore.kt").contains("const val CHANGE_THRESHOLD = 2.0"))
         assertTrue(mainSrc("ui/MainActivity.kt").contains("Screen.DIAGNOSTICS -> DiagnosticLogScreen(activity, go)"))
         assertTrue(mainSrc("agent/ScreenModel.kt").contains("ScreenOcrAssist.lines()"))

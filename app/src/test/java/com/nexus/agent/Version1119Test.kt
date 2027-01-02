@@ -443,10 +443,10 @@ class Version1119Test {
         assertTrue(p.contains("list_apps"))
 
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=126"))
-        assertTrue(props.contains("versionName=1.0.126"))
-        assertEquals("1.0.126", BuildConfig.VERSION_NAME)
-        assertEquals(126, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=127"))
+        assertTrue(props.contains("versionName=1.0.127"))
+        assertEquals("1.0.127", BuildConfig.VERSION_NAME)
+        assertEquals(127, BuildConfig.VERSION_CODE)
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.119"))
     }

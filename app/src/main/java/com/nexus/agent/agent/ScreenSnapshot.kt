@@ -33,6 +33,66 @@ data class ScreenPoint(val x: Int, val y: Int, val text: String)
 fun ScreenSnapshot.maxElementIndex(): Int =
     maxOf(elements.maxOfOrNull { it.index } ?: 0, ocrPoints.keys.maxOrNull() ?: 0)
 
+/**
+ * 1.0.127 — click/long_click/type 의 id 인자가 숫자 번호가 아니라 viewId 문자열(예: "key1" · "id:key1")일 때
+ * 현재 화면 요소에서 대상을 찾는 순수 매칭기 (Android 의존성 없음 · 단위 테스트 대상).
+ *
+ *  ① 숫자 문자열이면 기존처럼 1-based index 정확 일치
+ *  ② 숫자가 아니면 viewId 대소문자 무시 정확 일치 → 없으면 viewId 포함 일치(단일 또는 클릭 가능 우선)
+ *  ③ "id:key1" · "ID:key1" 접두사는 자동으로 떼고 찾는다
+ */
+object ViewIdMatcher {
+
+    /** 매칭에 필요한 요소 최소 정보 (UiElement 에서 Android 의존성 없이 뽑아 쓴다) */
+    data class Ref(val index: Int, val viewId: String, val clickable: Boolean)
+
+    /** "id:key1" 접두사 제거 · 숫자 번호("3")면 null (viewId 질의가 아님) */
+    fun normalizeQuery(rawId: String): String? {
+        val trimmed = rawId.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return null
+        val stripped = trimmed.removePrefix("id:").removePrefix("ID:").trim()
+        if (stripped.isEmpty()) return null
+        if (stripped.toDoubleOrNull() != null) return null
+        return stripped
+    }
+
+    /** id 인자가 비숫자 viewId 질의인지 ("key1" · "id:key1" → true · "3" → false) */
+    fun isViewIdQuery(rawId: String): Boolean = normalizeQuery(rawId) != null
+
+    /** rawId 가 가리키는 요소의 표시 번호(index)를 돌려준다. 못 찾으면 null */
+    fun resolveIndex(rawId: String, refs: List<Ref>): Int? {
+        val trimmed = rawId.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return null
+        val numeric = trimmed.toDoubleOrNull()
+        if (numeric != null) {
+            val n = numeric.toInt()
+            if (n < 1) return null
+            return refs.firstOrNull { it.index == n }?.index
+        }
+        val q = normalizeQuery(trimmed) ?: return null
+        // 1) viewId 대소문자 무시 정확 일치 (여러 개면 클릭 가능 우선)
+        val exact = refs.filter { it.viewId.isNotBlank() && it.viewId.equals(q, ignoreCase = true) }
+        if (exact.isNotEmpty()) return pick(exact)?.index
+        // 2) viewId 포함 일치 — 단일이면 채택, 여러 개면 클릭 가능한 요소만 (모호하면 null)
+        val contains = refs.filter { it.viewId.isNotBlank() && it.viewId.contains(q, ignoreCase = true) }
+        if (contains.isEmpty()) return null
+        if (contains.size == 1) return contains[0].index
+        val clickable = contains.filter { it.clickable }
+        return when {
+            clickable.isEmpty() -> null
+            else -> clickable.first().index
+        }
+    }
+
+    private fun pick(list: List<Ref>): Ref? = list.firstOrNull { it.clickable } ?: list.firstOrNull()
+
+    /** 1.0.127 — viewId 질의(id:"key1" 등) 대상을 현재 화면에서 찾지 못했을 때의 정확한 안내 문구 */
+    fun notFoundMessage(rawId: String): String {
+        val q = normalizeQuery(rawId) ?: rawId.trim()
+        return "요소 '$q'을(를) 현재 화면에서 찾지 못함 — 목록의 숫자 [번호] 또는 text 글자를 사용하라"
+    }
+}
+
 /** 포매터에 들어가는 화면 노드 하나 (접근성 노드·OCR 결과 공통) */
 data class SnapNode(
     /** 원본 목록에서의 위치(0-based) — 서비스가 UiElement 를 다시 정렬할 때 쓴다. OCR 은 음수 */

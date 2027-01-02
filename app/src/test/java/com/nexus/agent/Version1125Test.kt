@@ -358,10 +358,10 @@ class Version1125Test {
     @Test
     fun versionBumpedTo1125AndReadmeAndInvariantsFor1125() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=126"))
-        assertTrue(props.contains("versionName=1.0.126"))
-        assertEquals("1.0.126", BuildConfig.VERSION_NAME)
-        assertEquals(126, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=127"))
+        assertTrue(props.contains("versionName=1.0.127"))
+        assertEquals("1.0.127", BuildConfig.VERSION_NAME)
+        assertEquals(127, BuildConfig.VERSION_CODE)
 
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.125"))
@@ -390,7 +390,7 @@ class Version1125Test {
         assertEquals(6, com.nexus.agent.agent.FastDispatcher.CONTEXT_TURNS)
         assertTrue(mainSrc("agent/NexusAccessibilityService.kt").contains("const val TAP_DURATION_MS = 20L"))
         assertTrue(mainSrc("ui/LiquidGlass.kt").contains("fun Modifier.noxGlassSurface("))
-        assertTrue(mainSrc("agent/ScreenChangeStore.kt").contains("const val MAX_FRAMES = 20"))
+        assertTrue(mainSrc("agent/ScreenChangeStore.kt").contains("const val MAX_FRAMES = 120"))
         assertTrue(mainSrc("agent/ScreenChangeStore.kt").contains("const val CHANGE_THRESHOLD = 2.0"))
         assertTrue(mainSrc("agent/ScreenChangeStore.kt").contains("const val MAX_SUMMARY_CHARS = 600"))
         assertTrue(mainSrc("agent/ScreenCaptureStream.kt").contains("fun capturedFrames(): Long = totalCapturedFrames"))
