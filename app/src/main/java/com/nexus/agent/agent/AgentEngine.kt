@@ -413,8 +413,8 @@ class AgentEngine(private val app: NexusApp) {
     private var recentActions by PerRoom("")
     /** 1.0.36 — 지금 대화방의 모드 (ChatSession.mode 로 저장되어 사이드바 배지·복원에 쓰인다) */
     private var currentMode: String by PerRoom(ChatSession.MODE_GENERAL)
-    /** 1.0.81 — 이번 요청이 음성인식(STT)으로 들어왔는지 (음성인식 맥락 교정 프롬프트 지침용) */
-    private var voiceInputTurn: Boolean = false
+    /** 1.0.81 — 이번 요청이 음성인식(STT)으로 들어왔는지 (음성인식 맥락 교정 프롬프트 지침용) · 1.0.129 방별 격리 */
+    private var voiceInputTurn: Boolean by PerRoom(false)
     /** 1.0.45 — 지금 대화방이 로컬 AI 전용(오프라인) 대화방인지 */
     private var currentLocalOnly: Boolean by PerRoom(false)
     /** 1.0.36 — 클로드 코드식: 현재 활성/직전 아티팩트 이름·전체 코드 (후속 수정 시 기존 코드를 컨텍스트로 넘긴다) */
@@ -711,8 +711,8 @@ class AgentEngine(private val app: NexusApp) {
     /** 1.0.96 — 작업형 요청이 시작될 때 성격 맞춤 착수 말풍선을 만드는 작업 */
     private var taskQuickAckJob: Job? = null
 
-    /** 1.0.115 — 통합 FAST 디스패처가 이번 턴을 "새 화제"로 판단했는지 (이전 대화 문맥을 비운다) */
-    @Volatile private var topicShiftedTurn: Boolean = false
+    /** 1.0.115 — 통합 FAST 디스패처가 이번 턴을 "새 화제"로 판단했는지 (이전 대화 문맥을 비운다) · 1.0.129 방별 격리 */
+    private var topicShiftedTurn: Boolean by PerRoom(false)
 
     /**
      * 1.0.96 — 피클 스타일: 실제 작업(CODING · FILE · DEVICE · SEARCH · 백그라운드 웹 등)이 시작되면
@@ -828,6 +828,22 @@ class AgentEngine(private val app: NexusApp) {
     /** 1.0.41 — 활성 에이전트(Gem)에 전용 모델이 지정돼 있으면 그 모델을 1순위로 쓴다 */
     private fun gemPrefer(): String? = activeGem()?.preferredModelKey?.takeIf { it.isNotBlank() }
 
+    // ─────────── 1.0.129 — 같은 방 모델 일관성 (턴마다 모델이 바뀌어 말투·품질이 급변하던 핑퐁 완화) ───────────
+    /** 방+분야별 직전 성공 모델 key (예: "12|general" → "gemini/gemini-3.1-flash") */
+    private val roomModelSticky = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** 직전 턴에 정상 성공한 모델이 같은 분야에서 아직 AVAILABLE 이고 enabled 이면 그 모델을 우선 유지한다 (아니면 null) */
+    private fun stickyModelFor(domain: TaskDomain): String? {
+        val key = roomModelSticky["${roomId()}|${domain.key}"] ?: return null
+        val item = app.settings.chain.firstOrNull { it.key == key && it.enabled } ?: return null
+        if (!app.router.health.isAvailable(key)) return null
+        return item.key
+    }
+    /** 응답 성공 시 방+분야의 직전 모델을 기록한다 */
+    private fun noteRoomModelSuccess(domain: TaskDomain, item: ChainItem?) {
+        if (item == null) return
+        roomModelSticky["${roomId()}|${domain.key}"] = item.key
+    }
+
     /** 1.0.37 — 암호화 금고 자리표시자 안내를 시스템 프롬프트 끝에 붙일 문자열 (항목이 없으면 빈 문자열) */
     private fun vaultPromptSuffix(): String =
         app.vault.promptSection().let { if (it.isBlank()) "" else "\n\n" + it }
@@ -890,6 +906,8 @@ class AgentEngine(private val app: NexusApp) {
         consecutiveProactiveCount = 0
         lastProactiveAt = 0L
         parkState()
+        // 1.0.129 — 새 로컬 채팅도 이전 방에서 켠 codingMode·learningMode·writingMode·searchMode 능력이 새지 않게 초기화한다
+        app.settings.clearAbilities()
         val s = app.sessionStore.create(listOf(localGreeting()), title = "로컬 AI 대화", localOnly = true)
         _activeSessionId.value = s.id
         currentMode = ChatSession.MODE_GENERAL
@@ -1626,6 +1644,8 @@ class AgentEngine(private val app: NexusApp) {
         //          CHAT 이면 가장 빠른 FAST 모델로 즉답, RESEARCH 면 웹 검색 + 조사 특화 모델 + 상세 보고서로 넘긴다.
         turnPurpose = FastIntentRouter.classifyPurpose(goal, currentAbilities(), fastIntent)
         if (turnPurpose == PromptPurpose.CHAT) fastIntent = IntentKind.SMALL_TALK
+        // 1.0.129 — 시간 계산·가용 시간·일정 배분 질문은 잡담(FAST · flash-lite)이 아니라 똑똑한 일반 모델로 답한다
+        if (FastIntentRouter.isTimePlanningQuestion(goal)) fastIntent = IntentKind.UNKNOWN
         // 1.0.99 — 짧은 구어체 기기·앱·화면·파일 조작 명령은 목적이 CHAT 이어도 기기 조작(DEVICE) 의도를 유지한다 (잡담으로 새지 않게)
         if (IntentGate.decide(goal, pendingDeviceWork) == IntentGate.Gate.DEVICE) fastIntent = IntentKind.DEVICE
         // 1.0.101 — 파일 정리 직후의 후속 재분류·이동 명령은 목적 분류가 CHAT 으로 덮어도 기기 조작(DEVICE) 의도를 유지한다
@@ -2601,9 +2621,12 @@ class AgentEngine(private val app: NexusApp) {
         val withMemory = withVault + memorySuffix(userText, allowGlobalMemory)
         val proj = projectSuffix()
         val withProject = if (proj.isBlank()) withMemory else withMemory + proj
+        // 1.0.129 — 시간 계산·일정 질문에는 계산 규칙을, 정정 발화에는 새로 계산 지침을 붙인다
+        val planningNote = if (FastIntentRouter.isTimePlanningQuestion(userText)) "\n\n" + Prompt.PLANNING_TIME_GUIDE else ""
+        val baseOut = withProject + planningNote + Prompt.correctionNote(userText)
         val personality = app.settings.personalityInstruction().trim()
-        if (personality.isEmpty()) return withProject
-        return withProject + "\n\n# 말투·성격\n" + personality +
+        if (personality.isEmpty()) return baseOut
+        return baseOut + "\n\n# 말투·성격\n" + personality + "\n" + Prompt.TONE_LOCK_GUIDE +
             "\n- 위 말투·성격은 답변 말투에만 적용하고, $name 정체성과 권한 규칙은 그대로 지킨다."
     }
 
@@ -2631,7 +2654,7 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.93 — 시간대 앵무새·빈 약속 반복 수리: 시각은 참고용으로만 두고, 매 턴 시간대 잡담을 금지한다.
         //          메모리 블록도 600자로 줄여 실제 대화 맥락(user)에 입력 토큰을 더 남긴다.
         val gem = activeGem()?.let { "\n" + gemBlock().trim().take(400) }.orEmpty()
-        val personality = app.settings.personalityInstruction().trim().take(240).let { if (it.isEmpty()) "" else "\n말투: $it" }
+        val personality = app.settings.personalityInstruction().trim().take(240).let { if (it.isEmpty()) "" else "\n말투: $it\n" + Prompt.TONE_LOCK_GUIDE }
         val mem = memoryBlock(userText, allowGlobalMemory).take(600).let { if (it.isEmpty()) "" else "\n" + it }
         return "너의 이름은 ${app.settings.agentNameOr()}이다. 한국어로 자연스럽고 간결하게 답한다. 답 앞에 이름을 붙이지 않는다. " +
             "앞 대화의 맥락을 이어서 답한다. " +
@@ -2645,7 +2668,7 @@ class AgentEngine(private val app: NexusApp) {
             "실행·열기·정리를 '지금 바로 실행해 드리겠습니다'처럼 말로만 약속하지 마라. 도구 없이 할 수 없으면 솔직히 말한다. " +
             // 1.0.115 — 피클식 자연 버블 분할: 서로 다른 말·리액션만 <bubble> 로 나누고, 이어지는 긴 설명은 쪼개지 말고 통째로 길게 유지
             "친구처럼 자연스럽게 답하되, 서로 다른 말·리액션만 <bubble>...</bubble> 로 나누고 이어지는 긴 설명은 쪼개지 말고 한 버블에 통째로 길게 쓴다. 장황한 서론·호출센터 말투·벽돌 문단은 금지. 길게 설명할 내용은 억지로 줄이지 마라. " +
-            "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem
+            "인터넷 없이 기기 안에서 동작하므로 최신 소식이나 확실하지 않은 사실은 모른다고 말한다." + personality + mem + gem + Prompt.correctionNote(userText)
     }
 
     private fun quickChatSystem(userText: String = "", allowGlobalMemory: Boolean = true): String {
@@ -2657,7 +2680,10 @@ class AgentEngine(private val app: NexusApp) {
         val personality = app.settings.personalityInstruction().trim()
         // 1.0.75 — 빠른 대화 경로라도 에이전트 지침·참고자료는 반드시 최우선으로 붙인다 + 피클식 말풍선 지침
         val gemBlockNow = gemBlock()
-        return base + "\n\n" + Prompt.multiBubbleInstruction() + memorySuffix(userText, allowGlobalMemory) + gemBlockNow + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
+        // 1.0.129 — 시간 계산 질문·정정 발화 지침 + 말투 고정
+        val planningNote = if (FastIntentRouter.isTimePlanningQuestion(userText)) "\n\n" + Prompt.PLANNING_TIME_GUIDE else ""
+        val toneBlock = if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality + "\n" + Prompt.TONE_LOCK_GUIDE
+        return base + "\n\n" + Prompt.multiBubbleInstruction() + memorySuffix(userText, allowGlobalMemory) + gemBlockNow + planningNote + Prompt.correctionNote(userText) + toneBlock
     }
 
     /**
@@ -2697,7 +2723,8 @@ class AgentEngine(private val app: NexusApp) {
             Prompt.currentTimeBlock() + "\n\n" +
             Prompt.chatMoodInstruction() + "\n\n" + Prompt.voiceCallInstruction() + "\n\n" + Prompt.reactInstruction() + "\n\n" + Prompt.FAST_CHAT_GUIDE + "\n\n" + Prompt.CONTEXT_CONTINUATION_GUIDE + "\n\n" + Prompt.NO_FAKE_ACTION_GUIDE + "\n\n" + Prompt.inlineCommandInstruction() + "\n\n" + Prompt.voiceTracksInstruction() + "\n\n" + DeviceHandoff.systemGuide()
         val personality = app.settings.personalityInstruction().trim()
-        return base + memorySuffix(userText, allowGlobalMemory) + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality
+        val planningNote = if (FastIntentRouter.isTimePlanningQuestion(userText)) "\n\n" + Prompt.PLANNING_TIME_GUIDE else ""
+        return base + memorySuffix(userText, allowGlobalMemory) + planningNote + Prompt.correctionNote(userText) + if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality + "\n" + Prompt.TONE_LOCK_GUIDE
     }
 
     /**
@@ -2856,6 +2883,8 @@ class AgentEngine(private val app: NexusApp) {
                 // 1.0.58 — 이전 대화가 이어진 후속 질문·긴 답변 뒤에는 FAST 로 하향하지 않고 문맥 파악력이 좋은 GENERAL 을 유지한다
                 val actualDomain = when {
                     gemDomain != TaskDomain.GENERAL -> gemDomain
+                    // 1.0.129 — 시간 계산·가용 시간·일정 배분 질문은 FAST(flash-lite)가 아니라 똑똑한 일반 모델로 답한다
+                    FastIntentRouter.isTimePlanningQuestion(goal) -> TaskDomain.GENERAL
                     chatDomain == TaskDomain.GENERAL && turnPurpose == PromptPurpose.CHAT && images.isEmpty() && !voice && !keepFullContext -> TaskDomain.FAST
                     else -> chatDomain
                 }
@@ -2887,7 +2916,7 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 // 1.0.47 — 온라인이면 실시간 SSE 스트리밍(+음성 동기화)으로 1500타 수준 즉시 출력
                 val streamed = if (!offline) streamReply(
-                    intent = fastIntent, domain = actualDomain, prefer = gemPrefer(), attemptTimeoutMs = 60_000L,
+                    intent = fastIntent, domain = actualDomain, prefer = gemPrefer() ?: stickyModelFor(actualDomain), attemptTimeoutMs = 60_000L,
                     requireVision = images.isNotEmpty(), onPick = chatPick, onSwitch = chatSwitch,
                     onDeltaVoice = if (voiceTts) ({ full -> runCatching { app.speaker.voiceStreamUpdate(full) } }) else null,
                     onRawDelta = { full -> launchInlineCommands(full, executedInline) },
@@ -2896,7 +2925,7 @@ class AgentEngine(private val app: NexusApp) {
                 replyStreamed = streamed?.streamed == true
                 var reply = streamed?.reply ?: app.router.complete(
                     requireVision = images.isNotEmpty(),
-                    prefer = gemPrefer(),
+                    prefer = gemPrefer() ?: stickyModelFor(actualDomain),
                     hedgeAfterMs = when { offline -> -1L; voice -> VOICE_FAST_HEDGE_MS; quick -> QUICK_HEDGE_MS; else -> 6_000L },
                     attemptTimeoutMs = if (offline) 300_000L else 60_000L,
                     domain = actualDomain,
@@ -2984,7 +3013,7 @@ class AgentEngine(private val app: NexusApp) {
                     val retryReply = runCatching {
                         app.router.complete(
                             requireVision = images.isNotEmpty(),
-                            prefer = gemPrefer(),
+                            prefer = gemPrefer() ?: stickyModelFor(actualDomain),
                             hedgeAfterMs = -1L,
                             attemptTimeoutMs = if (localTurn) 120_000L else 45_000L,
                             domain = actualDomain,
@@ -3022,6 +3051,8 @@ class AgentEngine(private val app: NexusApp) {
                     set { it.copy(streamText = "") }
                 }
                 }
+                // 1.0.129 — 같은 방·같은 분야에서 정상 성공한 모델을 다음 턴에도 우선 유지한다 (모델 핑퐁 방지)
+                noteRoomModelSuccess(actualDomain, reply.item)
                 model = app.catalog.labelFor(reply.item)
                 // AI 가 답변 끝에 붙인 [mood:NAME] 태그를 떼어 내고 표정으로 반영한다 (1.0.19)
                 // 1.0.30 — 혹시 JSON 껍데기가 남았으면 answer 본문만 꺼낸 뒤 태그를 뗀다
@@ -3261,7 +3292,8 @@ class AgentEngine(private val app: NexusApp) {
                 // 1.0.36 — 활성 에이전트(Gem) 지침은 시스템 프롬프트 최우선 상단에 배치
                 val withGem = if (gem == null) core else GemContext.promptBlock(gem) + GemSpecialty.guide(gem) + "\n\n" + core
                 val personality = app.settings.personalityInstruction().trim()
-                val sys = withGem + memorySuffix(goal) + (if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality) + projectSuffix()
+                // 1.0.129 — 같은 방 말투 고정 + 정정 발화 재계산 지침
+                val sys = withGem + memorySuffix(goal) + (if (personality.isEmpty()) "" else "\n\n# 말투·성격\n" + personality + "\n" + Prompt.TONE_LOCK_GUIDE) + Prompt.correctionNote(goal) + projectSuffix()
                 set { it.copy(status = "학습 코치가 준비하는 중…", stageMood = Mood.THINKING) }
                 val learnReq: suspend (ChainItem) -> LlmRequest = { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.THINKING) }
@@ -3276,7 +3308,7 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 // 1.0.47 — 실시간 SSE 스트리밍 + 음성 동기화
                 val learnStream = if (!localOnly) streamReply(
-                    intent = fastIntent, domain = TaskDomain.LEARNING, prefer = gemPrefer(), attemptTimeoutMs = 60_000L,
+                    intent = fastIntent, domain = TaskDomain.LEARNING, prefer = gemPrefer() ?: stickyModelFor(TaskDomain.LEARNING), attemptTimeoutMs = 60_000L,
                     requireVision = images.isNotEmpty(),
                     onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
@@ -3285,7 +3317,7 @@ class AgentEngine(private val app: NexusApp) {
                 replyStreamed = learnStream?.streamed == true
                 var reply = learnStream?.reply ?: app.router.complete(
                     requireVision = images.isNotEmpty(),
-                    prefer = gemPrefer(),
+                    prefer = gemPrefer() ?: stickyModelFor(TaskDomain.LEARNING),
                     hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = if (localOnly) 300_000L else 60_000L,
                     domain = TaskDomain.LEARNING,
@@ -3311,6 +3343,7 @@ class AgentEngine(private val app: NexusApp) {
                         set { it.copy(streamText = "") }
                     }
                 }
+                noteRoomModelSuccess(TaskDomain.LEARNING, reply.item)
                 model = app.catalog.labelFor(reply.item)
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
@@ -3403,8 +3436,10 @@ class AgentEngine(private val app: NexusApp) {
                     append(Prompt.writingSystem(app.settings.agentNameOr()))
                     val p = app.settings.personalityInstruction().trim()
                     if (p.isNotEmpty()) {
-                        append("\n\n# 말투·성격 (글의 분위기에만 반영하고 글쓰기 원칙·형식은 그대로 지킨다)\n").append(p)
+                        // 1.0.129 — 글 전체에서 말투(반말/존댓말) 하나로 통일
+                        append("\n\n# 말투·성격 (글의 분위기에만 반영하고 글쓰기 원칙·형식은 그대로 지킨다)\n").append(p).append("\n").append(Prompt.TONE_LOCK_GUIDE)
                     }
+                    append(Prompt.correctionNote(goal))
                     append("\n\n").append(Prompt.chatMoodInstruction())
                     append("\n\n").append(ttsScript())
                     append("\n\n").append(Prompt.RICH_FORMAT_GUIDE)
@@ -3427,7 +3462,7 @@ class AgentEngine(private val app: NexusApp) {
                 }
                 // 1.0.47 — 실시간 SSE 스트리밍 + 음성 동기화
                 val writeStream = streamReply(
-                    intent = fastIntent, domain = TaskDomain.WRITING, prefer = gemPrefer(),
+                    intent = fastIntent, domain = TaskDomain.WRITING, prefer = gemPrefer() ?: stickyModelFor(TaskDomain.WRITING),
                     attemptTimeoutMs = if (voice) 45_000L else 90_000L, requireVision = false, long = !voice,
                     onPick = { reason -> set { it.copy(status = reason) } },
                     onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
@@ -3435,6 +3470,7 @@ class AgentEngine(private val app: NexusApp) {
                 )
                 replyStreamed = writeStream.streamed
                 val reply = writeStream.reply
+                noteRoomModelSuccess(TaskDomain.WRITING, reply.item)
                 model = app.catalog.labelFor(reply.item)
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 // 1.0.53 (zip 1.0.52 WritingCheck 이식) — 글에 분량·문체 지적이 있으면 앱이 직접 재고 한 번 더 다듬는다
@@ -4578,12 +4614,16 @@ class AgentEngine(private val app: NexusApp) {
 
     /** 1.0.53 — AI 제목을 한 번만 요청하기 위한 방 ID 집합 (방마다 1회) */
     private val aiTitledSessions: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** 1.0.129 — 제목 생성 시도 횟수 (방마다 첫 시도 + 실패 시 2턴 이내 재시도 최대 [MAX_AI_TITLE_ATTEMPTS]회) */
+    private val aiTitleAttempts = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+    private val MAX_AI_TITLE_ATTEMPTS = 3
 
     /**
      * 1.0.53 — 첫 턴의 AI 응답이 끝나면 비동기(화면·응답 속도에 영향 없음)로 가장 빠른 경량 AI 에게
-     * 첫 질문 + 첫 답변 앞부분을 넘겨 10~18자 한국어 제목을 지어 대화방 제목을 바꾼다.
-     *  - 자동 제목(autoTitle=true)인 방에만 1회 갱신하고 사용자가 직접 바꾼 방은 건드리지 않는다.
-     *  - 실패·오프라인·빈 응답이면 기존 첫 프롬프트 요약 제목을 그대로 둔다.
+     * 첫 질문 + 첫 답변 앞부분을 넘겨 10~24자 한국어 제목을 지어 대화방 제목을 바꾼다.
+     *  - 자동 제목(autoTitle=true)인 방에만 갱신하고 사용자가 직접 바꾼 방은 건드리지 않는다.
+     *  - 1.0.129 — maxTokens 28 → 120 (경량 모델 추론 토큰 여유) · 첫 요청이 실패·빈 응답·DegenerateTextGuard 걸림이면
+     *    잠금을 풀어 다음 턴(사용자 메시지 2~3개 이내)에 최대 2회까지 다시 시도한다.
      */
     private fun scheduleAiTitle(answer: String) {
         val sid = callSessionId.get() ?: _activeSessionId.value ?: return
@@ -4593,11 +4633,17 @@ class AgentEngine(private val app: NexusApp) {
         val msgs = if (isStaleBackgroundCall()) cur.messages else _chat.value
         val firstUser = msgs.firstOrNull { it.role == Role.USER }?.text?.trim().orEmpty()
         if (firstUser.isEmpty()) return
-        // 첫 턴(사용자 메시지가 이번 것 하나뿐)일 때만
-        if (msgs.count { it.role == Role.USER } != 1) return
+        val userCount = msgs.count { it.role == Role.USER }
+        val prevAttempts = aiTitleAttempts[sid] ?: 0
+        if (prevAttempts >= MAX_AI_TITLE_ATTEMPTS) return
+        // 첫 시도는 첫 턴(사용자 메시지 1개)에만, 실패 후 재시도는 2~3턴 이내에만
+        if (prevAttempts == 0 && userCount != 1) return
+        if (prevAttempts > 0 && userCount > 3) return
         if (!aiTitledSessions.add(sid)) return
+        aiTitleAttempts[sid] = prevAttempts + 1
         val answerHead = answer.trim()
         app.appScope.launch(Dispatchers.IO) {
+            var succeeded = false
             runCatching {
                 if (app.router.isOffline()) return@runCatching
                 val reply = app.router.complete(
@@ -4610,14 +4656,20 @@ class AgentEngine(private val app: NexusApp) {
                         system = ChatTitle.system(),
                         user = ChatTitle.user(firstUser, answerHead),
                         temperature = 0.2,
-                        maxTokens = 28,
+                        maxTokens = 120,
                         json = false,
                         fast = true,
                     )
                 }
+                if (DegenerateTextGuard.isDegenerate(reply.text)) return@runCatching
                 val title = ChatTitle.sanitize(reply.text)
-                if (title.isNotBlank()) app.sessionStore.applyAutoTitle(sid, title)
+                if (title.isNotBlank()) {
+                    app.sessionStore.applyAutoTitle(sid, title)
+                    succeeded = true
+                }
             }
+            // 실패·빈 응답·퇴화 응답이면 잠금을 풀어 다음 턴에 다시 시도할 수 있게 한다
+            if (!succeeded) aiTitledSessions.remove(sid)
         }
     }
 
@@ -4695,7 +4747,8 @@ class AgentEngine(private val app: NexusApp) {
         // 1.0.124 — 짧은 확인·추임새("ㅇ"·"?"·"ㅋㅋ" 등)에서 빈 응답/퇴화 응답이면 실패 문구 대신 자연스러운 짧은 답으로 폴백한다
         val lastUserText = roomMessages().lastOrNull { it.role == Role.USER }?.text.orEmpty()
         val shortReaction = ShortReplyGuard.isShortReaction(lastUserText)
-        val rawDisplay = displayText.ifBlank {
+        // 1.0.129 — 모든 최종 답변(일반 대화·학습·글쓰기·검색·단일 말풍선 포함)에서 <bubble> · </bubble> 잔여 태그를 100% 벗긴다
+        val rawDisplay = BubbleTags.strip(displayText).ifBlank {
             if (onlyReaction) ""
             else if (status == "done" && shortReaction) ShortReplyGuard.naturalFallback(lastUserText)
             else if (status == "done") "네, 말해 줘."
@@ -4705,10 +4758,10 @@ class AgentEngine(private val app: NexusApp) {
         val failureCause = if (status == "failed") FailureNotice.causeOf(text, offline = runCatching { app.router.isOffline() }.getOrDefault(false)) else ""
         val rawDisplaySafe = if (status == "failed") FailureNotice.withCause(rawDisplay, failureCause) else rawDisplay
         // 1.0.118 — 최종 안전망: 정상 완료된 답이라도 외계어·프롬프트 누출·반복 루프면 까끔한 안내로 대체
-        val display = if (status == "done" && DegenerateTextGuard.isDegenerate(rawDisplaySafe)) {
+        val display = BubbleTags.strip(if (status == "done" && DegenerateTextGuard.isDegenerate(rawDisplaySafe)) {
             // 1.0.124 — 짧은 확인·추임새("ㅇ"·"?"·"ㅋㅋ")면 "지금 답이 제대로 만들어지지 않아서..." 대신 자연스러운 짧은 답으로 폴백
             if (shortReaction) ShortReplyGuard.naturalFallback(lastUserText) else DegenerateTextGuard.SAFE_FALLBACK_REPLY
-        } else rawDisplaySafe
+        } else rawDisplaySafe)
         val speech = if (onlyReaction) "" else parts.ttsScript.ifBlank { display }.let { s -> if (DegenerateTextGuard.isDegenerate(s)) display else s }
         val endMood = mood ?: when (status) {
             "failed" -> Mood.APOLOGETIC

@@ -7,6 +7,52 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.129 — 🩹 말투·모델 라우팅·학습 코치 오발동·상단 알약 겹침·사이드바 제목 잘림 전면 수리
+
+> 사용자 캡처 제보: 일정/가용 시간 질문에 `Gemini 3.1 Flash Lite Preview` 가 새벽 05:00~07:00 + 08:00~23:00 = **17시간**으로 오독하고 **존댓말**로 답함 → `"아니 오후 5시부터 가능하다고"` 로 정정하자 모델이 `Gemini Flash-Lite Latest` 로 바뀌며 반말로 바뀌고 17시간 오답을 그대로 복붙 → 단순 시간 계산에 **`스스로 생각해 보기:` 소크라테스 학습 코치**와 **`TXT 저장` 문서 박스**가 뜸 → 상단 **`에이전트 · 일정 비서 ⌄`** 알약과 권한 설명 텍스트가 겹침 → 사이드바 대화 제목이 중간에 잘림.
+
+### ① `flash-lite` 모델 라우팅 수리 (`ai/ModelSkills.kt`)
+- **원인**: `flash-lite` 가 `m.contains("flash")` 부분 문자열에 함께 걸려 `LEARNING +6` · `WRITING +10` 가점을 받고 감점이 없어 계산·추론·한국어 정정 질문에도 `Gemini 3.1 Flash Lite Preview` / `Gemini Flash-Lite Latest` 가 뽑혔다.
+- **수정**: `val isFlashLite = m.contains("flash-lite") || m.contains("flash_lite") || m.contains("lite")` 일 때 `LEARNING +6` · `WRITING +10` 가점을 제외하고, `FAST +30` 가점은 유지하되 **`LEARNING -18` · `WRITING -14` · `RESEARCH -18` · `GENERAL -12`** 감점을 부여한다 (FAST 후보가 flash-lite 뿐이면 마지막 폴백으로 계속 사용).
+- `mini`/`nano` 등 초경량 모델(`oldMiniPattern`)에도 `LEARNING -10` · `RESEARCH -8` · `GENERAL -8` 균형 감점을 더해 일반 Flash/Pro·Claude·GPT-4o 를 일반 대화·추론에서 밀어내지 않게 했다.
+
+### ② 같은 방 말투 고정 + 턴별 모델 교체 억제 (`agent/Prompt.kt`, `agent/AgentEngine.kt`, `agent/TaskQuickAck.kt`, `agent/FastDispatcher.kt`)
+- **`Prompt.TONE_LOCK_GUIDE`**: `# 말투·성격` 지침이 있을 때 답변 첫 문장부터 마지막 문장까지 반말/존댓말 하나로 통일하라는 지침을 `chatSystem` · `quickChatSystem` · `voiceQuickChatSystem` · `localChatSystem` · `runLearning` · `runWriting` · `Prompt.systemWith` · `Prompt.deviceStepSystem` · `TaskQuickAck.buildSystemPrompt` · `FastDispatcher.systemPrompt` 전 경로에 붙였다.
+- **`Prompt.RECALC_CORRECTION_GUIDE` · `Prompt.isCorrectionTurn` · `Prompt.correctionNote`**: 사용자가 `"아니"` · `"오후"` · `"다시 계산"` 등으로 직전 숫자·시간·사실을 정정하면 이전 잘못된 숫자를 재사용하지 말고 처음부터 다시 계산하라는 지침을 해당 턴 프롬프트에만 붙인다.
+- `TaskQuickAck` · `FastDispatcher` 의 반말 예시 문장은 "내용 참고용"임을 명시해 존댓말 성격 지침과 충돌해 말투가 섞이던 문제를 줄였다.
+- **같은 방 모델 일관성**: `AgentEngine.roomModelSticky` + `stickyModelFor(domain)` + `noteRoomModelSuccess(domain, item)` — 직전 턴에 정상 성공한 모델이 같은 대화방·같은 `TaskDomain` 에서 아직 `AVAILABLE`·`enabled` 이면 `prefer` 로 우선 유지한다 (`runChat` · `runLearning` · `runWriting`). 모델 핑퐁으로 말투·품질이 급변하던 문제를 완화한다.
+
+### ③ 시간 계산·일정 질문에 학습 코치·TXT 박스 오발동 차단 (`ai/FastIntentRouter.kt`, `agent/AgentEngine.kt`, `agent/Prompt.kt`, `ui/RichBlocks.kt`)
+- **`FastIntentRouter.isTimePlanningQuestion(text)`**: `"시간 얼마나"` · `"몇 시간"` · `"~부터 ~까지"` · `"쉬고"` · `"가능"` · `"괜찮"` · `"오케이"` 같은 시간·가용 시간·일정 배분 신호를 감지한다 (진짜 학습 신호 `가르쳐·개념·문제 풀·힌트·퀴즈·복습·암기` 가 있으면 false 로 기존 학습 흐름 유지).
+- `classifyPurpose` 는 이런 질문에서 `"공부"` 가 들어 있어도 `LEARNING`/`RESEARCH` 로 보내지 않고, `startInternal` 은 `fastIntent = IntentKind.UNKNOWN`, `runChat` 은 `actualDomain = TaskDomain.GENERAL` 로 보내 `FAST`(flash-lite) 대신 똑똑한 일반 모델이 답한다.
+- **`Prompt.PLANNING_TIME_GUIDE`**: 현재 시각·오후/새벽 해석·24시간 경계·구간 합계 재검산을 지시하고, 학습 로드맵·소크라테스 질문·`{boxstart}` TXT 박스로 감싸지 말라고 명시한다.
+- **`RichBlockPolicy.isShortPlanBox(title, body)`** (`ui/RichBlocks.kt`): 250자 이하 + 단계/불릿 구조의 짧은 계획 메모 `{boxstart:…}` 는 `BoxDoc`(TXT 저장 카드) 대신 일반 본문으로 렌더한다. `Prompt.RICH_FORMAT_GUIDE` 에도 "짧은 메모·계획(250자 이하)은 `{boxstart}` 로 감싸지 않는다" 규칙을 추가.
+
+### ④ 상단 알약 겹침·좁은 화면 UI 정리 (`ui/HomeScreen.kt`, `ui/SettingsHub.kt`)
+- **`GemHeaderRow`**: `Row` + `Arrangement.spacedBy(8.dp)` 로 알약과 권한 설명 사이 8dp 간격을 보장하고, 알약 제목 `Text` 는 `widthIn(max = 150.dp)` + `maxLines = 1, overflow = Ellipsis`, 권한 설명은 `Modifier.weight(1f, fill = false)` + `maxLines = 1, overflow = Ellipsis` 로 좁은 화면에서도 겹치지 않게 했다.
+- **`+` 시트 음성 읽기**: `ToolRow` 에 `trailing` 슬롯을 추가해 음성 읽기 행에 `MiniSwitch(voiceOn)` 와 "켜짐/꺼짐" 문구를 함께 보여 줘 상태가 헷갈리지 않게 했다.
+- **`SettingsHub`**: 긴 제목 + 배지 행(고속 화면 변화 감지 · 암호화 로그인 금고 · Agnes/Zhipu/Google Gemini/Cloudflare API 키)의 제목에 `weight(1f, fill = false)` + `maxLines = 1, Ellipsis` 를 적용해 좁은 화면에서 배지가 밀려 겹치지 않게 했다.
+
+### ⑤ 사이드바 대화 제목 잘림 수리 (`data/HistoryStore.kt`, `agent/AgentEngine.kt`)
+- **`ChatTitle.MAX_CHARS 18 → 24`** · `system()` 문구도 10~24자로 맞춤.
+- **`ChatTitle.sanitize`**: 길이를 넘으면 글자 중간을 `take()` 하지 않고 **공백(어절) 경계**에서 자른다 (공백이 없이 긴 단일 어절일 때만 `take(MAX_CHARS)`).
+- **`scheduleAiTitle`**: `maxTokens = 28 → 120` (경량 모델 추론 토큰 여유). 첫 요청이 실패·빈 응답·`DegenerateTextGuard` 걸림이면 `aiTitledSessions` 잠금을 풀어 다음 턴(사용자 메시지 2~3개 이내)에 최대 2회까지 다시 시도한다 (`aiTitleAttempts`, `MAX_AI_TITLE_ATTEMPTS = 3`).
+
+### ⑥ 답변 후처리·외계어 방어·프롬프트 정리 (`agent/AgentEngine.kt`, `agent/DegenerateTextGuard.kt`, `agent/Prompt.kt`)
+- **`<bubble>` 잔여 태그 차단**: `finishChat` 의 `rawDisplay` · `display` 경로에 `BubbleTags.strip` 을 적용해 단일 말풍선 · `writingBox` · 깊게 생각하기 · 학습/글쓰기/검색 등 모든 최종 답변에서 `</bubble>` 잔재가 새지 않게 했다.
+- **`DegenerateTextGuard` 오탐 정리**: 정상 대화에 나올 수 있는 `"복창하라"` 단독 구절과 넓은 `을\s*복창하` 패턴을 빼고, `요청을 복창…` · `복창하지 마라` · `복창하라는 지시/규칙` 같은 프롬프트 누출 구절만 잡는다.
+- **`Prompt.kt` 오탈자·깨진 지침 수리**: `"워드 파일로 봑아줘" → "뽑아줘"`(2곳) · `"말로 거하지 말고" → "말로 거절하지 말고"` · `COMPACT_DEVICE_SYSTEM` 의 낡은 `160 밖의 번호` → `200 밖의 번호`.
+
+### ⑦ 사소한 실제 버그 수리 (`agent/AgentEngine.kt`, `ai/ModelRouter.kt`)
+- **대화방 격리**: 엔진 전역이던 `voiceInputTurn` · `topicShiftedTurn` 을 `PerRoom` 으로 옮겨 배경 작업 중 다른 방의 음성 맥락·화제 전환 플래그가 섞이지 않게 했다.
+- **`newLocalChat()`**: 새 로컬 채팅방을 만들 때도 `app.settings.clearAbilities()` 로 이전 방의 `codingMode` · `learningMode` · `writingMode` · `searchMode` · `deepThink` · `imageMode` · `videoMode` 가 새지 않게 했다.
+- **`ModelRouter.raceStreams`**: 스트리밍 성공 시에도 `autoErrStreak` 초기화 + `ModelAutoOffPolicy.onSuccess`(느린 모델 연속 2회 자동 OFF) 를 기록해 `attempt()` 와 동일하게 동작하게 했다.
+
+### ⑧ 버전·테스트
+- `versionCode 128 → 129`, `versionName 1.0.129`, 신규 `Version1129Test.kt` (flash-lite 라우팅 · 말투 고정/재계산 · 시간 계산 질문 학습 코치 차단 · 상단 알약 비겹침 · `ChatTitle` 어절 자르기 · `maxTokens 120` · 재시도 · `BubbleTags` 잔재 차단 · `DegenerateTextGuard` 오탐 방지 · `RichBlockPolicy` · `PerRoom` 격리 · `newLocalChat` 초기화 · 버전/README).
+- 오래된 테스트 부채 정리: `Version181/185/187/192Test` 의 낡은 `assertEquals(125, versionCode)` 및 `Version192Test` 의 `BuildConfig.VERSION_CODE 125` → `129`, `Version1126Test` 의 README `liteInScroll` 키워드 누락(README 1.0.126 절에 `liteInScroll` 인자 설명 추가)과 주석 문구를 코드로 오인하던 애니메이션 루프 단언 수정.
+- 81개 테스트 파일의 버전 단언(versionCode/versionName/BuildConfig)을 129 로 일괄 갱신.
+
 ## NOX 1.0.128 — 🖱️ Glide 스타일 액체 유리 마우스 커서 전면 교체 (5재질 · 5모양 · 탄성 스트레치 · 클레이 색 · 고대비 반전)
 
 > 사용자가 유튜브 쇼츠(`https://youtube.com/shorts/T_QpPC6o5NU` → 공개 오픈소스 **`fr4gout/glide`**)를 보내며 **"이거 참고해서 녹스 마우스를 이걸로 다 바꿔줘"** — 시선·손 커서(`gaze/GazeCursorOverlay.kt`)와 화면 조작 클릭 커서(`agent/TapIndicatorOverlay.kt`)를 `glide` 디자인 언어로 전면 교체했다. 클릭 정확도·좌표 `(x, y)` 100% 보존 · 렉 0 · 이모티콘 0 · 블러 0.
@@ -113,7 +159,7 @@
 - `TaskStatusPillView` 는 `actionLabel`/`modelLabel`/정지 눌림 상태가 **실제로 바뀔 때만** `invalidate()` · `ValueAnimator`/`postDelayed`/`rememberInfiniteTransition` 반복 루프 없음.
 
 ### ⑤ UI 스크롤 렉 근본 제거 (`ui/LiquidGlass.kt`, `ui/HomeScreen.kt`, `ui/SettingsHub.kt`, `ui/AgentScreen.kt`, `ui/ModelsScreen.kt`)
-- **`LocalScrollLiteGlass` 경량 모드**: 스크롤 리스트(`verticalScroll`·`LazyColumn`) 안의 정적 유리 카드·행은 매 프레임 `backdropSource` + 12dp 블러 + AGSL `RuntimeShader` 굴절을 건너뛰고, **시각적 유리 룩(이중 프레넬 굴절 림 · 스펙큘러 · 대각선 림 · 무채색 저불투명 틴트)** 은 그대로 유지한다. 각 아이템은 `graphicsLayer { clip = true }` 로 카드 단위 분리. 실제 배경이 바뀌는 상단 헤더·하단 `InputBar` 는 이 플래그 밖에서 풀 유리(블러+굴절)를 유지한다.
+- **`LocalScrollLiteGlass` 경량 모드** (`noxGlassSurface` 의 `liteInScroll: Boolean = false` 인자): 스크롤 리스트(`verticalScroll`·`LazyColumn`) 안의 정적 유리 카드·행은 매 프레임 `backdropSource` + 12dp 블러 + AGSL `RuntimeShader` 굴절을 건너뛰고, **시각적 유리 룩(이중 프레넬 굴절 림 · 스펙큘러 · 대각선 림 · 무채색 저불투명 틴트)** 은 그대로 유지한다. 각 아이템은 `graphicsLayer { clip = true }` 로 카드 단위 분리. 실제 배경이 바뀌는 상단 헤더·하단 `InputBar` 는 이 플래그 밖에서 풀 유리(블러+굴절)를 유지한다.
 - **`ScrollEdgeFade` 재블러 스로틀**: `SCROLL_EDGE_BLUR_RECORD_MS = 90L`(약 11fps) 간격으로만 백드롭 레이어를 다시 기록하고, 그라데이션 색 정지 배열은 `remember` 로 캐시한다.
 - **`LazyColumn` `contentType` 추가**: 채팅 말풍선(`chat-bubble`) · 세션(`session`) · 내비게이션(`nav`) · 설정 진단 로그(`diag-event`/`diag-frame`) · 에이전트 카드(`agent-card`) · 모델 옵션(`model-option`) · 제공업체(`provider`) · 모델 선택(`model-pick`).
 

@@ -667,7 +667,8 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
                     ToolRow(
                         if (voiceOn) Glyph.SOUND else Glyph.SOUND_OFF,
                         "음성 읽기",
-                        if (voiceOn) "답변을 목소리로 읽어요 · 끄면 읽던 소리도 바로 멈춰요" else "답변을 목소리로 읽어 줄까요?",
+                        if (voiceOn) "켜짐 · 답변을 목소리로 읽어요 · 끄면 읽던 소리도 바로 멈춰요" else "꺼짐 · 답변을 목소리로 읽어 줄까요?",
+                        trailing = { MiniSwitch(voiceOn) },
                     ) {
                         val nowOn = VoiceFeedbackToggle.isOn(app.settings.voiceFeedback)
                         if (nowOn) app.speaker.stop()
@@ -1339,9 +1340,13 @@ private fun GemHeaderRow(
 ) {
     if (gems.isEmpty() && activeGem == null) return
     var open by remember { mutableStateOf(false) }
+    // 1.0.129 — 상단 `에이전트 · 일정 비서 ⌄` 알약과 권한 설명 텍스트가 겹치던 문제 수리:
+    //  Row + Arrangement.spacedBy(8.dp) 로 항상 8dp 간격을 보장하고, 알약 제목은 폭을 제한해 말줄임,
+    //  권한 설명은 weight(1f) + maxLines=1 + Ellipsis 로 좁은 화면에서도 서로 절대 겹치지 않는다.
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box {
             Row(
@@ -1357,7 +1362,7 @@ private fun GemHeaderRow(
                     if (activeGem != null) "에이전트 · ${activeGem.name}" else "에이전트 선택",
                     color = if (activeGem != null) NexusColors.Text else NexusColors.Dim,
                     fontSize = 12.sp, fontWeight = if (activeGem != null) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp),
                 )
                 Spacer(Modifier.width(3.dp))
                 GlyphIcon(Glyph.DOWN, NexusColors.Faint, size = 11.dp)
@@ -1396,11 +1401,11 @@ private fun GemHeaderRow(
             }
         }
         if (activeGem != null) {
-            Spacer(Modifier.width(8.dp))
             val labels = activeGem.permissions.enabledLabels()
             Text(
                 if (labels.isEmpty()) "권한 없음" else labels.joinToString(" · "),
-                color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                color = NexusColors.Faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(start = 2.dp),
             )
         }
     }
@@ -3122,7 +3127,7 @@ private fun AbilityToggleRow(glyph: Glyph, title: String, subtitle: String, on: 
 
 /** `+` 도구 시트의 한 줄 — 아이콘 박스·테두리 없이 글리프 + 제목 + 설명 (1.0.23 슬림) */
 @Composable
-private fun ToolRow(glyph: Glyph, title: String, subtitle: String, onClick: () -> Unit) {
+private fun ToolRow(glyph: Glyph, title: String, subtitle: String, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).bouncyClick(onClick = onClick)
             .padding(horizontal = 2.dp, vertical = 10.dp),
@@ -3133,6 +3138,10 @@ private fun ToolRow(glyph: Glyph, title: String, subtitle: String, onClick: () -
         Column(Modifier.weight(1f)) {
             Text(title, color = NexusColors.Text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp)
             Text(subtitle, color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 1.dp))
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(10.dp))
+            trailing()
         }
     }
 }

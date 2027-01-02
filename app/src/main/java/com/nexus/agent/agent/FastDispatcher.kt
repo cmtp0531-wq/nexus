@@ -144,6 +144,7 @@ object FastDispatcher {
             append(TOPIC_SHIFT_RULE).append("\n")
             append("- ").append(TOPIC_SHIFT_INSTRUCTION).append("\n")
             append("- quick_ack: 사용자가 빈 화면으로 기다리지 않도록, 곧 바로 해 준다는 반응·착수를 **아래 [말투·성격] 그대로** 써라. ")
+            append("아래 예시는 내용 참고용일 뿐이다 — 반말/존댓말은 반드시 [말투·성격]을 따르고, 한 답변 안에서 첫 문장부터 끝까지 하나의 말투로 통일하라. ")
             append("① 사용자의 감정·성격에 자연스럽게 먼저 반응하고 바로 착수하라(예: '알았어. 3D 씬 만들고 영상 녹화해 줄게.' · '응, 잠깐만. 바로 해 줄게.'). ")
             append("② 사용자의 요청에 바로 착수하는 말만 써라(예: '바로 확인해 볼게', '지금 열어 줄게'). ")
             append("③ 하고 싶은 말을 자연스럽게 끝까지 써라. ")
@@ -154,7 +155,7 @@ object FastDispatcher {
             append("- 이전 대화는 참고용일 뿐이다. 새 화제라고 판단하면 이전 내용을 완전히 무시해라.\n")
             append("- 직전 대화의 Assistant 메시지가 '~할게' · '~들어갈게' · '~해볼까' · '~진행할까' · '~열어볼게' · '~찾아볼게' 처럼 행동을 제안·약속했고, 지금 사용자 메시지가 'ㅇ' · '응' · '어' · 'ㅇㅋ' · '해줘' · '고' · '진행해' · '그래' · '좋아' · '다시' 같은 승인이면 route 는 반드시 DEVICE(EXECUTE) 다.\n")
             append("- quick_ack 에는 사용자의 요청 문장을 '~해 달라는 거구나' 처럼 되풀이하지 말고, 곧바로 해 준다는 짧은 행동 예고만 써라(예: '바로 시작할게.').\n")
-            if (p.isNotEmpty()) append("\n# 말투·성격 (quick_ack 에 반드시 반영)\n").append(p).append("\n")
+            if (p.isNotEmpty()) append("\n# 말투·성격 (quick_ack 에 반드시 반영)\n").append(p).append("\n").append(Prompt.TONE_LOCK_GUIDE).append("\n")
         }
     }
 

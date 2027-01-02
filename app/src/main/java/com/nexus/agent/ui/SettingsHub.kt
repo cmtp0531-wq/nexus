@@ -369,7 +369,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("고속 화면 변화 감지 (화면 공유)", color = NexusColors.Text, fontSize = 14.sp, letterSpacing = (-0.15).sp)
+                                Text("고속 화면 변화 감지 (화면 공유)", color = NexusColors.Text, fontSize = 14.sp, letterSpacing = (-0.15).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 Badge(if (screenStreamOn) "켜짐" else "꺼짐", if (screenStreamOn) NexusColors.Green else NexusColors.Faint)
                             }
                             Text("화면 공유를 한 번 동의하면 고속 프레임에서 바뀐 화면만 골라 최근 20건을 메모리에 보관하고, 바뀐 프레임만 한글·영어 OCR을 읽어요. 동의하지 않으면 기존 화면 캡처로 그대로 동작해요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
@@ -486,7 +486,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("암호화 로그인 금고", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                            Text("암호화 로그인 금고", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                             Badge("AES-GCM 금고 · ${vaultEntries.size}개", if (vaultEntries.isNotEmpty()) NexusColors.Green else NexusColors.Faint)
                         }
                         Text("서비스별 아이디·비밀번호를 Keystore AES-GCM 으로 암호화 저장해요. AI 에게는 실제 비밀번호 대신 {{VAULT:사이트:PASSWORD}} 자리표시자만 전달하고, 로그에는 •••• 로만 남아요.", color = NexusColors.Dim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
@@ -618,7 +618,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Agnes AI · API 키", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                                Text("Agnes AI · API 키", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 if (hasAgnes) Badge("연결됨 $maskedAgnes", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
                             }
                             Text("동영상 전용 · agnes-video-2.5-flash (이미지는 나노바나나가 맡아요)", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
@@ -675,7 +675,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Zhipu CogVideoX-Flash (무료 폴백)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                                Text("Zhipu CogVideoX-Flash (무료 폴백)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 if (hasZhipu) Badge("연결됨 $maskedZhipu", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
                             }
                             Text("무료 동영상 · cogvideox-flash · Agnes 대기열 혼잡(503) 시 자동 전환", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
@@ -746,7 +746,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Google Gemini · API 키 (나노바나나 이미지)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                                Text("Google Gemini · API 키 (나노바나나 이미지)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 if (hasGemini) Badge("연결됨 $maskedGemini", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
                             }
                             Text("이미지 생성은 나노바나나(${NanoBananaApi.DEFAULT_MODEL} 등)가 맡아요 · AI 엔진의 Google Gemini 키와 같은 칸", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
@@ -804,7 +804,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Cloudflare Workers AI · FLUX 이미지 (무료 ~170장/일)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp)
+                                Text("Cloudflare Workers AI · FLUX 이미지 (무료 ~170장/일)", color = NexusColors.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.25).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 if (hasCfAccount && hasCfToken) Badge("연결됨", NexusColors.Mist) else Badge("키 없음", NexusColors.Faint)
                             }
                             Text("@cf/black-forest-labs/flux-1-schnell · Account ID + API Token (Workers AI 권한)", color = NexusColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))

@@ -141,6 +141,30 @@ object FastIntentRouter {
     private val learningCues = listOf(
         "가르쳐", "학습", "공부", "원리", "개념", "문제 풀", "풀이", "힌트", "단계별로", "퀴즈", "복습", "암기", "시험 대비", "소크라테스",
     )
+    /** 1.0.129 — 진짜 학습 코치 신호(개념 설명·문제 힌트·퀴즈). "공부" 단독으로는 학습 코치를 강제하지 않는다 */
+    private val strongLearningCues = listOf(
+        "가르쳐", "원리", "개념", "문제 풀", "풀이", "힌트", "단계별로", "퀴즈", "복습", "암기", "소크라테스",
+    )
+    private val clockSpanRe = Regex("\\d{1,2}\\s*시")
+
+    /**
+     * 1.0.129 — 시간 계산·가용 시간·일정 배분 질문인가.
+     *  "공부"·"시험"·"테스트" 같은 단어가 섞여 있어도 시간을 세는 질문이면 소크라테스 학습 코치(runLearning ·
+     *  스스로 생각해 보기)로 보내지 않고 똑똑한 일반 일정 분석 경로로 보낸다.
+     *  단, 개념 설명·문제 힌트·퀴즈 같은 진짜 학습 요청(strongLearningCues)이 있으면 false 를 돌려 기존 학습 흐름을 유지한다.
+     */
+    fun isTimePlanningQuestion(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        val low = t.lowercase()
+        if (strongLearningCues.any { low.contains(it) }) return false
+        val clockSpan = clockSpanRe.containsMatchIn(t) || t.contains("부터") || t.contains("까지")
+        val durationAsk = t.contains("몇 시간") || t.contains("시간 얼마나") || t.contains("시간이 얼마나") ||
+            (t.contains("시간") && (t.contains("있는지") || t.contains("있나") || t.contains("있어") || t.contains("남") || t.contains("분석") || t.contains("계산") || t.contains("정리")))
+        val avail = t.contains("가능") || t.contains("괜찮") || t.contains("쉬고") || t.contains("오케이") || t.contains("공부")
+        val planWord = t.contains("공부") || t.contains("계획") || t.contains("타임라인") || t.contains("일정") || t.contains("배분")
+        return durationAsk || (clockSpan && avail) || (clockSpan && planWord)
+    }
     private val writingCues = listOf(
         "글 써", "글써", "써줘", "써 줘", "작성해", "에세이", "독후감", "감상문", "기사", "대본", "시나리오", "편지", "메일", "자기소개서", "소설", "블로그", "발표문", "연설", "첨삭", "다듬어",
     )
@@ -164,9 +188,11 @@ object FastIntentRouter {
         if (g.contains("```") || Regex("(?i)<(html|!doctype|div|canvas|script)\\b").containsMatchIn(g)) return PromptPurpose.CODING
         val r = intent ?: classifyByRules(g)
         if (r == IntentKind.CODING) return PromptPurpose.CODING
+        // 1.0.129 — 시간 계산·가용 시간·일정 배분 질문은 "공부"·"분석" 단어가 있어도 학습 코치·자료조사로 보내지 않는다
+        val timePlan = isTimePlanningQuestion(g)
         // 강한 자료조사 신호 (단순 인사·짧은 잡담에는 오탐되지 않게)
-        if (researchCues.any { low.contains(it) }) return PromptPurpose.RESEARCH
-        if (learningCues.any { low.contains(it) }) return PromptPurpose.LEARNING
+        if (researchCues.any { low.contains(it) } && !timePlan) return PromptPurpose.RESEARCH
+        if (learningCues.any { low.contains(it) } && !timePlan) return PromptPurpose.LEARNING
         if (r == IntentKind.WRITING || writingCues.any { low.contains(it) }) return PromptPurpose.WRITING
         return PromptPurpose.CHAT
     }

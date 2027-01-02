@@ -273,6 +273,27 @@ object RichWidgetParser {
     }
 }
 
+/**
+ * 1.0.129 — `{boxstart:…}` 문서 박스로 감쌀지 판단하는 순수 정책 (단위 테스트 대상).
+ *  짧은 계획·할 일 메모(250자 이하 + 단계/불릿 구조)까지 TXT 저장 파일 카드로 감싸던 오발동을 막는다.
+ *  실제 긴 글(여러 문단의 글·보고서·소설 등)은 기존대로 BoxDoc 카드로 보여 준다.
+ */
+object RichBlockPolicy {
+    const val SHORT_PLAN_MAX_CHARS = 250
+    private val numbered = Regex("^\\d+[.)]")
+
+    fun isShortPlanBox(title: String, body: String): Boolean {
+        val b = body.trim()
+        if (b.length !in 1..SHORT_PLAN_MAX_CHARS) return false
+        if (b.contains("```")) return false
+        val lines = b.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.size < 2) return false
+        val planMark = b.contains("단계") || b.contains("타임라인") || b.contains("계획") ||
+            lines.any { it.startsWith("•") || it.startsWith("- ") || it.startsWith("· ") || numbered.containsMatchIn(it) }
+        return planMark
+    }
+}
+
 object RichBlockParser {
 
     private val OPEN = Regex(
@@ -363,7 +384,8 @@ object RichBlockParser {
             if (before.isNotBlank()) out += RichBlock.Text(before.trim())
             val body = text.substring(m.range.last + 1, close.range.first)
             val block: RichBlock? = when (tag) {
-                "boxstart" -> RichBlock.BoxDoc(args.ifBlank { "작성 문서" }, body.trim())
+                // 1.0.129 — 짧은 계획·메모 {boxstart} 는 BoxDoc(TXT 저장 카드)로 만들지 않고 일반 본문(Text)으로 보여 준다
+                "boxstart" -> if (RichBlockPolicy.isShortPlanBox(args, body)) null else RichBlock.BoxDoc(args.ifBlank { "작성 문서" }, body.trim())
                 "quiz_mc" -> parseQuizMc(body)
                 "quiz_sa" -> parseQuizSa(body)
                 "chart" -> parseChart(args, body)
@@ -383,6 +405,9 @@ object RichBlockParser {
             }
             if (block != null) {
                 out += block
+            } else if (tag == "boxstart" && RichBlockPolicy.isShortPlanBox(args, body)) {
+                // 1.0.129 — 짧은 계획 메모는 TXT 저장 카드 대신 일반 본문으로 보여 준다
+                out += RichBlock.Text(body.trim())
             } else {
                 out += RichBlock.Text(text.substring(m.range.first, close.range.last + 1))
             }

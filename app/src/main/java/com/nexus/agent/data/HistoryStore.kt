@@ -488,18 +488,18 @@ data class ChatSession(
  *  - 사용자가 직접 바꿨거나 이미 AI 제목이 붙은 방(autoTitle=false)은 덮어쓰지 않는다.
  */
 object ChatTitle {
-    /** 제목 길이 상한 (10~18자 내외) */
-    const val MAX_CHARS = 18
+    /** 제목 길이 상한 (1.0.129 — 18 → 24자: 한국어 제목이 중간에 잘리던 문제 수리) */
+    const val MAX_CHARS = 24
     const val MAX_INPUT_CHARS = 400
 
     fun system(): String =
-        "너는 대화방 제목을 짓는 도우미다. 첫 질문과 첫 답변을 읽고 대화의 핵심 요지를 10~18자의 깔끔한 한국어 명사형 제목 하나로만 답하라. " +
+        "너는 대화방 제목을 짓는 도우미다. 첫 질문과 첫 답변을 읽고 대화의 핵심 요지를 10~24자의 깔끔한 한국어 명사형 제목 하나로만 답하라. " +
             "따옴표·마침표·물음표·번호·설명 문장·접두어('제목:')를 붙이지 말고 제목 글자만 출력하라."
 
     fun user(question: String, answer: String): String =
         "첫 질문:\n" + question.trim().take(MAX_INPUT_CHARS) + "\n\n첫 답변:\n" + answer.trim().take(MAX_INPUT_CHARS) + "\n\n제목:"
 
-    /** 모델이 준 제목에서 따옴표·마침표·줄바꿈·접두어를 걷어 내고 18자 안으로 다듬는다. 못 쓰면 빈 문자열 */
+    /** 모델이 준 제목에서 따옴표·마침표·줄바꿈·접두어를 걷어 내고 24자 안으로 다듬는다. 못 쓰면 빈 문자열 */
     fun sanitize(raw: String): String {
         var t = raw.trim().lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
         if (t.startsWith("```")) t = t.removePrefix("```").removeSuffix("```").trim()
@@ -510,7 +510,12 @@ object ChatTitle {
         t = t.trimEnd('.', '。', '…', '!', '?')
         t = t.trim('"', '\'', '“', '”', '『', '」', '「', '`', '*', ' ', ':', '：')
         if (t.isEmpty()) return ""
-        if (t.length > MAX_CHARS) t = t.take(MAX_CHARS).trim().trimEnd('.', '…', ' ')
+        if (t.length > MAX_CHARS) {
+            // 1.0.129 — 글자 중간을 칼질하지 말고 공백(어절) 경계에서 깔끔하게 자른다 (단일 긴 어절일 때만 take)
+            val cut = t.take(MAX_CHARS)
+            val lastSpace = cut.lastIndexOf(' ')
+            t = (if (lastSpace >= 4) cut.substring(0, lastSpace) else cut).trim().trimEnd('.', '…', ' ', ',')
+        }
         // 기호뿐이라 글자가 없는 응답은 버린다
         return if (t.any { it.isLetterOrDigit() }) t else ""
     }

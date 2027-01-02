@@ -98,13 +98,20 @@ object ModelSkills {
         if (m.contains("devstral")) { add(TaskDomain.CODING, 28) }
         if (Regex("coder|starcoder|codegemma|codellama|codex").containsMatchIn(m)) { add(TaskDomain.CODING, 30) }
         if (m.contains("gemini-4-hydrogen")) { add(TaskDomain.CODING, 34); add(TaskDomain.LEARNING, 10); add(TaskDomain.WRITING, 2) }
-        if (m.contains("gemini") && (m.contains("pro") || m.contains("flash"))) { add(TaskDomain.WRITING, 10) }
-        if (m.contains("gemini") && m.contains("flash")) { add(TaskDomain.FAST, 8); add(TaskDomain.LEARNING, 6) }
+        // 1.0.129 — flash-lite · lite 초경량 모델은 일반 Gemini Flash/Pro · Claude · GPT 보다 아래에 둔다.
+        //  계산·추론·한국어 정정·글쓰기·자료조사 질문에서 flash-lite 가 뽑혀 오독·존댓말·품질 급락하던 버그 수리.
+        //  FAST(빠른 확인·검색 요약) 가점은 유지하고, FAST 후보가 flash-lite 뿐일 때는 마지막 폴백으로 계속 쓰인다.
+        val isFlashLite = m.contains("flash-lite") || m.contains("flash_lite") || m.contains("lite")
+        if (m.contains("gemini") && (m.contains("pro") || m.contains("flash")) && !isFlashLite) { add(TaskDomain.WRITING, 10) }
+        if (m.contains("gemini") && m.contains("flash")) { add(TaskDomain.FAST, 8); if (!isFlashLite) add(TaskDomain.LEARNING, 6) }
         if (m.contains("gemini") && m.contains("pro")) { add(TaskDomain.LEARNING, 8); add(TaskDomain.CRITIC, 6) }
         if (gpt4oPattern.containsMatchIn(m)) { add(TaskDomain.WRITING, 8); add(TaskDomain.CODING, 8); add(TaskDomain.LEARNING, 6) }
         if (regexHas(reasoningPattern, m)) { add(TaskDomain.LEARNING, 20); add(TaskDomain.CRITIC, 10); add(TaskDomain.CODING, 6) }
         if (m.contains("deepseek-r1") || m.contains("reasoner")) { add(TaskDomain.LEARNING, 14); add(TaskDomain.CRITIC, 8) }
-        if (m.contains("flash-lite")) { add(TaskDomain.FAST, 30); add(TaskDomain.CODING, -10); add(TaskDomain.CRITIC, -6) }
+        if (isFlashLite) {
+            add(TaskDomain.FAST, 30); add(TaskDomain.CODING, -10); add(TaskDomain.CRITIC, -6)
+            add(TaskDomain.LEARNING, -18); add(TaskDomain.WRITING, -14); add(TaskDomain.RESEARCH, -18); add(TaskDomain.GENERAL, -12)
+        }
         if (m.contains("haiku")) { add(TaskDomain.FAST, 26); add(TaskDomain.CODING, -4) }
         if (m.contains("instant") || m.contains("8b-instant")) { add(TaskDomain.FAST, 28) }
         if (m.contains("gpt-oss-20b") || m.contains("oss-20b")) { add(TaskDomain.FAST, 12) }
@@ -112,14 +119,18 @@ object ModelSkills {
         if (p == "groq" && (m.contains("gpt-oss") || m.contains("qwen"))) { add(TaskDomain.FAST, -6); add(TaskDomain.WRITING, -6) }
         // 1.0.61 — groq 의 대형 llama 오픈소스 모델은 긴 맥락·시간선 파악이 약해 선톡·일반 대화 1순위로 쏠리지 않게 감점 (8b-instant 같은 초경량 instant 는 예외)
         if (p == "groq" && m.contains("llama") && !m.contains("instant")) { add(TaskDomain.FAST, -6); add(TaskDomain.WRITING, -4) }
-        if (oldMiniPattern.containsMatchIn(m) && !m.contains("flash-lite")) { add(TaskDomain.FAST, 12); add(TaskDomain.WRITING, -6) }
+        if (oldMiniPattern.containsMatchIn(m) && !isFlashLite) {
+            add(TaskDomain.FAST, 12); add(TaskDomain.WRITING, -6)
+            // 1.0.129 — mini/nano 등 초경량 모델이 일반 flash/pro/claude/gpt-4o 를 일반 대화·추론에서 밀어내지 않게 균형 조정
+            add(TaskDomain.LEARNING, -10); add(TaskDomain.RESEARCH, -8); add(TaskDomain.GENERAL, -8)
+        }
         if (m.endsWith(":free") || m == "openrouter/free") { add(TaskDomain.GENERAL, 4) }
         if (m.contains("pro") && (p == "openai" || p == "anthropic" || p == "gemini")) { add(TaskDomain.CRITIC, 6) }
         // 1.0.47 — 사용자 지시: 코딩은 Claude·ChatGPT(GPT) 최우선, Llama 4 Scout·Flash-Lite 같은 경량/비전 모델은 코딩 주력에서 제외
         if (p == "openai" || (m.contains("gpt-") && !m.contains("gpt-oss")) || m.contains("chatgpt")) { add(TaskDomain.CODING, 16); add(TaskDomain.WRITING, 10) }
         if (m.contains("llama-4-scout") || m.contains("scout")) { add(TaskDomain.CODING, -28); add(TaskDomain.WRITING, -6) }
         if (m.contains("llama-4") || m.contains("maverick")) { add(TaskDomain.CODING, -14) }
-        if (m.contains("flash-lite")) { add(TaskDomain.CODING, -8); add(TaskDomain.WRITING, -4) }
+        if (isFlashLite) { add(TaskDomain.CODING, -8); add(TaskDomain.WRITING, -4) }
         if (p == "groq" || p == "cerebras") { add(TaskDomain.CODING, -12) }
         // 1.0.98 — 일반 gemma 계열(gemma-3·gemma-4 …)은 코딩 주력에서 제외: gemini 코딩 가산점(+8)을 상쇄하고도 -40 이상 큰 폭으로 감점한다
         if (isPlainGemma(m)) { add(TaskDomain.CODING, -50) }
@@ -130,7 +141,7 @@ object ModelSkills {
         if (gpt4oPattern.containsMatchIn(m)) { add(TaskDomain.RESEARCH, 18) }
         if (regexHas(reasoningPattern, m)) { add(TaskDomain.RESEARCH, 12) }
         if (m.contains("deepseek") || m.contains("kimi") || m.contains("qwen") || m.contains("glm")) { add(TaskDomain.RESEARCH, 8) }
-        if (oldMiniPattern.containsMatchIn(m) || m.contains("flash-lite") || m.contains("scout")) { add(TaskDomain.RESEARCH, -22) }
+        if (oldMiniPattern.containsMatchIn(m) || isFlashLite || m.contains("scout")) { add(TaskDomain.RESEARCH, -22) }
         if (m.contains("llama-4") || m.contains("maverick")) { add(TaskDomain.RESEARCH, -10) }
         if (p == "groq" || p == "cerebras") { add(TaskDomain.RESEARCH, -12) }
         s[TaskDomain.RESEARCH] = (s[TaskDomain.RESEARCH] ?: BASE)

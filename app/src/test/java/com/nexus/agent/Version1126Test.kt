@@ -279,7 +279,9 @@ class Version1126Test {
         assertTrue("긴 글자 말줄임 END", o.contains("TextUtils.TruncateAt.END"))
         assertTrue("두 줄 분리 호출", o.contains("TaskStatusGlassPill.splitOverlayStatus(s.status, prettyModel, lastPillAction)"))
         assertTrue("정지 눌림만 invalidate", o.contains("if (stopPressed || downOnStop) { stopPressed = false; downOnStop = false; invalidate() }"))
-        assertFalse("반복 애니메이션 루프 없음", o.contains("ValueAnimator") || o.contains("postDelayed") || o.contains("rememberInfiniteTransition"))
+        // 1.0.129 — 주석에 적힌 금지 예시(ValueAnimator 등)는 코드가 아니므로 주석 줄을 뺀 코드에서만 루프를 확인한다
+        val oCode = o.lines().filterNot { val t = it.trim(); t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") }.joinToString("\n")
+        assertFalse("반복 애니메이션 루프 없음", oCode.contains("ValueAnimator") || oCode.contains("postDelayed") || oCode.contains("rememberInfiniteTransition"))
         assertTrue("채팅바와 같은 스펙큘러/대각선/하단 림 토큰", o.contains("SPECULAR_TOP_ALPHA = 0.26f") && o.contains("DIAGONAL_TOP_ALPHA = 0.30f") && o.contains("BOTTOM_RIM_ALPHA = 0.16f"))
         assertTrue("FLOATING 틴트 알파 0.06", o.contains("TINT_ALPHA = 0.06f"))
         assertTrue("중앙 스크림 0.24", o.contains("SCRIM_ALPHA = 0.24f"))
@@ -400,10 +402,10 @@ class Version1126Test {
     @Test
     fun versionBumpedTo1126AndReadmeFor1126() {
         val props = src("version.properties")
-        assertTrue(props.contains("versionCode=128"))
-        assertTrue(props.contains("versionName=1.0.128"))
-        assertEquals("1.0.128", BuildConfig.VERSION_NAME)
-        assertEquals(128, BuildConfig.VERSION_CODE)
+        assertTrue(props.contains("versionCode=129"))
+        assertTrue(props.contains("versionName=1.0.129"))
+        assertEquals("1.0.129", BuildConfig.VERSION_NAME)
+        assertEquals(129, BuildConfig.VERSION_CODE)
 
         val readme = src("README.md")
         assertTrue(readme.contains("## NOX 1.0.126"))

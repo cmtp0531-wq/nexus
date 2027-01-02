@@ -805,7 +805,14 @@ class ModelRouter(private val app: NexusApp) {
         noteFirstToken(item, won.firstTokenMs)
         noteLatency(item.key, if (won.firstTokenMs > 0L) won.firstTokenMs else ms)
         if (!won.partial) {
-            health.onSuccess(item.key, if (won.firstTokenMs > 0L) won.firstTokenMs else ms)
+            val okMs = if (won.firstTokenMs > 0L) won.firstTokenMs else ms
+            health.onSuccess(item.key, okMs)
+            // 1.0.129 — 스트리밍 성공도 attempt() 와 같은 auto-off 기록을 한다 (오류 연속 카운트 초기화 · 느린 모델 연속 2회 OFF)
+            autoErrStreak.remove(item.key)
+            val slowDecision = ModelAutoOffPolicy.onSuccess(autoSlowStreak[item.key] ?: 0, okMs)
+            if (slowDecision.off) tryAutoOff(item, slowDecision.reason)
+            else if (slowDecision.slowStreak > 0) autoSlowStreak[item.key] = slowDecision.slowStreak
+            else autoSlowStreak.remove(item.key)
             update(item.key) { it.copy(lastMs = ms, ok = it.ok + 1, cooldownUntil = 0L, lastError = "", lastErrorType = null, rateLimit = false) }
         }
         app.settings.addUsage(item.key)
