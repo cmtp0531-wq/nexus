@@ -1911,12 +1911,14 @@ private fun PersonalityCustomField(s: AgentSettings) {
     }
     OutlinedTextField(
         value = draft,
-        onValueChange = { draft = it },
+        onValueChange = { draft = it.take(AgentSettings.MAX_PERSONALITY_CUSTOM) },
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         placeholder = { Text("성격 · 말투를 적어 주세요") },
         minLines = 2,
         maxLines = 4,
     )
+    // 1.0.119 [P2] — 성격·말투 글자 수 카운터 (현재 / 최대 4000)
+    CharCountLabel(draft.length, AgentSettings.MAX_PERSONALITY_CUSTOM, Modifier.fillMaxWidth().padding(top = 2.dp))
     Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = {
             s.personalityCustom = draft

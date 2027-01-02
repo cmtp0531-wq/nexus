@@ -1,12 +1,15 @@
 package com.nexus.agent.agent
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
@@ -14,13 +17,16 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 
 /**
  * 1.0.62 — 클릭 통과 투명 오버레이.
- *
- * 화면 조작(click · long_click · type · scroll)을 실행할 때 실제로 누르는 위치를 원/박스와 짧은 라벨로
- * 잠깐(기본 500ms) 보여 주고 스스로 사라진다. Freefall 처럼 사용자가 NOX 가 어디를 만지는지 눈으로
- * 따라갈 수 있게 한다.
+ * 1.0.119 — [B-3] 사용자: "클릭할때 걍 유리로 굴절되는 마우스로 해줘 블러없는"
+ *   짙은 회색 원 → **블러 0의 맑은 투명 원형 유리 렌즈 + 2중 얇은 프레넬 하이라이트 림 + 클릭 순간 잔물결**로 교체.
+ *   · blur = 0 (블러 효과·그림자 블러를 전혀 쓰지 않는다)
+ *   · 유리 몸체: 중심은 거의 투명, 가장자리로 갈수록 옅게 밝아지는 방사형 하이라이트 (RadialGradient)
+ *   · 림 2겹: 바깥 프레넬 림(1.5dp) + 안쪽 0.80r 얇은 하이라이트 링(0.9dp) + 좌상단/우하단 스펙큘러 아크
+ *   · 클릭 순간 부드러운 잔물결: 460ms 감쇠 곡선으로 두 겹의 얇은 링이 퍼지며 사라진다
  *
  * 반드시 TYPE_APPLICATION_OVERLAY + FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN 으로
  * 띄워 접근성 터치나 사용자 터치를 절대 가로채지 않는다. 다른 앱 위에 표시 권한(Settings.canDrawOverlays)이
@@ -29,8 +35,21 @@ import android.view.WindowManager
 class TapIndicatorOverlay(private val ctx: Context) {
 
     companion object {
-        /** 표시 후 자동으로 사라지기까지의 시간 */
+        /** 표시 후 자동으로 사라지기까지의 시간 (단위 테스트·기존 계약 유지: 500ms) */
         const val DURATION_MS = 500L
+
+        /** 1.0.119 — 잔물결 한 번의 지속 시간 (ms) */
+        const val RIPPLE_DURATION_MS = 460L
+        /** 1.0.119 — 잔물결이 퍼지는 최대 배율 (반지름 대비) */
+        const val RIPPLE_MAX_SCALE = 2.7f
+        /** 1.0.119 — 유리 렌즈 반지름 (dp) */
+        const val LENS_RADIUS_DP = 21f
+        /** 1.0.119 — **블러 0**: 유리 렌즈에는 어떤 블러도 쓰지 않는다 */
+        const val BLUR_RADIUS_DP = 0f
+        /** 1.0.119 — 2중 프레넬 하이라이트 림 개수 */
+        const val RIM_LAYER_COUNT = 2
+        /** 1.0.119 — 유리 몸체 최대 하이라이트 알파 */
+        const val LENS_HIGHLIGHT_ALPHA = 0.22f
 
         /** 다른 앱 위에 그리는 오버레이 창 종류 */
         const val WINDOW_TYPE = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -40,12 +59,20 @@ class TapIndicatorOverlay(private val ctx: Context) {
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
 
-        // 1.0.81 — 둥글둥글한 클릭 커서 색상: 푸른빛 → 깔끔한 진회색(#3F3F46 · #27272A) + 은은한 회색 테두리·리플(#A1A1AA · #D4D4D8)
-        val FILL_COLOR = 0xFF3F3F46.toInt()       // 진회색 원·박스 채우기
-        val DEEP_COLOR = 0xFF27272A.toInt()       // 더 진한 회색 라벨 알약 배경
-        val RING_COLOR = 0xFFA1A1AA.toInt()       // 은은한 테두리 링
-        val RIPPLE_COLOR = 0xFFD4D4D8.toInt()     // 바깥 리플 링·가운데 점
-        val TEXT_COLOR = 0xFFF4F4F5.toInt()       // 라벨 글자
+        // 1.0.81 — 이전 진회색 커서 팔레트 (레거시 호환 토큰 · 1.0.119 유리 렌즈는 아래 GLASS_* 사용)
+        val FILL_COLOR = 0xFF3F3F46.toInt()
+        val DEEP_COLOR = 0xFF27272A.toInt()
+        val RING_COLOR = 0xFFA1A1AA.toInt()
+        val RIPPLE_COLOR = 0xFFD4D4D8.toInt()
+        val TEXT_COLOR = 0xFFF4F4F5.toInt()
+
+        // 1.0.119 — 맑은 무채색 유리 렌즈 팔레트 (블러 없음 · 흰빛 프레넬 림)
+        val GLASS_RIM_COLOR = 0xCCFFFFFF.toInt()       // 바깥 프레넬 림 (80%)
+        val GLASS_INNER_RIM_COLOR = 0x59FFFFFF.toInt() // 안쪽 얇은 하이라이트 링 (35%)
+        val GLASS_SPECULAR_COLOR = 0xE6FFFFFF.toInt()  // 좌상단 스펙큘러 아크 (90%)
+        val GLASS_BOUNCE_COLOR = 0x40FFFFFF.toInt()    // 우하단 반사 아크 (25%)
+        val GLASS_RIPPLE_COLOR = 0xB3FFFFFF.toInt()    // 잔물결 링 (70%)
+        val GLASS_PILL_COLOR = 0xB3151518.toInt()      // 라벨 유리 알약 (70% 진회색)
     }
 
     private val wm = ctx.getSystemService(WindowManager::class.java)
@@ -98,7 +125,7 @@ class TapIndicatorOverlay(private val ctx: Context) {
     }
 }
 
-/** 누르는 위치 원/박스와 짧은 라벨을 그리는 투명 뷰 (터치 불가) */
+/** 누르는 위치를 맑은 투명 유리 렌즈로 그리는 투명 뷰 (터치 불가 · 블러 0) */
 private class IndicatorView(ctx: Context) : View(ctx) {
 
     private val density = resources.displayMetrics.density
@@ -108,34 +135,63 @@ private class IndicatorView(ctx: Context) : View(ctx) {
     private var kind = "click"
     private var box: Rect? = null
 
-    // 1.0.81 — 진회색 둥근 커서 팔레트 (#3F3F46 채우기 · #A1A1AA·#D4D4D8 테두리·리플 · #27272A 알약)
-    // 1.0.94 — alpha(235/108/120/240/226/190)를 색상 ARGB 값에 직접 합쳐 넣는다 (Paint.setAlpha 대신 — Lint Range 오류 제거)
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = 0xEBA1A1AA.toInt()
-        strokeWidth = 2.6f * density
-    }
+    /** 잔물결 진행도 0→1 (ValueAnimator 로 부드럽게 감쇠) */
+    private var ripple = 0f
+    private var rippleAnim: ValueAnimator? = null
+
+    // 1.0.119 — 맑은 유리 렌즈: 중심은 거의 투명하고 가장자리로 옅게 밝아지는 방사형 하이라이트 (블러 0)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = 0x6C3F3F46.toInt()
+    }
+    private val lensEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = TapIndicatorOverlay.GLASS_INNER_RIM_COLOR
+        strokeWidth = 0.9f * density
+    }
+    // 바깥 프레넬 림 (1겹째) — 기존 이름 ringPaint 유지
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = TapIndicatorOverlay.GLASS_RIM_COLOR
+        strokeWidth = 1.5f * density
+    }
+    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = TapIndicatorOverlay.GLASS_INNER_RIM_COLOR
+        strokeWidth = 0.9f * density
+    }
+    private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = TapIndicatorOverlay.GLASS_SPECULAR_COLOR
+        strokeWidth = 1.8f * density
+    }
+    private val bouncePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = TapIndicatorOverlay.GLASS_BOUNCE_COLOR
+        strokeWidth = 1.2f * density
     }
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = 0x78D4D4D8.toInt()
-        strokeWidth = 1.4f * density
+        color = TapIndicatorOverlay.GLASS_RIPPLE_COLOR
+        strokeWidth = 1.2f * density
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = 0xF0D4D4D8.toInt()
+        color = 0xE6FFFFFF.toInt()
+    }
+    private val boxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0x14FFFFFF.toInt()
     }
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = 0xE227272A.toInt()
+        color = TapIndicatorOverlay.GLASS_PILL_COLOR
     }
     private val pillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f * density
-        color = 0xBEA1A1AA.toInt()
+        strokeWidth = 1.0f * density
+        color = 0x66FFFFFF.toInt()
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = TapIndicatorOverlay.TEXT_COLOR
@@ -148,26 +204,75 @@ private class IndicatorView(ctx: Context) : View(ctx) {
         this.label = label.trim().take(18)
         this.kind = kind
         box = bounds
+        startRipple()
         invalidate()
+    }
+
+    private fun startRipple() {
+        rippleAnim?.cancel()
+        ripple = 0f
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = TapIndicatorOverlay.RIPPLE_DURATION_MS
+            interpolator = DecelerateInterpolator(1.8f)
+            addUpdateListener { a ->
+                ripple = a.animatedValue as Float
+                invalidate()
+            }
+        }
+        rippleAnim = anim
+        anim.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        rippleAnim?.cancel(); rippleAnim = null
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val r = 20f * density
-        // 입력창·스크롤 대상이 있으면 그 영역을 둥근 박스로 표시
+        val r = TapIndicatorOverlay.LENS_RADIUS_DP * density
+        // 입력창·스크롤 대상이 있으면 그 영역을 맑은 유리 테두리로 표시 (짙은 채움 없음)
         box?.let { b ->
             if (b.width() > 2 && b.height() > 2) {
                 val rf = RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
                 val rad = 12f * density
-                canvas.drawRoundRect(rf, rad, rad, fillPaint)
+                canvas.drawRoundRect(rf, rad, rad, boxFillPaint)
                 canvas.drawRoundRect(rf, rad, rad, ringPaint)
             }
         }
-        // 누르는 지점 — 둥글둥글한 진회색 원 + 은은한 리플 링 + 가운데 점
-        canvas.drawCircle(px, py, r * 1.28f, ripplePaint)
+        // ① 클릭 순간 부드러운 잔물결 — 두 겹의 얇은 링이 퍼지며 스르르 사라진다 (블러 없음)
+        if (ripple > 0f && ripple < 1f) {
+            for (i in 0 until 2) {
+                val p = ((ripple - i * 0.16f) / (1f - i * 0.16f)).coerceIn(0f, 1f)
+                if (p <= 0f) continue
+                val rr = r * (1f + (TapIndicatorOverlay.RIPPLE_MAX_SCALE - 1f) * p)
+                val alpha = ((1f - p) * (1f - p) * (if (i == 0) 0.62f else 0.34f) * 255f).toInt().coerceIn(0, 255)
+                ripplePaint.color = Color.argb(alpha, 255, 255, 255)
+                ripplePaint.strokeWidth = (if (i == 0) 1.3f else 0.9f) * density * (1f - p * 0.4f)
+                canvas.drawCircle(px, py, rr, ripplePaint)
+            }
+        }
+        // ② 맑은 투명 유리 렌즈 몸체 — 방사형 그라데이션(중심 투명 → 가장자리 옅은 하이라이트)
+        fillPaint.shader = RadialGradient(
+            px, py, r,
+            intArrayOf(
+                0x05FFFFFF,
+                0x0CFFFFFF,
+                ((TapIndicatorOverlay.LENS_HIGHLIGHT_ALPHA * 0.55f * 255f).toInt() shl 24) or 0xFFFFFF,
+            ),
+            floatArrayOf(0f, 0.68f, 1f),
+            Shader.TileMode.CLAMP,
+        )
         canvas.drawCircle(px, py, r, fillPaint)
+        // ③ 2중 얇은 프레넬 하이라이트 림 + 안쪽 유리 베벨 링
         canvas.drawCircle(px, py, r, ringPaint)
-        canvas.drawCircle(px, py, 4.5f * density, dotPaint)
+        canvas.drawCircle(px, py, r * 0.80f, innerRimPaint)
+        canvas.drawCircle(px, py, r * 0.86f, lensEdgePaint)
+        // ④ 좌상단 스펙큘러 · 우하단 반사 아크 (미세 굴절 림)
+        val oval = RectF(px - r, py - r, px + r, py + r)
+        canvas.drawArc(oval, 205f, 68f, false, specPaint)
+        canvas.drawArc(oval, 25f, 52f, false, bouncePaint)
+        canvas.drawCircle(px, py, 3.2f * density, dotPaint)
 
         val text = when {
             label.isNotEmpty() -> label

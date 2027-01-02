@@ -469,15 +469,20 @@ object GemPolicy {
             "gh_list_repos", "gh_tree", "gh_read_file", "gh_commit_file", "gh_list_runs", "gh_run_status", "gh_dispatch_workflow", "gh_create_issue", "gh_create_pr",
             "web_task", "web_open", "web_map", "web_click", "web_type", "web_scroll", "web_eval", "web_screenshot", "web_find", "web_read",
             "slack_channels", "slack_send", "discord_send", "gmail_search", "gmail_send",
+            // 1.0.119 — [P1-5] 빠져 있던 백그라운드 웹 자동화 도구
+            "background_web",
         ),
         "deviceControl" to listOf(
             "open_app", "open_url", "click", "long_click", "type", "scroll", "tap", "swipe",
             "back", "home", "recents", "notifications", "wait", "read_calendar", "add_event",
             // 1.0.25 — 앱·웹을 직접 열어 화면 조작으로 편집하는 커넥터
             "canva_open_edit", "docs_open_edit", "open_service",
+            // 1.0.119 — [P1-5] 빠져 있던 기기 조작·클립보드·알림·4층 두뇌 도구
+            "list_apps", "paste_text", "set_text", "key", "read_notifications", "add_note", "advance_step",
         ),
         // 1.0.96 — download_file · attach_file 로 외부/기기 파일을 채팅 다운로드·공유 카드로 전달
-        "fileCreate" to listOf("save_file", "save_docx", "save_pdf", "open_file", "download_file", "attach_file"),
+        // 1.0.119 — [P1-5] 파일 탐색·생성 도구도 fileCreate 권한으로 강제
+        "fileCreate" to listOf("save_file", "save_docx", "save_pdf", "open_file", "download_file", "attach_file", "list_files", "read_file", "mkdir", "move_file", "rename_file"),
         "schedule" to listOf("set_alarm", "set_timer", "create_schedule", "list_schedules", "delete_schedule"),
         "mediaGen" to listOf("generate_image", "make_video"),
     )

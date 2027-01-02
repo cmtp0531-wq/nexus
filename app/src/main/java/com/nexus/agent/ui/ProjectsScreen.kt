@@ -82,12 +82,14 @@ fun ProjectsScreen(activity: MainActivity, go: (Screen) -> Unit) {
                     )
                     Spacer(Modifier.height(7.dp))
                     OutlinedTextField(
-                        value = newInstructions, onValueChange = { newInstructions = it },
+                        value = newInstructions, onValueChange = { newInstructions = it.take(4000) },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6,
                         placeholder = { Text("지시사항 (시스템 프롬프트)", fontSize = 12.5.sp) },
                         textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                         shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                     )
+                    // 1.0.119 [P2] — 글자 수 카운터 (현재 / 최대 4000): 저장 때 잘림을 바로 알 수 있게
+                    CharCountLabel(newInstructions.length, 4000, Modifier.fillMaxWidth().padding(top = 3.dp))
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ClaudeButton("프로젝트 만들기", {
@@ -208,6 +210,8 @@ private fun ProjectDetail(activity: MainActivity, project: Project, go: (Screen)
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
+                // 1.0.119 [P2] — 지시사항 글자 수 카운터 (현재 / 최대)
+                CharCountLabel(instructions.length, 4000, Modifier.fillMaxWidth().padding(top = 3.dp))
                 Spacer(Modifier.height(11.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ClaudeButton("이 프로젝트에서 새 대화", {

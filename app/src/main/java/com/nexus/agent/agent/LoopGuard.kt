@@ -34,11 +34,15 @@ object LoopGuard {
         }
     }
 
-    /** 화면 요소 범위를 벗어난 번호인가 — 요소 번호는 0..count-1 이며 최대 160개다 */
+    /**
+     * 화면 요소 범위를 벗어난 번호인가 — 1.0.119부터 요소 번호는 [1]부터 시작하며 최대 160개다.
+     * (elementCount 가 0 이면 아직 스냅샷이 없다는 뜻이라 0 은 통과시킨다)
+     */
     fun isInvalidId(id: Int?, elementCount: Int): Boolean {
         if (id == null) return false
-        if (id < 0 || id >= MAX_ELEMENTS) return true
-        return elementCount > 0 && id >= elementCount
+        if (id < 0) return true
+        if (elementCount <= 0) return id > MAX_ELEMENTS
+        return id < 1 || id > MAX_ELEMENTS || id > elementCount
     }
 
     /** 클릭 계열 행동의 대상 라벨 (text/label/hint/target) */

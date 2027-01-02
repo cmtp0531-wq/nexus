@@ -179,13 +179,13 @@ class Version196Test {
         assertFalse("작은 버튼", ScreenReader.isWideArea(200, 100, 1600, 2560))
         assertFalse("0 크기", ScreenReader.isWideArea(0, 0, 1600, 2560))
 
+        // 1.0.119 — 화면 스냅샷 포매터가 ScreenSnapshot.kt 로 분리됐다 (화면 픽셀 중심 @(x,y) · 구역 분리)
         val sm = mainSrc("agent/ScreenModel.kt")
-        // 각 줄에 0~1000 정규화 중심 좌표 @(x,y) 표기
-        assertTrue(sm.contains("sb.append(\" @(\").append(e.bounds.centerX() * 1000 / screenW.coerceAtLeast(1)).append(',')\n                .append(e.bounds.centerY() * 1000 / screenH.coerceAtLeast(1)).append(')')"))
-        // 거대 clickable 래퍼에 [넓은영역] 플래그
-        assertTrue(sm.contains("if (e.clickable && isWideArea(e.bounds.width(), e.bounds.height(), screenW, screenH)) flags += \"넓은영역\""))
-        assertTrue(sm.contains("@(x,y)=요소 중심 좌표"))
-        assertTrue(sm.contains("[넓은영역]=화면 45% 이상을 덮는 큰 클릭 래퍼"))
+        val snap = mainSrc("agent/ScreenSnapshot.kt")
+        assertTrue(sm.contains("ScreenSnapshotFormatter.format("))
+        assertTrue(snap.contains("sb.append(\" @(\").append(n.centerX).append(',').append(n.centerY).append(')')"))
+        assertTrue(snap.contains("POPUP(\"팝업\"), TOP(\"상단\"), BODY(\"본문\"), BOTTOM(\"하단\"), KEYBOARD(\"키보드\")"))
+        assertTrue(snap.contains("@(x,y)=화면 픽셀 중심"))
         // 프롬프트에도 @(x,y) · [넓은영역] 안내
         val prompt = mainSrc("agent/Prompt.kt")
         assertTrue(prompt.contains("@(x,y)는"))
@@ -365,7 +365,7 @@ class Version196Test {
         assertNotNull(sys)
         assertTrue("성격·말투 지침 포함", sys!!.contains(personality))
         assertTrue(sys.contains("알았어. 3D 씬 만들고 영상 녹화해 줄게."))
-        assertFalse("1.0.118 금지어 제거(무작위)", sys.contains("무작위"))
+        assertFalse("1.0.119 금지어 제거(무작위)", sys.contains("무작위"))
         // 말투 지침이 비어 있으면 띄우지 않는다 (성격 미반영 고정 문구 금지)
         assertNull(TaskQuickAck.buildSystemPrompt("녹스", ""))
         assertNull(TaskQuickAck.buildSystemPrompt("녹스", "   "))
@@ -504,8 +504,8 @@ class Version196Test {
     fun versionBumpedTo196AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(118, code)
-        assertTrue(props.contains("versionName=1.0.118"))
+        assertEquals(119, code)
+        assertTrue(props.contains("versionName=1.0.119"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.96"))
         assertTrue(readme.contains("Version196Test.kt"))
@@ -518,7 +518,7 @@ class Version196Test {
         assertTrue(readme.contains("shareFile"))
         assertTrue("1.0.96 이 1.0.95 위에 있다", readme.indexOf("## NOX 1.0.96") in 0 until readme.indexOf("## NOX 1.0.95"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version196Test.kt").isFile)
-        assertEquals(118, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.118", BuildConfig.VERSION_NAME)
+        assertEquals(119, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.119", BuildConfig.VERSION_NAME)
     }
 }

@@ -119,6 +119,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -308,17 +309,15 @@ internal fun openSessionFromList(app: NexusApp, s: ChatSession, go: (Screen) -> 
         else -> {
             if (!app.agent.switchSession(s.id)) return false
             val st = app.settings
+            // 1.0.119 [P1-7] — 어떤 모드로 바꾸든 먼저 이전 능력 모드를 전부 끄고 새 모드만 켠다 (코딩 모드 고착 제거)
+            st.clearAbilities()
             when (s.mode) {
                 ChatSession.MODE_CODING -> st.codingMode = true
                 ChatSession.MODE_WRITING -> st.writingMode = true
                 ChatSession.MODE_LEARNING -> st.learningMode = true
                 ChatSession.MODE_SEARCH -> st.searchMode = Settings.SEARCH_QUICK
                 ChatSession.MODE_DEEP -> st.searchMode = Settings.SEARCH_DEEP
-                else -> {
-                    st.writingMode = false; st.codingMode = false; st.deepThink = false
-                    st.imageMode = false; st.learningMode = false; st.videoMode = false
-                    st.searchMode = Settings.SEARCH_OFF
-                }
+                else -> { /* clearAbilities() 로 이미 일반 모드로 초기화됨 */ }
             }
         }
     }
@@ -548,7 +547,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit, onMenu: () -> Unit 
     val backdrop = rememberBackdropBlurState()
     CompositionLocalProvider(LocalBackdropBlurState provides backdrop) {
     Box(Modifier.fillMaxSize().background(NexusColors.Bg)) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().testTag("nox_home_root").semantics { contentDescription = "NOX 홈 화면" }) {
             // ① 채팅 컬럼 — 1.0.112: ChatColumn 은 화면 **전체 폭**으로 깔고(백드롭 소스·상하단 페이드가 풀폭),
             //    읽기 텍스트/말풍선 컬럼만 안쪽에서 widthIn(max = 760.dp) 중앙 정렬한다.
             //    (이전엔 760dp 상자 안쪽에 ScrollEdgeFade·backdropSource 가 들어가 넓은 태블릿에서 좌우가 각지게 절단돼 보였다)
@@ -760,7 +759,7 @@ private fun TopBar(
         modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(ChatTypography.HEADER_HEIGHT_DP.dp)
     ) {
         // ── 왼쪽 슬롯 — 메뉴 ──
-        GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp, tint = NexusColors.Text, backdrop = backdrop, borderBoost = gloss, desc = "메뉴", modifier = Modifier.align(Alignment.CenterStart))
+        GlassIconButton(Glyph.MENU, onMenu, size = 44.dp, iconSize = 19.dp, tint = NexusColors.Text, backdrop = backdrop, borderBoost = gloss, desc = "메뉴", tag = "nox_btn_menu", modifier = Modifier.align(Alignment.CenterStart))
         // ── 가운데 슬롯 — 현재 모델 선택 필 (게스트면 로그인 칩) ──
         Box(Modifier.align(Alignment.Center)) {
             if (loggedIn) ModelChip(activity) else GuestLoginChip(onLogin)
@@ -770,7 +769,7 @@ private fun TopBar(
             Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlassIconButton(Glyph.PLUS, onNew, size = 44.dp, iconSize = 19.dp, tint = if (newEnabled) NexusColors.Text else NexusColors.Faint, enabled = newEnabled, backdrop = backdrop, borderBoost = gloss, desc = "새 대화")
+            GlassIconButton(Glyph.PLUS, onNew, size = 44.dp, iconSize = 19.dp, tint = if (newEnabled) NexusColors.Text else NexusColors.Faint, enabled = newEnabled, backdrop = backdrop, borderBoost = gloss, desc = "새 대화", tag = "nox_btn_new_chat")
         }
     }
 }
@@ -787,6 +786,8 @@ private fun GlassIconButton(
     backdrop: BackdropBlurState? = null,
     borderBoost: Float = 1f,
     desc: String = "",
+    /** 1.0.119 [B-1] — 접근성 리소스 ID (nox_btn_menu 등) */
+    tag: String = "",
     modifier: Modifier = Modifier,
 ) {
     val src = remember { MutableInteractionSource() }
@@ -801,6 +802,7 @@ private fun GlassIconButton(
                 borderAlpha = borderBoost,
                 backdropOverride = backdrop,
             )
+            .then(if (tag.isNotBlank()) Modifier.testTag(tag) else Modifier)
             .then(if (desc.isNotBlank()) Modifier.semantics { contentDescription = desc } else Modifier)
             .liquidPress(src, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -815,6 +817,7 @@ private fun GuestLoginChip(onClick: () -> Unit) {
     Box(
         Modifier.size(44.dp).minimumInteractiveComponentSize()
             .noxGlassSurface(CircleShape, cornerRadius = 22.dp)
+            .testTag("nox_btn_login")
             .semantics { contentDescription = "로그인 · 회원가입" }
             .liquidPress(src, enabled = true, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -2739,11 +2742,13 @@ fun InputBar(
                 backdropOverride = backdrop,
             )
             .composerBeam(active = running, shape = shape, strokeWidth = 2.2.dp)
+            .testTag("nox_input_bar")
+            .semantics { contentDescription = "메시지 입력창 영역" }
             .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 왼쪽 — `+` 버튼 하나 (부가 옵션 전부 이 메뉴로 수납)
-        CircleButton(Glyph.PLUS, onTools, size = 34.dp, bg = Color.Transparent, fg = inputBarGlyphColor(), iconSize = 18.dp)
+        CircleButton(Glyph.PLUS, onTools, size = 34.dp, bg = Color.Transparent, fg = inputBarGlyphColor(), iconSize = 18.dp, contentDescription = "첨부·도구 열기", testTag = "nox_btn_tools")
         BasicTextField(
             value = input,
             // 1.0.29 — 엔터 두 번(끝이 \n\n / \r\n\r\n)이면 즉시 전송. 내용 없는 엔터 두 번은 공백만 정리.
@@ -2759,7 +2764,10 @@ fun InputBar(
                     else -> onInput(next)
                 }
             },
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp).onFocusChanged {
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp)
+                .testTag("nox_input_message")
+                .semantics { contentDescription = "메시지 입력" }
+                .onFocusChanged {
                 // 1.0.85 — 입력창에 포커스가 있는 동안(키보드 올라옴)도 상시 마이크를 잠시 멈춘다
                 val nowFocused = it.isFocused
                 if (nowFocused != focused) {
@@ -2792,12 +2800,12 @@ fun InputBar(
         ) { g ->
             when (g) {
                 Glyph.STOP -> if (running && !(allowSendWhileRunning && input.isNotBlank())) {
-                    CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 13.dp)
+                    CircleButton(Glyph.STOP, onStop, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 13.dp, contentDescription = "응답 정지", testTag = "nox_btn_stop")
                 } else {
-                    CircleButton(Glyph.STOP, onStopListening, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 13.dp)
+                    CircleButton(Glyph.STOP, onStopListening, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 13.dp, contentDescription = "음성 인식 정지", testTag = "nox_btn_stop_listening")
                 }
-                Glyph.PHONE -> CircleButton(Glyph.PHONE, onCall, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 15.dp)
-                else -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 16.dp)
+                Glyph.PHONE -> CircleButton(Glyph.PHONE, onCall, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 15.dp, contentDescription = "음성 통화 시작", testTag = "nox_btn_call")
+                else -> CircleButton(Glyph.SEND, onSend, size = 34.dp, bg = actionBg, fg = actionFg, iconSize = 16.dp, contentDescription = "메시지 보내기", testTag = "nox_btn_send")
             }
         }
     }
@@ -3097,6 +3105,8 @@ fun ChatSidebar(
     // 1.0.104 — 불투명 검은 판 대신 깊은 반투명 글래스 시트 + 우측 미세 하이라이트 보더 + 둥근 선택 필
     Box(
         modifier.background(NexusColors.SidebarBg)
+            .testTag("nox_sidebar")
+            .semantics { contentDescription = "사이드바" }
             .drawBehind {
                 // 우측 가장자리 미세 하이라이트 보더 (위 → 중간 → 아래 호흡)
                 val w = 1.2.dp.toPx()
@@ -3116,7 +3126,7 @@ fun ChatSidebar(
                     agentName, color = NexusColors.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
-                CircleButton(Glyph.CLOSE, onClose, size = 30.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 15.dp)
+                CircleButton(Glyph.CLOSE, onClose, size = 30.dp, bg = Color.Transparent, fg = NexusColors.Dim, iconSize = 15.dp, contentDescription = "사이드바 닫기", testTag = "nox_btn_sidebar_close")
             }
             Spacer(Modifier.height(6.dp))
             LazyColumn(
@@ -3146,6 +3156,8 @@ fun ChatSidebar(
                                     if (active) Modifier.noxGlassSurface(RoundedCornerShape(50), tint = NexusColors.Mist.copy(alpha = 0.22f))
                                     else Modifier.clip(RoundedCornerShape(50))
                                 )
+                                .testTag("nox_session_${s.id}")
+                                .semantics { contentDescription = "대화 ${s.title.ifBlank { ChatSession.DEFAULT_TITLE }}" }
                                 .clickable { onSelect(s) }
                                 .padding(start = 14.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -3169,7 +3181,8 @@ fun ChatSidebar(
                                 }
                             }
                             Box(
-                                Modifier.size(28.dp).clip(CircleShape).clickable(enabled = !running) {
+                                Modifier.size(28.dp).clip(CircleShape).testTag("nox_btn_delete_session_${s.id}")
+                                    .semantics { contentDescription = "대화 삭제" }.clickable(enabled = !running) {
                                     // 1.0.111 — 바로 지우지 않고 iOS 스타일 확인 팝업(취소 · 빨간 삭제)
                                     DeleteGuard.ask("대화를 삭제할까요?", "‘${s.title.ifBlank { ChatSession.DEFAULT_TITLE }}’ 대화가 목록에서 삭제돼요.") { onDelete(s.id) }
                                 },
@@ -3242,13 +3255,25 @@ private fun SidebarThemeToggle() {
 }
 
 @Composable
-private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, active: Boolean = false, onClick: () -> Unit) {
+private fun SidebarRow(glyph: Glyph, title: String, enabled: Boolean = true, active: Boolean = false, testTag: String = "", onClick: () -> Unit) {
+    // 1.0.119 [B-1] — 사이드바 항목 접근성 ID (제목으로 자동 부여 + 필요하면 testTag 로 덮어쓰기)
+    val resolvedTag = testTag.ifBlank {
+        when (title) {
+            "새 대화" -> "nox_btn_sidebar_new_chat"
+            "채팅 검색" -> "nox_btn_search"
+            "음성 통화" -> "nox_btn_voice_call"
+            "로그인 · 회원가입" -> "nox_btn_login_sidebar"
+            "설정" -> "nox_btn_settings"
+            else -> "nox_nav_" + title.lowercase().replace(' ', '_')
+        }
+    }
     val rowMod = if (active) {
         // 1.0.103 — 선택된 항목은 Liquid Glass 필 서피스 · 1.0.104 — 둥근 선택 필(pill)
         Modifier.noxGlassSurface(RoundedCornerShape(50), tint = NexusColors.Mist.copy(alpha = 0.20f))
     } else Modifier
     Row(
         Modifier.fillMaxWidth().then(rowMod).then(if (active) Modifier else Modifier.clip(RoundedCornerShape(50)))
+            .noxA11y(resolvedTag, title)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -3294,6 +3319,7 @@ fun ModelChip(activity: MainActivity) {
         Row(
             Modifier.height(40.dp).minimumInteractiveComponentSize()
                 .noxGlassSurface(RoundedCornerShape(50), cornerRadius = 20.dp)
+                .testTag("nox_btn_model_chip")
                 .semantics { contentDescription = if (routingMode == "single") "모델 선택 · $current" else "모델 선택 · 자동" }
                 .liquidPress(chipSrc, enabled = true) { open = true }
                 .padding(horizontal = 12.dp),

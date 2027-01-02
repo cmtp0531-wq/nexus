@@ -222,7 +222,7 @@ class Version155Test {
         assertTrue(e.contains("domain = TaskDomain.FAST, intent = IntentKind.SMALL_TALK"))
         assertTrue(e.contains("Prompt.PROMPT_AUTO_REWRITE_SYSTEM"))
         assertTrue(e.contains("Prompt.autoRewriteUser(t)"))
-        assertTrue(e.contains("Prompt.cleanAutoRewrite(t, out)"))
+        assertTrue(e.contains("Prompt.cleanAutoRewriteChecked(t, out?.text, out?.truncated == true)"))
         // 실패/타임아웃 시 원문 폴백 (withTimeoutOrNull + cleanAutoRewrite 가 원문 반환)
         assertTrue(e.contains("kotlinx.coroutines.withTimeoutOrNull(Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS)"))
         assertTrue(promptSrc().contains("if (c.isEmpty()) return raw"))
@@ -233,8 +233,8 @@ class Version155Test {
     @Test fun versionIs155() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=118"))
-        assertTrue(props.contains("versionName=1.0.118"))
+        assertTrue(props.contains("versionCode=119"))
+        assertTrue(props.contains("versionName=1.0.119"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.55"))
         assertTrue(readme.contains("Version155Test.kt"))

@@ -325,6 +325,8 @@ private fun GemEditor(
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
+                // 1.0.119 [P2] — 글자 수 카운터 (현재 / 최대): 잘림을 눈으로 바로 알 수 있게
+                CharCountLabel(description.length, AgentGem.MAX_DESC, Modifier.fillMaxWidth().padding(top = 3.dp))
             }
 
             // ③ 지침·성격 (Instructions)
@@ -343,6 +345,8 @@ private fun GemEditor(
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
+                // 1.0.119 [P2] — 지침 글자 수 카운터 (현재 / 최대)
+                CharCountLabel(instructions.length, AgentGem.MAX_INSTRUCTIONS, Modifier.fillMaxWidth().padding(top = 3.dp))
             }
 
             // ③-b 전용 AI 모델 (1.0.41)
@@ -421,6 +425,8 @@ private fun GemEditor(
                     textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                     shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                 )
+                // 1.0.119 [P2] — 참고 자료 글자 수 카운터 (현재 / 최대)
+                CharCountLabel(newText.length, GemKnowledge.MAX_TEXT, Modifier.fillMaxWidth().padding(top = 3.dp))
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ClaudeButton("텍스트 추가", {

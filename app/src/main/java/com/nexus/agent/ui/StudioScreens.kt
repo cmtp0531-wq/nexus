@@ -239,6 +239,8 @@ fun StudioScreen(activity: MainActivity, screen: Screen, go: (Screen) -> Unit) {
                         )
                         Spacer(Modifier.height(14.dp))
                         ClaudeButton("새 코딩 채팅 시작", {
+                            // 1.0.119 [P1-7] — 이전 능력 모드 고착 제거
+                            activity.app.settings.clearAbilities()
                             activity.app.settings.codingMode = true
                             if (!activity.app.agent.state.value.running) activity.app.agent.newSession()
                             go(Screen.HOME)

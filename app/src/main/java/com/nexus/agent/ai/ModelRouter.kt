@@ -275,7 +275,8 @@ class ModelRouter(private val app: NexusApp) {
         // 1.0.52 — 방금 첫 글자가 늦었던 모델은 일반 대화에서 잠시 뒤로 미룬다
         val quickFirst = if (effDomain == TaskDomain.FAST) tuned.sortedBy { if ((slowUntil[it.key] ?: 0L) > nowMs) 1 else 0 } else tuned
         // 1.0.41 — 오프라인: 온라인 API(Gemini 등)를 불러 타임아웃 나지 않도록 온디바이스·LAN 로컬 서버만 남긴다
-        return ModelRoutePlanner.forNetwork(quickFirst, online, localItem, baseUrlOf)
+        // 1.0.119 [P0-2] — online 이면 명시적 로컬 전용(localOnly)이 아닌 이상 온디바이스 로컬 모델을 회전·백업·헤지에서 제외한다
+        return ModelRoutePlanner.forNetwork(quickFirst, online, localItem, baseUrlOf, explicitLocalOnly = localOnly)
     }
 
     /**

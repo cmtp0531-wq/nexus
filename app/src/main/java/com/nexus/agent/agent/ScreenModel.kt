@@ -20,7 +20,12 @@ class UiElement(
     val pkg: String,
     /** 리소스 ID 의 짧은 이름 (예: btn_search). 글자가 없거나 모호한 요소를 구분하는 힌트 */
     val viewId: String = "",
-)
+) {
+    /** 1.0.119 — 표시 번호([1]부터)로 다시 매긴 사본 */
+    fun withIndex(newIndex: Int): UiElement = UiElement(
+        newIndex, node, role, text, bounds, clickable, editable, scrollable, checked, focused, password, pkg, viewId,
+    )
+}
 
 /** 한 시점의 화면 정보 */
 class ScreenSnapshot(
@@ -31,11 +36,19 @@ class ScreenSnapshot(
     val screenW: Int,
     val screenH: Int,
     val ownAppInFront: Boolean,
+    /** 1.0.119 — TYPE_INPUT_METHOD 창이 떠 있는지 */
+    val keyboardVisible: Boolean = false,
+    /** 1.0.119 — 별도 팝업/메뉴/다이얼로그 창의 요소 수 */
+    val popupCount: Int = 0,
 )
 
 /**
- * 접근성 트리를 AI 가 읽기 좋은 짧은 목록으로 바꾼다.
- * 예)  [3] 버튼 "검색" @(1210,88) 누름
+ * 1.0.119 — 접근성 트리를 AI 가 읽기 좋은 화면 스냅샷으로 바꾼다.
+ *
+ *  실제 포매팅은 순수 Kotlin [ScreenSnapshotFormatter] 가 맡는다:
+ *   - 버튼만이 아니라 모든 의미 있는 글자(text·contentDescription·hint·viewId·OCR)
+ *   - 화면 픽셀 중심 좌표 @(x,y) · 속성 [editable]/[scrollable]/[길게누르기]
+ *   - [팝업] · [상단] · [본문] · [하단] · [키보드] 구역 분리 · 1번부터 번호 매김
  */
 object ScreenReader {
 
@@ -54,69 +67,116 @@ object ScreenReader {
         width > 0 && height > 0 && screenW > 0 && screenH > 0 &&
             width.toLong() * height.toLong() * 100L >= screenW.toLong() * screenH.toLong() * WIDE_AREA_PERCENT
 
-    fun capture(windows: List<AccessibilityWindowInfo>, activeRoot: AccessibilityNodeInfo?, ownPkg: String, screenW: Int, screenH: Int): ScreenSnapshot {
-        val roots = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
-        val sorted = windows.sortedByDescending { it.layer }
-        for (w in sorted) {
-            val type = w.type
-            // 앱 창은 모두, 시스템 창(알림창 등)은 지금 활성일 때만. 키보드·분할선은 뺀다.
-            val include = type == AccessibilityWindowInfo.TYPE_APPLICATION ||
-                (type == AccessibilityWindowInfo.TYPE_SYSTEM && (w.isActive || w.isFocused))
-            if (!include) continue
-            val root = w.root ?: continue
-            val pkg = root.packageName?.toString().orEmpty()
-            roots += root to pkg
-        }
-        if (roots.isEmpty() && activeRoot != null) roots += activeRoot to activeRoot.packageName?.toString().orEmpty()
+    private class WindowBind(val root: AccessibilityNodeInfo, val pkg: String, val kind: SnapWindow)
 
-        val frontPkg = activeRoot?.packageName?.toString() ?: roots.firstOrNull()?.second.orEmpty()
+    fun capture(windows: List<AccessibilityWindowInfo>, activeRoot: AccessibilityNodeInfo?, ownPkg: String, screenW: Int, screenH: Int): ScreenSnapshot {
+        val sorted = windows.sortedByDescending { it.layer }
+        val binds = mutableListOf<WindowBind>()
+        var keyboardVisible = false
+        var kbTop = 0
+        var kbBottom = 0
+        var mainAssigned = false
+        var mainPkg = ""
+
+        for (w in sorted) {
+            val type = runCatching { w.type }.getOrDefault(-1)
+            when (type) {
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> {
+                    // 1.0.119 — 키보드 창(TYPE_INPUT_METHOD) 실시간 감지: 열림 여부 + 화면 좌표 범위
+                    val b = Rect()
+                    runCatching { w.getBoundsInScreen(b) }
+                    if (b.width() > 1 && b.height() > 1) {
+                        keyboardVisible = true
+                        kbTop = b.top
+                        kbBottom = b.bottom
+                    }
+                    val root = runCatching { w.root }.getOrNull() ?: continue
+                    val pkg = runCatching { root.packageName?.toString().orEmpty() }.getOrDefault("")
+                    binds += WindowBind(root, pkg, SnapWindow.KEYBOARD)
+                }
+                AccessibilityWindowInfo.TYPE_APPLICATION -> {
+                    val root = runCatching { w.root }.getOrNull() ?: continue
+                    val pkg = runCatching { root.packageName?.toString().orEmpty() }.getOrDefault("")
+                    // 활성 창(또는 rootInActiveWindow 와 같은 창)이 본문, 나머지 앱 창(플로팅 메뉴·다이얼로그)은 [팝업]
+                    val active = (activeRoot != null && root === activeRoot) || w.isActive || w.isFocused
+                    val kind = when {
+                        active -> SnapWindow.MAIN
+                        !mainAssigned -> SnapWindow.MAIN
+                        else -> SnapWindow.POPUP
+                    }
+                    if (kind == SnapWindow.MAIN) {
+                        mainAssigned = true
+                        if (mainPkg.isBlank()) mainPkg = pkg
+                    }
+                    binds += WindowBind(root, pkg, kind)
+                }
+                AccessibilityWindowInfo.TYPE_SYSTEM -> {
+                    // 활성 시스템 창(다이얼로그·길게 누르기 메뉴·전역 팝업)만 [팝업] 으로 포함
+                    if (!(w.isActive || w.isFocused)) continue
+                    val root = runCatching { w.root }.getOrNull() ?: continue
+                    val pkg = runCatching { root.packageName?.toString().orEmpty() }.getOrDefault("")
+                    binds += WindowBind(root, pkg, SnapWindow.POPUP)
+                }
+                else -> {}
+            }
+        }
+        if (!mainAssigned && activeRoot != null) {
+            val pkg = runCatching { activeRoot.packageName?.toString().orEmpty() }.getOrDefault("")
+            binds.add(0, WindowBind(activeRoot, pkg, SnapWindow.MAIN))
+            mainAssigned = true
+            mainPkg = pkg
+        }
+
+        val activePkg = runCatching { activeRoot?.packageName?.toString().orEmpty() }.getOrDefault("")
+        val frontPkg = activePkg.ifBlank { mainPkg }
         val ownFront = frontPkg == ownPkg
 
-        val elements = mutableListOf<UiElement>()
-        for ((root, pkg) in roots) {
-            if (pkg == ownPkg) continue
-            walk(root, pkg, elements, 0)
-            if (elements.size >= MAX_ELEMENTS) break
-        }
-
-        val sb = StringBuilder()
-        sb.append("앞에 있는 앱: ").append(if (ownFront) "NOX(이 앱)" else frontPkg.ifBlank { "알 수 없음" })
-        sb.append(" · 화면 ").append(screenW).append("x").append(screenH)
-            .append(" (좌표는 0~1000 비율 · @(x,y)=요소 중심 좌표, 상단/하단·좌우 비교에 써라 · [넓은영역]=화면 45% 이상을 덮는 큰 클릭 래퍼라 안쪽의 실제 버튼을 우선하라)")
-            .append('\n')
-        if (ownFront) sb.append("(NOX 앱 화면은 목록에서 뺐습니다. 작업할 앱을 open_app 으로 여세요.)\n")
-        if (elements.isEmpty() && !ownFront) sb.append("(읽을 수 있는 화면 요소가 없습니다. 게임·영상·보안 화면이거나 아직 로딩 중일 수 있습니다.)\n")
-        for (e in elements) {
-            sb.append('[').append(e.index).append("] ").append(e.role)
-            if (e.text.isNotEmpty()) sb.append(" \"").append(e.text).append('"')
-            // 글자가 없거나 모호한 클릭/입력 요소에는 뷰 ID 짧은 이름을 힌트로 붙인다 (예: id:btn_search)
-            if (e.viewId.isNotEmpty() && (e.clickable || e.editable) && ambiguousText(e.text)) {
-                sb.append(" id:").append(e.viewId)
+        val rawElements = mutableListOf<UiElement>()
+        val snapNodes = mutableListOf<SnapNode>()
+        for (b in binds) {
+            if (b.pkg == ownPkg && b.kind == SnapWindow.MAIN) continue
+            val before = snapNodes.size
+            walk(b.root, b.pkg, b.kind, rawElements, snapNodes, 0)
+            if (snapNodes.size >= MAX_ELEMENTS * 2) break
+            if (b.kind == SnapWindow.KEYBOARD && snapNodes.size == before) {
+                // 키보드 루트에 접근성 자식이 없어도 헤더의 키보드 열림 표시는 유지된다
             }
-            // 좌표는 화면 크기와 상관없이 0~1000 비율 좌표로 보여 준다 (tap/swipe 와 같은 기준)
-            sb.append(" @(").append(e.bounds.centerX() * 1000 / screenW.coerceAtLeast(1)).append(',')
-                .append(e.bounds.centerY() * 1000 / screenH.coerceAtLeast(1)).append(')')
-            val flags = mutableListOf<String>()
-            if (e.clickable) flags += "누름"
-            if (e.editable) flags += "입력"
-            if (e.scrollable) flags += "스크롤"
-            if (e.checked == true) flags += "선택됨"
-            if (e.focused) flags += "포커스"
-            if (e.password) flags += "비밀번호"
-            // 1.0.96 — 화면 45% 이상을 덮는 거대 clickable 래퍼(카드·목록 그룹 전체)는 [넓은영역]으로 표시해 안쪽 버튼과 혼동하지 않게 한다
-            if (e.clickable && isWideArea(e.bounds.width(), e.bounds.height(), screenW, screenH)) flags += "넓은영역"
-            if (flags.isNotEmpty()) sb.append(' ').append(flags.joinToString(","))
-            sb.append('\n')
         }
-        if (elements.size >= MAX_ELEMENTS) sb.append("(요소가 많아 일부만 표시)\n")
 
-        // 1.0.81 — 포커스 이동도 화면 변화로 본다 (입력창 포커스·선택된 버튼 변경을 놓치지 않게)
-        val sig = elements.joinToString("|") { "${it.role}${it.text}${it.viewId}${it.bounds.top / 8}${it.bounds.left / 8}${it.checked}${it.focused}" }.hashCode()
-        return ScreenSnapshot(elements, sb.toString(), frontPkg, sig, screenW, screenH, ownFront)
+        // 1.0.119 — 온디바이스 OCR 보조(설치돼 있을 때만 · 400ms 스로틀 · 없으면 빈 목록으로 graceful skip)
+        val ocr = runCatching { ScreenOcrAssist.lines() }.getOrDefault(emptyList())
+        val formatted = ScreenSnapshotFormatter.format(
+            nodes = snapNodes,
+            screenW = screenW,
+            screenH = screenH,
+            frontApp = frontPkg,
+            ownAppInFront = ownFront,
+            keyboardVisible = keyboardVisible,
+            keyboardTop = if (keyboardVisible) kbTop else 0,
+            keyboardBottom = if (keyboardVisible) kbBottom else 0,
+            ocr = ocr,
+            headerExtra = if (ScreenOcrAssist.available) "OCR 보조 켜짐" else "",
+        )
+
+        // 표시 번호([1]부터) 순서로 UiElement 를 다시 매긴다. OCR 항목은 번호만 차지하고 요소는 없다(좌표 tap 또는 라벨 사용).
+        val elements = mutableListOf<UiElement>()
+        formatted.orderedSourceIds.forEachIndexed { pos, sid ->
+            if (sid >= 0 && sid < rawElements.size) {
+                elements += rawElements[sid].withIndex(pos + ScreenSnapshotFormatter.FIRST_INDEX)
+            }
+        }
+        return ScreenSnapshot(
+            elements, formatted.text, frontPkg, formatted.signature, screenW, screenH, ownFront,
+            keyboardVisible = formatted.keyboardVisible,
+            popupCount = formatted.popupCount,
+        )
     }
 
-    private fun walk(n: AccessibilityNodeInfo, pkg: String, out: MutableList<UiElement>, depth: Int) {
-        if (out.size >= MAX_ELEMENTS || depth > 40) return
+    private fun walk(
+        n: AccessibilityNodeInfo, pkg: String, window: SnapWindow,
+        out: MutableList<UiElement>, nodes: MutableList<SnapNode>, depth: Int,
+    ) {
+        if (nodes.size >= MAX_ELEMENTS * 2 || depth > 40) return
         if (!n.isVisibleToUser) return
         val r = Rect(); n.getBoundsInScreen(r)
         if (r.width() <= 1 || r.height() <= 1) return
@@ -125,22 +185,25 @@ object ScreenReader {
         // 1.0.37 — 비밀번호 필드(isPassword)의 실제 텍스트는 AI 스냅샷·시그니처로 절대 보내지 않는다
         val password = n.isPassword
         val text = if (password) PASSWORD_MASK else rawText
-        val clickable = n.isClickable || n.isLongClickable
+        val clickable = n.isClickable
+        val longClickable = n.isLongClickable
         val editable = n.isEditable
         val scrollable = n.isScrollable
         val checkable = n.isCheckable
-        val interesting = clickable || editable || scrollable || checkable || text.isNotEmpty()
+        val interesting = clickable || longClickable || editable || scrollable || checkable || text.isNotEmpty()
 
         // 글자 없는 클릭 영역 안에 글자가 있는 자식이 있으면, 자식의 글자를 빌려 한 줄로 합친다.
         if (interesting) {
-            val shownText = if (password) PASSWORD_MASK else if (text.isEmpty() && clickable) childText(n) else text
+            val shownText = if (password) PASSWORD_MASK else if (text.isEmpty() && (clickable || longClickable)) childText(n) else text
+            val clipped = shownText.take(MAX_TEXT)
+            val idx = out.size
             out += UiElement(
-                index = out.size,
+                index = idx,
                 node = n,
                 role = roleOf(n),
-                text = shownText.take(MAX_TEXT),
+                text = clipped,
                 bounds = r,
-                clickable = clickable,
+                clickable = clickable || longClickable,
                 editable = editable,
                 scrollable = scrollable,
                 checked = if (checkable) n.isChecked else null,
@@ -149,11 +212,26 @@ object ScreenReader {
                 pkg = pkg,
                 viewId = shortIdOf(n),
             )
+            nodes += SnapNode(
+                sourceId = idx,
+                label = clipped,
+                hintRole = roleOf(n),
+                left = r.left, top = r.top, right = r.right, bottom = r.bottom,
+                clickable = clickable,
+                longClickable = longClickable,
+                editable = editable,
+                scrollable = scrollable,
+                checked = if (checkable) n.isChecked else null,
+                focused = n.isFocused,
+                password = password,
+                window = window,
+                viewId = shortIdOf(n),
+            )
         }
         for (i in 0 until n.childCount) {
             val c = n.getChild(i) ?: continue
-            walk(c, pkg, out, depth + 1)
-            if (out.size >= MAX_ELEMENTS) return
+            walk(c, pkg, window, out, nodes, depth + 1)
+            if (nodes.size >= MAX_ELEMENTS * 2) return
         }
     }
 

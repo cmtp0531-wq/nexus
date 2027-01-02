@@ -7,6 +7,28 @@
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + Kotlin 2.3.21 + JDK 17
 - 결과물: 서명된 릴리스 APK (GitHub Actions 가 자동 빌드)
 
+## NOX 1.0.119 — 🛠️ 전수 감사 P0·P1 전면 수리 + AI 화면 스냅샷 개편 + 접근성 ID + 블러 0 유리 커서 + 자연스러운 1050ms 리플
+
+> 사용자 피드백: **"NOX 앱 실행 시 접근성 UI 요소가 전혀 감지되지 않아 기능 테스트가 불가능해. 각 기능에 contentDescription이나 ID를 부여해서 자동 조작이 가능하도록 수정해줘."** · **"지금 비전 모드로 안하면 디은 앱같은데가 클릭을 잘 못해. 터치키보드가 켜져있는것도 감지가 가능해?"** · **"지금 ai가 보는화면이 너무 알아보기 힘들어. 환경을 개선해야 정확도가 올라가"** · **"근데 카톡처럼 메세지를 꾹누르면 생기는 그런건 어떻게해?"** · **"그리고 클릭할때 걍 유리로 굴절되는 마우스로 해줘 블러없는"** · **"그리고 터치했을 때 물결 그거 너무 빠르고 부자연스러워 자연스럽게 해줘"**
+
+### PART A — 전수 감사 P0·P1·P2 핵심 수리
+- **[P0-1]** `Prompt.knownActions` 에 `download_file`·`attach_file` 추가 — 프롬프트·실행 분기에는 있었지만 파서가 전부 거부하던 파일 다운로드/첨부 완전 불능 수리.
+- **[P0-2]** `ModelRoutePlanner.forNetwork` 가 온라인(`explicitLocalOnly=false`)일 때 온디바이스 로컬 모델(`local-ondevice`)을 1순위·백업·헤지 회전에서 모두 제외. `runSchedule`·`runDeepThink`(병렬 관점 배정·종합)에 `domain`/`intent` 명시, 로컬 선택 시 `localChatSystem` 사용.
+- **[P1-1]** `✨ 프롬프트 자동수정` `maxTokens` 를 입력 길이 비례 `max(512, len*2 ≤ 4096)` 로 상향. `RouterReply.truncated==true` 또는 문장 끝이 끊긴 토막이면 원문 유지.
+- **[P1-3]** `StreamedReply.truncated` 노출 → 일반 대화·학습·빠른 검색·통화 검색이 `finishReason=LENGTH` 로 잘리면 1회 자동 이어쓰기(`extendTruncatedReply` + `joinContinuation`). 통화 `VOICE_FAST_MAX_TOKENS` 220→600(이미지 800), `VOICE_CALL_MAX_CHARS` 550→2400(문장 경계).
+- **[P1-4]** 기기 조작 스텝 320토큰 잘림 수리: `truncated` 또는 JSON 파싱 실패 시 `FAST_ACTION_RETRY_MAX_TOKENS=4096` 으로 1회 재요청(`done.answer` 최종 답변 잘림 방지).
+- **[P1-5]** `GemPolicy.ACTION_PERMISSION` 에 `background_web`·`list_apps`·`list_files`·`read_file`·`mkdir`·`move_file`·`rename_file`·`paste_text`·`set_text`·`key`·`read_notifications`·`add_note`·`advance_step` 매핑, `Prompt.restrictSystem` 에 `web_*`·`gh_*` 도구 포함.
+- **[P1-7]** `Settings.clearAbilities()` 신설 — 채팅방·모드 전환(사이드바 코딩 포함) 전에 이전 능력 모드를 전부 끄고 새 모드만 켜서 `코딩 모드` 고착·능력 혼합 제거.
+- **[P1-8]** `fetch_page` 다중 URL `.take(3)` → `.take(6)` (프롬프트 “최대 6개 동시”와 일치).
+- **[P1-6/P2]** `DegenerateTextGuard` `복창` 단독 오탐 제거(복합 패턴만) · 한 낱말 미완결 오탐 완화, `<bubble>` 바깥 본문 보존 병합·미닫힘 태그 strip, 백그라운드 웹 결과 잘림 표기 `…(이하 생략, 총 N자)`, Settings(성격·말투)·AgentScreen·ProjectsScreen·SchedulesScreen 입력칸 글자 수 카운터(`현재 / 최대`).
+
+### PART B — 화면·접근성·조작·UX 4대 개편
+- **[B-1] 접근성 ID** — `NexusRoot` 루트에 `testTagsAsResourceId = true`, 공용 `noxA11y(id, desc)` 헬퍼. HomeScreen·SettingsHub·사이드바·InputBar·GlassIconButton·CircleButton·PillButton·ClaudeButton·ModelChip·GuestLoginChip·GroupRow·StatusSummaryCard 에 `nox_btn_send`·`nox_input_message`·`nox_btn_menu`·`nox_btn_new_chat`·`nox_btn_model_chip`·`nox_btn_settings`·`nox_btn_tools`·`nox_btn_call`·`nox_btn_stop`·`nox_btn_search`·`nox_settings_root` 등 testTag + 한국어 contentDescription.
+- **[B-2] `agent/ScreenSnapshot.kt` 신규 (순수 Kotlin)** — 버튼만이 아니라 모든 의미 있는 글자(text·contentDescription·hint·viewId·OCR) + 화면 픽셀 중심 좌표 `@(x,y)` + 속성 `[editable]`·`[scrollable]`·`[길게누르기]`. 구역 자동 분리 `[팝업]`·`[상단]`·`[본문]`·`[하단]`·`[키보드]`, 1번부터 번호 매김, 겹치는 빈 컨테이너·중복 텍스트 제거. `ScreenReader.capture` 가 `AccessibilityService.windows` 에서 `TYPE_INPUT_METHOD` 키보드를 감지해 헤더에 `키보드: 열림 (y=…~…)`/`키보드: 닫힘`, 별도 메뉴·다이얼로그 창은 `[팝업]` 최상단 배치, `TYPE_WINDOWS_CHANGED` 일지 기록. 글자 노드가 clickable 이 아니면 클릭 가능한 부모 bounds 로 보정하고 `long_click` 은 `isLongClickable` 부모를 탐색. 온디바이스 OCR 보조는 `ScreenOcrEngine` 인터페이스 + 400ms 스로틀 `ScreenOcrAssist`(미설치 시 graceful skip · 새 의존성 추가 없음).
+- **[B-3] 블러 0 유리 굴절 커서** — `TapIndicatorOverlay` 재작성: 짙은 회색 원 → 맑은 투명 원형 유리 렌즈(방사형 하이라이트, blur=0) + 2중 얇은 프레넬 하이라이트 림 + 좌상단/우하단 스펙큘러 아크 + 클릭 순간 460ms 잔물결.
+- **[B-4] 자연스러운 물결 리플** — `LiquidGlassTokens.RIPPLE_MS` 520→1050ms, `CubicBezierEasing(0.16, 0.84, 0.28, 1.0)` 감쇠 곡선, 더 넓고 잔잔한 파동 폭과 알파 페이드 아웃.
+- **검증** — `Version1119Test.kt` 신규(파서 등록·라우팅·자동수정·권한 매핑·6 URL·ScreenSnapshot 구역/길게누르기/OCR 병합·가드 오탐·bubble 병합·접근성 ID·1050ms 리플) · `./gradlew --offline :app:testDebugUnitTest` 전체 통과 · 실기기 미검증 항목은 정직 보고.
+
 ## NOX 1.0.118 — 🚑 외계어·프롬프트 누출 차단 + 녹스 앱 인식 수리 (`DegenerateTextGuard` · 자기 앱/피클 별칭 · 빠른 확인 프롬프트 정리)
 
 > 사용자 피드백: **"이거 대화가 안돼는데? 그리고 애가 너무 멍청해. 녹스 앱을 플레이스토어에서 찾다가 없어서 오류남"** · **"그리고 말하는거랑 명령하는거 고장난건지 모르겠는데 이상한말만있음"**

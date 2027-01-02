@@ -46,7 +46,7 @@ class Version1105Test {
         // 1.0.110 — 외곽 베벨 한정 미세 프리즘 색수차(2px)
         close(LiquidGlassTokens.CHROMATIC_STRENGTH_PX, 0.85f)
         close(LiquidGlassTokens.SPECULAR_RIM_STRENGTH, 0.28f)
-        assertEquals(520, LiquidGlassTokens.RIPPLE_MS)
+        assertEquals(1050, LiquidGlassTokens.RIPPLE_MS)
         // 기존 1.0.104 토큰 유지
         assertEquals(28.dp, LiquidGlassTokens.GLASS_BLUR_RADIUS)
         assertEquals(152.dp, LiquidGlassTokens.ORB_SIZE)
@@ -161,7 +161,7 @@ class Version1105Test {
         assertTrue(g.contains("fun rememberLiquidRippleState(): LiquidRippleState"))
         assertTrue(g.contains("fun LiquidRippleAnimator(state: LiquidRippleState)"))
         val anim = g.substring(g.indexOf("fun LiquidRippleAnimator("), g.indexOf("fun Modifier.liquidTouchRipple("))
-        assertTrue(anim.contains("tween(LiquidGlassTokens.RIPPLE_MS, easing = NexusMotion.EaseOut)"))
+        assertTrue(anim.contains("tween(LiquidGlassTokens.RIPPLE_MS, easing = LiquidGlassTokens.RIPPLE_EASE)"))
         assertTrue(anim.contains("animateTo(1f,"))
         assertTrue(anim.contains("if (state.trigger <= 0 || reduce)"))
         assertTrue(anim.contains("state.progress = 0f"))
@@ -250,8 +250,8 @@ class Version1105Test {
     fun versionBumpedTo1105AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(118, code)
-        assertTrue(props.contains("versionName=1.0.118"))
+        assertEquals(119, code)
+        assertTrue(props.contains("versionName=1.0.119"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.105"))
         assertTrue(readme.contains("Version1105Test.kt"))
@@ -264,7 +264,7 @@ class Version1105Test {
         }
         assertTrue("1.0.105 가 1.0.104 위에 있다", readme.indexOf("## NOX 1.0.105") in 0 until readme.indexOf("## NOX 1.0.104"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1105Test.kt").isFile)
-        assertEquals(118, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.118", BuildConfig.VERSION_NAME)
+        assertEquals(119, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.119", BuildConfig.VERSION_NAME)
     }
 }

@@ -3,6 +3,7 @@ package com.nexus.agent.ui
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -276,8 +277,16 @@ object LiquidGlassTokens {
     const val PLACEHOLDER_ALPHA_LIGHT = 0.62f
     /** 1.0.110 — 유리 위 보조 아이콘 최소 대비 */
     const val GLASS_ICON_ALPHA_DARK = 0.82f
-    /** 터치 물결 리플 1회 지속 시간(ms, EaseOut) */
-    const val RIPPLE_MS = 520
+    /**
+     * 터치 물결 리플 1회 지속 시간(ms) — 1.0.119 [B-4] 사용자: "물결 너무 빠르고 부자연스러워"
+     * 520ms → 1050ms 여유로운 진행 + ease-out 감쇠 곡선 [RIPPLE_EASE_CURVE]
+     */
+    const val RIPPLE_MS = 1050
+    /** 1.0.119 — 자연스러운 감쇠 곡선 (CubicBezier 0.16, 0.84, 0.28, 1.0) */
+    val RIPPLE_EASE: CubicBezierEasing = CubicBezierEasing(0.16f, 0.84f, 0.28f, 1f)
+    /** 1.0.119 — 잔물결 파동 폭·알파 페이드 완만도 */
+    const val RIPPLE_WAVE_WIDTH_PX = 88f
+    const val RIPPLE_FADE_POWER = 2.2f
     /** 1.0.106 — 터치 물결의 맑은 흰색 스펙큘러 코스틱 링 강도 */
     const val CAUSTIC_RING_STRENGTH = 0.42f
     /** 1.0.106 — 스크롤 속도 반응 유리 바: 최대 반응 속도(px/ms) · 최대 이동(±3dp) · 최소 스케일
@@ -1059,12 +1068,13 @@ half4 main(float2 fragCoord) {
         float2 rp = fragCoord - touchPos;
         float dist = length(rp);
         float waveRadius = rippleProgress * max(res.x, res.y) * 0.95;
-        float waveWidth = 58.0 + 52.0 * rippleProgress;
+        // 1.0.119 — 더 넓고 잔잔한 파동 폭 + 스르르 사라지는 알파 페이드 아웃
+        float waveWidth = 88.0 + 84.0 * rippleProgress;
         float ring = 1.0 - smoothstep(0.0, waveWidth, abs(dist - waveRadius));
         float fade = 1.0 - rippleProgress;
-        ripple = ring * fade * fade * fade;
+        ripple = ring * fade * fade * fade * fade * 0.82;
         float2 rippleDir = rp / max(dist, 0.001);
-        offset += rippleDir * ripple * 9.0 * cos((dist - waveRadius) * 0.05);
+        offset += rippleDir * ripple * 7.5 * cos((dist - waveRadius) * 0.045);
     }
 
     // 3) 1.0.112 — 진짜 물리적 색분산(R/G/B 채널 픽셀 오프셋 · Edge-only Chromatic Dispersion)
@@ -1108,10 +1118,11 @@ half4 main(float2 fragCoord) {
         float2 cp = fragCoord - touchPos;
         float cd = length(cp);
         float cRadius = rippleProgress * max(res.x, res.y) * 0.95;
-        float cBand = 18.0 + 22.0 * rippleProgress;
+        // 1.0.119 — 코스틱 링도 더 넓고 천천히 스러지게
+        float cBand = 26.0 + 44.0 * rippleProgress;
         float cRing = 1.0 - smoothstep(0.0, cBand, abs(cd - cRadius));
         float cFade = 1.0 - rippleProgress;
-        caustic = cRing * cFade * cFade * causticStrength;
+        caustic = cRing * max(cFade, 0.0) * max(cFade, 0.0) * causticStrength * 0.9;
     }
 
     // 6) 무채색 가산광 — 림(좌상단 + 우하단 바운스)·코스틱 모두 흰빛만 더한다 (R=G=B)
@@ -1166,7 +1177,8 @@ fun LiquidRippleAnimator(state: LiquidRippleState) {
         }
         anim.snapTo(0.001f)
         state.progress = 0.001f
-        anim.animateTo(1f, tween(LiquidGlassTokens.RIPPLE_MS, easing = NexusMotion.EaseOut)) {
+        // 1.0.119 [B-4] — 1050ms 여유로운 진행 · CubicBezier(0.16, 0.84, 0.28, 1.0) 부드러운 감쇠
+        anim.animateTo(1f, tween(LiquidGlassTokens.RIPPLE_MS, easing = LiquidGlassTokens.RIPPLE_EASE)) {
             state.progress = value
         }
         state.progress = 1f

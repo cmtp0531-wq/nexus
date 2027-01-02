@@ -3,6 +3,7 @@ package com.nexus.agent.agent
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -132,7 +133,40 @@ object ScreenActions {
         val items = snap.elements.map {
             LabelMatcher.Item(it.index, it.text, it.viewId, it.clickable || it.editable, it.bounds.width() * it.bounds.height())
         }
-        return LabelMatcher.best(label, items, strict)?.let { snap.elements.getOrNull(it.index) }
+        return LabelMatcher.best(label, items, strict)?.let { hit ->
+            // 1.0.119 — UiElement.index 는 [1]부터 시작하는 표시 번호다
+            snap.elements.firstOrNull { it.index == hit.index } ?: snap.elements.getOrNull(hit.index)
+        }
+    }
+
+    /**
+     * 1.0.119 [B-2] — 글자 노드가 clickable/longClickable 이 아니어도 실제로 누를 수 있는 부모 노드를 찾는다.
+     * (예: 카톡 말풍선 글자는 longClickable 부모 안에 있다)
+     */
+    fun tapAncestor(node: AccessibilityNodeInfo?, long: Boolean = false): AccessibilityNodeInfo? {
+        var n = node?.parent
+        var depth = 0
+        while (n != null && depth < 6) {
+            val ok = (if (long) n.isLongClickable else n.isClickable) && n.isEnabled
+            if (ok) return n
+            n = n.parent
+            depth++
+        }
+        return null
+    }
+
+    /** 클릭 가능한 부모의 bounds 로 누를 위치를 보정한다 (부모가 없거나 더 작으면 원래 bounds 유지) */
+    fun effectiveClickBounds(node: AccessibilityNodeInfo?, bounds: Rect, long: Boolean = false): Rect {
+        val direct = if (long) node?.isLongClickable == true else node?.isClickable == true
+        if (direct) return bounds
+        val anc = tapAncestor(node, long) ?: return bounds
+        val r = Rect()
+        runCatching { anc.getBoundsInScreen(r) }
+        if (r.width() <= 1 || r.height() <= 1) return bounds
+        // 너무 큰 래퍼(목록 전체 등)로 보정하면 엉내 곳을 누르므로 면적이 원래의 6배 이내일 때만 쓴다
+        val origArea = bounds.width().toLong().coerceAtLeast(1) * bounds.height().toLong().coerceAtLeast(1)
+        val ancArea = r.width().toLong() * r.height().toLong()
+        return if (ancArea in 1..(origArea * 6)) r else bounds
     }
 
     /** 화면이 바뀌는 중이면 [label] 이 나타날 때까지 짧게 기다린다 (AI 에게 다시 묻지 않고 이어 누르기) */

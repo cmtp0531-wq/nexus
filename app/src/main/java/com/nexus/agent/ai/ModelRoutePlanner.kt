@@ -39,13 +39,18 @@ object ModelRoutePlanner {
         return false
     }
 
+    /** 1.0.119 — [P0-2] 온라인 스마트 회전에서 온디바이스 로컬 모델을 빼야 하는지 (명시적 로컬 전용이 아니면 true) */
+    fun shouldExcludeLocalOnDevice(online: Boolean, explicitLocalOnly: Boolean): Boolean = online && !explicitLocalOnly
+
     /** 오프라인에서도 동작하는 모델인지 (온디바이스 로컬 추론 또는 LAN 로컬 서버) */
     fun isOfflineCapable(item: ChainItem, providerBaseUrl: String?): Boolean =
         item.providerId == Providers.LOCAL_ONDEVICE_ID || isLocalBaseUrl(providerBaseUrl)
 
     /**
      * 네트워크 상태에 맞는 후보 목록을 돌려준다.
-     *  - 온라인: [items] 그대로
+     *  - 온라인: [explicitLocalOnly] 가 아닌 이상 온디바이스 초소형 로컬 모델(`local-ondevice`)을
+     *    1순위·백업·헤지 회전에서 모두 제외한다 (1.0.119 [P0-2] — 온라인인데 로컬 Gemma 가 뽑히던 버그).
+     *    오프라인 또는 사용자가 명시적으로 로컬 전용을 고른 경우에만 허용.
      *  - 오프라인: 오프라인 가능 모델만 남기고, [localItem] 이 준비돼 있으면 맨 앞에 추가
      */
     fun forNetwork(
@@ -53,8 +58,11 @@ object ModelRoutePlanner {
         online: Boolean,
         localItem: ChainItem?,
         baseUrlOf: (String) -> String?,
+        explicitLocalOnly: Boolean = false,
     ): List<ChainItem> {
-        if (online) return items
+        if (online) {
+            return if (explicitLocalOnly) items else items.filter { it.providerId != Providers.LOCAL_ONDEVICE_ID }
+        }
         val offlineCapable = items.filter { isOfflineCapable(it, baseUrlOf(it.providerId)) }
         val merged = if (localItem != null && offlineCapable.none { it.providerId == Providers.LOCAL_ONDEVICE_ID }) {
             listOf(localItem) + offlineCapable

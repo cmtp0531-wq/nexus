@@ -176,7 +176,7 @@ class Version1106Test {
         assertTrue(s.contains("float caustic = 0.0;"))
         assertTrue(s.contains("float cRadius = rippleProgress * max(res.x, res.y) * 0.95;"))
         assertTrue(s.contains("float cRing = 1.0 - smoothstep(0.0, cBand, abs(cd - cRadius));"))
-        assertTrue(s.contains("caustic = cRing * cFade * cFade * causticStrength;"))
+        assertTrue(s.contains("caustic = cRing * max(cFade, 0.0) * max(cFade, 0.0) * causticStrength * 0.9;"))
         assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
         assertTrue(s.contains("float outA = clamp(a + caustic * 0.45 + (spec + bounceSpec) * specularStrength * 0.22, 0.0, 1.0);"))
         // 무채색 가산광 — R=G=B (기존 0.99 / 0.97 채널 틴트 제거)
@@ -455,8 +455,8 @@ class Version1106Test {
     fun versionBumpedTo1106AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(118, code)
-        assertTrue(props.contains("versionName=1.0.118"))
+        assertEquals(119, code)
+        assertTrue(props.contains("versionName=1.0.119"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.106"))
         assertTrue(readme.contains("Version1106Test.kt"))
@@ -470,7 +470,7 @@ class Version1106Test {
         }
         assertTrue("1.0.106 이 1.0.105 위에 있다", readme.indexOf("## NOX 1.0.106") in 0 until readme.indexOf("## NOX 1.0.105"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version1106Test.kt").isFile)
-        assertEquals(118, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.118", BuildConfig.VERSION_NAME)
+        assertEquals(119, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.119", BuildConfig.VERSION_NAME)
     }
 }

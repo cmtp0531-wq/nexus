@@ -42,14 +42,14 @@ class Version173Test {
     @Test
     fun voiceCallFastTrackConstantsAndSourceInvariants() {
         assertEquals(1_800L, AgentEngine.VOICE_FAST_HEDGE_MS)
-        assertEquals(220, AgentEngine.VOICE_FAST_MAX_TOKENS)
-        assertEquals(450, AgentEngine.VOICE_VISION_MAX_TOKENS)
+        assertEquals(600, AgentEngine.VOICE_FAST_MAX_TOKENS)
+        assertEquals(800, AgentEngine.VOICE_VISION_MAX_TOKENS)
         assertEquals(6, AgentEngine.VOICE_FAST_HISTORY_TURNS)
         val e = src("src/main/java/com/nexus/agent/agent/AgentEngine.kt")
         // 통화 중에는 !voice 제한을 풀고 일반 대화를 FAST 로 즉답
         assertTrue(e.contains("const val VOICE_FAST_HEDGE_MS = 1_800L"))
-        assertTrue(e.contains("const val VOICE_FAST_MAX_TOKENS = 220"))
-        assertTrue(e.contains("const val VOICE_VISION_MAX_TOKENS = 450"))
+        assertTrue(e.contains("const val VOICE_FAST_MAX_TOKENS = 600"))
+        assertTrue(e.contains("const val VOICE_VISION_MAX_TOKENS = 800"))
         assertTrue(e.contains("const val VOICE_FAST_HISTORY_TURNS = 6"))
         assertTrue(e.contains("private fun voiceFastCandidate(goal: String, hasImages: Boolean): Boolean"))
         assertTrue(e.contains("private fun voiceQuickChatSystem(userText: String = \"\", allowGlobalMemory: Boolean = true): String"))
@@ -476,9 +476,9 @@ class Version173Test {
     @Test
     fun version73AndReadme() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=118"))
-        assertTrue(props.contains("versionName=1.0.118"))
-        assertEquals(118, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=119"))
+        assertTrue(props.contains("versionName=1.0.119"))
+        assertEquals(119, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val gradle = rootFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.\$buildVersionCode\""))
         val readme = rootFile("README.md").readText()

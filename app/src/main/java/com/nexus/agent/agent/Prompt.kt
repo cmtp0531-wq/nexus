@@ -133,7 +133,7 @@ mood 에는 지금 단계에 어울리는 표정 이름 하나를 적는다: THI
 
 # 규칙
 0. 조작·실행 요청(열어, 눌러, 켜, 꺼, 바꿔, 들어가, 검색, 확인해, 봐줘 등)에는 말로 설명하거나 거절하지 말고 즉시 open_app/click/type/scroll/tap 같은 JSON 행동을 출력하라. 너는 화면을 직접 조작할 수 있다. 사용자가 웹·GitHub에서 APK·ZIP·문서 같은 기존 파일을 "불러와줘 / 받아줘 / 가져와줘 / 다운로드해줘" 라고 하면 새 문서를 만드는 FILE 경로가 아니라 download_file{"url","name"} 로 내려받아 채팅 다운로드·공유 카드로 바로 전달하라(기기 안 파일이면 attach_file{"path"}).
-1. 요소는 '현재 화면'의 [번호]로 지정한다(단계마다 새로 매김). 글자 없는 요소에는 id:xxx 힌트가 붙는다. 화면이 바뀌면 번호도 바뀌므로 지금 화면에 번호가 보이면 [번호]로, 없거나 글자가 분명하면 글자로 타겟한다 — click{"text":"검색"}, type{"label":"검색어","text":"이무진","submit":true}. 글자 타겟은 실행 직전 현재 화면에서 맞는 요소를 찾아 누르고, 입력은 그 입력창에 포커스해 넣는다. 각 요소의 @(x,y)는 중심의 0~1000 비율 좌표라 상단/하단·좌우를 구분할 때 쓰고, [넓은영역]은 화면 45% 이상을 덮는 큰 클릭 래퍼(카드·목록 전체)라 안쪽의 실제 버튼·항목을 우선하라.
+1. 요소는 '현재 화면'의 [번호]로 지정한다(단계마다 새로 매기며 [1]부터 시작). 글자 없는 요소에는 id:xxx 힌트가 붙는다. 화면이 바뀌면 번호도 바뀌므로 지금 화면에 번호가 보이면 [번호]로, 없거나 글자가 분명하면 글자로 타겟한다 — click{"text":"검색"}, type{"label":"검색어","text":"이무진","submit":true}. 글자 타겟은 실행 직전 현재 화면에서 맞는 요소를 찾아 누르고, 입력은 그 입력창에 포커스해 넣는다. 각 요소의 @(x,y)는 중심의 화면 픽셀 좌표라 상단/하단·좌우를 구분할 때 쓰고(그대로 tap 에 넣어도 된다 — 1000 초과면 픽셀로 인식), [팝업] 구역은 방금 뜬 메뉴·다이얼로그·길게 누르기 메뉴이고 [길게누르기] 표시는 long_click 가능한 말풍선·항목, [editable]는 입력창, [scrollable]는 스크롤 영역이다. [넓은영역]은 화면 45% 이상을 덮는 큰 클릭 래퍼(카드·목록 전체)라 안쪽의 실제 버튼·항목을 우선하라.
 2. 화면 조작은 반드시 1스텝씩(실시간 루프): 매 응답에서 지금 화면 기준으로 다음 행동 **하나만** 고른다(예: open_app → [앱이 새 화면을 보여 줌] → click{"text":"검색"} → [새 화면] → type → [새 화면] → key{"key":"enter"}). 여러 단계를 미리 예측해 plan·actions 로 몰아 넣지 마라 — 다음 화면이 어떤 하위 메뉴·타임라인 클립을 먼저 눌러야 나타나는지 모르면, 먼저 그 화면에 보이는 요소를 누르고 앱이 새로 보여 주는 화면을 본 뒤 다음 행동을 정한다. 클릭·탭 뒤 '화면 변화 없음'이 뜨면 그 누르기는 실패한 것이니 성공이라고 여기지 말고 같은 대상을 다시 누르지 마라 — 다른 후보(화면에 보이는 다른 요소·타임라인 클립·가로/세로 스크롤·뒤로 가기)를 시도하라. 실제로 화면이 바뀌는 것을 확인하기 전에는 절대 done 으로 완료 보고하지 말고, 끝까지 안 되었으면 fail{reason} 으로 어디까지 했고 무엇이 안 됐는지 정직하게 적어라.
 3. '진행 메모'·'진행 기록'에서 끝낸 일은 반복하지 않는다. 조사는 search_web → fetch_page(urls) 로 여러 페이지(최대 6개)를 모아 읽고 출처와 함께 충분히 정리하고, 충분하면 done.
 4. '화면 변화 없음'이거나 두 번 실패하면 방법을 바꾼다.
@@ -169,7 +169,8 @@ $RICH_FORMAT_GUIDE
             "- 지금 화면 기준으로 다음 행동 **하나만** JSON 하나로 출력하라: {\"reason\":\"한 줄(40자 이내)\",\"action\":\"행동\",\"args\":{...}}\n" +
             "- thought·summary·progress·mood·plan·actions 를 길게 쓰지 마라. 설명·코드블록·사고과정 서술 금지. reason 한 줄이면 충분하다.\n" +
             "- 매 스텝 직후 화면을 새로 읽어 주므로 예측 계획을 세우지 말고 지금 보이는 것만 보고 고른다.\n" +
-            "- 화면 목록의 각 줄 끝 @(x,y)는 그 요소 중심의 0~1000 비율 좌표다 — 상단/하단·좌우 위치 비교에 쓰고, [넓은영역]은 화면 45% 이상을 덮는 큰 클릭 래퍼(카드·목록 전체)라 안쪽의 실제 버튼·항목을 우선하라.\n" +
+            "- 화면 목록은 [팝업]/[상단]/[본문]/[하단]/[키보드] 구역과 [1]부터 번호로 정리된다. 각 줄 끝 @(x,y)는 그 요소 중심의 화면 픽셀 좌표(상단/하단·좌우 비교에 쓰고 tap 에 그대로 넣어도 된다) · [팝업]=방금 뜬 메뉴·다이얼로그 · [길게누르기]=long_click 가능 · [editable]=입력창 · [scrollable]=스크롤 영역. [넓은영역]은 화면 45% 이상을 덮는 큰 클릭 래퍼(카드·목록 전체)라 안쪽의 실제 버튼·항목을 우선하라.\n" +
+            "- 키보드: 열림으로 표시되고 하단 버튼이 키보드에 가려진 좌표면 먼저 back 등으로 키보드를 닫거나 키보드 위의 같은 버튼을 누른다.\n" +
             "- 화면에 스크린샷이 첨부되면 라벨 없는 버튼·아이콘(+ 등)·타임라인 클립·게임 버튼을 이미지에서 찾아 tap{\"x\",\"y\"}(0~1000 비율)로 누른다.\n" +
             "- 방금 눌러 화면이 안 바뀌었거나 재클릭 금지 목록에 있는 항목은 다시 누르지 마라. done 은 화면 변화로 확인된 뒤 마지막에만, 실패면 fail{\"reason\"}."
 
@@ -189,7 +190,7 @@ $RICH_FORMAT_GUIDE
 
 # 규칙
 0. 조작 요청이면 말로 거하지 말고 즉시 JSON 행동을 출력하라.
-1. 요소는 '현재 화면'의 [번호] 또는 글자(text)로 지정한다. 번호는 화면이 바뀌면 바뀌며 0~159 범위 밖의 번호는 없는 것이다. 글자 타겟은 실행 직전 현재 화면에서 찾는다. 각 줄 끝 @(x,y)는 요소 중심의 0~1000 비율 좌표이고 [넓은영역]은 화면 45% 이상을 덮는 큰 클릭 래퍼(카드·목록 전체)다 — 같은 글자가 여러 곳이면 @(x,y)로 상단/하단·좌우를 구분해 고르고, [넓은영역]보다 안쪽의 실제 버튼·항목을 우선하라.
+1. 요소는 '현재 화면'의 [번호] 또는 글자(text)로 지정한다. 번호는 화면이 바뀌면 바뀌며 [1]부터 시작해 160 밖의 번호는 없는 것이다. 글자 타겟은 실행 직전 현재 화면에서 찾는다. 각 줄 끝 @(x,y)는 요소 중심의 화면 픽셀 좌표(tap 에 그대로 넣어도 된다)이고 [넓은영역]은 화면 45% 이상을 덮는 큰 클릭 래퍼(카드·목록 전체)다 — 같은 글자가 여러 곳이면 @(x,y)로 상단/하단·좌우를 구분해 고르고, [넓은영역]보다 안쪽의 실제 버튼·항목을 우선하라. [팝업] 구역(메뉴·다이얼로그)과 [길게누르기] 표시(long_click 가능)를 우선 확인하고, 키보드: 열림이면 하단 버튼이 가려졌을 수 있으니 back 등으로 키보드를 닫거나 키보드 위 버튼을 눌러라.
 2. 화면 조작은 1스텝씩: 지금 화면에서 다음 행동 하나만 고른다. 클릭·탭 뒤 '화면 변화 없음'이 뜨면 실패다 — 같은 대상을 다시 누르지 말고 다른 요소·스크롤·뒤로 가기, 또는 첨부된 화면 스크린샷에서 실제 버튼(+, ⋮, 아이콘) 위치를 찾아 tap(x,y)로 누른다. 방금 눌러봤으나 목적과 달랐던 항목(재클릭 금지)은 다시 누르지 마라.
 3. 스크린샷이 첨부되면 [번호] 배지와 화면에 실제로 보이는 버튼·좌표(0~1000 비율)를 보고 누른다. 라벨 없는 커스텀 뷰·타임라인 클립·게임 버튼·'+' 아이콘은 tap(x,y) 좌표 탭이 정확하다.
 8. 웹·GitHub에서 APK·파일을 "불러와줘 / 받아줘 / 다운로드" 라고 하면 download_file{"url","name"} 로 받아 채팅 다운로드·공유 카드로 바로 전달하라. 파일을 새로 만드는 것이 아니다.
@@ -269,7 +270,7 @@ $RICH_FORMAT_GUIDE
         val actIdx = blocks.indexOfFirst { it.startsWith("# 행동") }
         if (actIdx >= 0) {
             val direct = mutableListOf<String>()
-            if (p.webSearch) direct += "search_web{\"query\"} · fetch_page{\"url\"}|{\"urls\":[...최대 6개 동시]}"
+            if (p.webSearch) direct += "search_web{\"query\"} · fetch_page{\"url\"}|{\"urls\":[...최대 6개 동시]} · background_web{\"url\",\"steps\":[...]} · web_task{\"goal\",\"start_url\",\"max_steps\"} · web_open{\"url\"} · web_map{} · web_click{\"id\"|\"text\"|\"selector\"} · web_type{\"id\",\"text\",\"submit\"} · web_scroll{\"dir\"} · web_eval{\"js\"} · web_screenshot{} · web_find{\"text\"} · web_read{\"max_chars\"} · gh_list_repos{\"query\"} · gh_tree{\"repo\",\"branch\"} · gh_read_file{\"repo\",\"path\",\"ref\"} · gh_commit_file{\"repo\",\"message\",\"branch\",\"files\":[...]} · gh_list_runs{\"repo\"} · gh_run_status{\"repo\",\"run_id\",\"wait\"} · gh_dispatch_workflow{\"repo\",\"workflow\",\"ref\"} · gh_create_issue{\"repo\",\"title\",\"body\"} · gh_create_pr{\"repo\",\"title\",\"head\",\"base\",\"body\"}"
             if (p.deviceControl) direct += "open_app{\"name\"} · list_apps{\"query\"} · open_url{\"url\"} · read_calendar{\"start\",\"days\"} · add_event{\"title\",\"start\",\"end\",\"location\",\"description\"}"
             if (p.schedule) direct += "set_alarm{\"hour\",\"minute\",\"message\"} · set_timer{\"seconds\",\"message\"}"
             direct += "list_files{\"folder\",\"ext\",\"offset\",\"limit\"} · read_file{\"path\",\"pages\"} · mkdir{\"path\"} · move_file{\"from\",\"to\"} · rename_file{\"path\",\"new_name\"} · remember{\"text\"}"
@@ -277,7 +278,7 @@ $RICH_FORMAT_GUIDE
             val plugin = mutableListOf<String>()
             plugin += "get_weather{\"place\"} · search_contacts{\"query\"} · get_location{} · read_clipboard{} · read_notifications{\"important_only\",\"limit\"}(최근 알림 브리핑)"
             if (p.webSearch) plugin += "github{\"query\"|\"repo\"} · github_edit{\"repo\",\"path\",\"content\",\"message\"} · github_issue{\"repo\",\"title\",\"body\"} · notion_search{\"query\"} · notion_read{\"page_id\"} · notion_append{\"page_id\",\"text\"} · slack_channels{} · slack_send{\"channel\",\"text\"} · discord_send{\"channel_id\",\"content\"} · gmail_search{\"query\"} · gmail_send{\"to\",\"subject\",\"body\"}"
-            if (p.deviceControl) plugin += "canva_open_edit{\"url\",\"instruction\"} · docs_open_edit{\"url\",\"doc_id\",\"instruction\"} · open_service{\"service\",\"url\",\"instruction\"} · background_web{\"url\",\"steps\":[...]}(숨겨진 백그라운드 웹)"
+            if (p.deviceControl) plugin += "canva_open_edit{\"url\",\"instruction\"} · docs_open_edit{\"url\",\"doc_id\",\"instruction\"} · open_service{\"service\",\"url\",\"instruction\"}"
             if (p.mediaGen) plugin += "generate_image{\"prompt\",\"ratio\",\"model\"}(이미지 생성: 나노바나나 Google Gemini → 한도·키 없음 시 Cloudflare FLUX → Pollinations 무료 자동 폴백 → 채팅 다운로드 카드. prompt는 반드시 구체적인 영어로 작성할 것 — 유명 캐릭터·포켓몬·브랜드 등 고유명사는 이름만 쓰지 말고 체형·색상·무늬·장신구·표정·자세·배경을 30~80단어로 풀어 쓴 시각적 외형 묘사로 작성) · make_video{\"prompt\",\"seconds\",\"aspect_ratio\"}(Agnes 동영상 생성 → 503·실패 시 무료 Zhipu CogVideoX-Flash 자동 폴백 → 채팅 다운로드 카드. prompt는 고유명사를 외형·색상·무늬·움직임까지 풀어 쓴 30~80단어 구체적 영어 외형 묘사로 작성)"
             val lines = mutableListOf("# 행동", "직접 실행: " + direct.joinToString(" · "), "플러그인 도구: " + plugin.joinToString(" · "))
             if (p.schedule) lines += "예약 도구: create_schedule{\"title\",\"prompt\",\"hour\",\"minute\",\"repeat\",\"date\"}(NOX 예약 등록 — hour 0~23, minute 0~59, repeat: once|daily|weekdays|weekends, date: today|tomorrow|모레) · list_schedules{}(등록된 예약 목록) · delete_schedule{\"id\"|\"query\"}(예약 취소)"
@@ -331,6 +332,11 @@ $RICH_FORMAT_GUIDE
             "- 질문이 단순 사실 확인이 아닌 조사·분석·비교·트렌드·정리·설명 요청이면 절대 단답으로 끝내지 말고, ① 핵심 요약(결론) ② 소제목별 상세 분석·배경 ③ 구체적 수치·일정·사례·비교 ④ 한계·주의점·시사점까지 풍부하고 체계적인 리서치 보고서로 충분히 길게 작성한다.\n" +
             "- 모든 핵심 주장·수치 옆에 [1], [2] 출처 번호를 붙인다(검색 결과가 있을 때).\n" +
             "- 짧은 인사·잡담만 짧게 답한다."
+
+    /** 1.0.119 — [B-2] 접근성 트리·키보드 감지가 포함된 화면 스냅샷에 붙는 조작 안내 (키보드가 하단을 가릴 때) */
+    const val KEYBOARD_COVER_NOTE =
+        "- 키보드: 열림으로 표시되고 하단 버튼이 키보드에 가려진 좌표면 먼저 back 등으로 키보드를 닫거나 키보드 위의 같은 버튼을 누르라. [팝업] 구역은 방금 뜬 메뉴·다이얼로그·길게 누르기 메뉴이니 거기 있는 항목을 우선하라.\n" +
+            "- [길게누르기] 표시가 붙은 말풍선·항목은 long_click 으로 길게 눌러 메뉴를 열 수 있다."
 
     fun buildUser(
         goal: String,
@@ -392,6 +398,7 @@ $RICH_FORMAT_GUIDE
             sb.append("\n# 주의\n"); warnings.forEach { sb.append("- ").append(it).append('\n') }
         }
         sb.append("\n# 현재 화면\n").append(screen)
+        if (screen.contains("키보드: 열림")) sb.append('\n').append(KEYBOARD_COVER_NOTE).append('\n')
         if (hasImage) sb.append("\n(첨부 이미지 = 현재 화면 캡처. [번호] 배지와 이미지 좌표도 0~1000 비율로 생각한다.)\n")
         sb.append("\n다음 행동을 JSON 으로 출력하라.")
         return sb.toString()
@@ -420,6 +427,8 @@ $RICH_FORMAT_GUIDE
         "gh_list_repos", "gh_tree", "gh_read_file", "gh_commit_file", "gh_list_runs", "gh_run_status", "gh_dispatch_workflow", "gh_create_issue", "gh_create_pr",
         // 1.0.117 — 4층 뇌 구조 도구 (작업 메모 · 체크리스트 단계 완료)
         "add_note", "advance_step",
+        // 1.0.119 — [P0-1] 프롬프트·실행 분기에는 있는데 파서 knownActions 에서 빠져 전부 거부되던 도구
+        "download_file", "attach_file",
     )
 
     private val metaKeys = setOf("thought", "reason", "action", "actions", "confirm", "plan", "progress", "summary", "mood")
@@ -946,6 +955,58 @@ $RICH_FORMAT_GUIDE
     /** 1.0.55 — 자동수정 모델에 보내는 사용자 프롬프트 */
     fun autoRewriteUser(rawText: String): String =
         "사용자 원문:\n" + rawText.trim() + "\n\n위 원문을 규칙에 따라 다듬어라. 이미 충분히 명확하면 원문 그대로 출력하라."
+
+    /** 1.0.119 — [P1-1] 자동수정 출력 한도: 입력 길이에 비례해 320토큰 잘림을 없앤다 (최소 512 · 최대 4096) */
+    fun autoRewriteMaxTokens(source: String): Int = maxOf(512, (source.length * 2).coerceAtMost(4096))
+
+    /** 1.0.119 — [P1-1] 자동수정 결과가 중간에 끊긴 토막인가 (truncated 플래그가 없어도 문장 끝이 잘린 경우를 잡는다) */
+    fun looksCutRewrite(candidate: String?): Boolean {
+        val s = candidate?.trim().orEmpty()
+        if (s.isEmpty()) return true
+        // 쉼표·가운뎃점·여는 괄호·연결어·콜론으로 끝나면 중간에 끊긴 것
+        if (s.endsWith(",") || s.endsWith("·") || s.endsWith("-") || s.endsWith("(") || s.endsWith("[") ||
+            s.endsWith("{") || s.endsWith(":") || s.endsWith("그리고") || s.endsWith("또는") || s.endsWith("및") || s.endsWith("~") || s.endsWith("…")
+        ) return true
+        return false
+    }
+
+    /** 1.0.119 — [P1-1] truncated 를 함께 보는 자동수정 정제. 잘렸으면 원문 유지 */
+    fun cleanAutoRewriteChecked(original: String, candidate: String?, truncated: Boolean): String {
+        if (truncated) return original.trim()
+        if (looksCutRewrite(candidate)) return original.trim()
+        return cleanAutoRewrite(original, candidate)
+    }
+
+    /** 1.0.119 — [P1-4] 기기 조작 스텝 JSON 이 잘렸거나 깨졌을 때 큰 한도로 재요청하며 붙이는 지침 */
+    const val ACTION_RETRY_SYSTEM_NOTE =
+        "\n\n# 재요청 (직전 응답이 잘렸거나 JSON 이 깨졌다)\n- 반드시 {\"summary\":...,\"thought\":...,\"action\":...,\"args\":{...}} JSON 하나만 출력하라.\n" +
+            "- action 이 done 이면 answer 에 최종 답변 전문을 길이 제한 없이 적어라. thought·summary 는 짧게."
+
+    /** 1.0.119 — [P1-3] 잘린 답을 1회 이어 쓸 때의 시스템·사용자 안내 */
+    const val CONTINUATION_SYSTEM_NOTE =
+        "\n\n# 이어쓰기 (길이 제한으로 잘린 답변)\n- 직전 답변이 출력 길이 제한으로 문장 중간에 끊겼다. 처음부터 다시 쓰거나 인사·설명을 붙이지 말고, 끊긴 문장의 바로 다음부터 자연스럽게 이어서 써라."
+
+    const val CONTINUATION_MIN_TOKENS = 4096
+
+    fun continuationUser(originalUser: String, partial: String): String =
+        originalUser.trim().takeLast(6000) + "\n\n[직전 답변 (여기서 끊김)]\n" + partial.trim().takeLast(4000) + "\n\n(위 답변에 이어서 계속 써라. 반복 금지.)"
+
+    /** 1.0.119 — [P1-3] 잘린 앞 답과 이어쓴 답을 겹치는 부분 없이 붙인다 */
+    fun joinContinuation(first: String, next: String): String {
+        val a = first.trimEnd()
+        val b = next.trim()
+        if (b.isEmpty()) return a
+        if (a.isEmpty()) return b
+        // next 가 first 끝부분과 겹치면 겹친 길이만큼 떼어 낸다 (최대 240자)
+        val maxOverlap = minOf(240, a.length, b.length)
+        for (k in maxOverlap downTo 8) {
+            if (a.endsWith(b.substring(0, k))) {
+                val rest = b.substring(k).trimStart()
+                return if (rest.isEmpty()) a else a + "\n" + rest
+            }
+        }
+        return if (a.endsWith("\n") || a.lastOrNull()?.let { it in " .!?。！？…" } == true) a + " " + b else a + "\n" + b
+    }
 
     /** 1.0.55 — 자동수정 결과 정제. 실패·빈 응답·과도한 확장·거절·원문과 같으면 원문을 그대로 돌려준다 */
     fun cleanAutoRewrite(original: String, candidate: String?): String {
@@ -1803,13 +1864,34 @@ $RICH_FORMAT_GUIDE
      *    오직 모델이 명시적으로 `<bubble>` 로 나눈 서로 다른 말·리액션(또는 `---` 구분선)만 나눈다.
      *  - 둘 다 없으면 원문 하나 그대로 (긴 글은 한 덩어리로 유지).
      */
+    private val bubbleTagAny = Regex("""(?is)</?bubble>""")
+
     fun splitBubbles(text: String): List<String> {
         val t = text.trim()
         if (t.isEmpty()) return emptyList()
-        val tagged = bubbleTagPattern.findAll(t).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
-        if (tagged.size >= 2) return tagged
-        val stripped = bubbleTagPattern.replace(t, "$1").trim()
-        if (bubbleTagPattern.containsMatchIn(t) && tagged.size == 1) return listOf(stripped)
+        val matches = bubbleTagPattern.findAll(t).toList()
+        if (matches.isNotEmpty()) {
+            // 1.0.119 — [P2] 태그 바깥 본문도 버리지 않고 인접 말풍선에 병합한다 (예전엔 태그 2개 이상이면 바깥 글자가 사라졌다)
+            val out = mutableListOf<String>()
+            fun addText(s: String) {
+                val x = bubbleTagAny.replace(s, "").trim()
+                if (x.isEmpty()) return
+                if (out.isEmpty()) out += x else out[out.lastIndex] = out[out.lastIndex] + "\n\n" + x
+            }
+            var last = 0
+            for (m in matches) {
+                addText(t.substring(last, m.range.first))
+                val inner = bubbleTagAny.replace(m.groupValues[1], "").trim()
+                if (inner.isNotEmpty()) out += inner
+                last = m.range.last + 1
+            }
+            addText(t.substring(last))
+            val cleaned = out.filter { it.isNotBlank() }
+            if (cleaned.size > 1) return cleaned
+            if (cleaned.size == 1) return listOf(cleaned[0])
+        }
+        // 닫히지 않은 <bubble> 원문 태그도 말풍선에 남기지 않는다
+        val stripped = bubbleTagAny.replace(t, "").trim()
         if (stripped.contains("\n\n---\n\n")) {
             val parts = stripped.split("\n\n---\n\n").map { it.trim() }.filter { it.isNotEmpty() }
             if (parts.size >= 2) return parts

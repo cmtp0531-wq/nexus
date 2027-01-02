@@ -149,9 +149,9 @@ class Version1109Test {
         assertTrue(s.contains("float rimShadow = (1.0 - smoothstep(0.0, band * 0.55, edgeDist)) * smoothstep(0.0, band * 0.14, edgeDist);"))
         assertTrue(s.contains("float addLight = ((spec + bounceSpec) * specularStrength + sheen) * max(a, 0.2) + caustic * 0.72;"))
         // 잔잔한 터치 물결 — 진폭 9.0 · fade^3
-        assertTrue(s.contains("ripple = ring * fade * fade * fade;"))
-        assertTrue(s.contains("offset += rippleDir * ripple * 9.0 * cos((dist - waveRadius) * 0.05);"))
-        assertTrue(s.contains("float waveWidth = 58.0 + 52.0 * rippleProgress;"))
+        assertTrue(s.contains("ripple = ring * fade * fade * fade * fade * 0.82;"))
+        assertTrue(s.contains("offset += rippleDir * ripple * 7.5 * cos((dist - waveRadius) * 0.045);"))
+        assertTrue(s.contains("float waveWidth = 88.0 + 84.0 * rippleProgress;"))
         // 중앙은 색수차 0, 외곽 베벨(edgeCurve > 0.15)에서만 분산
         assertTrue(s.contains("float chroma = chromaticStrength"))
         assertTrue(s.contains("float edgeChroma = smoothstep(0.12, 0.75, edgeCurve);"))
@@ -260,10 +260,10 @@ class Version1109Test {
     fun versionBumpedTo1109AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(118, code)
-        assertTrue(props.contains("versionName=1.0.118"))
-        assertEquals(118, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.118", BuildConfig.VERSION_NAME)
+        assertEquals(119, code)
+        assertTrue(props.contains("versionName=1.0.119"))
+        assertEquals(119, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.119", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.109"))
         assertTrue(readme.startsWith("# NOX"))

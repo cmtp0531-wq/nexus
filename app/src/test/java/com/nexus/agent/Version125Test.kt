@@ -253,7 +253,7 @@ class Version125Test {
         assertTrue(restricted.contains("search_web{"))
         assertTrue(restricted.contains("fetch_page{"))
         assertTrue(restricted.contains("save_docx{"))
-        assertFalse(restricted.contains("click{"))
+        assertFalse("화면 조작 click 도구는 빠진다(web_click 은 웹 도구라 허용)", Regex("(?<!web_)click\\{").containsMatchIn(restricted))
         assertFalse(restricted.contains("tap{"))
         assertFalse(restricted.contains("open_app{"))
         assertFalse(restricted.contains("create_schedule"))
@@ -279,7 +279,7 @@ class Version125Test {
         assertTrue(sys.contains("글쓰기 도우미"))
         assertTrue(sys.contains("# 말투·성격"))
         assertTrue(sys.contains("JSON 출력 형식"))
-        assertFalse(sys.contains("click{"))
+        assertFalse(Regex("(?<!web_)click\\{").containsMatchIn(sys))
         // 에이전트가 없으면 기존과 같이 전체 도구가 남는다
         assertTrue(Prompt.systemWith("", "NOX", null).contains("click{"))
     }

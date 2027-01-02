@@ -84,8 +84,11 @@ object VoiceTuning {
     const val SPEECH_RATE_MIN = 0.6f
     const val SPEECH_RATE_MAX = 1.8f
 
-    /** 1.0.29 — 통화 중 답변을 말로 읽을 때 최대 글자 수 (문장 경계에서 자른다) */
-    const val VOICE_CALL_MAX_CHARS = 550
+    /**
+     * 1.0.29 — 통화 중 답변을 말로 읽을 때 최대 글자 수 (문장 경계에서 자른다)
+     * 1.0.119 [P1-3] — 550자 무조건 절단 제거: 문장 경계 기준으로 여유 있게(2400자) 읽는다.
+     */
+    const val VOICE_CALL_MAX_CHARS = 2400
 
     /** 1.0.29 — API 음성 재생에 넣을 재생 속도를 안전 범위로 제한 */
     fun clampSpeed(speed: Float): Float = speed.coerceIn(SPEECH_RATE_MIN, SPEECH_RATE_MAX)

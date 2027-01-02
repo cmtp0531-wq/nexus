@@ -59,7 +59,7 @@ class Version1115Test {
         assertTrue("토큰 64 족쇄 삭제", TaskQuickAck.MAX_TOKENS >= 512)
 
         // 아무리 길어도 버리지 않고 그대로 보존한다
-        // 1.0.118 — DegenerateTextGuard 가 같은 글자 5회 연속을 퇴화로 잡으므로, 길이 보존 검증은 서로 다른 음절로 된 긴 문장으로 한다
+        // 1.0.119 — DegenerateTextGuard 가 같은 글자 5회 연속을 퇴화로 잡으므로, 길이 보존 검증은 서로 다른 음절로 된 긴 문장으로 한다
         val long = (0 until 600).joinToString("") { ('가' + it).toString() }
         assertEquals(long, TaskQuickAck.sanitize(long))
         for (n in listOf(69, 70, 71)) {
@@ -85,7 +85,7 @@ class Version1115Test {
     fun taskQuickAckPromptHasNoLengthCapAndForbidsEchoingRequestFor1115() {
         val sys = TaskQuickAck.buildSystemPrompt("녹스", "편하게 반말로, 말이 적은 츤데레")!!
         assertTrue("성격 지침 포함", sys.contains("편하게 반말로, 말이 적은 츤데레"))
-        // 1.0.118 — 부정 지시·금지어를 빼고 짧고 긍정적인 지침으로 교체 (작은 모델이 금지어를 거꾸로 따라 치는 현상 방지)
+        // 1.0.119 — 부정 지시·금지어를 빼고 짧고 긍정적인 지침으로 교체 (작은 모델이 금지어를 거꾸로 따라 치는 현상 방지)
         assertFalse("금지어 제거: 제한을 두지 마라", sys.contains("제한을 두지 마라"))
         assertFalse("금지어 제거: 복창", sys.contains("복창"))
         assertFalse("금지어 제거: 무작위", sys.contains("무작위"))
@@ -98,7 +98,7 @@ class Version1115Test {
         assertFalse("짧게 언급하라(복창) 삭제", sys.contains("구체적으로 짧게 언급하라"))
         // 기존 안전 규칙 유지
         assertTrue(sys.contains("삭제·제거 도구가 없다"))
-        assertFalse("1.0.118 금지어 제거: 미리 정해 둔 문장", sys.contains("미리 정해 둔 문장"))
+        assertFalse("1.0.119 금지어 제거: 미리 정해 둔 문장", sys.contains("미리 정해 둔 문장"))
         assertNull(TaskQuickAck.buildSystemPrompt("녹스", ""))
         // 가벼운 인사는 착수 말풍선 생략
         assertFalse(TaskQuickAck.shouldAck("안녕"))
@@ -132,8 +132,8 @@ class Version1115Test {
         assertTrue("의도 기반 지시", sys.contains("사용자의 의도"))
         assertTrue("화제 전환 규칙", sys.contains("새 화제"))
         assertTrue("성격 지침 포함", sys.contains("편하게 반말로"))
-        assertFalse("1.0.118 부정 지시 제거", sys.contains("제한을 두지 마라"))
-        assertFalse("1.0.118 복창 금지어 제거", sys.contains("복창"))
+        assertFalse("1.0.119 부정 지시 제거", sys.contains("제한을 두지 마라"))
+        assertFalse("1.0.119 복창 금지어 제거", sys.contains("복창"))
         assertTrue("긍정 지침: 끝까지 써라", sys.contains("끝까지 써라"))
         val usr = FastDispatcher.userPrompt("1000자 아무 말", listOf("사용자" to "오늘 날씨 어때", "NOX" to "맑아"))
         assertTrue(usr.contains("1000자 아무 말"))
@@ -147,7 +147,7 @@ class Version1115Test {
 
     @Test
     fun fastDispatcherParsesJsonAndPreservesUnlimitedQuickAckFor1115() {
-        // 1.0.118 — 같은 글자 반복은 퇴화로 걸리므로 서로 다른 음절 300개로 길이 보존을 검증한다
+        // 1.0.119 — 같은 글자 반복은 퇴화로 걸리므로 서로 다른 음절 300개로 길이 보존을 검증한다
         val longAck = "응, 바로 써 줄게. 분량은 1000자로 맞출게.\n\n\n길게 이어지는 말도 중간에 자르지 않고 끝까지 쓸게. " + (0 until 300).joinToString("") { ('가' + it).toString() }
         val escaped = longAck.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
         val reply = "```json\n{\"route\":\"WRITING_BOX\",\"topic_shifted\":true,\"quick_ack\":\"$escaped\"}\n```"
@@ -419,10 +419,10 @@ class Version1115Test {
     fun versionBumpedTo1115AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(118, code)
-        assertTrue(props.contains("versionName=1.0.118"))
-        assertEquals(118, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.118", BuildConfig.VERSION_NAME)
+        assertEquals(119, code)
+        assertTrue(props.contains("versionName=1.0.119"))
+        assertEquals(119, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.119", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.115"))
         assertTrue("1.0.115 가 1.0.114 위에 있다", readme.indexOf("## NOX 1.0.115") in 0 until readme.indexOf("## NOX 1.0.114"))

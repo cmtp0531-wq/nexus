@@ -70,7 +70,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -643,6 +648,7 @@ internal fun sidebarActiveId(
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 fun NexusRoot(activity: MainActivity) {
     val app = activity.app
     var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
@@ -694,7 +700,15 @@ fun NexusRoot(activity: MainActivity) {
     }
     // 1.0.38 — 새 창·뒤로가기 스택 없이 콘텐츠만 즉시 바꾼다
     val go: (Screen) -> Unit = { target -> if (target != screen) screen = target }
-    BoxWithConstraints(Modifier.fillMaxSize().background(NexusColors.Bg)) {
+    // 1.0.119 [B-1] — 접근성(Accessibility) 자동 조작: testTag 를 리소스 ID 로 노출한다 (UiAutomator/Maestro 에서 감지)
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(NexusColors.Bg)
+            .testTag("nox_root")
+            .semantics {
+                testTagsAsResourceId = true
+                contentDescription = "NOX 앱 루트 화면"
+            },
+    ) {
         // 1.0.103 — 홈 외 화면도 같은 Liquid Glass 앰비언트 백드롭 위에 그린다 (홈은 HomeScreen 이 직접 그림)
         // 1.0.115 — 설정 박스·카드·버튼도 은은한 광학 굴절을 받도록, 홈 외 화면은 앰비언트 백드롭을 백드롭 소스로 기록하고
         //           LocalBackdropBlurState 를 제공한다 (liquidGlass SURFACE 가 자동으로 glassBackdropBlur 를 건다)
@@ -748,6 +762,8 @@ fun NexusRoot(activity: MainActivity) {
                     closeIfNarrow()
                     if (target == Screen.CODE) {
                         // `</> 코딩` — 편집기 화면 대신 코딩 능력이 켜진 새 일반 채팅을 연다 (1.0.24)
+                        // 1.0.119 [P1-7] — 이전 방의 글쓰기·학습·검색 등 다른 능력이 합쳐져 남지 않게 먼저 모두 끈다
+                        app.settings.clearAbilities()
                         app.settings.codingMode = true
                         // 1.0.46 — 진행 중이어도 코딩 새 대화를 바로 연다
                         if (state.running || chat.any { it.role == Role.USER }) app.agent.newSession()

@@ -201,7 +201,8 @@ class Version141Test {
         assertTrue(none.isEmpty())
 
         // 온라인일 때는 원래 순서 그대로
-        assertEquals(chain, ModelRoutePlanner.forNetwork(chain, online = true, localItem = localItem, baseUrlOf = ::baseUrlOf))
+        val online = ModelRoutePlanner.forNetwork(chain, online = true, localItem = localItem, baseUrlOf = ::baseUrlOf)
+        assertEquals("1.0.119 온라인에선 온디바이스 로컬 모델 제외", chain.filter { it.providerId != Providers.LOCAL_ONDEVICE_ID }, online)
 
         // 오프라인 채팅 안내 문구 (요청한 한국어 문장 그대로)
         assertEquals(
@@ -224,7 +225,7 @@ class Version141Test {
         assertTrue(r.contains("NET_CAPABILITY_INTERNET"))
         assertTrue(r.contains("fun localOnDeviceItem(): ChainItem?"))
         assertTrue(r.contains("fun hasOfflineModel(): Boolean"))
-        assertTrue(r.contains("ModelRoutePlanner.forNetwork(quickFirst, online, localItem, baseUrlOf)"))
+        assertTrue(r.contains("ModelRoutePlanner.forNetwork(quickFirst, online, localItem, baseUrlOf, explicitLocalOnly = localOnly)"))
         assertTrue(plannerSrc().contains("object ModelRoutePlanner"))
         assertTrue(plannerSrc().contains("object OfflineChat"))
 

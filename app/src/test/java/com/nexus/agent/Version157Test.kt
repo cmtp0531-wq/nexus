@@ -367,7 +367,7 @@ class Version157Test {
         assertTrue(e.contains("if (runCatching { app.router.isOffline() }.getOrDefault(false)) return t"))
         assertTrue(e.contains("runCatching { refinePrompt(t) }"))
         assertTrue(e.contains("kotlinx.coroutines.withTimeoutOrNull(Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS)"))
-        assertTrue(e.contains("Prompt.cleanAutoRewrite(t, out)"))
+        assertTrue(e.contains("Prompt.cleanAutoRewriteChecked(t, out?.text, out?.truncated == true)"))
 
         // 1.0.112 — ✨ 말 다듬기는 입력창 오른쪽 별도 버튼을 없애고 `+` 메뉴 안으로 수납 (입력창 주 버튼 1개)
         val h = homeSrc()
@@ -391,8 +391,8 @@ class Version157Test {
     @Test fun versionIs157() {
         val root = listOf(File("."), File("..")).first { File(it, "version.properties").isFile }
         val props = File(root, "version.properties").readText()
-        assertTrue(props.contains("versionCode=118"))
-        assertTrue(props.contains("versionName=1.0.118"))
+        assertTrue(props.contains("versionCode=119"))
+        assertTrue(props.contains("versionName=1.0.119"))
         val readme = File(root, "README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.57"))
         assertTrue(readme.contains("Version157Test.kt"))

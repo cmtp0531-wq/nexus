@@ -60,6 +60,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -441,8 +445,13 @@ fun CircleButton(
     fg: Color = NexusColors.Text,
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
+    /** 1.0.119 [B-1] — 접근성 자동화용 한국어 설명 */
+    contentDescription: String = "",
+    /** 1.0.119 [B-1] — 접근성 리소스 ID (예: nox_btn_send) */
+    testTag: String = "",
 ) {
     val pressSrc = remember { MutableInteractionSource() }
+    val a11yDesc = contentDescription
     // 1.0.116 — 단일 유리 함수 noxGlassSurface 로 통일: 화면 루트 백드롭 소스가 있으면 리플·굴절·림·스크림이
     //           채팅바와 완전히 같은 파이프라인으로 그려진다. ghost(투명 배경) 버튼은 유리 없이 탭만 받는다.
     val ghost = bg.alpha <= 0.05f
@@ -458,6 +467,8 @@ fun CircleButton(
             .minimumInteractiveComponentSize()
             .softGlow(corner = size / 2, color = fg, alpha = glowAlpha, radius = 12.dp, elevation = if (glowAlpha > 0f) 3.dp else 0.dp)
             .then(glassSurface)
+            .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
+            .then(if (a11yDesc.isNotBlank()) Modifier.semantics { this.contentDescription = a11yDesc } else Modifier)
             .liquidPress(pressSrc, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { GlyphIcon(glyph, fg, size = iconSize) }
@@ -472,6 +483,8 @@ fun PillButton(
     bg: Color = NexusColors.Text,
     fg: Color = NexusColors.Bg,
     enabled: Boolean = true,
+    /** 1.0.119 [B-1] — 접근성 리소스 ID */
+    testTag: String = "",
 ) {
     val pressSrc = remember { MutableInteractionSource() }
     // 1.0.116 — 단일 유리 함수 noxGlassSurface (채팅바와 동일 파이프라인)
@@ -479,6 +492,7 @@ fun PillButton(
     Box(
         modifier.heightIn(min = 50.dp)
             .noxGlassSurface(pillShape, cornerRadius = 25.dp, tint = if (enabled) bg else bg.copy(alpha = 0.3f))
+            .noxA11y(testTag, text)
             .liquidPress(pressSrc, enabled = enabled, onClick = onClick).padding(horizontal = 22.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
@@ -518,6 +532,27 @@ fun ClaudePageHeader(
     }
 }
 
+/** 1.0.119 [P2] — 입력칸 글자 수 카운터 (현재 / 최대): 잘림 한도를 눈으로 바로 알 수 있게 */
+@Composable
+fun CharCountLabel(count: Int, max: Int, modifier: Modifier = Modifier) {
+    val near = max > 0 && count >= (max * 9) / 10
+    Text(
+        text = "$count / $max",
+        modifier = modifier.semantics { contentDescription = "글자 수 $count / $max" },
+        color = if (near) NexusColors.Amber else NexusColors.Faint,
+        fontSize = 11.sp,
+        textAlign = TextAlign.End,
+    )
+}
+
+/** 1.0.119 [B-1] — 접근성 자동화용 공통 ID 부여 헬퍼: testTag(리소스 ID) + 한국어 contentDescription */
+fun Modifier.noxA11y(id: String, desc: String): Modifier {
+    var m = this
+    if (id.isNotBlank()) m = m.testTag(id)
+    if (desc.isNotBlank()) m = m.semantics { contentDescription = desc }
+    return m
+}
+
 /** Claude 톤 버튼: primary = 밝은 페일 미스트 채움, 아니면 미세한 보더 */
 @Composable
 fun ClaudeButton(
@@ -528,6 +563,8 @@ fun ClaudeButton(
     primary: Boolean = false,
     glyph: Glyph? = null,
     compact: Boolean = false,
+    /** 1.0.119 [B-1] — 접근성 리소스 ID (비어 있으면 설명만 붙는다) */
+    testTag: String = "",
 ) {
     val shape = RoundedCornerShape(if (compact) 11.dp else 14.dp)
     val alpha = if (enabled) 1f else 0.38f
@@ -543,6 +580,7 @@ fun ClaudeButton(
                 tint = if (primary) bg.copy(alpha = bg.alpha * alpha) else Color.Transparent,
                 borderAlpha = alpha,
             )
+            .noxA11y(testTag, text)
             .liquidPress(pressSrc, enabled = enabled, onClick = onClick)
             .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 5.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -605,11 +643,13 @@ fun GroupRow(
     title: String,
     value: String = "",
     divider: Boolean = true,
+    /** 1.0.119 [B-1] — 접근성 리소스 ID (예: nox_settings_row_models) */
+    testTag: String = "",
     onClick: () -> Unit,
 ) {
     Column {
         Row(
-            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
+            Modifier.fillMaxWidth().clickable(onClick = onClick).noxA11y(testTag, if (value.isBlank()) title else "$title · $value").padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(

@@ -275,6 +275,23 @@ class Settings(context: Context) {
             .apply()
     }
 
+    /**
+     * 1.0.119 [P1-7] — 채팅방·능력 모드로 전환하기 전에 이전 능력 모드를 모두 끈다.
+     * (예전엔 codingMode 만 켜져 이전 방의 writingMode·learningMode·searchMode·deepThink 가 합쳐져 남았다)
+     */
+    fun clearAbilities() {
+        p.edit()
+            .putBoolean("coding_mode", false)
+            .putBoolean("deep_think", false)
+            .putBoolean("writing_mode", false)
+            .putString("search_mode", (SEARCH_OFF).lowercase())
+            .putBoolean("image_mode", false)
+            .putBoolean("learning_mode", false)
+            .putBoolean("video_mode", false)
+            .apply()
+        bump()
+    }
+
     /** 1.0.22 — 코딩 능력 모드: 켜 두면 다음 요청을 코딩 작업으로 라우팅한다 (자연어 코딩 요청은 자동 감지) */
     var codingMode: Boolean
         get() = p.getBoolean("coding_mode", false)
@@ -712,7 +729,7 @@ class Settings(context: Context) {
     /** 직접 입력한 성격·말투 (프리셋이 "custom"이면 이것만, 아니면 프리셋에 덧붙는 추가 지침) */
     var personalityCustom: String
         get() = p.getString("personality_custom", "") ?: ""
-        set(v) { p.edit().putString("personality_custom", v).apply(); bump() }
+        set(v) { p.edit().putString("personality_custom", v.take(MAX_PERSONALITY_CUSTOM)).apply(); bump() }
 
     /** 설정 화면에 보여 줄 현재 성격 이름 */
     fun personalityLabel(): String = personalityLabelOf(personalityPreset)
@@ -981,6 +998,9 @@ class Settings(context: Context) {
         set(v) { p.edit().putString("free_team_roles", v.trim()).apply(); bump() }
 
     companion object {
+        /** 1.0.119 [P2] — 성격·말투 직접 입력 상한 (입력칸 카운터 "현재 / 4000") */
+        const val MAX_PERSONALITY_CUSTOM = 4000
+
         /** 1.0.35 — 대화형 이미지 만들기 기본 비율과 컴팩트 비율 칩 */
         const val IMAGE_RATIO_DEFAULT = "1:1"
 

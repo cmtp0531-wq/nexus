@@ -1523,9 +1523,45 @@ class AgentEngine(private val app: NexusApp) {
         }
     }
 
+    /**
+     * 1.0.119 [P1-3] — 잘린 답변(RouterReply.truncated)을 같은 모델 경로로 딱 1회 이어 쓴다.
+     * 원래 시스템·사용자 프롬프트를 유지하고, 그 끝에 "여기서 끊김" + 지금까지의 답을 붙여 보낸다.
+     */
+    private suspend fun extendTruncatedReply(
+        prior: RouterReply,
+        domain: TaskDomain,
+        intent: IntentKind?,
+        localOnly: Boolean,
+        system: String,
+        user: String,
+        maxTokens: Int,
+        onPick: (String) -> Unit,
+        onSwitch: (String) -> Unit,
+    ): RouterReply? {
+        if (!prior.truncated) return null
+        return runCatching {
+            app.router.complete(
+                hedgeAfterMs = 6_000L,
+                attemptTimeoutMs = if (localOnly) 180_000L else 60_000L,
+                domain = domain, localOnly = localOnly, intent = intent,
+                onPick = onPick, onSwitch = onSwitch,
+            ) { item ->
+                LlmRequest(
+                    system = system + Prompt.CONTINUATION_SYSTEM_NOTE,
+                    user = Prompt.continuationUser(user, prior.text),
+                    temperature = 0.3,
+                    maxTokens = if (localOnly) maxOf(maxTokens, 2048) else maxOf(maxTokens, Prompt.CONTINUATION_MIN_TOKENS),
+                    json = false,
+                )
+            }
+        }.getOrNull()
+    }
+
     /** 1.0.55 — ✨ 프롬프트 다듬기: FAST 모델로 원문을 다듬는다. 2초 넘거나 실패하면 원문 그대로 */
     private suspend fun refinePrompt(goal: String): String {
         val t = goal.trim()
+        // 1.0.119 [P1-1] — 320토큰 고정에서 입력 길이 비례(max 512~4096)로 상향해 긴 프롬프트 중간 잘림을 없앤다
+        val budget = Prompt.autoRewriteMaxTokens(t)
         val out = kotlinx.coroutines.withTimeoutOrNull(Prompt.PROMPT_AUTO_REWRITE_TIMEOUT_MS) {
             runCatching {
                 app.router.complete(
@@ -1535,12 +1571,13 @@ class AgentEngine(private val app: NexusApp) {
                     LlmRequest(
                         system = Prompt.PROMPT_AUTO_REWRITE_SYSTEM,
                         user = Prompt.autoRewriteUser(t),
-                        temperature = 0.1, maxTokens = 320, json = false, fast = true,
+                        temperature = 0.1, maxTokens = budget, json = false, fast = true,
                     )
-                }.text
+                }
             }.getOrElse { if (it is CancellationException) throw it; null }
         }
-        return Prompt.cleanAutoRewrite(t, out)
+        // 1.0.119 [P1-1] — truncated 이거나 문장 끝이 중간에 끊겼으면 입력창을 덮어쓰지 않고 원문 유지
+        return Prompt.cleanAutoRewriteChecked(t, out?.text, out?.truncated == true)
     }
 
     private fun startInternal(goal: String, attachments: List<ChatAttachment> = emptyList(), echoUser: Boolean = true, replyToId: Long = 0L, replyToSender: String = "", replyToText: String = "", voiceInput: Boolean = false) {
@@ -2395,7 +2432,13 @@ class AgentEngine(private val app: NexusApp) {
     }
 
     /** 1.0.49 — 스트리밍 결과 (음성은 응답 완료 후 최종 확정 텍스트를 통째로 1회만 읽는다) */
-    private class StreamedReply(val reply: RouterReply, val raw: String, /** 1.0.53 — 스트리밍으로 화면에 실제 조각이 나갔는지 */ val streamed: Boolean = false)
+    private class StreamedReply(
+        val reply: RouterReply, val raw: String,
+        /** 1.0.53 — 스트리밍으로 화면에 실제 조각이 나갔는지 */ val streamed: Boolean = false,
+    ) {
+        /** 1.0.119 [P1-3] — finishReason=LENGTH 등으로 답이 잘렸는지 상위 호출부에 전달 */
+        val truncated: Boolean get() = reply.truncated
+    }
 
     /**
      * 1.0.49 — 실시간 SSE 스트리밍 (화면 표시 전용).
@@ -2804,6 +2847,22 @@ class AgentEngine(private val app: NexusApp) {
                 val localProvider = reply.item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID ||
                     ModelRoutePlanner.isLocalBaseUrl(app.catalog.provider(reply.item.providerId)?.baseUrl)
                 val localTurn = offline || localProvider
+                // 1.0.119 [P1-3] — 일반 대화가 finishReason=LENGTH 등으로 잘렸으면 1회 자동 이어쓰기
+                if (reply.truncated) {
+                    val priorPartial = reply.text
+                    val cont = extendTruncatedReply(
+                        prior = reply, domain = actualDomain, intent = fastIntent, localOnly = localTurn,
+                        system = (if (localTurn) localChatSystem(goal) else if (quick) (if (voice) voiceQuickChatSystem(goal) else quickChatSystem(goal)) + visionNote else chatSystem(voice, goal) + skillNote(goal) + visionNote) + voiceContextNote() + FastDispatcher.topicShiftSystemNote(topicShiftedTurn),
+                        user = buildChatUser(if (localTurn) goal else aiUserGoal, if (localTurn) SessionIsolation.localContext(prior, goal) else if (voice && quick) "" else conversation, attachments, pluginData, if (localTurn) emptyList() else if (voice && quick) historyTurns.takeLast(VOICE_FAST_HISTORY_TURNS) else historyTurns),
+                        maxTokens = if (quick) QUICK_MAX_TOKENS else params.maxTokens,
+                        onPick = chatPick, onSwitch = chatSwitch,
+                    )
+                    if (cont != null && cont.text.isNotBlank()) {
+                        reply = reply.copy(text = Prompt.joinContinuation(priorPartial, cont.text), truncated = cont.truncated)
+                        replyStreamed = false
+                        set { it.copy(streamText = "") }
+                    }
+                }
                 val firstClean = InlineCommandParser.stripTags(Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first)
                 if (localTurn && LocalReplyGuard.isDeferredEmptyPromise(goal, conversation, firstClean)) {
                     set { it.copy(streamText = "", status = "로컬 AI가 바로 답하도록 다시 요청하는 중…") }
@@ -3153,7 +3212,7 @@ class AgentEngine(private val app: NexusApp) {
                     build = learnReq,
                 ) else null
                 replyStreamed = learnStream?.streamed == true
-                val reply = learnStream?.reply ?: app.router.complete(
+                var reply = learnStream?.reply ?: app.router.complete(
                     requireVision = images.isNotEmpty(),
                     prefer = gemPrefer(),
                     hedgeAfterMs = 6_000L,
@@ -3164,6 +3223,23 @@ class AgentEngine(private val app: NexusApp) {
                     onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
                     build = learnReq,
                 )
+                // 1.0.119 [P1-3] — 학습 답변이 출력 한도로 잘렸으면 1회 자동 이어쓰기
+                if (reply.truncated) {
+                    val priorPartial = reply.text
+                    val cont = extendTruncatedReply(
+                        prior = reply, domain = TaskDomain.LEARNING, intent = fastIntent, localOnly = localOnly,
+                        system = sys + if (images.isNotEmpty()) cameraFrameInstruction() else "",
+                        user = Prompt.learningUser(aiGoal(goal), conversationContext) + brief.userBlock() + attachmentTextBlock(attachments),
+                        maxTokens = params.maxTokens,
+                        onPick = { reason -> set { it.copy(status = reason) } },
+                        onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
+                    )
+                    if (cont != null && cont.text.isNotBlank()) {
+                        reply = reply.copy(text = Prompt.joinContinuation(priorPartial, cont.text))
+                        replyStreamed = false
+                        set { it.copy(streamText = "") }
+                    }
+                }
                 model = app.catalog.labelFor(reply.item)
                 val (clean, tagMood) = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text))
                 finalText = clean
@@ -3724,6 +3800,21 @@ class AgentEngine(private val app: NexusApp) {
                 )
                 replyStreamed = webStream.streamed
                 var reply = webStream.reply
+                // 1.0.119 [P1-3] — 빠른 검색(및 통화 검색)이 잘렸으면 1회 자동 이어쓰기
+                if (reply.truncated) {
+                    val priorPartial = reply.text
+                    val cont = extendTruncatedReply(
+                        prior = reply, domain = if (deep) TaskDomain.RESEARCH else TaskDomain.FAST, intent = fastIntent, localOnly = false,
+                        system = sys, user = user, maxTokens = if (voice) 600 else params.maxTokens,
+                        onPick = { reason -> set { it.copy(status = reason) } },
+                        onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
+                    )
+                    if (cont != null && cont.text.isNotBlank()) {
+                        reply = reply.copy(text = Prompt.joinContinuation(priorPartial, cont.text))
+                        replyStreamed = false
+                        set { it.copy(streamText = "") }
+                    }
+                }
                 // 1.0.52 — 다른 AI 가 보고서를 자료와 대조해 근거 없는 주장·엉뚱한 인용을 찾으면 한 번 고쳐 쓴다
                 if (deep && !voice && pages.isNotEmpty()) {
                     set { it.copy(status = "근거를 한 번 더 대조하는 중…", stageMood = Mood.SCRUTINIZING, streamText = reply.text) }
@@ -4262,7 +4353,8 @@ class AgentEngine(private val app: NexusApp) {
         var model = ""
         var mood: Mood? = null
         var opinions: List<DeepOpinion> = emptyList()
-        val jobs = DeepThink.plan(app.router.candidates())
+        // 1.0.119 [P0-2] — 병렬 관점 배정에도 intent·domain 을 명시한다 (온라인에선 로컬 모델이 후보에서 빠진다)
+        val jobs = DeepThink.plan(app.router.candidates(domain = TaskDomain.GENERAL, intent = IntentKind.WORK))
         if (jobs.isEmpty()) {
             finishDeepThink(
                 "사용할 수 있는 모델이 없어요. 설정 → AI 엔진에서 API 키를 넣고 모델을 켜 주세요.",
@@ -4291,9 +4383,13 @@ class AgentEngine(private val app: NexusApp) {
                             synchronized(steps) { steps[idx] = steps[idx].copy(state = CodingStageState.RUNNING, note = "분석 중…") }
                             snapshotSteps()
                             // 1) 여러 AI에 서로 다른 관점으로 병렬 요청 → 실패·타임아웃 모델은 제외
+                            // 1.0.119 [P0-2] — 로컬 모델이 배정되면 온라인용 거대 프롬프트 대신 localChatSystem 을 쓴다
+                            val jobLocal = job.item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID ||
+                                ModelRoutePlanner.isLocalBaseUrl(app.catalog.provider(job.item.providerId)?.baseUrl)
                             val res = app.router.attemptParallel(job.item, 55_000L) {
                                 LlmRequest(
-                                    system = DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + memorySuffix(goal) + projectSuffix(),
+                                    system = if (jobLocal) localChatSystem(goal)
+                                             else DeepThink.systemPrompt(agentName, job.perspective) + gemBlock() + memorySuffix(goal) + projectSuffix(),
                                     user = DeepThink.userPrompt(goal, context),
                                     temperature = 0.6,
                                     maxTokens = 1000,
@@ -4331,11 +4427,17 @@ class AgentEngine(private val app: NexusApp) {
                     prefer = gemPrefer() ?: top?.key,
                     hedgeAfterMs = 6_000L,
                     attemptTimeoutMs = 70_000L,
+                    // 1.0.119 [P0-2] — 종합 호출에도 domain·intent 를 명시
+                    domain = TaskDomain.GENERAL,
+                    intent = IntentKind.WORK,
                     onSwitch = { why -> set { it.copy(status = "종합 모델 전환: ${why.take(60)}", stageMood = Mood.CAUTIOUS) } },
                 ) { item ->
                     set { it.copy(activeModel = item.modelId, stageMood = Mood.WORKING) }
+                    val itemLocal = item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID ||
+                        ModelRoutePlanner.isLocalBaseUrl(app.catalog.provider(item.providerId)?.baseUrl)
                     LlmRequest(
-                        system = DeepThink.synthSystem(agentName) + "\n\n" + ttsScript() + gemBlock() + memorySuffix(goal) + projectSuffix(),
+                        system = if (itemLocal) localChatSystem(goal)
+                                 else DeepThink.synthSystem(agentName) + "\n\n" + ttsScript() + gemBlock() + memorySuffix(goal) + projectSuffix(),
                         user = DeepThink.synthUser(goal, opinions, context),
                         temperature = 0.45,
                         maxTokens = 8192,
@@ -4893,9 +4995,16 @@ class AgentEngine(private val app: NexusApp) {
                     }.filter { it.second.isNotBlank() }
                     val user = if (sources.isEmpty()) buildChatUser(goal, "", pluginData = pluginData)
                     else WebAnswer.searchUser(goal, sources, pages)
-                    val sys = (if (sources.isEmpty()) chatSystem(false) else WebAnswer.searchSystem(name, app.settings.personalityInstruction())) + projectSuffix()
-                    val reply = app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 90_000L) {
-                        LlmRequest(system = sys, user = user, temperature = 0.4, maxTokens = 8192, json = false)
+                    val sysOnline = (if (sources.isEmpty()) chatSystem(false) else WebAnswer.searchSystem(name, app.settings.personalityInstruction())) + projectSuffix()
+                    // 1.0.119 [P0-2] — 예약 실행에도 domain·intent 를 명시하고, 로컬이 선택되면 localChatSystem 을 쓴다
+                    val reply = app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 90_000L, domain = TaskDomain.GENERAL, intent = IntentKind.WORK) { item ->
+                        val itemLocal = item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID ||
+                            ModelRoutePlanner.isLocalBaseUrl(app.catalog.provider(item.providerId)?.baseUrl)
+                        LlmRequest(
+                            system = if (itemLocal) localChatSystem(goal) else sysOnline,
+                            user = if (itemLocal) buildChatUser(goal, "", pluginData = pluginData) else user,
+                            temperature = 0.4, maxTokens = 8192, json = false,
+                        )
                     }
                     modelLabel = app.catalog.labelFor(reply.item)
                     answer = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first
@@ -4905,8 +5014,13 @@ class AgentEngine(private val app: NexusApp) {
                         append("사용자: ").append(goal)
                         append("\n\n(예약 실행 결과다. 사용자에게 전할 답변을 한국어로 정리하라. 대화방에 저장된다.)")
                     }
-                    val reply = app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 40_000L) {
-                        LlmRequest(system = chatSystem(false), user = user, temperature = 0.6, maxTokens = 1200, json = false)
+                    // 1.0.119 [P0-2] — domain·intent 명시 + 로컬 선택 시 localChatSystem 사용
+                    val reply = app.router.complete(hedgeAfterMs = 6_000L, attemptTimeoutMs = 40_000L, domain = TaskDomain.GENERAL, intent = IntentKind.WORK) { item ->
+                        val itemLocal = item.providerId == com.nexus.agent.ai.Providers.LOCAL_ONDEVICE_ID ||
+                            ModelRoutePlanner.isLocalBaseUrl(app.catalog.provider(item.providerId)?.baseUrl)
+                        val sys = if (itemLocal) localChatSystem(goal) else chatSystem(false)
+                        val finalUser = if (itemLocal) "사용자: " + goal + "\n\n(예약 실행 결과다. 사용자에게 전할 답변을 한국어로 정리하라. 대화방에 저장된다.)" else user
+                        LlmRequest(system = sys, user = finalUser, temperature = 0.6, maxTokens = 1200, json = false)
                     }
                     modelLabel = app.catalog.labelFor(reply.item)
                     answer = Prompt.extractMoodTag(Prompt.stripJsonEnvelope(reply.text)).first
@@ -4958,6 +5072,13 @@ class AgentEngine(private val app: NexusApp) {
         const val FAST_SHOT_QUALITY = 62
         /** 화면 조작 JSON 응답 최대 토큰 (1.0.90 — 1024 → 320: 가장 빠른 AI 가 0.3~0.5초 안에 {reason, action} JSON 만 뱉게 한다) */
         const val FAST_ACTION_MAX_TOKENS = 320
+        /** 1.0.119 [P1-4] — 잘림·JSON 파싱 실패 시 done.answer 최종 답변까지 끝까지 받는 재요청 한도 (320 → 4096) */
+        const val FAST_ACTION_RETRY_MAX_TOKENS = 4096
+
+        /** 1.0.119 — [P2] 백그라운드 웹 결과를 자를 때 잘라냈다는 사실과 원래 글자 수를 명시한다 */
+        fun clipNote(text: String, limit: Int): String =
+            if (text.length <= limit) text
+            else text.take(limit) + "\n…(이하 생략, 총 ${text.length}자)"
         /** 앱 전환 뒤 화면이 바뀌길 기다리는 최대 폴링 (900ms → 350ms) */
         const val SCREEN_SWITCH_WAIT_MAX_MS = 350L
         /** 화면 전환 폴링 간격 (120ms → 60ms) */
@@ -4980,10 +5101,11 @@ class AgentEngine(private val app: NexusApp) {
         const val QUICK_HEDGE_MS = 2_500L
         /** 1.0.58 — 짧은 질문이라도 말이 중간에 잘리지 않게 600 → 1,200 */
         const val QUICK_MAX_TOKENS = 1200
-        /** 1.0.73 — 통화 중 초고속 패스트트랙: 빠른 헷지(1.8초) · 짧은 토큰 한도(220 · 이미지 동반 450) · 최근 6턴만 */
+        /** 1.0.73 — 통화 중 초고속 패스트트랙: 빠른 헷지(1.8초) · 최근 6턴만
+         *  1.0.119 [P1-3] — 220토큰에서 문장이 잘리던 문제 수리: 현실적인 600토큰(이미지 동반 800)으로 상향 */
         const val VOICE_FAST_HEDGE_MS = 1_800L
-        const val VOICE_FAST_MAX_TOKENS = 220
-        const val VOICE_VISION_MAX_TOKENS = 450
+        const val VOICE_FAST_MAX_TOKENS = 600
+        const val VOICE_VISION_MAX_TOKENS = 800
         const val VOICE_FAST_HISTORY_TURNS = 6
         /** 1.0.47 — 코딩 코드 작성·수정 호출의 헷지 지연: 6초 → 28초 (진짜 코딩 전문 AI 가 긴 완성본을 끝까지 쓰게 한다) */
         const val CODING_HEDGE_MS = 28_000L
@@ -5413,6 +5535,9 @@ class AgentEngine(private val app: NexusApp) {
                     var shotTried = false
                     // 1.0.62 — 이번 스텝에서 직전 화면 캡처가 실제로 있었는지 (픽셀 변화 보조 비교용)
                     var shotTaken = false
+                    // 1.0.119 [P1-4] — 320토큰 한도에 걸려 JSON/최종 답변이 잘리면 큰 한도로 1회 재요청
+                    var actionTruncated = false
+                    var actionRetryUsed = false
                     // 1.0.36 — 반복 흐름 로컬 액션 캐시: 같은 화면(목표 핵심어 + 패키지명 + signature)이면 모델 호출 0회로 즉시 재실행
                     val cacheKey = if (snap != null && !snap.ownAppInFront) ActionRouteCache.key(goal, snap.packageName, snap.signature.toString()) else null
                     val cachedRoute = cacheKey?.let { app.actionCache.get(it) }
@@ -5420,9 +5545,9 @@ class AgentEngine(private val app: NexusApp) {
                     // 1.0.54 — 선계획·연속실행: 남은 계획이 있으면 AI 를 다시 부르지 않고 다음 명령을 바로 실행한다
                     val fromPlan = pendingPlan.isNotEmpty()
                     if (fromPlan) cachedRun = false
-                    val replyText: String
-                    val replyMs: Long
-                    val modelLabel: String
+                    var replyText: String
+                    var replyMs: Long
+                    var modelLabel: String
                     if (fromPlan) {
                         // AI 호출 0회 — 이미 세워 둔 계획의 다음 명령
                         replyText = ""
@@ -5483,7 +5608,40 @@ class AgentEngine(private val app: NexusApp) {
                     modelLabel = app.catalog.labelFor(reply.item)
                     replyText = reply.text
                     replyMs = reply.ms
+                    actionTruncated = reply.truncated
                     set { it.copy(activeModel = reply.item.modelId) }
+                    }
+                    // 1.0.119 [P1-4] — 잘림(truncated) 또는 스텝 JSON 파싱 실패면 maxTokens 를 4096 으로 키운 1회 재요청
+                    if (!fromPlan && cachedRoute == null && !actionRetryUsed) {
+                        val parsedOk = Prompt.parsePlan(replyText).isNotEmpty() || Prompt.parseBatch(replyText).isNotEmpty()
+                        if (actionTruncated || !parsedOk) {
+                            actionRetryUsed = true
+                            val bigReply = runCatching {
+                                app.router.complete(
+                                    prefer = sticky, hedgeAfterMs = 800L,
+                                    attemptTimeoutMs = if (wantShot) 20_000L else 16_000L,
+                                    domain = TaskDomain.FAST, intent = IntentKind.DEVICE,
+                                    onSwitch = { why -> set { it.copy(status = why.take(80), stageMood = Mood.CAUTIOUS) } },
+                                ) { item ->
+                                    LlmRequest(
+                                        system = Prompt.deviceStepSystem(
+                                            Prompt.systemWith(app.settings.personalityInstruction(), app.settings.agentNameOr(), gem),
+                                            n, app.settings.agentNameOr(), app.settings.personalityInstruction(),
+                                        ) + vaultPromptSuffix() + Prompt.ACTION_RETRY_SYSTEM_NOTE,
+                                        user = userPrompt,
+                                        imagesJpegB64 = if (item.vision && shot != null) listOfNotNull(shot) else emptyList(),
+                                        maxTokens = FAST_ACTION_RETRY_MAX_TOKENS,
+                                    )
+                                }
+                            }.getOrNull()
+                            val retryParsed = bigReply != null && (Prompt.parsePlan(bigReply.text).isNotEmpty() || Prompt.parseBatch(bigReply.text).isNotEmpty())
+                            if (bigReply != null && bigReply.text.isNotBlank() && (actionTruncated || retryParsed)) {
+                                replyText = bigReply.text
+                                replyMs = bigReply.ms
+                                modelLabel = app.catalog.labelFor(bigReply.item)
+                                set { it.copy(activeModel = bigReply.item.modelId) }
+                            }
+                        }
                     }
                     // 1.0.85 — 스크린샷을 이번 스텝에 첨부했으면 Vision 강제 플래그를 내린다
                     if (wantShot) forceVisionNext = false
@@ -5715,7 +5873,10 @@ class AgentEngine(private val app: NexusApp) {
                             ExecResult(advanced.ok, advanced.message)
                         } else if (fromPlan && PlanFirst.staleIdTarget(
                                 action, curSnap?.signature, planBaseSig,
-                                idEditableNow = action.name == "type" && curSnap?.elements?.getOrNull(action.args.optString("id").trim().toDoubleOrNull()?.toInt() ?: -1)?.editable == true,
+                                idEditableNow = action.name == "type" && run {
+                                    val sid = action.args.optString("id").trim().toDoubleOrNull()?.toInt()
+                                    sid != null && (curSnap?.elements?.firstOrNull { it.index == sid } ?: curSnap?.elements?.getOrNull(sid))?.editable == true
+                                },
                             )) {
                             // 1.0.54 — 화면이 바뀌어 [번호]가 다른 요소를 가리킬 수 있으면 누르지 않고 재계획을 요청한다
                             ExecResult(false, "화면이 바뀌어 [번호]가 무효함 — 글자(라벨) 타겟이나 새 계획이 필요함", targetMissing = true)
@@ -6032,7 +6193,7 @@ class AgentEngine(private val app: NexusApp) {
                                         val snapAfter = after
                                         val cid = action.args.optString("id").trim().toDoubleOrNull()?.toInt()
                                         val tid = next.args.optString("id").trim().toDoubleOrNull()?.toInt()
-                                        val nel = tid?.let { snapAfter.elements.getOrNull(it) }
+                                        val nel = tid?.let { id -> snapAfter.elements.firstOrNull { it.index == id } ?: snapAfter.elements.getOrNull(id) }
                                         if (tid == null || nel?.editable == true || (tid == cid && snapAfter.elements.any { it.editable })) allow = true
                                     } else if (next.name == "wait" && after.packageName == curSnap?.packageName) {
                                         // 스크롤·클릭 뒤 잠깐 기다리는 것은 그대로 진행
@@ -6184,8 +6345,11 @@ class AgentEngine(private val app: NexusApp) {
         val targetMissing: Boolean = false,
     )
 
-    private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? =
-        if (snap == null || id == null) null else snap.elements.getOrNull(id)
+    private fun elementAt(snap: ScreenSnapshot?, id: Int?): UiElement? {
+        if (snap == null || id == null) return null
+        // 1.0.119 — 화면 스냅샷 번호는 [1]부터 시작한다. (예전 0-based 번호도 호환)
+        return snap.elements.firstOrNull { it.index == id } ?: snap.elements.getOrNull(id)
+    }
 
     /** 안전선: 1.0.14부터는 중간 차단·승인이 없다 (Safety 가 항상 ALLOW). */
     private fun gate(target: String): ExecResult? {
@@ -6251,8 +6415,9 @@ class AgentEngine(private val app: NexusApp) {
                     ExecResult(true, Safety.quoteExternal(WebTools.search(app.http, q)))
                 }
                 "fetch_page" -> {
+                    // 1.0.119 [P1-8] — 프롬프트 명세("최대 6개 동시")와 일치시킨다 (take(3) → take(6))
                     val urls = args.optJSONArray("urls")?.let { arr -> (0 until arr.length()).map { arr.optString(it).trim() } }
-                        ?.filter { it.startsWith("http") }?.distinct()?.take(3).orEmpty()
+                        ?.filter { it.startsWith("http") }?.distinct()?.take(6).orEmpty()
                     if (urls.size > 1) {
                         // 여러 페이지를 동시에 읽는다 (한 단계로 끝나서 빠르다)
                         set { it.copy(status = "페이지 ${urls.size}개를 동시에 읽는 중") }
@@ -6796,7 +6961,7 @@ class AgentEngine(private val app: NexusApp) {
                     val out = runWebTaskAgent(g, start, maxSteps)
                     val safe = app.vault.scrub(out)
                     val ok = !safe.startsWith("실패:")
-                    ExecResult(ok, "백그라운드 웹 완주 결과 (화면에 띄우지 않음):\n" + safe.take(7000))
+                    ExecResult(ok, "백그라운드 웹 완주 결과 (화면에 띄우지 않음):\n" + clipNote(safe, 7000))
                 }
                 "web_open" -> {
                     val url = strArg("url", "link", "address")
@@ -6831,7 +6996,7 @@ class AgentEngine(private val app: NexusApp) {
                     val js = strArg("js", "script", "code", "expr")
                     if (js.isBlank()) return ExecResult(false, "web_eval 에는 js 가 필요해요.")
                     val r = runCatching { app.backgroundWeb.evalPublic(js) }.getOrElse { e -> return ExecResult(false, "백그라운드 웹 JS 실패: ${e.message?.take(160)}") }
-                    ExecResult(true, r.take(3000))
+                    ExecResult(true, clipNote(r, 3000))
                 }
                 "web_screenshot" -> {
                     val b64 = runCatching { app.backgroundWeb.screenshotJpegB64() }.getOrNull()
@@ -6873,7 +7038,7 @@ class AgentEngine(private val app: NexusApp) {
                     // 도구 로그에는 금고 비밀번호를 절대 남기지 않는다
                     val safe = app.vault.scrub(report)
                     val ok = !safe.startsWith("실패:")
-                    ExecResult(ok, "백그라운드 웹 결과 (화면에 띄우지 않음):\n" + safe.take(6000))
+                    ExecResult(ok, "백그라운드 웹 결과 (화면에 띄우지 않음):\n" + clipNote(safe, 6000))
                 }
 
                 // ── 1.0.37 알림 감시 브리핑 ──
@@ -6912,16 +7077,25 @@ class AgentEngine(private val app: NexusApp) {
                             targetMissing = label.isNotBlank(),
                         )
                     gate(el.text)?.let { return it }
-                    // 1.0.62 — Freefall 스타일 클릭 통과 오버레이: 누르는 위치를 원/박스 + 짧은 라벨로 잠깐 표시
+                    // 1.0.119 [B-2] — 비전 없이도 정확히 누르도록: 글자 노드가 clickable 이 아니면 클릭 가능한 부모의 bounds 중심으로 보정한다
+                    val elLong = a.name == "long_click"
+                    val hitBounds = ScreenActions.effectiveClickBounds(el.node, el.bounds, long = elLong)
+                    val ancestor = ScreenActions.tapAncestor(el.node, long = elLong)
+                    // 1.0.62 — Freefall 스타일 클릭 통과 오버레이: 누르는 위치를 유리 렌즈로 잠깐 표시
                     svc!!.showTapIndicator(
-                        el.bounds.exactCenterX(), el.bounds.exactCenterY(),
+                        hitBounds.exactCenterX(), hitBounds.exactCenterY(),
                         el.text.ifBlank { el.role }.take(15),
                         if (a.name == "click") "click" else "long_click",
-                        el.bounds,
+                        hitBounds,
                     )
-                    val ok = if (a.name == "click") clickNode(svc!!, el) else {
-                        el.node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) ||
-                            svc!!.longPress(el.bounds.exactCenterX(), el.bounds.exactCenterY())
+                    val ok = if (a.name == "click") {
+                        if (hitBounds != el.bounds && runCatching { svc.tap(hitBounds.exactCenterX(), hitBounds.exactCenterY()) }.getOrDefault(false)) true
+                        else clickNode(svc!!, el)
+                    } else {
+                        // 1.0.119 — long_click 은 isLongClickable 부모를 먼저 탐색해 ACTION_LONG_CLICK · 중심 롱프레스
+                        (ancestor?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) == true) ||
+                            el.node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) ||
+                            svc!!.longPress(hitBounds.exactCenterX(), hitBounds.exactCenterY())
                     }
                     ExecResult(ok, if (ok) "[${el.index}] ${el.role} \"${el.text.take(40)}\" ${if (a.name == "click") "누름" else "길게 누름"}" else "누르기 실패", uiAction = true)
                 }

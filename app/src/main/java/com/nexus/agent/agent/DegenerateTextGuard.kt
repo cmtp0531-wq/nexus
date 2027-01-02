@@ -21,9 +21,15 @@ import java.util.Locale
  */
 object DegenerateTextGuard {
 
-    /** 시스템 프롬프트·내부 지시가 응답으로 새어 나왔을 때의 대표 문구 */
+    /**
+     * 1.0.119 — [P2] 일반 낱말 `복창` 단독 포함만으로 정상 답변을 죽이던 오탐을 없앴다.
+     *  시스템 프롬프트 지시문이 새어 나온 "복합 패턴"만 잡는다 (예: "요청을 복창하고" · "복창하지 마라").
+     */
     val PROMPT_LEAK_PHRASES: List<String> = listOf(
-        "복창",
+        "요청을 복창하고",
+        "요청을 복창하",
+        "복창하지 마라",
+        "복창하라",
         "말투·성격",
         "지침을 반드시",
         "2단계 본 답변",
@@ -60,6 +66,11 @@ object DegenerateTextGuard {
     /** 퇴화 판정에서 감탄·구두점처럼 정상적으로 반복되는 글자 */
     private val IGNORED_RUN_CHARS: Set<Char> = setOf(
         'ㅋ', 'ㅎ', 'ㅠ', 'ㅜ', '~', '.', '!', '?', '…', '-', '_', '=', '*', '#', '·', '^', ')', '(', 'ㅡ', '/', '\\', ',', '"', '\'',
+    )
+
+    /** 1.0.119 — 복창 계열 누출은 일반 낱말과 구분되는 문장 패턴으로만 잡는다 */
+    private val PROMPT_LEAK_REGEX: List<Regex> = listOf(
+        Regex("복창하고\\s+동은|요청을\\s*복창|복창하지\\s*마|복창하라는|을\\s*복창하"),
     )
 
     private val tokenSplit = Regex("\\s+")
@@ -150,6 +161,10 @@ object DegenerateTextGuard {
         val t = text.trim()
         if (t.length !in 4..DANGLING_MAX_CHARS) return false
         if (t.contains('\n')) return false
+        // 1.0.119 — [P2] 긴 글·정상 문장 오탐 완화: 두 어절 이상 이어진 토막만 미완결로 본다 (한 낱말 답변 "없는" 등은 통과)
+        if (t.split(tokenSplit).count { it.isNotBlank() } < 2) return false
+        // 닫는 따옴표·괄호로 끝나는 인용·목록은 미완결이 아니다
+        if (t.last() in "\"'’”)]}>") return false
         if (sentencePunct.containsMatchIn(t)) return false
         if (!t.last().isLetter()) return false
         val lastToken = t.split(tokenSplit).lastOrNull().orEmpty().trim { !it.isLetterOrDigit() }.lowercase(Locale.ROOT)
@@ -163,8 +178,9 @@ object DegenerateTextGuard {
     fun isDegenerate(text: String?): Boolean {
         val t = text?.trim().orEmpty()
         if (t.length < 2) return false
-        // ① 시스템 프롬프트 누출
+        // ① 시스템 프롬프트 누출 (1.0.119 — 일반 낱말 복창 단독은 제외, 복합 패턴만)
         if (PROMPT_LEAK_PHRASES.any { t.contains(it) }) return true
+        if (PROMPT_LEAK_REGEX.any { it.containsMatchIn(t) }) return true
         // ② 같은 글자 5회 이상 연속
         if (hasRepeatedCharRun(t)) return true
         // ③ 같은 덩어리 3회 이상 연속
@@ -178,8 +194,8 @@ object DegenerateTextGuard {
         }
         // ⑤ 자모 찌꺼기
         if (hasJamoGibberish(toks)) return true
-        // ⑥ 짧은 미완결 토막
-        if (isDanglingFragment(t)) return true
+        // ⑥ 짧은 미완결 토막 (1.0.119 — 긴 글은 정상 답변으로 보고 건너뛴다)
+        if (t.length <= LONG_TEXT_CHARS && isDanglingFragment(t)) return true
         return false
     }
 

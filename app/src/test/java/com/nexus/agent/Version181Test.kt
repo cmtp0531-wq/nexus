@@ -505,7 +505,7 @@ class Version181Test {
         assertTrue(engine.contains("gate != IntentGate.Gate.DEVICE &&\n            (searchPre == Settings.SEARCH_QUICK || searchPre == Settings.SEARCH_DEEP)"))
         assertTrue(engine.contains("gate != IntentGate.Gate.DEVICE &&\n            (selectedSearch == Settings.SEARCH_QUICK || selectedSearch == Settings.SEARCH_DEEP)"))
         // 포커스 변화도 화면 변화 시그니처에 반영
-        assertTrue(mainSrc("agent/ScreenModel.kt").contains("${'$'}{it.focused}"))
+        assertTrue(mainSrc("agent/ScreenModel.kt").contains("focused = n.isFocused"))
     }
 
     @Test
@@ -660,8 +660,8 @@ class Version181Test {
         val tap = mainSrc("agent/TapIndicatorOverlay.kt")
         assertFalse("푸른빛 제거", tap.contains("Color.rgb(86, 224, 255)"))
         assertTrue(tap.contains("canvas.drawCircle(px, py, r, fillPaint)"))
-        assertTrue(tap.contains("canvas.drawCircle(px, py, r * 1.28f, ripplePaint)"))
-        assertTrue(tap.contains("canvas.drawRoundRect(rf, rad, rad, fillPaint)"))
+        assertTrue(tap.contains("canvas.drawCircle(px, py, r, ringPaint)"))
+        assertTrue(tap.contains("canvas.drawRoundRect(rf, rad, rad, boxFillPaint)"))
         assertTrue(tap.contains("canvas.drawRoundRect(pill, rad, rad, pillPaint)"))
 
         // "녹스 완료" / "NOX 완료" 오버레이 배지·패널 제거
@@ -677,9 +677,9 @@ class Version181Test {
     @Test
     fun versionBumpedTo181() {
         val props = rootFile("version.properties").readText()
-        assertTrue(props.contains("versionCode=118"))
-        assertTrue(props.contains("versionName=1.0.118"))
-        assertEquals(118, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
+        assertTrue(props.contains("versionCode=119"))
+        assertTrue(props.contains("versionName=1.0.119"))
+        assertEquals(119, rootFile("version.properties").readLines().first { it.startsWith("versionCode=") }.substringAfter("=").trim().toInt())
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.81"))
         assertTrue(readme.indexOf("## NOX 1.0.81") < readme.indexOf("## NOX 1.0.80"))

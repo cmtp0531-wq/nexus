@@ -210,7 +210,8 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
 
     val cardShape = RoundedCornerShape(18.dp)
     val reduceMotionOn = rememberReduceMotion()
-    Column(Modifier.fillMaxSize()) {
+    // 1.0.119 [B-1] — 접근성 자동화용 루트 ID
+    Column(Modifier.fillMaxSize().noxA11y("nox_settings_root", "설정 화면")) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 28.dp)) {
             ClaudePageHeader(
                 "설정",
@@ -229,11 +230,11 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatusSummaryCard(
                     glyph = Glyph.SPARKLE, title = "AI 엔진", value = engine, sub = if (apiIndex == 0) "API 키를 연결해 보세요" else "탭하여 모델 설정",
-                    tint = NexusColors.Accent, modifier = Modifier.weight(1f),
+                    tint = NexusColors.Accent, modifier = Modifier.weight(1f), tag = "nox_btn_settings_engine",
                 ) { go(Screen.MODELS) }
                 StatusSummaryCard(
                     glyph = Glyph.WAVE, title = "목소리", value = voiceSummary, sub = "속도 ${app.settings.speechRate}배",
-                    tint = NexusColors.Amber, modifier = Modifier.weight(1f),
+                    tint = NexusColors.Amber, modifier = Modifier.weight(1f), tag = "nox_btn_settings_voice",
                 ) { go(Screen.PREFS) }
             }
             Spacer(Modifier.height(8.dp))
@@ -242,7 +243,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                     glyph = Glyph.TOUCH, title = "접근성 / 알림 권한",
                     value = (if (connected) "화면 제어 켜짐" else "화면 제어 꺼짐") + " · " + (if (notifPermitted) "알림 켜짐" else "알림 꺼짐"),
                     sub = "탭하여 권한 설정", tint = if (connected) NexusColors.Green else NexusColors.Red,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f), tag = "nox_btn_settings_permissions",
                 ) { go(Screen.DEVICE) }
                 StatusSummaryCard(
                     glyph = Glyph.CLOUD, title = "클라우드 로그인",
@@ -253,7 +254,7 @@ fun SettingsHub(activity: MainActivity, go: (Screen) -> Unit) {
                         else -> "동기화 · 원격 제어"
                     },
                     tint = if (account != null) NexusColors.Green else NexusColors.Dim,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f), tag = "nox_btn_settings_cloud",
                 ) { go(Screen.CLOUD) }
             }
 
@@ -992,11 +993,14 @@ private fun StatusSummaryCard(
     sub: String,
     tint: Color,
     modifier: Modifier = Modifier,
+    /** 1.0.119 [B-1] — 접근성 리소스 ID */
+    tag: String = "",
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier.noxGlassSurface(shape)
+            .noxA11y(tag, "$title · $value")
             .bouncyClick(onClick = onClick).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

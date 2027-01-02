@@ -18,7 +18,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /**
- * NOX 1.0.118 — 외계어·프롬프트 누출 차단 + 녹스 앱 인식 수리 + list_apps 앱 탐색 우선순위
+ * NOX 1.0.119 — 외계어·프롬프트 누출 차단 + 녹스 앱 인식 수리 + list_apps 앱 탐색 우선순위
  *
  *  사용자 제보(NOX 1.0.117 스크린샷):
  *   - "다라 요청을 복창하고 동은 이 다나 없이 요청을 복창하고 ..." — 빠른 확인이 프롬프트 단어를 삼켜 반복 루프
@@ -92,7 +92,7 @@ class Version1118Test {
         // 피클 앱이 없으면 억지로 다른 앱을 고르지 않는다
         assertNull(AppMatcher.find("피클", apps.filter { it.pkg != "ai.pickle.assistant" }))
 
-        // 1.0.118 — list_apps 목록 포맷: '앱이름 (패키지명)' · query 필터 · 상한 안내
+        // 1.0.119 — list_apps 목록 포맷: '앱이름 (패키지명)' · query 필터 · 상한 안내
         val all = AppMatcher.formatInstalledApps(apps)
         assertTrue(all.contains("총 5개"))
         assertTrue(all.contains("- NOX (com.nexus.agent)"))
@@ -180,7 +180,7 @@ class Version1118Test {
     @Test
     fun taskQuickAckBlocksDegenerateAndHasNoLeakWordsFor1118() {
         val sys = TaskQuickAck.buildSystemPrompt("녹스", "편하게 반말로, 말이 적은 츤데레")!!
-        // 1.0.118 — 부정 지시·금지어 제거: 작은 모델이 '복창' 등 프롬프트 단어를 삼키지 않게
+        // 1.0.119 — 부정 지시·금지어 제거: 작은 모델이 '복창' 등 프롬프트 단어를 삼키지 않게
         assertFalse("buildSystemPrompt 에 '복창' 없음", sys.contains("복창"))
         assertFalse(sys.contains("글자 수·줄 수·문장 수 제한을 두지 마라"))
         assertFalse(sys.contains("제한을 두지 마라"))
@@ -385,13 +385,13 @@ class Version1118Test {
     fun versionBumpedTo1118AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(118, code)
-        assertTrue(props.contains("versionName=1.0.118"))
-        assertEquals(118, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.118", BuildConfig.VERSION_NAME)
+        assertEquals(119, code)
+        assertTrue(props.contains("versionName=1.0.119"))
+        assertEquals(119, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.119", BuildConfig.VERSION_NAME)
         val readme = rootFile("README.md").readText()
-        assertTrue(readme.contains("## NOX 1.0.118"))
-        assertTrue("1.0.118 이 1.0.117 위에 있다", readme.indexOf("## NOX 1.0.118") in 0 until readme.indexOf("## NOX 1.0.117"))
+        assertTrue(readme.contains("## NOX 1.0.119"))
+        assertTrue("1.0.119 이 1.0.117 위에 있다", readme.indexOf("## NOX 1.0.119") in 0 until readme.indexOf("## NOX 1.0.117"))
         assertTrue(readme.contains("Version1118Test.kt"))
         for (kw in listOf("DegenerateTextGuard", "AppMatcher", "list_apps", "프롬프트 누출", "녹스", "피클", "open_app")) {
             assertTrue("README 에 $kw", readme.contains(kw))

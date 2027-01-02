@@ -83,7 +83,7 @@ class Version129Test {
     }
 
     @Test fun trimForSpeechHardCutsWhenThereIsNoBoundaryAtAll() {
-        val cut = VoiceTuning.trimForSpeech("가".repeat(700))
+        val cut = VoiceTuning.trimForSpeech("가".repeat(3000))
         assertEquals(VoiceTuning.VOICE_CALL_MAX_CHARS, cut.length)
         assertEquals("가".repeat(VoiceTuning.VOICE_CALL_MAX_CHARS), cut)
         // 2/3 이전의 경계 하나만 있으면 그 경계로 가지 않고 공백/하드컷으로 간다
@@ -98,7 +98,7 @@ class Version129Test {
     @Test fun voiceTailDelayAndSpeedConstants() {
         assertEquals(220L, VoiceTuning.TAIL_DELAY_MS)
         assertTrue(VoiceTuning.TAIL_DELAY_MS in 150L..350L)
-        assertEquals(550, VoiceTuning.VOICE_CALL_MAX_CHARS)
+        assertEquals(2400, VoiceTuning.VOICE_CALL_MAX_CHARS)
         assertTrue(VoiceTuning.VOICE_CALL_MAX_CHARS > 400)
 
         assertEquals(0.6f, VoiceTuning.SPEECH_RATE_MIN, 0.0001f)

@@ -108,12 +108,14 @@ fun SchedulesScreen(activity: MainActivity, go: (Screen) -> Unit = {}) {
                     )
                     Spacer(Modifier.height(7.dp))
                     OutlinedTextField(
-                        value = prompt, onValueChange = { prompt = it },
+                        value = prompt, onValueChange = { prompt = it.take(2000) },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5,
                         placeholder = { Text("실행할 내용 (프롬프트)", fontSize = 12.5.sp) },
                         textStyle = NexusType.BodySoft.copy(color = NexusColors.Text),
                         shape = RoundedCornerShape(11.dp), colors = claudeFieldColors(),
                     )
+                    // 1.0.119 [P2] — 예약 프롬프트 글자 수 카운터 (현재 / 최대 2000): 저장 때 잘림을 바로 알 수 있게
+                    CharCountLabel(prompt.length, 2000, Modifier.fillMaxWidth().padding(top = 3.dp))
                     Spacer(Modifier.height(9.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(

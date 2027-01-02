@@ -19,6 +19,7 @@ import android.util.DisplayMetrics
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.nexus.agent.NexusApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -172,6 +173,8 @@ class NexusAccessibilityService : AccessibilityService() {
             when (type) {
                 AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> recordToastEvent(now, pkg, event)
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> recordWindowEvent(now, pkg, event, src)
+                // 1.0.119 — 멀티 윈도우 팝업·키보드 창 변화도 즉시 기록 ([팝업]/[키보드] 섹션과 연동)
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED -> recordWindowsChangedEvent(now, pkg)
                 AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ->
                     recordNodeEvent(now, pkg, event, src, ScreenEventJournal.Kind.CLICK)
                 AccessibilityEvent.TYPE_VIEW_SELECTED ->
@@ -322,6 +325,21 @@ class NexusAccessibilityService : AccessibilityService() {
         }
         val detail = if (cls.isNotBlank() && texts.isNotBlank()) cls else ""
         screenJournal.add(now, pkg, ScreenEventJournal.Kind.WINDOW, label, detail)
+    }
+
+    /** 1.0.119 — 창 목록 변화(팝업·메뉴·다이얼로그·키보드)를 실시간 일지에 남긴다 */
+    private fun recordWindowsChangedEvent(now: Long, pkg: String) {
+        val wins = runCatching { windows }.getOrNull() ?: return
+        val kb = wins.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        val popups = wins.count { w ->
+            w.type == AccessibilityWindowInfo.TYPE_SYSTEM && (w.isActive || w.isFocused) ||
+                (w.type == AccessibilityWindowInfo.TYPE_APPLICATION && !w.isActive && !w.isFocused && w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+        }
+        val detail = buildList {
+            if (kb != null) add("키보드 열림")
+            if (popups > 0) add("팝업/별도 창 ${popups}개")
+        }.joinToString(" · ")
+        if (detail.isNotBlank()) screenJournal.add(now, pkg, ScreenEventJournal.Kind.WINDOW, "창 변화", detail)
     }
 
     /** 토스트(android.widget.Toast)만 기록한다 — 일반 앱 알림 게시는 화면 변화가 아니라 거른다 */

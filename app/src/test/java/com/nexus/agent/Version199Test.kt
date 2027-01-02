@@ -356,7 +356,7 @@ class Version199Test {
         // 시스템 프롬프트에 삭제·제거 약속 금지 + 분류·이동·이름 변경만 안내
         val sys = TaskQuickAck.buildSystemPrompt("녹스", "편하게 반말로 짧게 말해")!!
         assertTrue(sys.contains("삭제·제거 도구가 없다"))
-        assertFalse("1.0.118 부정 지시 제거", sys.contains("절대 약속하지 말고"))
+        assertFalse("1.0.119 부정 지시 제거", sys.contains("절대 약속하지 말고"))
         assertTrue(sys.contains("분류·폴더 이동·이름 변경만 안내"))
         // AgentEngine 배선 — goal 을 함께 넘긴다
         assertTrue(engineSrc().contains("val ack = TaskQuickAck.sanitize(raw, goal, localSafe = localModel) ?: return@launch"))
@@ -551,8 +551,8 @@ class Version199Test {
     fun versionBumpedTo199AndReadmeUpdated() {
         val props = rootFile("version.properties").readText()
         val code = Regex("versionCode=(\\d+)").find(props)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        assertEquals(118, code)
-        assertTrue(props.contains("versionName=1.0.118"))
+        assertEquals(119, code)
+        assertTrue(props.contains("versionName=1.0.119"))
         val readme = rootFile("README.md").readText()
         assertTrue(readme.contains("## NOX 1.0.99"))
         assertTrue(readme.contains("Version199Test.kt"))
@@ -565,7 +565,7 @@ class Version199Test {
         }
         assertTrue("1.0.99 이 1.0.98 위에 있다", readme.indexOf("## NOX 1.0.99") in 0 until readme.indexOf("## NOX 1.0.98"))
         assertTrue(rootFile("app/src/test/java/com/nexus/agent/Version199Test.kt").isFile)
-        assertEquals(118, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.118", BuildConfig.VERSION_NAME)
+        assertEquals(119, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.119", BuildConfig.VERSION_NAME)
     }
 }
